@@ -1009,7 +1009,7 @@ Map<String, dynamic> buildAiReportRequest(ReportSnapshot s,
   return {
     'entries': s.logEntries.map(reportEntryJson).toList(),
     'categories': {
-      for (final e in s.categoriesMap.entries) '${e.key}': e.value,
+      for (final e in s.categoriesMap.entries) e.key: e.value,
     },
     'userContext': buildReportUserContext(s),
     // Weekly Format C2 follow-up (server PR #68): the report

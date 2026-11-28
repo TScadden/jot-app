@@ -144,7 +144,7 @@ void main() {
     final phoneB = _Device(server);
 
     // Both phones pull the same state: one legacy entry, id 41.
-    for (final phone in [phoneA, phoneB]) {
+    for (final _ in [phoneA, phoneB]) {
       final pulled = server.pullEntries();
       expect(pulled, hasLength(1));
       expect(pulled.single.id, '41');

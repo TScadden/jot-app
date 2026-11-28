@@ -728,7 +728,7 @@ void main() {
       await _pumpUntil(
         tester,
         () =>
-            server.deletedIds.contains('77') &&
+            server.deletedIds.contains(77) &&
             find.text('Local only note').evaluate().isEmpty,
       );
       expect(server.capturedPosts.map((e) => e['id']), contains(77));
@@ -842,7 +842,7 @@ void main() {
       await _pumpUntil(
         tester,
         () =>
-            server.deletedIds.contains('88') &&
+            server.deletedIds.contains(88) &&
             find.text('Brain fog all morning').evaluate().isEmpty,
       );
       expect(server.entries, isEmpty);

@@ -428,7 +428,7 @@ void main() {
       final snap = await collectFounder(
           founderCollector(hc: FounderHc(), store: store));
       expect(snap.categoriesMap['4'], 'Weight & Vitals');
-      expect(snap.logEntries.where((e) => e.categoryId == 4), isEmpty);
+      expect(snap.logEntries.where((e) => e.categoryId == '4'), isEmpty);
       expect(snap.sectionMetadata['logs']!.recordCount, founderEntryTotal);
     });
 
