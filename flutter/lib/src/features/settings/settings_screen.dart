@@ -7,6 +7,7 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/billing_models.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
 import 'package:tabs_lab/src/data/calendar_service.dart';
@@ -317,6 +318,11 @@ class _SettingsScreenState extends State<SettingsScreen>
   // The stored key/value is left exactly as it was in the store.
   bool _contextHidden = true;
   bool _checkInEnabled = true;
+  // PostHog opt-out (Nov 28, 2026; Juno ruling §5): the Privacy
+  // card's "Usage analytics" toggle, seeded from SettingsStore in
+  // _load (default ON). The toggle state is never sent as an
+  // analytics property.
+  bool _usageAnalytics = true;
   int _lastSyncMs = 0;
 
   // Round 30 — notification scheduling state. _notifError carries the
@@ -477,6 +483,10 @@ class _SettingsScreenState extends State<SettingsScreen>
         : widget.openAiKnowledge
             ? _Page.aiKnowledge
             : _Page.main;
+    // Analytics (Nov 28, 2026): the Settings screen becomes visible.
+    Analytics.capture(AnalyticsEvent.screenViewed, properties: {
+      'screen': AnalyticsScreen.settings.wireName,
+    });
     _backend = widget.backend ?? TabsBackend();
     _onboardingOutbox =
         widget.onboardingSyncOutbox ?? OnboardingSyncOutbox.instance;
@@ -613,6 +623,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       _store.getCheckInReminderEnabled(),
       _store.getLastSyncTimeMs(),
       _store.getNavBarStyle(),
+      _store.getUsageAnalyticsEnabled(),
     ]);
     if (!mounted) return;
     final body = results[0] as Map<String, dynamic>?;
@@ -646,12 +657,17 @@ class _SettingsScreenState extends State<SettingsScreen>
       _checkInEnabled = results[3] as bool;
       _lastSyncMs = results[4] as int;
       _navBarStyle = results[5] as NavBarStyle;
+      _usageAnalytics = results[6] as bool;
       _loaded = true;
       if (!_contextSeeded) {
         _contextController.text = data.userContext;
         _contextSeeded = true;
       }
     });
+    // Analytics `premium` global (Nov 28, 2026): the wrapper reads
+    // the verdict through this provider; it carries the boolean
+    // only — never an account identifier.
+    Analytics.premiumProvider = () => _data.isUnlimited;
     if (body != null) {
       // Defect D — the delete-tombstone filter runs on its OWN
       // isolated path AFTER the data lands (the Round 51 pattern):
@@ -912,7 +928,21 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (!mounted) return;
     if (result == ConnectAiScreen.upgradeRequestResult) {
       setState(() => _page = _Page.membership);
+      _trackPaywallShown();
     }
+  }
+
+  /// Analytics (Nov 28, 2026): the Membership page is the Settings
+  /// paywall surface — it becomes visible, with the settings
+  /// placement. Called from every page-entry path that lands on
+  /// _Page.membership.
+  void _trackPaywallShown() {
+    Analytics.capture(AnalyticsEvent.screenViewed, properties: {
+      'screen': AnalyticsScreen.paywall.wireName,
+    });
+    Analytics.capture(AnalyticsEvent.paywallViewed, properties: {
+      'placement': AnalyticsPaywallPlacement.settingsMembership.wireName,
+    });
   }
 
   /// Hands off to Health Connect settings — the only place the
@@ -1418,7 +1448,10 @@ class _SettingsScreenState extends State<SettingsScreen>
       return Expanded(
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: () => setState(() => _page = page),
+          onTap: () {
+            setState(() => _page = page);
+            if (page == _Page.membership) _trackPaywallShown();
+          },
           child: Container(
             // R49 SE3: segment hit height ≥48dp (was ≈38dp).
             constraints: const BoxConstraints(minHeight: 48),
@@ -1761,6 +1794,11 @@ class _SettingsScreenState extends State<SettingsScreen>
                 final v = !_contextHidden;
                 setState(() => _contextHidden = v);
                 await _store.setUserContextHidden(v);
+                Analytics.capture(AnalyticsEvent.settingsChanged,
+                    properties: {
+                      'setting_key':
+                          AnalyticsSettingKey.userContextHidden.wireName,
+                    });
               },
             ),
           ],
@@ -2049,6 +2087,7 @@ class _SettingsScreenState extends State<SettingsScreen>
         if (page == _Page.connectedApps) {
           unawaited(_loadConnectionState());
         }
+        if (page == _Page.membership) _trackPaywallShown();
       },
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
@@ -2808,6 +2847,25 @@ class _SettingsScreenState extends State<SettingsScreen>
         ),
         if (_privacyExpanded) ...[
           const SizedBox(height: 12),
+          // PostHog opt-out (Nov 28, 2026; Juno ruling §5): the
+          // "Usage analytics" toggle lives in this Privacy card —
+          // the app's real Settings → Privacy surface at this head.
+          // Label + explanation are Juno's exact filed text. OFF
+          // persists the preference, closes the Analytics wrapper
+          // gate, and calls the SDK opt-out (Analytics.setEnabled);
+          // the toggle state is never sent as a property.
+          _toggleRow(
+            'Usage analytics',
+            'See which features get used, so we can improve them. Never includes your health data or anything you type.',
+            _usageAnalytics,
+            (v) async {
+              setState(() => _usageAnalytics = v);
+              await _store.setUsageAnalyticsEnabled(v);
+              await Analytics.setEnabled(v);
+            },
+            key: const ValueKey('usage_analytics_toggle'),
+          ),
+          const SizedBox(height: 16),
           const Text(
               'You have the right to request deletion of all your sync information, logs, files, and credentials from our cloud servers and database permanently.',
               style:
@@ -4334,6 +4392,9 @@ class _SettingsScreenState extends State<SettingsScreen>
           (v) async {
             setState(() => _showNavLabels = v);
             await _store.setShowNavLabels(v);
+            Analytics.capture(AnalyticsEvent.settingsChanged, properties: {
+              'setting_key': AnalyticsSettingKey.navLabels.wireName,
+            });
           },
           key: const ValueKey('nav_labels_toggle'),
         ),
@@ -4399,6 +4460,11 @@ class _SettingsScreenState extends State<SettingsScreen>
                     onPressed: () async {
                       setState(() => _navBarStyle = style);
                       await _store.setNavBarStyle(style);
+                      Analytics.capture(AnalyticsEvent.settingsChanged,
+                          properties: {
+                            'setting_key':
+                                AnalyticsSettingKey.navBarStyle.wireName,
+                          });
                     },
                     child: Text(label,
                         style: TextStyle(
@@ -6910,6 +6976,9 @@ class _SettingsScreenState extends State<SettingsScreen>
             }
             setState(() => _checkInEnabled = v);
             await _store.setCheckInReminderEnabled(v);
+            Analytics.capture(AnalyticsEvent.settingsChanged, properties: {
+              'setting_key': AnalyticsSettingKey.checkinReminder.wireName,
+            });
             await _syncReminders(report: true);
           },
           key: const ValueKey('checkin_reminder_toggle'),

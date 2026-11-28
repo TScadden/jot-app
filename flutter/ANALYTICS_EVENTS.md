@@ -1,0 +1,134 @@
+# Analytics Events — PostHog Allowlist
+
+The text below is the complete allowlist, transcribed from Juno
+§1.2–1.3 without additions. At build time it is filed verbatim at
+`flutter/ANALYTICS_EVENTS.md` and maintained exactly like
+`CRASH_REPORTING_CALLSITES.md`: adding an event or a property key
+means adding a row in the same change, with Juno's review. Direct
+`Posthog().capture(...)` calls anywhere in `lib/` outside the
+wrapper are a review violation (Vera checks the diff, the C7
+discipline).
+
+## 1.1 The boundary (Juno §1.1)
+
+No event, property key, or property value sent to PostHog may
+contain, encode, or be derived from: symptom names or symptom
+presence; medication names, doses, or schedules; log/note/document
+text or titles; Daily Score or any other score; health values of
+any kind (HR, HRV, sleep, weight, SpO2, steps-as-health-data);
+counts of health objects (entries logged, symptoms tracked, meds
+taken); search queries; free text of any origin; file names or
+paths; calendar titles; URLs; tokens; email, name, or account ID.
+If a proposed event needs any of these to be useful, the event
+does not ship.
+
+## 1.2 Permitted events (fixed enum; snake_case; no dynamic interpolation of any user-derived string into a name)
+
+| Event | Meaning | Permitted property keys (beyond the global set) |
+|---|---|---|
+| `app_opened` | Cold/warm start reaching Home | — |
+| `app_backgrounded` | App leaves foreground | — |
+| `screen_viewed` | An allowlisted screen becomes visible | `screen` (screen enum) |
+| `onboarding_step_completed` | A funnel step completes | `step` (step enum) |
+| `account_created` | Account creation succeeds | `method` (`email` / `google`) |
+| `login_completed` | Sign-in succeeds | `method` (`email` / `google`) |
+| `quick_log_started` | Quick Log opened | `method` (`typed` / `voice` / `template`) |
+| `quick_log_completed` | A log save succeeds | `method` (same enum) |
+| `daily_summary_viewed` | Daily Summary opened | — |
+| `report_generated` | A report finishes generating | `report_kind` (`weekly` / `progress`) |
+| `coach_opened` | Coach surface opened (never content) | — |
+| `paywall_viewed` | Paywall shown | `placement` (placement enum) |
+| `subscription_started` | Premium activates | `plan` (`monthly` / `yearly`) |
+| `sync_completed` | A sync run finishes | `result` (`success` / `partial` / `failed`), `duration_bucket` |
+| `settings_changed` | A non-health setting changes | `setting_key` (non-health settings enum only) |
+
+**Screen enum** (for `screen_viewed.screen`): `home`, `log`,
+`summary`, `reports`, `coach`, `settings`, `paywall`,
+`onboarding`, `tools`. A screen whose name would itself disclose
+health content does not get a `screen_viewed` event.
+
+**Global property keys** (the only keys any event may carry, in
+addition to its row above): `app_version`, `build_number`, `os`
+(`android` / `ios`), `os_version`, `device_model`, `language`
+(language code only), `theme` (`light` / `dark` / `system`),
+`premium` (boolean).
+
+**Value discipline:** every string property value comes from the
+enum named in the allowlist — there are **no free-string properties
+anywhere in the taxonomy**. Numbers are limited to version/build
+values and the `duration_bucket` enum (`lt_1s`, `1_5s`, `5_30s`,
+`gt_30s`); no raw durations, no raw counts.
+
+### Populated enums (Bram, Nov 28, 2026 — Juno's binding advisory)
+
+Three enums are named but not value-listed in Juno's ruling or in
+the prep §1 table: `step`, `placement`, and `setting_key`. Per
+JUNO-ALLOWLIST-REVIEW.md §4, they are populated here — inside the
+§1.1 boundary only, from the real surfaces in the app at the build
+head — and land in this file in the same change for Juno's review.
+
+**`step`** (for `onboarding_step_completed`) — the real
+`OnboardingStep` sequence in `onboarding_flow.dart` at this head:
+`consent`, `profile_setup`, `conditions`, `connections`, `gems`,
+`membership`, `setup_loading`.
+
+**`placement`** (for `paywall_viewed`) — the two real paywall
+surfaces at this head: `settings_membership` (Settings →
+Membership page), `onboarding_membership` (the onboarding
+membership step).
+
+**`setting_key`** (for `settings_changed`) — non-health settings
+with a live call site at this head only: `nav_labels` (Show
+Navigation Bar Labels), `nav_bar_style` (Navigation Bar Style),
+`checkin_reminder` (check-in reminder toggle), `user_context_hidden`
+(Personal Context visibility toggle).
+
+**Excluded-ambiguous list** — candidates considered for
+`setting_key` and deliberately NOT included, with the reason:
+
+- `theme_mode` — the Appearance/theme picker is disabled at this
+  head under Juno's Oct 2026 ruling; `SettingsStore.setThemeMode`
+  has no production call site, so there is no live surface to wire.
+- `usage_analytics` — the analytics opt-out toggle itself; Juno §5:
+  the toggle state is never sent as an event property.
+- `google_calendar_connected`, `google_account_connected`,
+  `apple_account_connected` — account-identity settings; wiring
+  them would tie events to account linkage, across the §1.1
+  boundary.
+- `last_sync_time` — a timestamp the app stamps itself, not a
+  user setting change.
+- Deleted event counters, intake targets/presets, and report
+  preferences — health-adjacent configuration (event counters and
+  intake are health-object configuration); excluded under the
+  §1.1 boundary's caution.
+
+Also excluded from the event taxonomy at this head, for the
+record: Sign in with Apple exists in the app, but the filed
+`method` enum for `account_created` / `login_completed` is
+`email` / `google` only, so Apple sign-ins fire no auth event;
+`sync_completed`'s `partial` result is in the enum but the
+sync-pull pipeline at this head has no partial state, so it is
+never emitted; `subscription_started` fires only on a NEW
+purchase that activates Premium — restores and already-processed
+replays are excluded.
+
+## 1.3 Denylist (enforced, non-exhaustive)
+
+Any property key — or key substring — on this list is dropped by
+the scrubber and fails review if proposed: `symptom`, `med`,
+`drug`, `dose`, `note`, `text`, `title`, `name`, `score`, `value`,
+`amount`, `query`, `search`, `url`, `path`, `file`, `email`,
+`account`, `user_id`, `health`, `hr`, `hrv`, `sleep`, `weight`,
+`spo2`, `bp`, `calendar`, `document`, `token`, `id` (any key
+ending in `_id` — there are no permitted ID keys).
+
+## 1.4 Enforcement (all four layers required — summary; spec in §4)
+
+1. Autocapture OFF in config, including the Flutter SDK's
+   default-on lifecycle autocapture; `PosthogObserver` not
+   installed.
+2. Wrapper-side schema validation in `Analytics.capture`.
+3. `beforeSend` second-pass allowlist scrub (strips non-allowlisted
+   properties, drops `$ip`, sets `$geoip_disable`, drops any event
+   whose name is not in the enum).
+4. The Lab canary gate (§4.4) before production enablement.
