@@ -62,10 +62,9 @@ class _MemStore implements SecureStore {
 /// data (so a normal post-account probe WOULD earn "connected" —
 /// the pre-account path must simply never call them).
 class RecordingHC extends HealthConnectService {
-  RecordingHC({required bool isIOS, Set<String>? granted, bool iosRequested = false})
+  RecordingHC({required bool isIOS, Set<String>? granted, this.iosRequested = false})
       : granted = granted ?? <String>{},
         grantedOnRequest = granted ?? <String>{},
-        iosRequested = iosRequested,
         super(store: _MemStore(), isIOSOverride: isIOS);
 
   Set<String> granted;
