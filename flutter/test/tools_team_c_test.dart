@@ -317,8 +317,14 @@ void main() {
       await tester.enterText(find.byType(TextField), 'I feel tired');
       await tester.tap(find.byIcon(Icons.send));
       await tester.pumpAndSettle();
-      expect(find.text('I feel tired'), findsOneWidget);
-      expect(find.text('Drink more water.'), findsOneWidget);
+      // skipOffstage: the §3 crisis card leaves a ~70px message
+      // viewport at the default test surface, so a sent message can
+      // be built but scrolled offstage (probe-verified, coach crisis
+      // package). The assertions are about content, not position.
+      expect(find.text('I feel tired', skipOffstage: false),
+          findsOneWidget);
+      expect(find.text('Drink more water.', skipOffstage: false),
+          findsOneWidget);
     });
 
     testWidgets('prior session messages render', (tester) async {
@@ -362,8 +368,10 @@ void main() {
       await tester.enterText(find.byType(TextField), 'Hello?');
       await tester.tap(find.byIcon(Icons.send));
       await tester.pumpAndSettle();
-      expect(find.text('Hello?'), findsOneWidget);
-      expect(find.textContaining('could not reply'), findsOneWidget);
+      // skipOffstage: same crisis-card viewport geometry as above.
+      expect(find.text('Hello?', skipOffstage: false), findsOneWidget);
+      expect(find.textContaining('could not reply', skipOffstage: false),
+          findsOneWidget);
     });
   });
 
