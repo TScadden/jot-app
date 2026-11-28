@@ -19,6 +19,7 @@ import 'package:tabs_lab/src/features/tools/research_screen.dart';
 import 'package:tabs_lab/src/features/tools/tips_tricks_screen.dart';
 import 'package:tabs_lab/src/features/tools/tool_placeholder_screen.dart';
 import 'package:tabs_lab/src/features/tools/trends_screen.dart';
+import 'package:tabs_lab/src/features/shell/tablet_content_shell.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
@@ -349,15 +350,26 @@ class _ToolsScreenState extends State<ToolsScreen>
             child: _InfoBanner(editMode: _editMode),
           ),
           Expanded(
-            child: GridView.count(
-              crossAxisCount: 2,
-              mainAxisSpacing: 14,
-              crossAxisSpacing: 14,
-              childAspectRatio: 1.0,
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 110),
-              children: [
-                for (final tile in _tiles) _reorderableCell(tile),
-              ],
+            // Tablet width adaptation: column count follows the
+            // EFFECTIVE content width (LayoutBuilder constraints, so
+            // split panes behave like phones). Below
+            // TabletContentShell.wideBreakpoint keeps today's 2-up
+            // grid exactly; at/above it goes 4-up. Tile construction
+            // is unchanged — only the count moves.
+            child: LayoutBuilder(
+              builder: (context, constraints) => GridView.count(
+                crossAxisCount:
+                    constraints.maxWidth >= TabletContentShell.wideBreakpoint
+                        ? 4
+                        : 2,
+                mainAxisSpacing: 14,
+                crossAxisSpacing: 14,
+                childAspectRatio: 1.0,
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 110),
+                children: [
+                  for (final tile in _tiles) _reorderableCell(tile),
+                ],
+              ),
             ),
           ),
         ],
@@ -380,27 +392,34 @@ class _ToolsScreenState extends State<ToolsScreen>
       editMode: _editMode,
       onTap: () => _onTileTap(tile),
     );
-    return DragTarget<ToolTile>(
-      onWillAcceptWithDetails: (details) => details.data.id != tile.id,
-      onAcceptWithDetails: (details) => _reorder(details.data.id, tile.id),
-      builder: (context, candidate, rejected) {
-        return LongPressDraggable<ToolTile>(
-          data: tile,
-          delay: const Duration(milliseconds: 350),
-          onDragStarted: () {
-            if (!_editMode) setState(() => _editMode = true);
-          },
-          feedback: Material(
-            color: Colors.transparent,
-            child: SizedBox(
-              width: (MediaQuery.sizeOf(context).width - 32 - 14) / 2,
-              child: _ToolCard(tile: tile, editMode: true, dragging: true),
+    // The feedback tile takes its width from the grid cell's own
+    // LayoutBuilder constraints — the effective (post-cap) cell
+    // width by construction, so the dragged tile always matches the
+    // cell it came from at every window size and column count. No
+    // raw screen/MediaQuery width is consulted (Juno C4).
+    return LayoutBuilder(
+      builder: (context, cellConstraints) => DragTarget<ToolTile>(
+        onWillAcceptWithDetails: (details) => details.data.id != tile.id,
+        onAcceptWithDetails: (details) => _reorder(details.data.id, tile.id),
+        builder: (context, candidate, rejected) {
+          return LongPressDraggable<ToolTile>(
+            data: tile,
+            delay: const Duration(milliseconds: 350),
+            onDragStarted: () {
+              if (!_editMode) setState(() => _editMode = true);
+            },
+            feedback: Material(
+              color: Colors.transparent,
+              child: SizedBox(
+                width: cellConstraints.maxWidth,
+                child: _ToolCard(tile: tile, editMode: true, dragging: true),
+              ),
             ),
-          ),
-          childWhenDragging: Opacity(opacity: 0.25, child: card),
-          child: card,
-        );
-      },
+            childWhenDragging: Opacity(opacity: 0.25, child: card),
+            child: card,
+          );
+        },
+      ),
     );
   }
 }
