@@ -337,7 +337,7 @@ void main() {
       expect(bodies.where((b) => b.startsWith('Workout · ')), hasLength(16));
       for (final e in h.stagedEntries) {
         expect(e.chips, 'Workout, Health Connect');
-        expect(e.categoryId, 5); // Exercise chain head
+        expect(e.categoryId, '5'); // Exercise chain head
       }
       // Session 1: 34.37 min wall → 34; no calories in the dump.
       final first = h.stagedEntries
