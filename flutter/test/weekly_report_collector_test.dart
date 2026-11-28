@@ -222,7 +222,7 @@ void main() {
       expect(snap.weekEnd, _weekEnd);
 
       // Entries: only the week's Monday and Sunday survive.
-      expect(snap.logEntries.map((e) => e.id), [2, 3]);
+      expect(snap.logEntries.map((e) => e.id), ['2', '3']); // GAP-18: entry ids are Strings
 
       // Stored scores: exactly the week's days that hold scores.
       expect(snap.dailyScoreSeries, [
@@ -268,7 +268,7 @@ void main() {
         weekStart: DateTime(2026, 10, 26),
         weekEnd: DateTime(2026, 11, 1),
       );
-      expect(snap.logEntries.map((e) => e.id), [11, 12]);
+      expect(snap.logEntries.map((e) => e.id), ['11', '12']); // GAP-18: entry ids are Strings
       expect(snap.dailyScoreSeries, [
         ('2026-10-26', 61),
         ('2026-11-01', 63),
