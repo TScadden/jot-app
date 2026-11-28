@@ -142,12 +142,28 @@ void main() {
         '\$pageview',
         '\$snapshot',
         '\$exception',
+        '\$rageclick',
         'Application Opened',
         'random_custom_event',
       ]) {
         expect(Analytics.scrubEvent(PostHogEvent(event: name)), isNull,
             reason: name);
       }
+    });
+
+    test('\$rageclick is dropped by the scrub (defense in depth)',
+        () {
+      // The real protection is the config switch (rage-click
+      // events are native-initiated on iOS and never reach this
+      // Dart scrub — see the SDK config group below); this pins
+      // the scrub-level drop for any path that DOES reach Dart.
+      expect(
+        Analytics.scrubEvent(PostHogEvent(
+          event: '\$rageclick',
+          properties: {'os_version': '14'},
+        )),
+        isNull,
+      );
     });
 
     test('\$ip is dropped and \$geoip_disable is set on kept events', () {
@@ -348,6 +364,232 @@ void main() {
       expect(await store.getUsageAnalyticsEnabled(), isFalse);
       await store.setUsageAnalyticsEnabled(true);
       expect(await store.getUsageAnalyticsEnabled(), isTrue);
+    });
+  });
+
+  group('SDK config cascade (Vera Finding 1)', () {
+    test('every autocapture / OFF switch is pinned off', () {
+      final config = Analytics.buildPostHogConfig('test-token');
+      // Vera Finding 1: rage-click defaults TRUE in pinned
+      // posthog_flutter 5.58.4 (posthog_config.dart:737) and is
+      // forwarded to native by toMap() (:485). This assertion
+      // goes red if the OFF line is ever dropped.
+      expect(config.rageClickConfig.enabled, isFalse);
+      // The rest of the OFF cascade, pinned in the same place so
+      // a future SDK default flip is caught here:
+      expect(config.captureApplicationLifecycleEvents, isFalse);
+      expect(config.sessionReplay, isFalse);
+      expect(config.surveys, isFalse);
+      expect(config.sendFeatureFlagEvent, isFalse);
+      expect(config.preloadFeatureFlags, isFalse);
+      expect(config.capturePushNotificationSubscriptions, isFalse);
+      expect(config.capturePushNotificationOpened, isFalse);
+      expect(config.debug, isFalse);
+      // Person profiles + cold-start posture:
+      expect(config.personProfiles, PostHogPersonProfiles.never);
+      expect(config.optOut, isTrue);
+      // Exception autocapture: all six sub-flags off.
+      final errors = config.errorTrackingConfig;
+      expect(errors.captureFlutterErrors, isFalse);
+      expect(errors.captureSilentFlutterErrors, isFalse);
+      expect(errors.capturePlatformDispatcherErrors, isFalse);
+      expect(errors.captureNativeExceptions, isFalse);
+      expect(errors.captureNativeCrashes, isFalse);
+      expect(errors.captureIsolateErrors, isFalse);
+      // The config as forwarded to native carries the switch off.
+      expect(config.toMap()['rageClickConfig'],
+          containsPair('enabled', false));
+    });
+  });
+
+  group('global-key shape bindings (Vera Finding 2)', () {
+    // Vera's exact probe value, plus the two free-text shapes the
+    // fix round requires for every shape-bound key: a fake
+    // medication-style string and a sentence with spaces.
+    const probe = 'canary-free-text';
+    const medStyle = 'metformin-500mg-tablet';
+    const sentence = 'I felt dizzy after lunch today';
+
+    test("Vera's probe is rejected by BOTH layers for every "
+        'free-string global key', () {
+      for (final key in [
+        'app_version',
+        'build_number',
+        'os_version',
+        'device_model',
+        'language',
+      ]) {
+        expect(
+          Analytics.validateProperties('app_opened', {key: probe}),
+          isEmpty,
+          reason: 'validateProperties $key',
+        );
+        final scrubbed = Analytics.scrubEvent(PostHogEvent(
+          event: 'app_opened',
+          properties: {key: probe},
+        ));
+        expect(scrubbed, isNotNull, reason: 'scrubEvent $key');
+        expect(scrubbed!.properties!.containsKey(key), isFalse,
+            reason: 'scrubEvent $key');
+        expect(scrubbed.properties!.values, isNot(contains(probe)),
+            reason: 'scrubEvent $key');
+      }
+    });
+
+    test('app_version: real PackageInfo shape passes, free text '
+        'is dropped', () {
+      // PackageInfo.version = versionName / CFBundleShortVersion-
+      // String of the shipped build: dotted numeric.
+      for (final ok in ['1.2.3', '1.0.0', '1.2', '10.20.30']) {
+        expect(
+          Analytics.validateProperties('app_opened', {'app_version': ok}),
+          {'app_version': ok},
+          reason: ok,
+        );
+      }
+      for (final bad in [probe, medStyle, sentence, 'v1.2.3', '1.2.x']) {
+        expect(
+          Analytics.validateProperties(
+              'app_opened', {'app_version': bad}),
+          isEmpty,
+          reason: bad,
+        );
+      }
+    });
+
+    test('build_number: real PackageInfo shape passes, free text '
+        'is dropped', () {
+      // PackageInfo.buildNumber = versionCode / CFBundleVersion:
+      // digits only.
+      for (final ok in ['456', '100203', '1']) {
+        expect(
+          Analytics.validateProperties('app_opened', {'build_number': ok}),
+          {'build_number': ok},
+          reason: ok,
+        );
+      }
+      // Integer form of the same digit shape is admitted.
+      expect(
+        Analytics.validateProperties('app_opened', {'build_number': 100203}),
+        {'build_number': 100203},
+      );
+      for (final bad in [probe, medStyle, sentence, '100.5', '-3']) {
+        expect(
+          Analytics.validateProperties(
+              'app_opened', {'build_number': bad}),
+          isEmpty,
+          reason: bad,
+        );
+      }
+    });
+
+    test('language: ISO 639 code shape passes, free text is '
+        'dropped', () {
+      // PlatformDispatcher locale.languageCode: 2–3 lowercase
+      // letters.
+      for (final ok in ['en', 'es', 'he', 'fil']) {
+        expect(
+          Analytics.validateProperties('app_opened', {'language': ok}),
+          {'language': ok},
+          reason: ok,
+        );
+      }
+      for (final bad in [probe, medStyle, sentence, 'EN', 'english', 'e']) {
+        expect(
+          Analytics.validateProperties('app_opened', {'language': bad}),
+          isEmpty,
+          reason: bad,
+        );
+      }
+    });
+
+    test('os_version: real Platform shapes pass, free text is '
+        'dropped', () {
+      // Real shapes of Platform.operatingSystemVersion:
+      // - bare dotted version,
+      // - iOS per the Dart API doc example,
+      // - Android/POSIX uname string (this exact string is what
+      //   the Dart VM returns on Linux, the same uname code path
+      //   Android uses).
+      for (final ok in [
+        '14',
+        '14.5',
+        'Version 14.5 (Build 18E182)',
+        'Linux 5.10.149-android13-4-00001 #1 SMP PREEMPT '
+            'Tue Jan 10 12:34:56 UTC 2023',
+        'Linux 7.0.0-44-generic #1 SMP PREEMPT_DYNAMIC '
+            'Fri Nov  6 01:23:31 UTC 2026',
+      ]) {
+        expect(
+          Analytics.validateProperties('app_opened', {'os_version': ok}),
+          {'os_version': ok},
+          reason: ok,
+        );
+      }
+      for (final bad in [probe, medStyle, sentence]) {
+        expect(
+          Analytics.validateProperties('app_opened', {'os_version': bad}),
+          isEmpty,
+          reason: bad,
+        );
+        final scrubbed = Analytics.scrubEvent(PostHogEvent(
+          event: 'app_opened',
+          properties: {'os_version': bad},
+        ));
+        expect(scrubbed!.properties!.containsKey('os_version'), isFalse,
+            reason: 'scrub $bad');
+      }
+    });
+
+    test('device_model is not admitted by code at all', () {
+      // Filed as permitted-but-unsent (ruling §4.2/§4.3) and never
+      // sourced; even a real-shaped model string is dropped, so
+      // the key is not a free-string channel in either layer.
+      expect(
+        Analytics.validateProperties(
+            'app_opened', {'device_model': 'Pixel 9a'}),
+        isEmpty,
+      );
+      final scrubbed = Analytics.scrubEvent(PostHogEvent(
+        event: 'app_opened',
+        properties: {'device_model': 'Pixel 9a'},
+      ));
+      expect(scrubbed!.properties!.containsKey('device_model'), isFalse);
+    });
+
+    test('_globalProperties output passes validation end-to-end',
+        () async {
+      final sent = <(String, Map<String, Object>)>[];
+      Analytics.themeProvider = () => 'DARK';
+      await Analytics.bootstrap(
+        usageEnabled: true,
+        sink: (event, props) async => sent.add((event, props)),
+        versionProvider: () async =>
+            (version: '1.2.3', buildNumber: '100203'),
+      );
+      Analytics.capture(AnalyticsEvent.appOpened);
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, hasLength(1));
+      final globals = sent.single.$2;
+      // The real pipeline's own globals survive…
+      expect(globals['app_version'], '1.2.3');
+      expect(globals['build_number'], '100203');
+      expect(globals['theme'], 'dark');
+      // …and re-validating the emitted map drops nothing the
+      // pipeline itself put there (language is host-dependent in
+      // the test VM, so it is checked by re-validation, not by a
+      // literal; os/os_version are omitted off Android/iOS).
+      final revalidated =
+          Analytics.validateProperties('app_opened', globals);
+      expect(revalidated, isNotNull);
+      for (final key in globals.keys) {
+        expect(revalidated!.containsKey(key), isTrue,
+            reason: 'pipeline global $key must re-validate');
+        expect(revalidated[key], globals[key], reason: key);
+      }
+      if (globals.containsKey('language')) {
+        expect(globals['language'], matches(RegExp(r'^[a-z]{2,3}$')));
+      }
     });
   });
 

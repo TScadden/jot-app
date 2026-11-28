@@ -27,7 +27,8 @@ import 'package:posthog_flutter/posthog_flutter.dart';
 ///   so the native SDK cannot auto-init before this gate). It opts in
 ///   only after the stored Settings → Privacy preference is read in
 ///   [Analytics.bootstrap].
-/// - Autocapture OFF (including lifecycle autocapture), session
+/// - Autocapture OFF (including lifecycle autocapture and the
+///   rage-click autocapture whose SDK default is ON), session
 ///   replay OFF, surveys OFF, push-notification capture OFF, feature
 ///   flags unused, exception autocapture OFF (Sentry stays the error
 ///   pipeline; `captureException` is never called here).
@@ -204,12 +205,20 @@ class Analytics {
 
   // ── Allowlist schema (mirrors ANALYTICS_EVENTS.md §1.2) ────────
 
+  /// Global keys ADMITTED BY CODE. This is deliberately one key
+  /// narrower than the filed allowlist set (ANALYTICS_EVENTS.md
+  /// §1.2): `device_model` is filed as permitted-but-unsent (Juno
+  /// enum ruling §4.2/§4.3 — it is never sourced; no device-info
+  /// plugin is added), so validation does NOT admit it at all.
+  /// Admitting a never-sent free-string key would leave a
+  /// free-string channel guarded only by caller behaviour (Vera
+  /// review Finding 2, Nov 28, 2026); dropping it in code is
+  /// inside the filed ceiling.
   static const Set<String> _globalKeys = {
     'app_version',
     'build_number',
     'os',
     'os_version',
-    'device_model',
     'language',
     'theme',
     'premium',
@@ -219,6 +228,78 @@ class Analytics {
     'os': {'android', 'ios'},
     'theme': {'light', 'dark', 'system'},
   };
+
+  // ── Shape bindings for the non-enum global keys (Vera Finding 2)
+  //
+  // Each shape is derived from the key's REAL source format, so the
+  // wrapper's own source-built values pass and arbitrary text is
+  // dropped in BOTH enforcement layers (validateProperties is
+  // shared by the wrapper and scrubEvent):
+  //
+  // - app_version: PackageInfo.version — the platform record of
+  //   the shipped build's versionName / CFBundleShortVersionString,
+  //   a dotted numeric version (`1.2.3`; two-part `1.2` also
+  //   occurs). No suffixes, no letters, no spaces.
+  // - build_number: PackageInfo.buildNumber — the versionCode /
+  //   CFBundleVersion, a digit string (Play versionCodes are at
+  //   most 10 digits). An integer num with the same digit shape is
+  //   also admitted; fractional / signed values are not.
+  // - language: PlatformDispatcher locale.languageCode — an
+  //   ISO 639 code: 2–3 lowercase ASCII letters (`en`, `es`).
+  // - os_version: Platform.operatingSystemVersion. Dart's API doc
+  //   states the format "will vary by operating system" and is
+  //   "not suitable for parsing", and the real strings are NOT
+  //   bare versions on either shipping platform:
+  //     * Android (POSIX uname path, verified against the Dart
+  //       VM's behaviour on Linux, same code path): a kernel
+  //       uname string, e.g. `Linux 5.10.149-android13-4-00001
+  //       #1 SMP PREEMPT Tue Jan 10 12:34:56 UTC 2023` — `Linux `
+  //       prefix, dotted kernel release, `#<build>` token, build
+  //       descriptors, and a trailing 4-digit year.
+  //     * iOS (Dart API doc example): `Version 14.5 (Build
+  //       18E182)`.
+  //   The binding therefore admits exactly three shapes: a bare
+  //   dotted version, the Apple `Version … (Build …)` shape, and
+  //   the `Linux … #… … <year>` uname shape (charset-restricted,
+  //   length-capped) — each requires the version digits. A bare
+  //   word, a medication-style string, or a sentence matches none.
+  static final RegExp _appVersionShape =
+      RegExp(r'^\d{1,3}\.\d{1,3}(\.\d{1,3})?$');
+  static final RegExp _buildNumberShape = RegExp(r'^\d{1,10}$');
+  static final RegExp _languageShape = RegExp(r'^[a-z]{2,3}$');
+  static final RegExp _osVersionBareShape =
+      RegExp(r'^\d{1,3}(\.\d{1,3}){0,3}$');
+  static final RegExp _osVersionAppleShape = RegExp(
+      r'^Version \d{1,3}(\.\d{1,3}){0,3} \(Build [A-Za-z0-9]{1,20}\)$');
+  static final RegExp _osVersionUnameShape = RegExp(
+      r'^Linux \d+\.\d+(\.\d+)?[-A-Za-z0-9._+]* #\d+ '
+      r'[A-Za-z0-9 .\-_+:~#]+ \d{4}$');
+  static const int _osVersionMaxLength = 200;
+
+  /// Whether [value] carries the bound shape for the non-enum
+  /// global [key]. String-only, except build_number's integer form.
+  static bool _isShapedGlobalValue(String key, Object value) {
+    switch (key) {
+      case 'app_version':
+        return value is String && _appVersionShape.hasMatch(value);
+      case 'build_number':
+        if (value is String) return _buildNumberShape.hasMatch(value);
+        return value is int &&
+            value >= 0 &&
+            _buildNumberShape.hasMatch(value.toString());
+      case 'language':
+        return value is String && _languageShape.hasMatch(value);
+      case 'os_version':
+        if (value is! String || value.length > _osVersionMaxLength) {
+          return false;
+        }
+        return _osVersionBareShape.hasMatch(value) ||
+            _osVersionAppleShape.hasMatch(value) ||
+            _osVersionUnameShape.hasMatch(value);
+      default:
+        return false;
+    }
+  }
 
   /// Per-event permitted keys beyond the global set, with the enum
   /// values each key may carry. Every string value in the taxonomy
@@ -388,42 +469,7 @@ class Analytics {
       return;
     }
     if (sink == null) {
-      final config = PostHogConfig(
-        _apiKey,
-        beforeSend: [scrubEvent],
-      )
-        ..host = _host
-        // Starts opted out; [setEnabled] opts in only after the
-        // stored preference has been read (this call).
-        ..optOut = true
-        // Juno condition 3: no person profiles from anonymous-only
-        // events. `never` verified in the pinned 5.58.4 source.
-        ..personProfiles = PostHogPersonProfiles.never
-        // Juno condition 1: autocapture OFF, including the Flutter
-        // SDK's default-on lifecycle autocapture. app_opened /
-        // app_backgrounded are captured explicitly via the wrapper.
-        ..captureApplicationLifecycleEvents = false
-        // Juno condition 4: session replay OFF at SDK config.
-        ..sessionReplay = false
-        // Juno condition 7: surveys OFF (SDK default is on),
-        // feature flags unused, push-notification capture OFF
-        // (both default ON in 5.58.4 and would send device tokens).
-        ..surveys = false
-        ..sendFeatureFlagEvent = false
-        ..preloadFeatureFlags = false
-        ..capturePushNotificationSubscriptions = false
-        ..capturePushNotificationOpened = false
-        ..debug = false;
-      // Juno condition 5: exception autocapture OFF — every
-      // sub-flag stays false (they default false in 5.58.4; set
-      // explicitly so a future SDK default flip cannot enable
-      // them silently). Sentry remains the error pipeline.
-      config.errorTrackingConfig.captureFlutterErrors = false;
-      config.errorTrackingConfig.capturePlatformDispatcherErrors = false;
-      config.errorTrackingConfig.captureNativeExceptions = false;
-      config.errorTrackingConfig.captureNativeCrashes = false;
-      config.errorTrackingConfig.captureIsolateErrors = false;
-      config.errorTrackingConfig.captureSilentFlutterErrors = false;
+      final config = buildPostHogConfig(_apiKey);
       await Posthog().setup(config);
       _sdkReady = true;
       _sdkGate ??= (enabled) async {
@@ -436,6 +482,62 @@ class Analytics {
     }
     _bootstrapped = true;
     await setEnabled(usageEnabled);
+  }
+
+  /// The SDK config construction, extracted as a
+  /// @visibleForTesting seam so the test suite can pin EVERY
+  /// OFF switch in one place — a future SDK default flip (or a
+  /// dropped line in this cascade) turns the config test red
+  /// instead of silently re-enabling an autocapture class.
+  /// Production calls this from [bootstrap] only.
+  @visibleForTesting
+  static PostHogConfig buildPostHogConfig(String projectToken) {
+    final config = PostHogConfig(
+      projectToken,
+      beforeSend: [scrubEvent],
+    )
+      ..host = _host
+      // Starts opted out; [setEnabled] opts in only after the
+      // stored preference has been read (in [bootstrap]).
+      ..optOut = true
+      // Juno condition 3: no person profiles from anonymous-only
+      // events. `never` verified in the pinned 5.58.4 source.
+      ..personProfiles = PostHogPersonProfiles.never
+      // Juno condition 1: autocapture OFF, including the Flutter
+      // SDK's default-on lifecycle autocapture. app_opened /
+      // app_backgrounded are captured explicitly via the wrapper.
+      ..captureApplicationLifecycleEvents = false
+      // Juno condition 4: session replay OFF at SDK config.
+      ..sessionReplay = false
+      // Juno condition 7: surveys OFF (SDK default is on),
+      // feature flags unused, push-notification capture OFF
+      // (both default ON in 5.58.4 and would send device tokens).
+      ..surveys = false
+      ..sendFeatureFlagEvent = false
+      ..preloadFeatureFlags = false
+      ..capturePushNotificationSubscriptions = false
+      ..capturePushNotificationOpened = false
+      ..debug = false;
+    // Vera Finding 1 (Nov 28, 2026): rage-click autocapture OFF.
+    // In pinned 5.58.4, PostHogRageClickConfig.enabled defaults
+    // TRUE (posthog_config.dart:737) and toMap() forwards it to
+    // native (:485); the resulting `$rageclick` events are
+    // SDK-originated, non-enum, and native-initiated on iOS, so
+    // the Dart beforeSend scrub cannot intercept them. Same
+    // style as the other OFF switches: set explicitly so a
+    // default flip cannot enable it silently.
+    config.rageClickConfig.enabled = false;
+    // Juno condition 5: exception autocapture OFF — every
+    // sub-flag stays false (they default false in 5.58.4; set
+    // explicitly so a future SDK default flip cannot enable
+    // them silently). Sentry remains the error pipeline.
+    config.errorTrackingConfig.captureFlutterErrors = false;
+    config.errorTrackingConfig.capturePlatformDispatcherErrors = false;
+    config.errorTrackingConfig.captureNativeExceptions = false;
+    config.errorTrackingConfig.captureNativeCrashes = false;
+    config.errorTrackingConfig.captureIsolateErrors = false;
+    config.errorTrackingConfig.captureSilentFlutterErrors = false;
+    return config;
   }
 
   /// The opt-out gate, wired at cold start (via [bootstrap]) and at
@@ -500,8 +602,11 @@ class Analytics {
   /// schema + the global set are dropped; denylisted keys are
   /// dropped; enum-typed values outside their enum are dropped;
   /// non-enum string values are dropped (no free strings anywhere);
-  /// the only non-string values allowed are the `premium` boolean
-  /// and version/build numbers under their global keys.
+  /// the non-enum global keys (app_version / build_number /
+  /// os_version / language) admit ONLY their source-derived
+  /// shapes (see the shape bindings above — Vera Finding 2), and
+  /// the only non-string value allowed is the `premium` boolean
+  /// (plus build_number's integer form, under its digit shape).
   @visibleForTesting
   static Map<String, Object>? validateProperties(
       String eventName, Map<String, Object> properties) {
@@ -528,7 +633,7 @@ class Analytics {
           }
         } else if (key == 'premium') {
           if (value is bool) out[key] = value;
-        } else if (value is String || value is num) {
+        } else if (_isShapedGlobalValue(key, value)) {
           out[key] = value;
         }
       }
@@ -582,7 +687,9 @@ class Analytics {
     // read of the shipped build — never a hand-maintained
     // literal); unresolved → omitted. device_model stays NOT
     // collected (ruling §4.2: a permitted-but-unsent key; no
-    // device-info plugin is added to source it).
+    // device-info plugin is added to source it) — and, per Vera
+    // Finding 2, validateProperties no longer admits it at all,
+    // so it cannot ride any event through either layer.
     String? os;
     if (Platform.isAndroid) os = 'android';
     if (Platform.isIOS) os = 'ios';
