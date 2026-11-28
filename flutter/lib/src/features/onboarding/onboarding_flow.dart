@@ -181,12 +181,20 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   /// register gate (AppFlow) — membership is never entered here.
   void _onGemsContinue() {
     if (widget.preAccount) {
+      // Analytics (Nov 28, 2026): the handoff IS the forward move
+      // that completes the gems step in pre-account mode — the
+      // post-account path fires it through _go, which this branch
+      // never reaches, so it fires here at the handoff.
+      if (widget.onPreAccountComplete != null) {
+        Analytics.capture(AnalyticsEvent.onboardingStepCompleted,
+            properties: {
+              'step': AnalyticsOnboardingStep.gems.wireName,
+            });
+        widget.onPreAccountComplete!();
+      }
       // Hard guard: pre-account mode NEVER advances to membership
       // — with no handoff callback it stays on gems rather than
       // falling through to the post-account step.
-      if (widget.onPreAccountComplete != null) {
-        widget.onPreAccountComplete!();
-      }
       return;
     }
     _go(OnboardingStep.membership);

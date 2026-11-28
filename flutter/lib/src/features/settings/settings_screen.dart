@@ -4648,6 +4648,15 @@ class _SettingsScreenState extends State<SettingsScreen>
                       setState(() => _themeMode = mode);
                       await _store.setThemeMode(mode);
                       ThemeModeController.instance.applyMode(mode);
+                      // Analytics (Juno enum ruling, Nov 28, 2026,
+                      // §3.2): the Appearance picker's theme
+                      // selection — the setting_key label only; the
+                      // selected mode value is never sent.
+                      Analytics.capture(AnalyticsEvent.settingsChanged,
+                          properties: {
+                            'setting_key':
+                                AnalyticsSettingKey.themeMode.wireName,
+                          });
                     },
                     child: Text(label,
                         style: TextStyle(

@@ -78,17 +78,26 @@ Membership page), `onboarding_membership` (the onboarding
 membership step).
 
 **`setting_key`** (for `settings_changed`) — non-health settings
-with a live call site at this head only: `nav_labels` (Show
-Navigation Bar Labels), `nav_bar_style` (Navigation Bar Style),
-`checkin_reminder` (check-in reminder toggle), `user_context_hidden`
-(Personal Context visibility toggle).
+with a live call site only: `nav_labels` (Show Navigation Bar
+Labels), `nav_bar_style` (Navigation Bar Style),
+`checkin_reminder` (check-in reminder toggle),
+`user_context_hidden` (Personal Context visibility toggle),
+`theme_mode` (Appearance theme picker — Light / Dark / System;
+admitted by Juno's enum ruling, November 28, 2026, after the
+picker shipped in VC 100199 and `SettingsStore.setThemeMode`
+gained live call sites). Wire values are taxonomy labels, not
+`SettingsStore` storage keys: the `settings_show_nav_labels` /
+`settings_nav_bar_style` / `settings_theme_mode` storage-key
+strings are never sent.
 
 **Excluded-ambiguous list** — candidates considered for
 `setting_key` and deliberately NOT included, with the reason:
 
-- `theme_mode` — the Appearance/theme picker is disabled at this
-  head under Juno's Oct 2026 ruling; `SettingsStore.setThemeMode`
-  has no production call site, so there is no live surface to wire.
+- `theme_mode` — previously excluded (picker disabled, no live
+  call site at the build head); the exclusion's stated fact
+  ceased to hold when theme mode shipped in VC 100199, and the
+  value is admitted by Juno's enum ruling, November 28, 2026 —
+  see the `setting_key` list above.
 - `usage_analytics` — the analytics opt-out toggle itself; Juno §5:
   the toggle state is never sent as an event property.
 - `google_calendar_connected`, `google_account_connected`,

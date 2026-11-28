@@ -173,6 +173,13 @@ Future<void> _bootstrap() async {
   // unreadable stores to DARK, the shipped default).
   try {
     await ThemeModeController.instance.load();
+    // Analytics `theme` global (Juno enum ruling, Nov 28, 2026,
+    // §5): wire the provider only AFTER the stored preference has
+    // been read, so the key is omitted — never defaulted — before
+    // that read. The provider reads the controller's live mode,
+    // which the Settings Appearance picker keeps current through
+    // applyMode, so captures always carry the actual selection.
+    Analytics.themeProvider = () => ThemeModeController.instance.mode;
   } catch (_) {
     // Keep the dark default already in the tokens.
   }

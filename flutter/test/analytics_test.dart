@@ -165,19 +165,27 @@ void main() {
     Future<List<(String, Map<String, Object>)>> harness({
       required bool usageEnabled,
       List<bool>? sdkGateCalls,
+      String? storedThemeMode,
+      ({String version, String buildNumber})? version,
     }) async {
       final sent = <(String, Map<String, Object>)>[];
+      if (storedThemeMode != null) {
+        Analytics.themeProvider = () => storedThemeMode;
+      }
       await Analytics.bootstrap(
         usageEnabled: usageEnabled,
         sink: (event, props) async => sent.add((event, props)),
         sdkGate: (enabled) async => sdkGateCalls?.add(enabled),
+        versionProvider:
+            version == null ? null : () async => version,
       );
       return sent;
     }
 
     test('enabled: captures reach the sink with globals attached',
         () async {
-      final sent = await harness(usageEnabled: true);
+      final sent =
+          await harness(usageEnabled: true, storedThemeMode: 'DARK');
       Analytics.capture(AnalyticsEvent.appOpened);
       Analytics.capture(AnalyticsEvent.screenViewed,
           properties: {'screen': AnalyticsScreen.home.wireName});
@@ -241,6 +249,85 @@ void main() {
       Analytics.capture(AnalyticsEvent.appOpened);
       await Future<void>.delayed(Duration.zero);
       expect(Analytics.pendingCountForTesting, 0);
+    });
+  });
+
+  group('Juno enum ruling (Nov 28, 2026)', () {
+    Future<List<(String, Map<String, Object>)>> harness({
+      String? storedThemeMode,
+      ({String version, String buildNumber})? version,
+    }) async {
+      final sent = <(String, Map<String, Object>)>[];
+      if (storedThemeMode != null) {
+        Analytics.themeProvider = () => storedThemeMode;
+      }
+      await Analytics.bootstrap(
+        usageEnabled: true,
+        sink: (event, props) async => sent.add((event, props)),
+        versionProvider: version == null ? null : () async => version,
+      );
+      return sent;
+    }
+
+    test('theme_mode is in the setting_key enum and schema', () {
+      expect(AnalyticsSettingKey.themeMode.wireName, 'theme_mode');
+      expect(AnalyticsSettingKey.values, hasLength(5));
+      expect(
+        Analytics.validateProperties('settings_changed', {
+          'setting_key': 'theme_mode',
+        }),
+        {'setting_key': 'theme_mode'},
+      );
+      // The storage-key string is NOT a wire value (ruling §3.1).
+      expect(
+        Analytics.validateProperties('settings_changed', {
+          'setting_key': 'settings_theme_mode',
+        }),
+        isEmpty,
+      );
+    });
+
+    test('theme property reflects the selected mode', () async {
+      for (final (stored, wire) in [
+        ('DARK', 'dark'),
+        ('LIGHT', 'light'),
+        ('SYSTEM', 'system'),
+      ]) {
+        Analytics.resetForTesting();
+        final sent = await harness(storedThemeMode: stored);
+        Analytics.capture(AnalyticsEvent.appOpened);
+        await Future<void>.delayed(Duration.zero);
+        expect(sent.single.$2['theme'], wire, reason: stored);
+      }
+    });
+
+    test('theme property is omitted until the preference is read',
+        () async {
+      final sent = await harness();
+      Analytics.capture(AnalyticsEvent.appOpened);
+      await Future<void>.delayed(Duration.zero);
+      expect(sent.single.$2.containsKey('theme'), isFalse);
+    });
+
+    test('app_version and build_number come from the injected source',
+        () async {
+      final sent = await harness(
+          version: (version: '1.2.3', buildNumber: '456'));
+      Analytics.capture(AnalyticsEvent.appOpened);
+      await Future<void>.delayed(Duration.zero);
+      expect(sent.single.$2['app_version'], '1.2.3');
+      expect(sent.single.$2['build_number'], '456');
+    });
+
+    test('app_version and build_number are omitted with no source',
+        () async {
+      final sent = await harness();
+      Analytics.capture(AnalyticsEvent.appOpened);
+      await Future<void>.delayed(Duration.zero);
+      expect(sent.single.$2.containsKey('app_version'), isFalse);
+      expect(sent.single.$2.containsKey('build_number'), isFalse);
+      // device_model is permitted-but-unsent (ruling §4.2/§4.3).
+      expect(sent.single.$2.containsKey('device_model'), isFalse);
     });
   });
 

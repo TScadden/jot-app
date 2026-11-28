@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
 
 /// PostHog product analytics — the ONE capture wrapper (Juno ruling
@@ -154,14 +155,16 @@ enum AnalyticsSyncResult {
 }
 
 /// `setting_key` enum for settings_changed — non-health settings
-/// with a LIVE call site at this head only (populated by Bram,
-/// Nov 28, 2026, under Juno's binding advisory; see the
-/// excluded-ambiguous list in ANALYTICS_EVENTS.md §1.2).
+/// with a LIVE call site only (populated by Bram, Nov 28, 2026,
+/// under Juno's binding advisory; `theme_mode` admitted by Juno's
+/// enum ruling, Nov 28, 2026, §3.2, after the Appearance picker
+/// shipped in VC 100199; see ANALYTICS_EVENTS.md §1.2).
 enum AnalyticsSettingKey {
   navLabels('nav_labels'),
   navBarStyle('nav_bar_style'),
   checkinReminder('checkin_reminder'),
-  userContextHidden('user_context_hidden');
+  userContextHidden('user_context_hidden'),
+  themeMode('theme_mode');
 
   const AnalyticsSettingKey(this.wireName);
   final String wireName;
@@ -175,6 +178,13 @@ typedef AnalyticsSink = FutureOr<void> Function(
 /// Test seam: the SDK opt-in/opt-out calls, so gate tests can prove
 /// the SDK side of the gate without a platform channel.
 typedef AnalyticsSdkGate = FutureOr<void> Function(bool enabled);
+
+/// Test seam: the app-version source for the `app_version` /
+/// `build_number` global properties (Juno enum ruling §4.1).
+/// Production reads [PackageInfo.fromPlatform] — the platform's
+/// own record of the shipped build; tests inject a fixed source.
+typedef AnalyticsVersionProvider = FutureOr<
+    ({String version, String buildNumber})?> Function();
 
 class Analytics {
   Analytics._();
@@ -309,6 +319,23 @@ class Analytics {
   /// Settings load); null = unknown, and the key is omitted.
   static bool? Function()? premiumProvider;
 
+  /// Selected-theme-mode provider for the `theme` global property
+  /// (Juno enum ruling, Nov 28, 2026, §5). Wired in main.dart only
+  /// AFTER ThemeModeController.load() has read the stored
+  /// preference; returns the STORED mode ('DARK' / 'LIGHT' /
+  /// 'SYSTEM') from the same SettingsStore state the app renders
+  /// from, which the wrapper maps to the taxonomy's dark / light /
+  /// system. Null (never wired — the preference has not been read)
+  /// → the `theme` key is OMITTED, never defaulted.
+  static String? Function()? themeProvider;
+
+  /// Cached build facts for the `app_version` / `build_number`
+  /// global properties (Juno enum ruling §4.1: mandatory, from a
+  /// real source tied to the shipped build). Resolved once in
+  /// [bootstrap]; null until resolved → the keys are omitted.
+  static String? _appVersion;
+  static String? _buildNumber;
+
   /// Test-visible gate state.
   @visibleForTesting
   static bool get gateOpenForTesting => _gateOpen;
@@ -328,11 +355,32 @@ class Analytics {
     required bool usageEnabled,
     AnalyticsSink? sink,
     AnalyticsSdkGate? sdkGate,
+    AnalyticsVersionProvider? versionProvider,
   }) async {
     _sink = sink;
     _sdkGate = sdkGate;
     _gateOpen = false;
     _pending.clear();
+    // Juno enum ruling §4.1: resolve app_version / build_number
+    // from a real source tied to the shipped build. Production
+    // (no injected sink) reads PackageInfo — the platform's own
+    // record of THIS build; tests inject a provider through the
+    // seam. A failed read leaves both null and the keys are
+    // omitted — never a hand-maintained literal.
+    _appVersion = null;
+    _buildNumber = null;
+    final resolveVersion =
+        versionProvider ?? (sink == null ? _readPackageVersion : null);
+    if (resolveVersion != null) {
+      try {
+        final info = await resolveVersion();
+        _appVersion = info?.version;
+        _buildNumber = info?.buildNumber;
+      } catch (_) {
+        // Version context is an enhancement: app start and the
+        // gate proceed identically without it.
+      }
+    }
     if (sink == null && (!buildEnabled || _apiKey.isEmpty)) {
       // Production gate closed: SDK never initialises, wrapper
       // stays a no-op. (Tests inject a sink to exercise the logic.)
@@ -361,7 +409,7 @@ class Analytics {
         // feature flags unused, push-notification capture OFF
         // (both default ON in 5.58.4 and would send device tokens).
         ..surveys = false
-        ..sendFeatureFlagEvents = false
+        ..sendFeatureFlagEvent = false
         ..preloadFeatureFlags = false
         ..capturePushNotificationSubscriptions = false
         ..capturePushNotificationOpened = false
@@ -491,9 +539,10 @@ class Analytics {
 
   /// beforeSend second-pass scrub (ANALYTICS_EVENTS.md §1.4
   /// layer 3; the SDK's BeforeSendCallback shape in pinned
-  /// posthog_flutter 5.58.4: `FutureOr<PostHogEvent?> Function(
-  /// PostHogEvent)`). Drops any event whose name is not in the
-  /// enum — including SDK-originated events that bypass the
+  /// posthog_flutter 5.58.4: a function taking a PostHogEvent and
+  /// returning a FutureOr of it, or null to drop). Drops any
+  /// event whose name is not in the enum — including
+  /// SDK-originated events that bypass the
   /// wrapper — strips every non-allowlisted property, drops `$ip`,
   /// sets `$geoip_disable`, and removes all person properties
   /// ($set / $set_once can never ride an event).
@@ -516,14 +565,24 @@ class Analytics {
     return 'gt_30s';
   }
 
+  /// The production version source (Juno enum ruling §4.1): the
+  /// platform's own record of the shipped build, read through
+  /// package_info_plus. Never a hand-maintained literal.
+  static Future<({String version, String buildNumber})?>
+      _readPackageVersion() async {
+    final info = await PackageInfo.fromPlatform();
+    return (version: info.version, buildNumber: info.buildNumber);
+  }
+
   static Map<String, Object> _globalProperties() {
     final out = <String, Object>{};
-    // os / os_version / language / theme are honestly knowable in
-    // pure Dart at this head. app_version / build_number /
-    // device_model are in Juno's global set but have no source in
-    // this tree (no package-info / device-info plugin is a
-    // dependency), so they are omitted rather than invented —
-    // recorded as an exclusion in the build report.
+    // os / os_version / language are honestly knowable in pure
+    // Dart. app_version / build_number come from the build facts
+    // resolved in bootstrap (Juno enum ruling §4.1: a package-info
+    // read of the shipped build — never a hand-maintained
+    // literal); unresolved → omitted. device_model stays NOT
+    // collected (ruling §4.2: a permitted-but-unsent key; no
+    // device-info plugin is added to source it).
     String? os;
     if (Platform.isAndroid) os = 'android';
     if (Platform.isIOS) os = 'ios';
@@ -533,10 +592,27 @@ class Analytics {
     }
     final language = PlatformDispatcher.instance.locale.languageCode;
     if (language.isNotEmpty) out['language'] = language;
-    // The app ships a dark-only theme at this head (the Appearance
-    // picker is disabled under Juno's Oct 2026 ruling and
-    // MaterialApp carries only notelDarkTheme).
-    out['theme'] = 'dark';
+    final version = _appVersion;
+    if (version != null && version.isNotEmpty) {
+      out['app_version'] = version;
+    }
+    final buildNumber = _buildNumber;
+    if (buildNumber != null && buildNumber.isNotEmpty) {
+      out['build_number'] = buildNumber;
+    }
+    // theme (Juno enum ruling §5): the app's ACTUAL selected mode,
+    // read through [themeProvider] from the same SettingsStore
+    // state the app renders from (stored DARK / LIGHT / SYSTEM →
+    // wire dark / light / system). Until the preference has been
+    // read the provider is unset and the key is OMITTED — never
+    // defaulted to 'dark'.
+    final theme = switch (themeProvider?.call()) {
+      'DARK' => 'dark',
+      'LIGHT' => 'light',
+      'SYSTEM' => 'system',
+      _ => null,
+    };
+    if (theme != null) out['theme'] = theme;
     final premium = premiumProvider?.call();
     if (premium != null) out['premium'] = premium;
     return validateProperties('app_opened', out) ?? const {};
@@ -552,5 +628,8 @@ class Analytics {
     _sdkGate = null;
     _pending.clear();
     premiumProvider = null;
+    themeProvider = null;
+    _appVersion = null;
+    _buildNumber = null;
   }
 }
