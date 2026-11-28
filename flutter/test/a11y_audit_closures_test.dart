@@ -460,7 +460,13 @@ void main() {
       expect(userText.style?.fontSize, 15);
 
       // Coach bubble ink is unchanged (already textPrimary).
-      final coachText = tester.widget<Text>(find.text('Sorry to hear that.'));
+      // skipOffstage: the §3 crisis resources card above the message
+      // list shrinks the list viewport at the default 800x600 test
+      // surface, so the coach bubble is built but below the fold
+      // (probe-verified: default finder 0, skipOffstage:false 1,
+      // found at 800x1200). The color assertion is unchanged.
+      final coachText = tester.widget<Text>(
+          find.text('Sorry to hear that.', skipOffstage: false));
       expect(coachText.style?.color, NotelColors.textPrimary);
     });
   });

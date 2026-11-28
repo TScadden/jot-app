@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
 import 'package:tabs_lab/src/data/calendar_service.dart';
 import 'package:tabs_lab/src/data/coach_memory_store.dart';
@@ -102,6 +103,18 @@ const String coachDisclaimer =
     'Tabs is not a medical device. It does not diagnose, treat, cure, '
     'or prevent any condition. AI insights are informational only. '
     'Consult a healthcare professional.';
+
+/// Coach crisis resources card (JUNO-COPY §3) — the URIs its actions
+/// open. Call actions dial the number shown; text actions open the
+/// messaging app to the number shown. Only the Crisis Text Line
+/// action prefills text, and only the word HOME its label promises.
+Uri coachCrisisCallUri(String number) => Uri(scheme: 'tel', path: number);
+
+Uri coachCrisisTextUri(String number, {String? body}) => Uri(
+      scheme: 'sms',
+      path: number,
+      queryParameters: body == null ? null : {'body': body},
+    );
 
 /// Round 48 fix round (Juno F1) — the limitation stated ON pending
 /// calendar proposal cards: calendar changes require the native
@@ -2344,6 +2357,11 @@ class CoachChatScreen extends StatefulWidget {
   /// Injectable calendar bridge (Round 54). Null in production.
   final CalendarService? calendarService;
 
+  /// Injectable URL launcher for the crisis resources card's call
+  /// and text actions (the Settings `urlLauncher` seam pattern).
+  /// Null in production (url_launcher, external application).
+  final Future<bool> Function(Uri uri)? urlLauncher;
+
   /// Injectable counter-tombstone resolver (correction round,
   /// Vera F4): returns the account's locally persisted
   /// deleted-counter ids (SettingsStore, owned by the parent
@@ -2383,6 +2401,7 @@ class CoachChatScreen extends StatefulWidget {
     this.knowledgeStore,
     this.accountEmail,
     this.calendarService,
+    this.urlLauncher,
     this.counterTombstoneIds,
     this.calendarConnected = false,
     this.calendarEmail = '',
@@ -2545,6 +2564,23 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message)),
     );
+  }
+
+  /// Crisis resources card action (JUNO-COPY §3): opens the dialer
+  /// or messaging app for the number shown. A failed launch surfaces
+  /// a visible error — never silence (team silent-failure rule).
+  Future<void> _launchCrisisResource(Uri uri) async {
+    final launch = widget.urlLauncher ??
+        (Uri u) => launchUrl(u, mode: LaunchMode.externalApplication);
+    var ok = false;
+    try {
+      ok = await launch(uri);
+    } catch (_) {
+      ok = false;
+    }
+    if (!ok) {
+      _snack('Could not open that app. Please use the number shown.');
+    }
   }
 
   Future<bool> _persistSession(int updatedAt) {
@@ -3868,6 +3904,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       body: Column(
         children: [
           const _DisclaimerBanner(),
+          _CrisisResourcesCard(onLaunch: _launchCrisisResource),
           Expanded(
             child: ListView.separated(
               controller: _scroll,
@@ -3915,6 +3952,148 @@ class _DisclaimerBanner extends StatelessWidget {
         style: TextStyle(
             fontSize: 11, color: NotelColors.textSecondary),
         textAlign: TextAlign.center,
+      ),
+    );
+  }
+}
+
+/// Static crisis resources card (JUNO-COPY §3, exact copy). Always
+/// visible directly under the disclaimer banner and above the
+/// message list: not dismissible, no close control, never gated on
+/// detection or on any message being sent. It carries no state and
+/// records nothing — no analytics and no logging on render or tap
+/// beyond what the app already does globally. Styling follows the
+/// disclaimer banner's calm treatment: this card is furniture, not
+/// an alarm (no red, no warning iconography).
+class _CrisisResourcesCard extends StatelessWidget {
+  final Future<void> Function(Uri uri) onLaunch;
+
+  const _CrisisResourcesCard({required this.onLaunch});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+      decoration: BoxDecoration(
+        color: NotelColors.primary.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Support, any time',
+            style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: NotelColors.textPrimary),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'If things ever feel like too much, real people are there '
+            'to listen and help, day or night. You do not need to be '
+            'in crisis to use these lines.',
+            style: TextStyle(
+                fontSize: 11,
+                height: 1.4,
+                color: NotelColors.textSecondary),
+          ),
+          const SizedBox(height: 6),
+          _CrisisResourceRow(
+            name: '988 Suicide and Crisis Lifeline',
+            detail: 'Free support across the US, day or night',
+            actions: [
+              ('Call 988', coachCrisisCallUri('988')),
+              ('Text 988', coachCrisisTextUri('988')),
+            ],
+            onLaunch: onLaunch,
+          ),
+          Divider(color: NotelColors.divider, height: 1),
+          _CrisisResourceRow(
+            name: 'Crisis Text Line',
+            detail: 'Support by text, day or night',
+            actions: [
+              (
+                'Text HOME to 741741',
+                coachCrisisTextUri('741741', body: 'HOME')
+              ),
+            ],
+            onLaunch: onLaunch,
+          ),
+          Divider(color: NotelColors.divider, height: 1),
+          _CrisisResourceRow(
+            name: 'Emergency services',
+            detail: 'If anyone is in danger right now',
+            actions: [
+              ('Call 911', coachCrisisCallUri('911')),
+            ],
+            onLaunch: onLaunch,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CrisisResourceRow extends StatelessWidget {
+  final String name;
+  final String detail;
+  final List<(String, Uri)> actions;
+  final Future<void> Function(Uri uri) onLaunch;
+
+  const _CrisisResourceRow({
+    required this.name,
+    required this.detail,
+    required this.actions,
+    required this.onLaunch,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            name,
+            style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: NotelColors.textPrimary),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            detail,
+            style: TextStyle(
+                fontSize: 11, color: NotelColors.textSecondary),
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final (label, uri) in actions)
+                TextButton(
+                  onPressed: () => onLaunch(uri),
+                  style: TextButton.styleFrom(
+                    foregroundColor: NotelColors.primaryText,
+                    backgroundColor:
+                        NotelColors.primary.withValues(alpha: 0.10),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 6),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8)),
+                  ),
+                  child: Text(label,
+                      style: const TextStyle(
+                          fontSize: 12, fontWeight: FontWeight.w600)),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }
