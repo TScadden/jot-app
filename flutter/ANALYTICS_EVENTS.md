@@ -59,6 +59,22 @@ anywhere in the taxonomy**. Numbers are limited to version/build
 values and the `duration_bucket` enum (`lt_1s`, `1_5s`, `5_30s`,
 `gt_30s`); no raw durations, no raw counts.
 
+**Value-discipline note — `os_version`** (Juno os_version
+ruling, November 28, 2026): `os_version` is shape-bound, not
+enum-bound. Validation admits only a bare dotted version, the
+Apple `Version … (Build …)` shape, or the Linux/Android uname
+shape — each requiring version digits, capped at 200
+characters. The uname branch is necessarily structure-,
+charset-, and length-based, so a string deliberately crafted
+to mimic a kernel uname would pass it; that residual is a
+known, accepted limitation, not an oversight. The key remains
+source-bound: `os_version` is populated only from
+`Platform.operatingSystemVersion` inside `_globalProperties`,
+no call site may supply it, and a caller-supplied value is a
+review violation even if it matches a branch. A real OS string
+outside the three shapes fails closed: the `os_version` key
+alone is dropped and the event is still sent without it.
+
 ### Populated enums (Bram, Nov 28, 2026 — Juno's binding advisory)
 
 Three enums are named but not value-listed in Juno's ruling or in
