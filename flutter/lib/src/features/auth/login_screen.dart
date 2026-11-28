@@ -800,7 +800,7 @@ class _LoginScreenState extends State<LoginScreen> {
               _isRegisterMode &&
               !_isForgotPasswordMode) ...[
             const SizedBox(height: 12),
-            const Text(
+            Text(
               'Your answers so far are saved only on this device. '
               'Create your account and they\'ll be added to it. If '
               'you log in to an account you already have instead, '
@@ -908,7 +908,7 @@ class _LoginScreenState extends State<LoginScreen> {
           if (widget.isPreAccountRegister &&
               _isRegisterMode &&
               !_isForgotPasswordMode) ...[
-            const Text(
+            Text(
               'Saved only on this device until you create your '
               'account.',
               key: ValueKey('pre_account_short_disclosure'),

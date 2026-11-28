@@ -66,14 +66,14 @@ class OnboardingConsentScreen extends StatelessWidget {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
         ),
-        title: const Text(
+        title: Text(
           'We need your consent to continue',
           style: TextStyle(
             fontWeight: FontWeight.bold,
             color: NotelColors.textPrimary,
           ),
         ),
-        content: const Text(
+        content: Text(
           'Tabs saves the health notes you add so you can see them '
           'in one place. Without your consent, nothing can be '
           'saved, so setup can\'t continue. You can go back and '
@@ -84,7 +84,7 @@ class OnboardingConsentScreen extends StatelessWidget {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text(
+            child: Text(
               'Go back',
               style: TextStyle(color: NotelColors.textSecondary),
             ),
