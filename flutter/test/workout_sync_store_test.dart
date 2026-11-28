@@ -65,6 +65,50 @@ void main() {
     });
   });
 
+  group('display identity (ROUND 4, F1)', () {
+    test('synced-origin live links count; manual and tombstoned '
+        'do not', () async {
+      final disk = <String, String>{};
+      final store = makeStore(disk);
+      await store.warmFromDisk(currentEmail: 'a@example.com');
+      await store.recordLink(
+        key: 'hc:linked-synced',
+        entryId: 581,
+        state: WorkoutLinkState.linked,
+        origin: WorkoutLinkOrigin.synced,
+      );
+      await store.recordLink(
+        key: 'hc:adopted-synced',
+        entryId: 582,
+        state: WorkoutLinkState.adopted,
+        origin: WorkoutLinkOrigin.synced,
+      );
+      await store.recordLink(
+        key: 'hc:adopted-manual',
+        entryId: 900,
+        state: WorkoutLinkState.adopted,
+        origin: WorkoutLinkOrigin.manual,
+      );
+      expect(store.isSyncedWorkoutEntryId(581), isTrue);
+      expect(store.isSyncedWorkoutEntryId(582), isTrue);
+      expect(store.isSyncedWorkoutEntryId(900), isFalse);
+      expect(store.isSyncedWorkoutEntryId(999), isFalse);
+      expect(store.syncedWorkoutEntryIds(), {581, 582});
+
+      await store.tombstoneForEntry(581);
+      expect(store.isSyncedWorkoutEntryId(581), isFalse);
+      expect(store.syncedWorkoutEntryIds(), {582});
+    });
+
+    test('unwarmed store answers false / empty', () async {
+      final disk = <String, String>{};
+      final store = makeStore(disk);
+      expect(store.isWarmed, isFalse);
+      expect(store.isSyncedWorkoutEntryId(581), isFalse);
+      expect(store.syncedWorkoutEntryIds(), isEmpty);
+    });
+  });
+
   group('tombstone (DECISIONS decision 4 — the strip)', () {
     test('tombstone reduces the record to {state} only and persists',
         () async {
@@ -294,6 +338,54 @@ void main() {
       await fresh.warmFromDisk(currentEmail: 'a@example.com');
       expectRecord(fresh.lastRun);
       expect(fresh.links, hasLength(1));
+    });
+
+    test('entriesRepaired round-trips (ROUND 4)', () async {
+      final disk = <String, String>{};
+      final store = makeStore(disk);
+      await store.warmFromDisk(currentEmail: 'a@example.com');
+      await store.recordRun(const WorkoutSyncRunRecord(
+        startedAtMs: 1000,
+        finishedAtMs: 2000,
+        stage: 'done',
+        grantVerdict: 'granted',
+        sessionsRead: 65,
+        entriesCreated: 0,
+        entriesAdopted: 0,
+        entriesRepaired: 64,
+        sessionsSkipped: 0,
+        readPartial: false,
+        abortCode: null,
+      ));
+      expect(store.lastRun!.entriesRepaired, 64);
+      final blob = blobOf(disk);
+      expect((blob['lastRun'] as Map<String, dynamic>)['entriesRepaired'],
+          64);
+
+      final fresh = makeStore(disk);
+      await fresh.warmFromDisk(currentEmail: 'a@example.com');
+      expect(fresh.lastRun!.entriesRepaired, 64);
+    });
+
+    test('legacy run record without entriesRepaired parses as 0',
+        () async {
+      final parsed = WorkoutSyncRunRecord.fromJson(const {
+        'startedAtMs': 1000,
+        'finishedAtMs': 2000,
+        'stage': 'done',
+        'grantVerdict': 'granted',
+        'sessionsRead': 28,
+        'entriesCreated': 28,
+        'entriesAdopted': 0,
+        'sessionsSkipped': 0,
+        'readPartial': false,
+      });
+      expect(parsed, isNotNull);
+      expect(parsed!.entriesRepaired, 0);
+      // And a record constructed without the field defaults to 0
+      // and still writes the key.
+      expect(record.entriesRepaired, 0);
+      expect(record.toJson()['entriesRepaired'], 0);
     });
 
     test('record coexists with links; the tombstone strip is '

@@ -10,8 +10,9 @@
 /// link. Sync is CREATE-ONLY with ONE amendment (ROUND 4,
 /// DIAGNOSIS-ROUND4 §F2): the link-exists branch attempts an
 /// enrichment REPAIR — a linked, synced-origin entry whose
-/// current manualText is exactly the metrics-free line sync
-/// itself wrote (the native aggregate() seam shipped nulls for
+/// current manualText is a shape sync itself wrote when
+/// enrichment was missing (the metrics-free line, or '' after
+/// a body edit; the native aggregate() seam shipped nulls for
 /// 64 of the founder's 65 windows) is staged in place with the
 /// metrics line the session yields now. Nothing else about a
 /// linked entry is ever modified, and a deleted synced entry
@@ -361,10 +362,14 @@ class WorkoutSyncService {
           //    gets one repair attempt — eligible only when the
           //    linked entry is present in the merged pull, the
           //    session NOW yields a metrics line, and the
-          //    entry's current manualText is exactly the
-          //    metrics-free line for the same session ('' or the
-          //    bare title — the shapes sync itself wrote when
-          //    the aggregate seam shipped nulls). Any other
+          //    entry's current manualText is one of the shapes
+          //    sync itself wrote when the aggregate seam
+          //    shipped nulls: the metrics-free line for the
+          //    same session ('' or the bare title), or '' under
+          //    a user BODY edit (editedEntryText clears
+          //    manualText — the metrics line is provenance data
+          //    for the workout, and restoring it under an
+          //    edited body is the intended repair). Any other
           //    current value means a human hand touched the
           //    text — leave it alone. Adopted/manual-origin
           //    links are the user's own records — never
@@ -390,7 +395,8 @@ class WorkoutSyncService {
                 final metricsFreeLine =
                     workoutMetricsLine(metricsFreeSession(session));
                 if (targetLine != metricsFreeLine &&
-                    linkedEntry.manualText == metricsFreeLine &&
+                    (linkedEntry.manualText == metricsFreeLine ||
+                        linkedEntry.manualText.isEmpty) &&
                     targetLine != linkedEntry.manualText) {
                   final staged = await _stageEntry(
                     linkedEntry.copyWith(manualText: targetLine),

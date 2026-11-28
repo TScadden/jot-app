@@ -58,11 +58,37 @@ void main() {
     expect(find.textContaining('Sessions read: 28'), findsOneWidget);
     expect(find.textContaining('Entries created: 27'), findsOneWidget);
     expect(find.textContaining('Entries adopted: 1'), findsOneWidget);
+    expect(find.textContaining('Entries repaired: 0'), findsOneWidget);
     expect(find.textContaining('Sessions skipped: 1'), findsOneWidget);
     expect(find.textContaining('Partial read: yes'), findsOneWidget);
     expect(find.textContaining('Abort code: StateError'), findsOneWidget);
     expect(find.textContaining('Last synced:'), findsOneWidget);
     expect(find.text('Refresh'), findsOneWidget);
+  });
+
+  testWidgets('repaired line renders the record count (ROUND 4)',
+      (tester) async {
+    final disk = <String, String>{};
+    final store = storeOver(disk);
+    await store.warmFromDisk(currentEmail: 'a@example.com');
+    await store.recordRun(const WorkoutSyncRunRecord(
+      startedAtMs: 1000,
+      finishedAtMs: 2000,
+      stage: 'done',
+      grantVerdict: 'granted',
+      sessionsRead: 65,
+      entriesCreated: 0,
+      entriesAdopted: 0,
+      entriesRepaired: 64,
+      sessionsSkipped: 0,
+      readPartial: false,
+      abortCode: null,
+    ));
+
+    await pumpCard(tester, store);
+
+    expect(find.textContaining('Entries repaired: 64'), findsOneWidget);
+    expect(find.textContaining('Entries created: 0'), findsOneWidget);
   });
 
   testWidgets('empty store renders the no-run line', (tester) async {
