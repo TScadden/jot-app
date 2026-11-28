@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:sign_in_with_apple/sign_in_with_apple.dart';
+import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/apple_sign_in_service.dart';
 import 'package:tabs_lab/src/data/auth_api.dart';
 import 'package:tabs_lab/src/data/google_sign_in_service.dart';
@@ -288,6 +289,12 @@ class _LoginScreenState extends State<LoginScreen> {
           );
           if (!mounted) return;
           setState(() => _isLoading = false);
+          // Analytics (Nov 28, 2026): email sign-in succeeded.
+          // The event carries the method enum only — never the
+          // email address.
+          Analytics.capture(AnalyticsEvent.loginCompleted, properties: {
+            'method': AnalyticsAuthMethod.email.wireName,
+          });
           widget.onLoginSuccess?.call(
             (email: result.email, emailVerified: result.emailVerified),
           );
@@ -408,6 +415,11 @@ class _LoginScreenState extends State<LoginScreen> {
           );
           if (!mounted) return;
           setState(() => _isLoading = false);
+          // Analytics (Nov 28, 2026): account creation succeeded
+          // (email registration). Method enum only.
+          Analytics.capture(AnalyticsEvent.accountCreated, properties: {
+            'method': AnalyticsAuthMethod.email.wireName,
+          });
           (widget.onRegisterSuccess ?? widget.onLoginSuccess)?.call(
             (email: success.email, emailVerified: success.emailVerified),
           );
@@ -485,6 +497,15 @@ class _LoginScreenState extends State<LoginScreen> {
           }());
           if (!mounted) return;
           setState(() => _isLoading = false);
+          // Analytics (Nov 28, 2026): Google sign-in succeeded.
+          // This path fires onLoginSuccess in BOTH modes (see the
+          // class doc), so the event is login_completed; method
+          // enum only. (Apple sign-in fires NO auth event: the
+          // filed method enum is email/google only — see
+          // ANALYTICS_EVENTS.md.)
+          Analytics.capture(AnalyticsEvent.loginCompleted, properties: {
+            'method': AnalyticsAuthMethod.google.wireName,
+          });
           widget.onLoginSuccess
               ?.call((email: result.email, emailVerified: true));
         case LoginFailure(:final message):

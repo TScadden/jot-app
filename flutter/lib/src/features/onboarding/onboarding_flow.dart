@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
@@ -114,6 +115,11 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
     super.initState();
     _store = widget.onboardingStore ?? OnboardingStore();
     _step = widget.initialStep;
+    // Analytics (Nov 28, 2026): the onboarding screen becomes
+    // visible (fresh entry or resume alike).
+    Analytics.capture(AnalyticsEvent.screenViewed, properties: {
+      'screen': AnalyticsScreen.onboarding.wireName,
+    });
     // Entering the flow (fresh or resumed) records where the user
     // currently is, so leaving now still resumes here.
     unawaited(_writeMarker(_step));
@@ -125,7 +131,27 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
     } catch (_) {}
   }
 
+  /// The analytics step enum value for a flow step (the populated
+  /// `step` enum in ANALYTICS_EVENTS.md §1.2).
+  static AnalyticsOnboardingStep _analyticsStep(OnboardingStep step) =>
+      switch (step) {
+        OnboardingStep.consent => AnalyticsOnboardingStep.consent,
+        OnboardingStep.profileSetup => AnalyticsOnboardingStep.profileSetup,
+        OnboardingStep.conditions => AnalyticsOnboardingStep.conditions,
+        OnboardingStep.connections => AnalyticsOnboardingStep.connections,
+        OnboardingStep.gems => AnalyticsOnboardingStep.gems,
+        OnboardingStep.membership => AnalyticsOnboardingStep.membership,
+        OnboardingStep.setupLoading => AnalyticsOnboardingStep.setupLoading,
+      };
+
   void _go(OnboardingStep step) {
+    // Analytics (Nov 28, 2026): a FORWARD move completes the step
+    // being left; back navigation (which also routes through _go)
+    // completes nothing.
+    if (step.index > _step.index) {
+      Analytics.capture(AnalyticsEvent.onboardingStepCompleted,
+          properties: {'step': _analyticsStep(_step).wireName});
+    }
     unawaited(_writeMarker(step));
     if (mounted) setState(() => _step = step);
   }
@@ -162,6 +188,10 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   /// (gates the one-time notification card on Home) and clear the
   /// resume marker before handing off to AppFlow's completion.
   Future<void> _onSetupComplete() async {
+    // Analytics (Nov 28, 2026): the final funnel step completes.
+    Analytics.capture(AnalyticsEvent.onboardingStepCompleted, properties: {
+      'step': AnalyticsOnboardingStep.setupLoading.wireName,
+    });
     try {
       await _store.setFlow3Completed(true);
       await _store.clearStepMarker();

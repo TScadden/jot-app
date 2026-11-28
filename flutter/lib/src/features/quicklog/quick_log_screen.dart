@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/medications.dart';
@@ -177,6 +178,23 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   bool _saveInFlight = false;
   String? _saveError;
 
+  // Analytics (Nov 28, 2026): quick_log_started fires ONCE per log
+  // session, at the first genuine input path — typed text or a
+  // chip (typed), a successful voice dictation (voice), or a
+  // recent-suggestion re-log (template, fired in _logFromRecent).
+  // _usedVoice decides the completed event's method for a save
+  // whose text arrived by dictation.
+  bool _quickLogStarted = false;
+  bool _usedVoice = false;
+
+  void _trackQuickLogStarted(AnalyticsQuickLogMethod method) {
+    if (_quickLogStarted) return;
+    _quickLogStarted = true;
+    Analytics.capture(AnalyticsEvent.quickLogStarted, properties: {
+      'method': method.wireName,
+    });
+  }
+
   static const _chipInk = Color(0xFF0A0A0E); // native LegacyDarkChipInk
 
   @override
@@ -197,6 +215,9 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       final text = _manualController.text;
       if (text == _lastManualText) return;
       _lastManualText = text;
+      if (text.trim().isNotEmpty && !_usedVoice) {
+        _trackQuickLogStarted(AnalyticsQuickLogMethod.typed);
+      }
       setState(() => _hasTypedText = text.trim().isNotEmpty);
     });
     // Round 19c — stale-while-revalidate: seed synchronously from the
@@ -540,6 +561,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   }
 
   void _toggleChip(String chip) {
+    _trackQuickLogStarted(AnalyticsQuickLogMethod.typed);
     final current = _selectedChips.toList();
     if (current.contains(chip)) {
       current.remove(chip);
@@ -661,6 +683,16 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         return;
       }
       _applyLocalEntry(entry);
+      // Analytics (Nov 28, 2026): a log save succeeded (the entry
+      // is durable on device). Method only — never the content.
+      Analytics.capture(AnalyticsEvent.quickLogCompleted, properties: {
+        'method': (_usedVoice
+                ? AnalyticsQuickLogMethod.voice
+                : AnalyticsQuickLogMethod.typed)
+            .wireName,
+      });
+      _usedVoice = false;
+      _quickLogStarted = false;
       setState(() {
         _selectedChips = const [];
         _manualController.clear();
@@ -708,6 +740,14 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     if (!mounted) return;
     if (staged) {
       _applyLocalEntry(dupe);
+      // Analytics (Nov 28, 2026): a recent-suggestion re-log both
+      // starts and completes a log, with the template method.
+      Analytics.capture(AnalyticsEvent.quickLogStarted, properties: {
+        'method': AnalyticsQuickLogMethod.template.wireName,
+      });
+      Analytics.capture(AnalyticsEvent.quickLogCompleted, properties: {
+        'method': AnalyticsQuickLogMethod.template.wireName,
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Entry logged · $_todayCount today')),
       );
@@ -727,6 +767,10 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   Future<void> _mic() async {
     try {
       final text = await _voice.startVoiceInput();
+      // Analytics (Nov 28, 2026): dictation delivered text — this
+      // log session's method is voice.
+      _usedVoice = true;
+      _trackQuickLogStarted(AnalyticsQuickLogMethod.voice);
       final current = _manualController.text.trim();
       _manualController.text = current.isEmpty ? text : '$current $text';
     } on VoiceInputException catch (e) {

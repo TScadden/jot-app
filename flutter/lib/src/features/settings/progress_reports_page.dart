@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:printing/printing.dart';
 
+import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/clinician_report.dart';
 import 'package:tabs_lab/src/data/clinician_report_pdf.dart';
 import 'package:tabs_lab/src/data/downloads_saver.dart';
@@ -277,6 +278,10 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
   @override
   void initState() {
     super.initState();
+    // Analytics (Nov 28, 2026): the Reports screen becomes visible.
+    Analytics.capture(AnalyticsEvent.screenViewed, properties: {
+      'screen': AnalyticsScreen.reports.wireName,
+    });
     _service = widget.generationService ??
         ReportGenerationService(notifier: widget.reportReadyNotifier);
     if (widget.generationService != null &&
