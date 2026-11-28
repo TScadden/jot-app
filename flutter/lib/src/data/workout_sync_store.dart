@@ -38,7 +38,7 @@ enum WorkoutLinkOrigin { synced, manual }
 /// and [origin] are null.
 class WorkoutLink {
   final WorkoutLinkState state;
-  final int? entryId;
+  final String? entryId;
   final WorkoutLinkOrigin? origin;
 
   /// The raw HC record id, kept while the link is live so a
@@ -86,11 +86,124 @@ class WorkoutLink {
     final hcIdRaw = raw['hcId'];
     return WorkoutLink(
       state: state,
-      entryId: entryIdRaw is num ? entryIdRaw.toInt() : null,
+      // GAP-18: entry ids are Strings end to end. Blobs written
+      // by pre-GAP-18 builds carry the legacy int form — adopt it
+      // as its decimal string, the same dual-scheme rule as the
+      // sync pull (idStringFromJson).
+      entryId: entryIdRaw is num
+          ? '${entryIdRaw.toInt()}'
+          : (entryIdRaw is String && entryIdRaw.isNotEmpty
+              ? entryIdRaw
+              : null),
       origin: WorkoutLinkOrigin.values
           .where((o) => o.name == originName)
           .firstOrNull,
       hcId: hcIdRaw is String && hcIdRaw.isNotEmpty ? hcIdRaw : null,
+    );
+  }
+}
+
+/// Diagnostics for ONE sync run (ROUND 3, FM-1/FM-4/FM-5): the
+/// stage the run reached, the gate verdict, and the counts —
+/// written on every exit path of `WorkoutSyncService._run` so a
+/// silent fail-closed abort is distinguishable from an empty
+/// read on-device. COUNTS AND CODES ONLY: no health values, no
+/// session content, no exception messages (an exception
+/// contributes its runtimeType string only) — the same privacy
+/// posture as the rest of this blob.
+class WorkoutSyncRunRecord {
+  final int startedAtMs;
+  final int finishedAtMs;
+
+  /// One of warm/probe/gate/read/pull/loop/done — the furthest
+  /// stage the run reached.
+  final String stage;
+
+  /// One of granted/denied/unknown/notChecked.
+  final String grantVerdict;
+
+  /// Sessions the rich read returned; null when the run never
+  /// got a successful read.
+  final int? sessionsRead;
+  final int entriesCreated;
+  final int entriesAdopted;
+
+  /// Entries whose metrics line a ROUND 4 repair pass restored
+  /// in place (staged over the existing row, never a creation).
+  /// Additive + lenient-parsed: records written before ROUND 4
+  /// carry no such key and read back as 0.
+  final int entriesRepaired;
+  final int sessionsSkipped;
+
+  /// The read succeeded but enrichment was partial.
+  final bool readPartial;
+
+  /// The abort/skip code: a bridge errorCode, a fixed service
+  /// code (CATEGORIES_UNAVAILABLE / STAGE_FAILED / READ_FAILED),
+  /// or an exception's runtimeType string. Null on a clean run.
+  final String? abortCode;
+
+  const WorkoutSyncRunRecord({
+    required this.startedAtMs,
+    required this.finishedAtMs,
+    required this.stage,
+    required this.grantVerdict,
+    required this.sessionsRead,
+    required this.entriesCreated,
+    required this.entriesAdopted,
+    this.entriesRepaired = 0,
+    required this.sessionsSkipped,
+    required this.readPartial,
+    required this.abortCode,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'startedAtMs': startedAtMs,
+        'finishedAtMs': finishedAtMs,
+        'stage': stage,
+        'grantVerdict': grantVerdict,
+        if (sessionsRead != null) 'sessionsRead': sessionsRead,
+        'entriesCreated': entriesCreated,
+        'entriesAdopted': entriesAdopted,
+        'entriesRepaired': entriesRepaired,
+        'sessionsSkipped': sessionsSkipped,
+        'readPartial': readPartial,
+        if (abortCode != null) 'abortCode': abortCode,
+      };
+
+  /// Lenient parse: a bad shape yields NO record (null), never a
+  /// throw and never a half-record.
+  static WorkoutSyncRunRecord? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final started = raw['startedAtMs'];
+    final finished = raw['finishedAtMs'];
+    final stage = raw['stage'];
+    final verdict = raw['grantVerdict'];
+    if (started is! num ||
+        finished is! num ||
+        stage is! String ||
+        verdict is! String) {
+      return null;
+    }
+    int count(String key) {
+      final v = raw[key];
+      return v is num ? v.toInt() : 0;
+    }
+
+    final sessionsReadRaw = raw['sessionsRead'];
+    final abortRaw = raw['abortCode'];
+    return WorkoutSyncRunRecord(
+      startedAtMs: started.toInt(),
+      finishedAtMs: finished.toInt(),
+      stage: stage,
+      grantVerdict: verdict,
+      sessionsRead: sessionsReadRaw is num ? sessionsReadRaw.toInt() : null,
+      entriesCreated: count('entriesCreated'),
+      entriesAdopted: count('entriesAdopted'),
+      entriesRepaired: count('entriesRepaired'),
+      sessionsSkipped: count('sessionsSkipped'),
+      readPartial: raw['readPartial'] == true,
+      abortCode: abortRaw is String && abortRaw.isNotEmpty ? abortRaw : null,
     );
   }
 }
@@ -132,6 +245,7 @@ class WorkoutSyncStore {
     _reverse.clear();
     _ownerEmail = null;
     _lastSyncMs = null;
+    _lastRun = null;
     _warmed = false;
     _warmLoadedUnownedData = false;
   }
@@ -141,7 +255,7 @@ class WorkoutSyncStore {
   /// In-memory reverse index entryId → session key, rebuilt on
   /// load and maintained on every mutation. The History delete
   /// hook looks links up by entry.
-  final Map<int, String> _reverse = {};
+  final Map<String, String> _reverse = {};
 
   String? _ownerEmail;
   String? get ownerEmail => _ownerEmail;
@@ -152,6 +266,12 @@ class WorkoutSyncStore {
   /// read, including a genuinely-empty one). Never stamped on a
   /// failed read or a failed gate (DESIGN §3.3).
   int? get lastSyncMs => _lastSyncMs;
+
+  WorkoutSyncRunRecord? _lastRun;
+
+  /// The most recent sync run's diagnostics record (ROUND 3),
+  /// or null when no run has recorded one yet.
+  WorkoutSyncRunRecord? get lastRun => _lastRun;
 
   bool _warmed = false;
   bool get isWarmed => _warmed;
@@ -173,13 +293,41 @@ class WorkoutSyncStore {
 
   /// The link for an entry id (reverse lookup — the delete
   /// hook's entry point), or null when the entry is not linked.
-  WorkoutLink? linkForEntry(int entryId) {
+  WorkoutLink? linkForEntry(String entryId) {
     final key = _reverse[entryId];
     return key == null ? null : _links[key];
   }
 
   /// The dedup key an entry id is linked under, or null.
-  String? keyForEntry(int entryId) => _reverse[entryId];
+  String? keyForEntry(String entryId) => _reverse[entryId];
+
+  /// ROUND 4 (F1) display identity: true when [entryId] holds a
+  /// LIVE link whose origin is synced — the entry was created by
+  /// workout sync (a `linked` link, or an `adopted` link over a
+  /// synced-marked entry). Tombstoned links and manual-origin
+  /// links are NOT synced workouts for display. Synchronous and
+  /// memory-only: an unwarmed store knows no links and answers
+  /// false (History falls back to the entry's chips alone, the
+  /// same isWarmed discipline as its delete hook).
+  bool isSyncedWorkoutEntryId(String entryId) {
+    if (!_warmed) return false;
+    final link = linkForEntry(entryId);
+    if (link == null || link.isTombstoned) return false;
+    return link.origin == WorkoutLinkOrigin.synced;
+  }
+
+  /// Snapshot of every entry id that [isSyncedWorkoutEntryId]
+  /// holds for (empty when unwarmed).
+  Set<String> syncedWorkoutEntryIds() {
+    if (!_warmed) return const {};
+    return {
+      for (final link in _links.values)
+        if (!link.isTombstoned &&
+            link.origin == WorkoutLinkOrigin.synced &&
+            link.entryId != null)
+          link.entryId!,
+    };
+  }
 
   static String? _normalizeEmail(String? email) {
     final e = email?.trim().toLowerCase();
@@ -264,6 +412,7 @@ class WorkoutSyncStore {
     }
     final ls = map['lastSyncMs'];
     if (ls is num) _lastSyncMs = ls.toInt();
+    _lastRun = WorkoutSyncRunRecord.fromJson(map['lastRun']);
     _ownerEmail = blobOwner;
     if (expected != null) _ownerEmail = expected;
     _warmLoadedUnownedData = _links.isNotEmpty && _ownerEmail == null;
@@ -320,6 +469,7 @@ class WorkoutSyncStore {
         jsonEncode({
           'ownerEmail': _ownerEmail,
           if (_lastSyncMs != null) 'lastSyncMs': _lastSyncMs,
+          if (_lastRun != null) 'lastRun': _lastRun!.toJson(),
           'links': {
             for (final e in _links.entries) e.key: e.value.toJson(),
           },
@@ -339,7 +489,7 @@ class WorkoutSyncStore {
   /// has any link.
   Future<void> recordLink({
     required String key,
-    required int entryId,
+    required String entryId,
     required WorkoutLinkState state,
     required WorkoutLinkOrigin origin,
     String? hcId,
@@ -366,7 +516,7 @@ class WorkoutSyncStore {
   /// it exactly (via [restoreLink]), or null when the entry was
   /// never linked.
   Future<({String key, WorkoutLink link})?> tombstoneForEntry(
-      int entryId) async {
+      String entryId) async {
     await _ensureWarmed();
     final key = _reverse[entryId];
     if (key == null) return null;
@@ -388,6 +538,15 @@ class WorkoutSyncStore {
     _links[key] = prior;
     final entryId = prior.entryId;
     if (entryId != null) _reverse[entryId] = key;
+    await persist();
+  }
+
+  /// Records the diagnostics for a finished sync run and
+  /// persists (ROUND 3). Counts/codes only — see
+  /// [WorkoutSyncRunRecord].
+  Future<void> recordRun(WorkoutSyncRunRecord record) async {
+    await _ensureWarmed();
+    _lastRun = record;
     await persist();
   }
 

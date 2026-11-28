@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart'
     show feelingCheckInTag;
@@ -32,7 +33,7 @@ import 'package:tabs_lab/src/theme/skeleton.dart';
 /// charted); missing → empty/"--", never invented.
 class TrendsScreen extends StatefulWidget {
   final TabsBackend? backend;
-  final void Function(int entryId)? onNavigateToEntry;
+  final void Function(String entryId)? onNavigateToEntry;
 
   const TrendsScreen({super.key, this.backend, this.onNavigateToEntry});
 
@@ -41,10 +42,12 @@ class TrendsScreen extends StatefulWidget {
 }
 
 class TrendsEntry {
-  final int id;
+  // GAP-18: entry/category ids are strings (legacy ints in their
+  // decimal form, new rows random v4 UUIDs).
+  final String id;
   final String body;
   final int timestamp;
-  final int categoryId;
+  final String categoryId;
   final String chips;
 
   const TrendsEntry({
@@ -57,10 +60,10 @@ class TrendsEntry {
 
   factory TrendsEntry.fromJson(Map<String, dynamic> json) {
     return TrendsEntry(
-      id: parseLooseInt(json['id']),
+      id: idStringFromJson(json['id']),
       body: '${json['body'] ?? ''}',
       timestamp: parseEpochMs(json['timestamp']),
-      categoryId: parseLooseInt(json['categoryId']),
+      categoryId: idStringFromJson(json['categoryId']),
       chips: '${json['chips'] ?? ''}',
     );
   }
@@ -73,8 +76,8 @@ class _TrendsScreenState extends State<TrendsScreen> {
   String? _error;
   List<TrendsEntry> _entries = const [];
   List<TrendsCategory> _categories = const [];
-  Map<int, String> _categoryNames = const {};
-  Map<int, Color> _categoryColors = const {};
+  Map<String, String> _categoryNames = const {};
+  Map<String, Color> _categoryColors = const {};
 
   /// 0 = today; negative = days in the past.
   int _dayOffset = 0;
@@ -220,8 +223,8 @@ class _TrendsScreenState extends State<TrendsScreen> {
   /// all-time mode. (Native counts the selected day's entries; the
   /// Round 20b all-time view extends that scope to all days, so the
   /// Category Focus rows always agree with the chart above them.)
-  Map<int, int> get _frequencyByCategory {
-    final out = <int, int>{};
+  Map<String, int> get _frequencyByCategory {
+    final out = <String, int>{};
     for (final e in _entries) {
       if (e.timestamp <= 0) continue;
       final dt = DateTime.fromMillisecondsSinceEpoch(e.timestamp);
@@ -240,11 +243,11 @@ class _TrendsScreenState extends State<TrendsScreen> {
         backgroundColor: NotelColors.background,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back,
+          icon: Icon(Icons.arrow_back,
               color: NotelColors.textSecondary, semanticLabel: 'Back'),
           onPressed: () => Navigator.of(context).pop(),
         ),
-        title: const Text(
+        title: Text(
           'Visual Trends',
           style: TextStyle(
               fontSize: 20,
@@ -253,7 +256,7 @@ class _TrendsScreenState extends State<TrendsScreen> {
         ),
         actions: [
           IconButton(
-            icon: const Icon(Icons.list,
+            icon: Icon(Icons.list,
                 color: NotelColors.textSecondary,
                 semanticLabel: 'Most Used Symptoms'),
             onPressed: () =>
@@ -292,11 +295,11 @@ class _TrendsScreenState extends State<TrendsScreen> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Icon(Icons.cloud_off_outlined,
+              Icon(Icons.cloud_off_outlined,
                   size: 56, color: NotelColors.textSecondary),
               const SizedBox(height: 16),
               Text(_error!,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 14,
                       height: 1.5,
                       color: NotelColors.textSecondary),
@@ -380,7 +383,7 @@ class _TrendsScreenState extends State<TrendsScreen> {
                             style: TextStyle(
                                 fontSize: 13, color: NotelColors.primary)),
                         Text('$totalLogs Total Entries',
-                            style: const TextStyle(
+                            style: TextStyle(
                                 fontSize: 20,
                                 fontWeight: FontWeight.bold,
                                 color: NotelColors.textPrimary)),
@@ -438,7 +441,7 @@ class _TrendsScreenState extends State<TrendsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Category Focus',
+                  Text('Category Focus',
                       style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
@@ -573,7 +576,7 @@ class _TrendsScreenState extends State<TrendsScreen> {
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         IconButton(
-          icon: const Icon(Icons.chevron_left,
+          icon: Icon(Icons.chevron_left,
               color: NotelColors.textPrimary),
           onPressed: () => setState(() {
             _dayOffset -= 1;
@@ -590,7 +593,7 @@ class _TrendsScreenState extends State<TrendsScreen> {
             height: 48,
             child: Center(
               child: Text(_dateLabel(_selectedDate),
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.bold,
                       color: NotelColors.textPrimary)),
@@ -623,7 +626,7 @@ class _TrendsScreenState extends State<TrendsScreen> {
     // Native iterates the category list (server order) and shows the
     // ones with entries; entries pointing at an unknown category id
     // still get a fallback row after the known ones.
-    final knownIds = <int>{};
+    final knownIds = <String>{};
     for (final cat in _categories) {
       knownIds.add(cat.id);
       final count = freq[cat.id] ?? 0;
@@ -687,7 +690,7 @@ class _TrendsScreenState extends State<TrendsScreen> {
                         color: NotelColors.primaryText)),
               if (entry.timestamp > 0) const SizedBox(height: 4),
               Text(entry.body,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w500,
                       height: 1.45,
@@ -727,7 +730,7 @@ class _TrendsScreenState extends State<TrendsScreen> {
               textAlign: TextAlign.center),
           const SizedBox(height: 8),
           Text(body,
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 13,
                   height: 1.5,
                   color: NotelColors.textSecondary),
@@ -871,7 +874,7 @@ class _CategoryProgressRow extends StatelessWidget {
           children: [
             Flexible(
               child: Text(name,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 14, color: NotelColors.textPrimary),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis),
@@ -956,7 +959,7 @@ class _SymptomsDialog extends StatelessWidget {
                       color: NotelColors.primary)),
               const SizedBox(height: 16),
               if (chips.isEmpty)
-                const Text('No symptoms logged yet.',
+                Text('No symptoms logged yet.',
                     style: TextStyle(
                         fontSize: 14, color: NotelColors.textSecondary))
               else
@@ -1077,7 +1080,7 @@ List<TrendsEntry> parseTrendsEntries(dynamic raw) {
 }
 
 class TrendsCategory {
-  final int id;
+  final String id;
   final String name;
   final Color color;
 
@@ -1101,11 +1104,12 @@ List<TrendsCategory> parseTrendsCategories(dynamic raw) {
         } catch (_) {}
       }
       out.add(TrendsCategory(
-        // Category ids are int8 too — the server sends them as JSON
-        // strings ("1"), and a num-only parse zeroed every one of
-        // them, collapsing all categories onto id 0 (Round 36 fix:
-        // rows rendered "Category N" with the fallback color).
-        id: parseLooseInt(id),
+        // Category ids arrive as JSON strings ("1"), and a
+        // num-only parse zeroed every one of them, collapsing all
+        // categories onto id 0 (Round 36 fix: rows rendered
+        // "Category N" with the fallback color). GAP-18: UUID
+        // categories carry their id in `clientId` with `id` null.
+        id: idStringFromJson(c['clientId'] ?? id),
         name: '${c['name'] ?? 'Category'}',
         color: color,
       ));
@@ -1123,20 +1127,20 @@ List<TrendsCategory> parseTrendsCategories(dynamic raw) {
 /// the fallback those entries render as a raw "Category N" (fresh-
 /// account audit, Oct 28, 2026). A pulled row — including a user
 /// rename — always wins over this table.
-const Map<int, String> trendsDefaultCategoryNames = {
-  1: 'Symptoms',
-  2: 'Food & Eating',
-  3: 'Weight & Vitals',
-  4: 'Goals & Habits',
-  5: 'Sleep',
-  6: 'Mood & Energy',
-  7: 'General',
-  8: 'Medication',
+const Map<String, String> trendsDefaultCategoryNames = {
+  '1': 'Symptoms',
+  '2': 'Food & Eating',
+  '3': 'Weight & Vitals',
+  '4': 'Goals & Habits',
+  '5': 'Sleep',
+  '6': 'Mood & Energy',
+  '7': 'General',
+  '8': 'Medication',
 };
 
 /// Display name for a Trends category row: pulled name first, then
 /// the built-in default name, then the raw-id fallback.
-String resolveTrendsCategoryName(int id, Map<int, String> pulledNames) =>
+String resolveTrendsCategoryName(String id, Map<String, String> pulledNames) =>
     pulledNames[id] ?? trendsDefaultCategoryNames[id] ?? 'Category $id';
 
 /// Splits an entry's chips field into plain symptom/chip names.

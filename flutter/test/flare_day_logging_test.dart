@@ -51,8 +51,8 @@ final _catsFallbackHit = [_catJson(1, 'Renamed'), _catJson(6, 'Mood & Energy')];
 final _catsDoubleMiss = [_catJson(9, 'Renamed'), _catJson(6, 'Mood & Energy')];
 
 QuickLogEntry _entry({
-  int id = 1,
-  int categoryId = 3,
+  String id = '1',
+  String categoryId = '3',
   String body = 'x',
   String chips = '[]',
   int? ts,
@@ -75,7 +75,7 @@ Map<String, dynamic> _entryJson(QuickLogEntry e) => {
       'timestamp': e.timestamp,
     };
 
-QuickLogCategory _cat(int id, String name) => QuickLogCategory(
+QuickLogCategory _cat(String id, String name) => QuickLogCategory(
       id: id,
       name: name,
       icon: 'circle',
@@ -193,7 +193,7 @@ Finder _semantics(String label) => find.byWidgetPredicate(
 // ported verbatim in shape from jotapp-correlation's
 // correlation_engine.dart (deriveFlareDays + its helpers). ────────
 
-int? _resolveCorrelationCategoryId(
+String? _resolveCorrelationCategoryId(
   List<QuickLogCategory> categories, {
   required String name,
   required int fallbackId,
@@ -202,7 +202,7 @@ int? _resolveCorrelationCategoryId(
     if (c.name.trim().toLowerCase() == name.toLowerCase()) return c.id;
   }
   for (final c in categories) {
-    if (c.id == fallbackId) return c.id;
+    if (c.id == '$fallbackId') return c.id;
   }
   return null;
 }
@@ -339,14 +339,14 @@ void main() {
     test('6: typed record shape is exact', () {
       final now = DateTime(2026, 10, 28, 15, 30);
       final e = buildFlareEntry(
-        id: 12,
-        categoryId: 3,
+        id: '12',
+        categoryId: '3',
         severity: 'Rough',
         type: 'Dizzy',
         now: now,
       );
-      expect(e.id, 12);
-      expect(e.categoryId, 3);
+      expect(e.id, '12');
+      expect(e.categoryId, '3');
       expect(e.chips, '["Flare Day","Rough","Dizzy"]');
       expect(jsonDecode(e.chips), ['Flare Day', 'Rough', 'Dizzy']);
       expect(e.body, 'Flare day · Rough · Dizzy');
@@ -356,7 +356,7 @@ void main() {
 
     test('6: severity-only record carries the two-element chip list '
         'and the severity-only body', () {
-      final e = buildFlareEntry(id: 5, categoryId: 3, severity: 'Really bad');
+      final e = buildFlareEntry(id: '5', categoryId: '3', severity: 'Really bad');
       expect(jsonDecode(e.chips), ['Flare Day', 'Really bad']);
       expect(e.body, 'Flare day · Really bad');
       expect(e.manualText, '');
@@ -369,15 +369,15 @@ void main() {
         chips: '["Flare Day","Rough","Fog"]',
         ts: ms(DateTime(2026, 10, 28, 9, 0)),
       );
-      expect(hasFlareToday([flare], symptomsCategoryId: 3, now: now), isTrue);
+      expect(hasFlareToday([flare], symptomsCategoryId: '3', now: now), isTrue);
       expect(
-        findFlareRecord([flare], symptomsCategoryId: 3, now: now)?.id,
+        findFlareRecord([flare], symptomsCategoryId: '3', now: now)?.id,
         flare.id,
       );
       expect(
         hasFlareToday(
           [_entry(chips: '["Symptoms"]', ts: flare.timestamp)],
-          symptomsCategoryId: 3,
+          symptomsCategoryId: '3',
           now: now,
         ),
         isFalse,
@@ -386,12 +386,12 @@ void main() {
         hasFlareToday(
           [
             _entry(
-              categoryId: 6,
+              categoryId: '6',
               chips: '["Flare Day","Rough"]',
               ts: flare.timestamp,
             )
           ],
-          symptomsCategoryId: 3,
+          symptomsCategoryId: '3',
           now: now,
         ),
         isFalse,
@@ -404,7 +404,7 @@ void main() {
               ts: ms(DateTime(2026, 10, 27, 12, 0)),
             )
           ],
-          symptomsCategoryId: 3,
+          symptomsCategoryId: '3',
           now: now,
         ),
         isFalse,
@@ -418,22 +418,22 @@ void main() {
         ts: ms(DateTime(2026, 10, 28, 3, 59)),
       );
       final at0400 = _entry(
-        id: 2,
+        id: '2',
         chips: '["Flare Day","Rough"]',
         ts: ms(DateTime(2026, 10, 28, 4, 0)),
       );
       final morning = DateTime(2026, 10, 28, 5, 0);
       expect(
-        hasFlareToday([at0359], symptomsCategoryId: 3, now: morning),
+        hasFlareToday([at0359], symptomsCategoryId: '3', now: morning),
         isFalse,
       );
       expect(
-        hasFlareToday([at0400], symptomsCategoryId: 3, now: morning),
+        hasFlareToday([at0400], symptomsCategoryId: '3', now: morning),
         isTrue,
       );
       final beforeDawn = DateTime(2026, 10, 28, 3, 59);
       expect(
-        hasFlareToday([at0359], symptomsCategoryId: 3, now: beforeDawn),
+        hasFlareToday([at0359], symptomsCategoryId: '3', now: beforeDawn),
         isTrue,
       );
     });
@@ -441,8 +441,8 @@ void main() {
     test('8: amend reuses the id, updates severity/type, keeps one '
         'record, and refreshes updatedAt at push', () {
       final original = buildFlareEntry(
-        id: 9,
-        categoryId: 3,
+        id: '9',
+        categoryId: '3',
         severity: 'Rough',
         type: 'Fog',
         now: DateTime(2026, 10, 28, 8, 0),
@@ -451,7 +451,7 @@ void main() {
           amendFlareEntry(original, severity: 'Really bad', type: 'Pain');
       expect(amended.id, original.id);
       expect(amended.timestamp, original.timestamp);
-      expect(amended.categoryId, 3);
+      expect(amended.categoryId, '3');
       expect(jsonDecode(amended.chips), ['Flare Day', 'Really bad', 'Pain']);
       expect(amended.body, 'Flare day · Really bad · Pain');
       final sync = amended.toSyncJson();
@@ -466,7 +466,7 @@ void main() {
       final ordinary = _entry(chips: 'Headache, Pain', ts: ts);
       expect(parseFlareChips(ordinary.chips), ['Headache', 'Pain']);
       expect(
-        hasFlareToday([ordinary], symptomsCategoryId: 3, now: now),
+        hasFlareToday([ordinary], symptomsCategoryId: '3', now: now),
         isFalse,
       );
       final prose = _entry(chips: 'Not a Flare Day, honestly', ts: ts);
@@ -478,9 +478,9 @@ void main() {
 
     test('category resolution (Q4): name hit, fallback hit, double '
         'miss → null', () {
-      expect(resolveFlareCategoryId([_cat(3, 'Symptoms'), _cat(1, 'Other')]), 3);
-      expect(resolveFlareCategoryId([_cat(1, 'Renamed')]), 1);
-      expect(resolveFlareCategoryId([_cat(9, 'Renamed')]), isNull);
+      expect(resolveFlareCategoryId([_cat('3', 'Symptoms'), _cat('1', 'Other')]), '3');
+      expect(resolveFlareCategoryId([_cat('1', 'Renamed')]), '1');
+      expect(resolveFlareCategoryId([_cat('9', 'Renamed')]), isNull);
       expect(resolveFlareCategoryId(const []), isNull);
     });
 
@@ -508,8 +508,8 @@ void main() {
     test("legacy 'Bad' records: parse, and display exactly as "
         'recorded — never remapped', () {
       final legacy = buildFlareEntry(
-        id: 3,
-        categoryId: 3,
+        id: '3',
+        categoryId: '3',
         severity: 'Bad',
         type: 'Dizzy',
         now: DateTime(2026, 10, 28, 9, 0),
@@ -536,12 +536,12 @@ void main() {
     test('shape: Mood category, JSON chips in SHEET order regardless '
         'of tap order, Juno body, and NO Daily Ranking tag', () {
       final e = buildGoodEntry(
-        id: 21,
-        categoryId: 6,
+        id: '21',
+        categoryId: '6',
         options: ['Clear head', 'Energy'],
         now: DateTime(2026, 10, 28, 12, 0),
       );
-      expect(e.categoryId, 6);
+      expect(e.categoryId, '6');
       expect(jsonDecode(e.chips), ['Good Day', 'Energy', 'Clear head']);
       expect(e.body, 'Good day · Energy, Clear head');
       expect(e.manualText, '');
@@ -549,7 +549,7 @@ void main() {
       expect(goodOptionsOf(e), ['Energy', 'Clear head']);
       expect(goodBody(['Good mood']), 'Good day · Good mood');
       // An ordinary editable entry — never a locked check-in.
-      final cats = [_cat(3, 'Symptoms'), _cat(6, 'Mood & Energy')];
+      final cats = [_cat('3', 'Symptoms'), _cat('6', 'Mood & Energy')];
       expect(isLockedCheckInEntry(e, cats), isFalse);
     });
 
@@ -558,16 +558,16 @@ void main() {
       final now = DateTime(2026, 10, 28, 11, 0);
       final ts = DateTime(2026, 10, 28, 9, 0).millisecondsSinceEpoch;
       final good = _entry(
-        id: 8,
-        categoryId: 6,
+        id: '8',
+        categoryId: '6',
         chips: '["Good Day","Energy"]',
         ts: ts,
       );
-      expect(findGoodRecord([good], moodCategoryId: 6, now: now)?.id, 8);
+      expect(findGoodRecord([good], moodCategoryId: '6', now: now)?.id, '8');
       expect(
         findGoodRecord(
-          [_entry(id: 9, categoryId: 3, chips: '["Good Day","Energy"]', ts: ts)],
-          moodCategoryId: 6,
+          [_entry(id: '9', categoryId: '3', chips: '["Good Day","Energy"]', ts: ts)],
+          moodCategoryId: '6',
           now: now,
         ),
         isNull,
@@ -576,27 +576,27 @@ void main() {
         findGoodRecord(
           [
             _entry(
-              id: 10,
-              categoryId: 6,
+              id: '10',
+              categoryId: '6',
               chips: '["Good Day","Energy"]',
               ts: DateTime(2026, 10, 27, 12, 0).millisecondsSinceEpoch,
             )
           ],
-          moodCategoryId: 6,
+          moodCategoryId: '6',
           now: now,
         ),
         isNull,
       );
       expect(
         findGoodRecord(
-          [_entry(id: 11, categoryId: 6, chips: '["Energy"]', ts: ts)],
-          moodCategoryId: 6,
+          [_entry(id: '11', categoryId: '6', chips: '["Energy"]', ts: ts)],
+          moodCategoryId: '6',
           now: now,
         ),
         isNull,
       );
       final amended = amendGoodEntry(good, options: ['Good mood', 'Energy']);
-      expect(amended.id, 8);
+      expect(amended.id, '8');
       expect(amended.timestamp, ts);
       expect(jsonDecode(amended.chips), ['Good Day', 'Energy', 'Good mood']);
       expect(amended.body, 'Good day · Energy, Good mood');
@@ -778,22 +778,22 @@ void main() {
     test('every flare shape the merged flow writes satisfies '
         'deriveFlareDays (name-resolved Symptoms + Flare Day tag)',
         () {
-      final cats = [_cat(3, 'Symptoms'), _cat(6, 'Mood & Energy')];
+      final cats = [_cat('3', 'Symptoms'), _cat('6', 'Mood & Energy')];
       final now = DateTime(2026, 10, 28, 10, 0);
       final shapes = <QuickLogEntry>[
         // Number-origin, severity only (incl. dismissal-created).
-        buildFlareEntry(id: 1, categoryId: 3, severity: 'Really bad', now: now),
-        buildFlareEntry(id: 2, categoryId: 3, severity: 'Rough', now: now),
+        buildFlareEntry(id: '1', categoryId: '3', severity: 'Really bad', now: now),
+        buildFlareEntry(id: '2', categoryId: '3', severity: 'Rough', now: now),
         // Number-origin with a kind.
         buildFlareEntry(
-            id: 3, categoryId: 3, severity: 'Rough', type: 'Dizzy', now: now),
+            id: '3', categoryId: '3', severity: 'Rough', type: 'Dizzy', now: now),
         // Late-added (severity step + kind / severity only).
         buildFlareEntry(
-            id: 4, categoryId: 3, severity: 'Rough', type: 'Crash', now: now),
-        buildFlareEntry(id: 5, categoryId: 3, severity: 'Really bad', now: now),
+            id: '4', categoryId: '3', severity: 'Rough', type: 'Crash', now: now),
+        buildFlareEntry(id: '5', categoryId: '3', severity: 'Really bad', now: now),
         // Amended in place.
         amendFlareEntry(
-          buildFlareEntry(id: 6, categoryId: 3, severity: 'Rough', now: now),
+          buildFlareEntry(id: '6', categoryId: '3', severity: 'Rough', now: now),
           severity: 'Rough',
           type: 'Pain',
         ),
@@ -807,16 +807,16 @@ void main() {
       }
       // Fallback-1 resolution also counts a fallback-filed record.
       final fallbackShape =
-          buildFlareEntry(id: 7, categoryId: 1, severity: 'Rough', now: now);
+          buildFlareEntry(id: '7', categoryId: '1', severity: 'Rough', now: now);
       expect(
-        _deriveFlareDays([fallbackShape], [_cat(1, 'Renamed')]),
+        _deriveFlareDays([fallbackShape], [_cat('1', 'Renamed')]),
         {'2026-10-28'},
       );
       // And a good-day / ranking record never counts as a flare day.
       final good = buildGoodEntry(
-          id: 8, categoryId: 6, options: ['Energy'], now: now);
+          id: '8', categoryId: '6', options: ['Energy'], now: now);
       final ranking =
-          buildFeelingEntry(level: 2, categoryId: 6, id: 9, now: now);
+          buildFeelingEntry(level: 2, categoryId: '6', id: '9', now: now);
       expect(_deriveFlareDays([good, ranking], cats), isEmpty);
     });
   });
@@ -1278,7 +1278,7 @@ void main() {
         'the kind sheet opens, and a kind tap amends that SAME '
         'record — one flare record, one ranking', (tester) async {
       final server = _Server(
-        [_entryJson(_entry(id: 41, body: 'headache'))],
+        [_entryJson(_entry(id: '41', body: 'headache'))],
         categories: _catsNameHit,
       );
       server.postGate = Completer<void>();
@@ -1297,7 +1297,7 @@ void main() {
           .entry;
       expect(jsonDecode(stagedFlare.chips), ['Flare Day', 'Really bad']);
       expect(stagedFlare.body, 'Flare day · Really bad');
-      expect(stagedFlare.categoryId, 3);
+      expect(stagedFlare.categoryId, '3');
       expect(server.capturedPosts, isEmpty);
       expect(find.byType(SnackBar), findsNothing);
 
@@ -1557,15 +1557,15 @@ void main() {
       final server = _Server(
         [
           _entryJson(_entry(
-            id: 40,
-            categoryId: 6,
+            id: '40',
+            categoryId: '6',
             body: 'Feeling: 4/5 Today',
             chips: '["Daily Ranking"]',
             ts: now,
           )),
           _entryJson(_entry(
-            id: 41,
-            categoryId: 6,
+            id: '41',
+            categoryId: '6',
             body: 'Good day · Energy',
             chips: '["Good Day","Energy"]',
             ts: now,
@@ -1631,15 +1631,15 @@ void main() {
       final server = _Server(
         [
           _entryJson(_entry(
-            id: 40,
-            categoryId: 6,
+            id: '40',
+            categoryId: '6',
             body: 'Feeling: 4/5 Today',
             chips: '["Daily Ranking"]',
             ts: now,
           )),
           _entryJson(_entry(
-            id: 41,
-            categoryId: 3,
+            id: '41',
+            categoryId: '3',
             body: 'Flare day · Bad · Crash',
             chips: '["Flare Day","Bad","Crash"]',
             ts: now,
@@ -1671,11 +1671,13 @@ void main() {
       final server = _Server([], categories: _catsNameHit);
       server.postGate = Completer<void>();
       await pumpHome(tester, server);
-      // Ranking stage = allocate persist + stage persist (2 writes,
-      // push gated so no flush bookkeeping writes interleave).
-      // Every later disk write fails: the flare stage cannot land.
+      // Ranking stage = its stage persist (1 write; GAP-18
+      // allocation is a local UUID draw and persists nothing, and
+      // the push is gated so no flush bookkeeping writes
+      // interleave). Every later disk write fails: the flare
+      // stage cannot land.
       diskWrites = 0;
-      diskFailAfter = 2;
+      diskFailAfter = 1;
       await tester.tap(find.text('1'));
       await _pumpUntil(
         tester,
@@ -1719,7 +1721,7 @@ void main() {
       final server = _Server([], categories: _catsNameHit);
       await pumpHome(tester, server);
       diskWrites = 0;
-      diskFailAfter = 2;
+      diskFailAfter = 1;
       await tester.tap(find.text('4'));
       await _pumpUntil(
         tester,
@@ -1754,8 +1756,8 @@ void main() {
       final outbox = LogEntryOutbox.instance;
       final entry = buildFeelingEntry(
         level: 2,
-        categoryId: 6,
-        id: 77,
+        categoryId: '6',
+        id: '77',
       );
       await tester.runAsync(
         () => outbox.stage(entry, serverKnown: false, ownerEmail: _owner),
@@ -1868,7 +1870,7 @@ void main() {
       // interleave). Every later disk write fails: the flare
       // pre-stage (local, Vera F5) cannot land.
       diskWrites = 0;
-      diskFailAfter = 2;
+      diskFailAfter = 1;
       await tester.tap(find.text('2'));
       await _pumpUntil(
         tester,
@@ -1925,7 +1927,7 @@ void main() {
       server.postGate = Completer<void>();
       await pumpHome(tester, server);
       diskWrites = 0;
-      diskFailAfter = 2;
+      diskFailAfter = 1;
       await tester.tap(find.text('2'));
       await _pumpUntil(
         tester,
@@ -2024,15 +2026,15 @@ void main() {
       final server = _Server(
         [
           _entryJson(_entry(
-            id: 40,
-            categoryId: 6,
+            id: '40',
+            categoryId: '6',
             body: 'Feeling: 4/5 Today',
             chips: '["Daily Ranking"]',
             ts: now,
           )),
           _entryJson(_entry(
-            id: 41,
-            categoryId: 3,
+            id: '41',
+            categoryId: '3',
             body: 'Flare day',
             chips: '["Flare Day"]',
             ts: now,
@@ -2100,8 +2102,8 @@ void main() {
         (tester) async {
       final server = _Server([], categories: _catsNameHit);
       final outbox = LogEntryOutbox.instance;
-      final ranking = buildFeelingEntry(level: 2, categoryId: 6, id: 77);
-      final flare = buildFlareEntry(id: 78, categoryId: 3, severity: 'Rough');
+      final ranking = buildFeelingEntry(level: 2, categoryId: '6', id: '77');
+      final flare = buildFlareEntry(id: '78', categoryId: '3', severity: 'Rough');
       // Staged through the same outbox stage the new local path
       // (Vera F5a) lands in — durable on disk, never pushed.
       await tester.runAsync(() async {
@@ -2150,7 +2152,7 @@ void main() {
         for (var i = 6; i >= 0; i--) ds(now.subtract(Duration(days: i))),
       ];
       final labels = [for (final _ in dateStrs) 'X'];
-      final flare = buildFlareEntry(id: 1, categoryId: 3, severity: 'Rough');
+      final flare = buildFlareEntry(id: '1', categoryId: '3', severity: 'Rough');
       final data = buildLogsMetric(dateStrs, labels, [flare.timestamp]);
       expect(data.points.last.value, 1);
       expect(data.averageOrTotalText, '7-Day Total: 1 logs');
@@ -2161,8 +2163,8 @@ void main() {
         'normal, unlocked logged entry, its body exactly as '
         'recorded (legacy Bad included)', (tester) async {
       final flare = buildFlareEntry(
-        id: 42,
-        categoryId: 3,
+        id: '42',
+        categoryId: '3',
         severity: 'Bad',
         type: 'Dizzy',
       );

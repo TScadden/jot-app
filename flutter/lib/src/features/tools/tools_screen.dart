@@ -19,6 +19,7 @@ import 'package:tabs_lab/src/features/tools/research_screen.dart';
 import 'package:tabs_lab/src/features/tools/tips_tricks_screen.dart';
 import 'package:tabs_lab/src/features/tools/tool_placeholder_screen.dart';
 import 'package:tabs_lab/src/features/tools/trends_screen.dart';
+import 'package:tabs_lab/src/features/shell/tablet_content_shell.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
@@ -66,20 +67,49 @@ const List<ToolTile> defaultToolTiles = [
   ToolTile('reminders', 'Reminders', Icons.notifications, 'Scheduled alerts'),
   ToolTile('lists', 'Lists', Icons.list, 'Checklists & Tasks'),
   ToolTile('notes', 'Notes', Icons.edit, 'Quick notes & thoughts'),
-  ToolTile('project_focus', 'Project Focus', Icons.science, 'Track experiments'),
-  ToolTile('body_info', 'Body Info', Icons.accessibility_new, 'Impact & Side Effects'),
-  ToolTile('tips_and_tricks', 'Tips and Tricks', Icons.lightbulb, 'Master your data'),
-  ToolTile('health_coach', 'Health Coach', Icons.question_mark, 'Personalized Advice'),
+  ToolTile(
+    'project_focus',
+    'Project Focus',
+    Icons.science,
+    'Track experiments',
+  ),
+  ToolTile(
+    'body_info',
+    'Body Info',
+    Icons.accessibility_new,
+    'Impact & Side Effects',
+  ),
+  ToolTile(
+    'tips_and_tricks',
+    'Tips and Tricks',
+    Icons.lightbulb,
+    'Master your data',
+  ),
+  ToolTile(
+    'health_coach',
+    'Health Coach',
+    Icons.question_mark,
+    'Personalized Advice',
+  ),
   ToolTile('key_metrics', 'Key Metrics', Icons.bar_chart, 'Your Body Data'),
   ToolTile('trends', 'Trends', Icons.trending_up, 'Patterns over time'),
-  ToolTile('blood_pressure', 'Blood Pressure', Icons.favorite, 'Systolic & Diastolic'),
+  ToolTile(
+    'blood_pressure',
+    'Blood Pressure',
+    Icons.favorite,
+    'Systolic & Diastolic',
+  ),
   ToolTile('food', 'Food', Icons.restaurant, 'Sensitivity Checker'),
   ToolTile('research', 'Research', Icons.menu_book, 'Health research library'),
 ];
 
 /// Pure reorder helper: moves [draggedId] to [targetId]'s position.
 /// Returns the original list (same instance) when the move is a no-op.
-List<ToolTile> moveTile(List<ToolTile> tiles, String draggedId, String targetId) {
+List<ToolTile> moveTile(
+  List<ToolTile> tiles,
+  String draggedId,
+  String targetId,
+) {
   final from = tiles.indexWhere((t) => t.id == draggedId);
   final to = tiles.indexWhere((t) => t.id == targetId);
   if (from < 0 || to < 0 || from == to) return tiles;
@@ -108,10 +138,10 @@ List<ToolTile> applyTileOrder(List<ToolTile> defaults, List<String> savedIds) {
 class ToolOrderStore {
   static const String storageKey = 'tools_tile_order_v1';
 
-  Future<String?> Function(String key) _read =
-      (key) => const FlutterSecureStorage().read(key: key);
-  Future<void> Function(String key, String value) _write =
-      (key, value) => const FlutterSecureStorage().write(key: key, value: value);
+  Future<String?> Function(String key) _read = (key) =>
+      const FlutterSecureStorage().read(key: key);
+  Future<void> Function(String key, String value) _write = (key, value) =>
+      const FlutterSecureStorage().write(key: key, value: value);
 
   /// Test seam.
   void debugSetIO({
@@ -165,11 +195,12 @@ class ToolsScreen extends StatefulWidget {
   /// Settings screen.
   final RevenueCatService? revenueCatService;
 
-  const ToolsScreen(
-      {super.key,
-      this.orderStore,
-      this.billingService,
-      this.revenueCatService});
+  const ToolsScreen({
+    super.key,
+    this.orderStore,
+    this.billingService,
+    this.revenueCatService,
+  });
 
   @override
   State<ToolsScreen> createState() => _ToolsScreenState();
@@ -244,8 +275,9 @@ class _ToolsScreenState extends State<ToolsScreen>
       'blood_pressure' => const BloodPressureToolScreen(),
       'food' => const FoodToolScreen(),
       'research' => ResearchToolScreen(
-          billingService: widget.billingService,
-          revenueCatService: widget.revenueCatService),
+        billingService: widget.billingService,
+        revenueCatService: widget.revenueCatService,
+      ),
       _ => ToolPlaceholderScreen(tile: tile),
     };
     Navigator.of(context).push(
@@ -276,7 +308,7 @@ class _ToolsScreenState extends State<ToolsScreen>
         backgroundColor: NotelColors.background,
         elevation: 0,
         automaticallyImplyLeading: false,
-        title: const Text(
+        title: Text(
           'Tools',
           style: TextStyle(
             fontSize: 22,
@@ -305,7 +337,9 @@ class _ToolsScreenState extends State<ToolsScreen>
                       widthFactor: 1,
                       child: Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 6),
+                          horizontal: 14,
+                          vertical: 6,
+                        ),
                         decoration: BoxDecoration(
                           color: NotelColors.primary,
                           borderRadius: BorderRadius.circular(12),
@@ -334,7 +368,7 @@ class _ToolsScreenState extends State<ToolsScreen>
           else
             IconButton(
               onPressed: () => setState(() => _editMode = true),
-              icon: const Icon(
+              icon: Icon(
                 Icons.swap_vert,
                 semanticLabel: 'Reorder tiles',
                 color: NotelColors.textSecondary,
@@ -349,15 +383,40 @@ class _ToolsScreenState extends State<ToolsScreen>
             child: _InfoBanner(editMode: _editMode),
           ),
           Expanded(
-            child: GridView.count(
-              crossAxisCount: 2,
-              mainAxisSpacing: 14,
-              crossAxisSpacing: 14,
-              childAspectRatio: 1.0,
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 110),
-              children: [
-                for (final tile in _tiles) _reorderableCell(tile),
-              ],
+            // MERGE (tablet + GAP-13): column count follows the
+            // EFFECTIVE content width (LayoutBuilder constraints, so
+            // split panes behave like phones) — 2 below
+            // TabletContentShell.wideBreakpoint, 4 at/above it —
+            // while the row extent grows with the effective text
+            // scale (GAP-13: a fixed square overflows its Column at
+            // 2.0x/3.0x; +100dp per scale step above 1.0, capped at
+            // 3.0, measured for the tile's title/description block).
+            // The grid scrolls, so taller rows stay usable.
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final crossAxisCount =
+                    constraints.maxWidth >= TabletContentShell.wideBreakpoint
+                        ? 4
+                        : 2;
+                final cellWidth = (constraints.maxWidth -
+                        32 -
+                        (crossAxisCount - 1) * 14) /
+                    crossAxisCount;
+                final scale = MediaQuery.textScalerOf(context).scale(15) / 15;
+                final extra = (scale - 1).clamp(0.0, 2.0) * 100;
+                return GridView(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: crossAxisCount,
+                    mainAxisSpacing: 14,
+                    crossAxisSpacing: 14,
+                    mainAxisExtent: cellWidth + extra,
+                  ),
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 110),
+                  children: [
+                    for (final tile in _tiles) _reorderableCell(tile)
+                  ],
+                );
+              },
             ),
           ),
         ],
@@ -380,27 +439,34 @@ class _ToolsScreenState extends State<ToolsScreen>
       editMode: _editMode,
       onTap: () => _onTileTap(tile),
     );
-    return DragTarget<ToolTile>(
-      onWillAcceptWithDetails: (details) => details.data.id != tile.id,
-      onAcceptWithDetails: (details) => _reorder(details.data.id, tile.id),
-      builder: (context, candidate, rejected) {
-        return LongPressDraggable<ToolTile>(
-          data: tile,
-          delay: const Duration(milliseconds: 350),
-          onDragStarted: () {
-            if (!_editMode) setState(() => _editMode = true);
-          },
-          feedback: Material(
-            color: Colors.transparent,
-            child: SizedBox(
-              width: (MediaQuery.sizeOf(context).width - 32 - 14) / 2,
-              child: _ToolCard(tile: tile, editMode: true, dragging: true),
+    // The feedback tile takes its width from the grid cell's own
+    // LayoutBuilder constraints — the effective (post-cap) cell
+    // width by construction, so the dragged tile always matches the
+    // cell it came from at every window size and column count. No
+    // raw screen/MediaQuery width is consulted (Juno C4).
+    return LayoutBuilder(
+      builder: (context, cellConstraints) => DragTarget<ToolTile>(
+        onWillAcceptWithDetails: (details) => details.data.id != tile.id,
+        onAcceptWithDetails: (details) => _reorder(details.data.id, tile.id),
+        builder: (context, candidate, rejected) {
+          return LongPressDraggable<ToolTile>(
+            data: tile,
+            delay: const Duration(milliseconds: 350),
+            onDragStarted: () {
+              if (!_editMode) setState(() => _editMode = true);
+            },
+            feedback: Material(
+              color: Colors.transparent,
+              child: SizedBox(
+                width: cellConstraints.maxWidth,
+                child: _ToolCard(tile: tile, editMode: true, dragging: true),
+              ),
             ),
-          ),
-          childWhenDragging: Opacity(opacity: 0.25, child: card),
-          child: card,
-        );
-      },
+            childWhenDragging: Opacity(opacity: 0.25, child: card),
+            child: card,
+          );
+        },
+      ),
     );
   }
 }
@@ -438,8 +504,7 @@ class _InfoBanner extends StatelessWidget {
                   : 'Explore your health resources. Long-press to reorder.',
               style: TextStyle(
                 fontSize: 12,
-                fontWeight:
-                    editMode ? FontWeight.bold : FontWeight.w500,
+                fontWeight: editMode ? FontWeight.bold : FontWeight.w500,
                 color: editMode
                     ? NotelColors.primaryText
                     : NotelColors.textSecondary,
@@ -470,17 +535,14 @@ class _ToolCard extends StatelessWidget {
     final borderColor = dragging
         ? NotelColors.primary
         : editMode
-            ? NotelColors.primary.withValues(alpha: 0.45)
-            : NotelColors.cardBorder;
+        ? NotelColors.primary.withValues(alpha: 0.45)
+        : NotelColors.cardBorder;
     final card = Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: NotelColors.surface,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: borderColor,
-          width: dragging ? 2 : 1,
-        ),
+        border: Border.all(color: borderColor, width: dragging ? 2 : 1),
         boxShadow: dragging
             ? [
                 BoxShadow(
@@ -516,7 +578,7 @@ class _ToolCard extends StatelessWidget {
                 children: [
                   Text(
                     tile.title,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.bold,
                       height: 1.27,
@@ -528,7 +590,7 @@ class _ToolCard extends StatelessWidget {
                     tile.description,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 11,
                       height: 1.27,
                       color: NotelColors.textSecondary,
@@ -539,13 +601,13 @@ class _ToolCard extends StatelessWidget {
             ],
           ),
           if (editMode && !dragging)
-            const Positioned(
+            Positioned(
               top: 0,
               right: 0,
               child: Icon(
                 Icons.drag_handle,
                 size: 20,
-                color: Color(0x997C6EFF),
+                color: NotelColors.primary.withValues(alpha: 0.6),
                 semanticLabel: 'Drag handle',
               ),
             ),
@@ -553,9 +615,7 @@ class _ToolCard extends StatelessWidget {
       ),
     );
 
-    final scaled = dragging
-        ? Transform.scale(scale: 1.05, child: card)
-        : card;
+    final scaled = dragging ? Transform.scale(scale: 1.05, child: card) : card;
 
     if (onTap == null || editMode) return scaled;
     return GestureDetector(onTap: onTap, child: scaled);

@@ -126,7 +126,7 @@ bool chipsContainFeelingTag(String chipsJson) {
 /// +24h end exactly.
 bool hasFeelingCheckIn(
   List<QuickLogEntry> entries, {
-  required int moodCategoryId,
+  required String moodCategoryId,
   DateTime? now,
   DateTime? windowEnd,
 }) =>
@@ -146,7 +146,7 @@ bool hasFeelingCheckIn(
 /// [hasFeelingCheckIn]); null = the day's own +24h end.
 QuickLogEntry? findFeelingCheckInEntry(
   List<QuickLogEntry> entries, {
-  required int moodCategoryId,
+  required String moodCategoryId,
   DateTime? now,
   DateTime? windowEnd,
 }) {
@@ -179,14 +179,14 @@ int? feelingRankingOf(QuickLogEntry entry) {
 /// first, then the native fallback id when a category carries it.
 /// Null when neither resolves — the caller hides the card rather than
 /// writing into an unknown category.
-int? resolveFeelingCategoryId(List<QuickLogCategory> categories) {
+String? resolveFeelingCategoryId(List<QuickLogCategory> categories) {
   for (final c in categories) {
     if (c.name.trim().toLowerCase() == feelingCategoryName.toLowerCase()) {
       return c.id;
     }
   }
   for (final c in categories) {
-    if (c.id == feelingCategoryFallbackId) return c.id;
+    if (c.id == '$feelingCategoryFallbackId') return c.id;
   }
   return null;
 }
@@ -201,8 +201,8 @@ int? resolveFeelingCategoryId(List<QuickLogCategory> categories) {
 /// fallback form of this builder.
 QuickLogEntry buildFeelingEntry({
   required int level,
-  required int categoryId,
-  required int id,
+  required String categoryId,
+  required String id,
   DateTime? now,
 }) {
   return QuickLogEntry(
@@ -344,7 +344,7 @@ class _FeelingCheckInCardState extends State<FeelingCheckInCard>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  const Text(
+                  Text(
                     'How are you feeling?',
                     style: TextStyle(
                       fontSize: 13,
@@ -377,7 +377,7 @@ class _FeelingCheckInCardState extends State<FeelingCheckInCard>
                               // is printed before it.
                               Text(
                                 feelingWordForRanking(level),
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 10,
                                   fontWeight: FontWeight.w500,
                                   color: NotelColors.textSecondary,

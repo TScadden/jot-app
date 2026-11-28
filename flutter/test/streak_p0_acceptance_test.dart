@@ -27,9 +27,9 @@ import 'package:tabs_lab/src/features/home/streak_share_card.dart';
 /// A1 strip, the A2 absent-field, and the equal-stamp regression
 /// tests FAIL on d06593fc and pass with the fix.
 void main() {
-  const medCat = 8;
-  const moodCat = 6;
-  const goalsCat = 4;
+  const medCat = '8';
+  const moodCat = '6';
+  const goalsCat = '4';
 
   // Wed Nov 18, 2026 — the founder's report day.
   final now = DateTime(2026, 11, 18, 19);
@@ -46,8 +46,8 @@ void main() {
   }
 
   QuickLogEntry entry({
-    required int id,
-    required int cat,
+    required String id,
+    required String cat,
     required String body,
     String chips = '[]',
     required DateTime at,
@@ -62,7 +62,7 @@ void main() {
       );
 
   QuickLogEntry checkIn() => entry(
-        id: 100,
+        id: '100',
         cat: moodCat,
         body: 'Feeling: 1/5 Today',
         chips: jsonEncode(const [feelingCheckInTag]),
@@ -497,13 +497,13 @@ void main() {
       );
       final entries = [
         entry(
-          id: 1,
+          id: '1',
           cat: medCat,
           body: 'Took Desvenlafaxine Succinate ER 50 mg',
           at: DateTime(2026, 11, 18, 8),
         ),
         entry(
-          id: 2,
+          id: '2',
           cat: medCat,
           body: 'Took Ivabradine 7.5 mg',
           at: DateTime(2026, 11, 18, 8),

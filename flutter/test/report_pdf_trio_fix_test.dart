@@ -91,16 +91,16 @@ class FakeHc extends HealthConnectService {
   }
 }
 
-QuickLogCategory cat(int id, String name) => QuickLogCategory(
+QuickLogCategory cat(String id, String name) => QuickLogCategory(
   id: id,
   name: name,
   icon: 'x',
   colorHex: '#FF0000',
   isDefault: true,
-  sortOrder: id,
+  sortOrder: int.tryParse(id) ?? 0,
 );
 
-QuickLogEntry entry(int id, int catId, int ts) => QuickLogEntry(
+QuickLogEntry entry(String id, String catId, int ts) => QuickLogEntry(
   id: id,
   categoryId: catId,
   body: 'b$id',
@@ -317,10 +317,10 @@ void main() {
       expect(profile.activeMedications.map((m) => m.name), trueActives);
 
       final backend = FakeBackend()
-        ..entries = [entry(1, 1, DateTime.now().millisecondsSinceEpoch)];
+        ..entries = [entry('1', '1', DateTime.now().millisecondsSinceEpoch)];
       final snap = await ReportDataCollector(backend: backend, hc: FakeHc())
           .collect(
-            selectedCategories: [cat(1, 'Symptoms')],
+            selectedCategories: [cat('1', 'Symptoms')],
             last30Days: true,
             profile: profile,
           );
@@ -371,10 +371,10 @@ void main() {
           MedicationEntry.fromBlobRow(row)!,
       ];
       final backend = FakeBackend()
-        ..entries = [entry(1, 1, DateTime.now().millisecondsSinceEpoch)];
+        ..entries = [entry('1', '1', DateTime.now().millisecondsSinceEpoch)];
       final snap = await ReportDataCollector(backend: backend, hc: FakeHc())
           .collect(
-            selectedCategories: [cat(1, 'Symptoms')],
+            selectedCategories: [cat('1', 'Symptoms')],
             last30Days: true,
             profile: ReportProfileInput(activeMedications: parsed),
           );
@@ -391,10 +391,10 @@ void main() {
           ]),
         );
         final backend = FakeBackend()
-          ..entries = [entry(1, 1, DateTime.now().millisecondsSinceEpoch)];
+          ..entries = [entry('1', '1', DateTime.now().millisecondsSinceEpoch)];
         final snap = await ReportDataCollector(backend: backend, hc: FakeHc())
             .collect(
-              selectedCategories: [cat(1, 'Symptoms')],
+              selectedCategories: [cat('1', 'Symptoms')],
               last30Days: true,
               profile: profile,
             );
@@ -600,7 +600,7 @@ void main() {
       aiCall,
     ) async {
       final backend = FakeBackend()
-        ..entries = [entry(1, 1, DateTime.now().millisecondsSinceEpoch)];
+        ..entries = [entry('1', '1', DateTime.now().millisecondsSinceEpoch)];
       final pipeline = ReportGenerationPipeline(
         collector: ReportDataCollector(backend: backend, hc: FakeHc()),
         backend: backend,
@@ -608,7 +608,7 @@ void main() {
         delay: (_) async {},
       );
       final outcome = await pipeline.generate(
-        selectedCategories: [cat(1, 'Symptoms')],
+        selectedCategories: [cat('1', 'Symptoms')],
         last30Days: true,
         profile: const ReportProfileInput(),
         renderPdf: (
@@ -800,14 +800,14 @@ void main() {
       void Function(List<int> bytes, String name)? onSave,
     }) {
       final backend = FakeBackend()
-        ..entries = [entry(1, 1, DateTime.now().millisecondsSinceEpoch)];
+        ..entries = [entry('1', '1', DateTime.now().millisecondsSinceEpoch)];
       final pipeline = ReportGenerationPipeline(
         collector: ReportDataCollector(backend: backend, hc: FakeHc()),
         backend: backend,
         delay: (_) async {},
       );
       return pipeline.generate(
-        selectedCategories: [cat(1, 'Symptoms')],
+        selectedCategories: [cat('1', 'Symptoms')],
         last30Days: true,
         profile: const ReportProfileInput(),
         renderPdf: (
@@ -903,8 +903,8 @@ void main() {
         delete: (k) async => mem.remove(k),
       );
       final backend = FakeBackend()
-        ..categories = [cat(1, 'Symptoms'), cat(5, 'Sleep')]
-        ..entries = [entry(1, 1, DateTime.now().millisecondsSinceEpoch)];
+        ..categories = [cat('1', 'Symptoms'), cat('5', 'Sleep')]
+        ..entries = [entry('1', '1', DateTime.now().millisecondsSinceEpoch)];
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(

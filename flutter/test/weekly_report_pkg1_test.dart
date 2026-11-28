@@ -24,9 +24,9 @@ final _week = WeeklyWeekWindow(DateTime(2026, 11, 9), DateTime(2026, 11, 15));
 final _prevWeek =
     WeeklyWeekWindow(DateTime(2026, 11, 2), DateTime(2026, 11, 8));
 
-QuickLogEntry _entry(int id, DateTime day) => QuickLogEntry(
+QuickLogEntry _entry(String id, DateTime day) => QuickLogEntry(
       id: id,
-      categoryId: 1,
+      categoryId: '1',
       body: 'entry $id',
       chips: '',
       manualText: '',
@@ -35,7 +35,7 @@ QuickLogEntry _entry(int id, DateTime day) => QuickLogEntry(
     );
 
 List<QuickLogEntry> _entriesOn(List<DateTime> days) =>
-    [for (var i = 0; i < days.length; i++) _entry(i + 1, days[i])];
+    [for (var i = 0; i < days.length; i++) _entry('${i + 1}', days[i])];
 
 List<(String, int)> _seriesOn(List<DateTime> days, int value) =>
     [for (final d in days) (dateStrOf(d), value)];
@@ -55,7 +55,7 @@ ReportSnapshot _snap({
     generationTimestampMs:
         DateTime(2026, 11, 18, 12).millisecondsSinceEpoch,
     logEntries: entries,
-    categoriesMap: const {1: 'Symptoms'},
+    categoriesMap: const {'1': 'Symptoms'},
     dailyScoreSeries: scores,
     sleepSeries: sleep,
     sectionMetadata: meta,
@@ -138,9 +138,9 @@ void main() {
     // tests only bite in a DST-observing zone — the package suite
     // is run under TZ=America/Denver for them (fall-back:
     // Sun Nov 1, 2026; spring-forward: Sun Mar 8, 2026).
-    QuickLogEntry entryAt(int id, DateTime at) => QuickLogEntry(
+    QuickLogEntry entryAt(String id, DateTime at) => QuickLogEntry(
           id: id,
-          categoryId: 1,
+          categoryId: '1',
           body: 'entry $id',
           chips: '',
           manualText: '',
@@ -178,7 +178,7 @@ void main() {
     test('fall-back week: a Monday 00:30 log entry falls inside '
         'the window (and the edges stop exactly at midnight)', () {
       final w = WeeklyWeekWindow.containing(DateTime(2026, 10, 29));
-      final monday0030 = entryAt(1, DateTime(2026, 10, 26, 0, 30));
+      final monday0030 = entryAt('1', DateTime(2026, 10, 26, 0, 30));
       expect(monday0030.timestamp, greaterThanOrEqualTo(w.startMs));
       expect(monday0030.timestamp, lessThan(w.endExclusiveMs));
       // The evaluator counts that Monday as a logged day.
@@ -189,9 +189,9 @@ void main() {
       );
       expect(ev.loggedDays, 1);
       // Sunday's last hour is inside; next Monday 00:30 is not.
-      final sunday2330 = entryAt(2, DateTime(2026, 11, 1, 23, 30));
+      final sunday2330 = entryAt('2', DateTime(2026, 11, 1, 23, 30));
       expect(sunday2330.timestamp, lessThan(w.endExclusiveMs));
-      final nextMonday0030 = entryAt(3, DateTime(2026, 11, 2, 0, 30));
+      final nextMonday0030 = entryAt('3', DateTime(2026, 11, 2, 0, 30));
       expect(nextMonday0030.timestamp,
           greaterThanOrEqualTo(w.endExclusiveMs));
     });
@@ -215,7 +215,7 @@ void main() {
           WeeklyWeekWindow.mostRecentClosed(DateTime(2026, 3, 11, 12));
       expect(closed, w);
       // A Monday 00:30 log entry falls inside this window too.
-      final monday0030 = entryAt(1, DateTime(2026, 3, 2, 0, 30));
+      final monday0030 = entryAt('1', DateTime(2026, 3, 2, 0, 30));
       expect(monday0030.timestamp, greaterThanOrEqualTo(w.startMs));
       expect(monday0030.timestamp, lessThan(w.endExclusiveMs));
       final ev = evaluateWeeklyCompleteness(

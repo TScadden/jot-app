@@ -131,15 +131,15 @@ class FakeNotifier implements ReportReadyNotifier {
   }
 }
 
-QuickLogCategory cat(int id, String name) => QuickLogCategory(
+QuickLogCategory cat(String id, String name) => QuickLogCategory(
     id: id,
     name: name,
     icon: 'x',
     colorHex: '#FF0000',
     isDefault: true,
-    sortOrder: id);
+    sortOrder: int.tryParse(id) ?? 0);
 
-QuickLogEntry entry(int id, int catId, int ts) => QuickLogEntry(
+QuickLogEntry entry(String id, String catId, int ts) => QuickLogEntry(
     id: id, categoryId: catId, body: 'b$id', chips: '', manualText: '', timestamp: ts);
 
 /// Extracts the text a generated PDF actually prints: inflate
@@ -189,8 +189,8 @@ void main() {
   });
 
   FakeBackend backendWithData() => FakeBackend()
-    ..categories = [cat(1, 'Symptoms')]
-    ..entries = [entry(1, 1, DateTime.now().millisecondsSinceEpoch)];
+    ..categories = [cat('1', 'Symptoms')]
+    ..entries = [entry('1', '1', DateTime.now().millisecondsSinceEpoch)];
 
   /// A pipeline over the fakes with a scripted AI call and render
   /// capture. [script] is consulted per call (1-based).
@@ -216,7 +216,7 @@ void main() {
     bool realPdf = false,
   }) {
     return pipeline.generate(
-      selectedCategories: [cat(1, 'Symptoms')],
+      selectedCategories: [cat('1', 'Symptoms')],
       last30Days: true,
       profile: const ReportProfileInput(),
       renderPdf: (snapshot, aiSummary,
@@ -442,7 +442,7 @@ void main() {
           );
       Future<ReportOutcome> gen(ReportGenerationPipeline pipe) =>
           pipe.generate(
-            selectedCategories: [cat(1, 'Symptoms')],
+            selectedCategories: [cat('1', 'Symptoms')],
             last30Days: true,
             profile: const ReportProfileInput(),
             renderPdf: (s, summary,
@@ -669,7 +669,7 @@ void main() {
       final pipeline = pipelineFor(backend, script: script);
       await service.start(
         ({required onStage, required isCancelled}) => pipeline.generate(
-          selectedCategories: [cat(1, 'Symptoms')],
+          selectedCategories: [cat('1', 'Symptoms')],
           last30Days: true,
           profile: const ReportProfileInput(),
           onStage: onStage,
@@ -756,8 +756,8 @@ void main() {
         last30Days: false,
         generationTimestampMs:
             DateTime(2026, 11, 9, 20, 20).millisecondsSinceEpoch,
-        logEntries: [entry(1, 1, 1000)],
-        categoriesMap: const {1: 'Symptoms'},
+        logEntries: [entry('1', '1', 1000)],
+        categoriesMap: const {'1': 'Symptoms'},
         conditions: const ['POTS'],
       );
       final bytes = await buildReportPdfBytes(snap,
@@ -810,7 +810,7 @@ void main() {
       String? renderedSummary;
       await service.start(
         ({required onStage, required isCancelled}) => pipeline.generate(
-          selectedCategories: [cat(1, 'Symptoms')],
+          selectedCategories: [cat('1', 'Symptoms')],
           last30Days: true,
           profile: const ReportProfileInput(),
           onStage: onStage,
@@ -875,8 +875,8 @@ void main() {
           last30Days: false,
           generationTimestampMs:
               DateTime(2026, 11, 9, 20, 20).millisecondsSinceEpoch,
-          logEntries: [entry(1, 1, 1000)],
-          categoriesMap: const {1: 'Symptoms'},
+          logEntries: [entry('1', '1', 1000)],
+          categoriesMap: const {'1': 'Symptoms'},
           conditions: const ['POTS'],
         );
 

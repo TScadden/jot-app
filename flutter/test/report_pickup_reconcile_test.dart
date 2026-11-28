@@ -103,15 +103,15 @@ class FakeHc extends HealthConnectService {
       const [];
 }
 
-QuickLogCategory cat(int id, String name) => QuickLogCategory(
+QuickLogCategory cat(String id, String name) => QuickLogCategory(
     id: id,
     name: name,
     icon: 'x',
     colorHex: '#FF0000',
     isDefault: true,
-    sortOrder: id);
+    sortOrder: int.tryParse(id) ?? 0);
 
-QuickLogEntry entry(int id, int catId, int ts) => QuickLogEntry(
+QuickLogEntry entry(String id, String catId, int ts) => QuickLogEntry(
     id: id,
     categoryId: catId,
     body: 'b$id',
@@ -120,8 +120,8 @@ QuickLogEntry entry(int id, int catId, int ts) => QuickLogEntry(
     timestamp: ts);
 
 FakeBackend backendWithData() => FakeBackend()
-  ..categories = [cat(1, 'Symptoms')]
-  ..entries = [entry(1, 1, DateTime.now().millisecondsSinceEpoch)];
+  ..categories = [cat('1', 'Symptoms')]
+  ..entries = [entry('1', '1', DateTime.now().millisecondsSinceEpoch)];
 
 const testId = '0123456789abcdef0123456789abcdef';
 
@@ -129,7 +129,7 @@ const testRequest = ReportRequestIdentity(
   kind: 'standard',
   focusKey: 'health',
   last30Days: true,
-  categoryIds: [1],
+  categoryIds: ['1'],
 );
 
 /// Flushes the microtask queue so an unawaited trigger
@@ -194,7 +194,7 @@ class Harness {
 
   ReportGenerationRun get run =>
       ({required onStage, required isCancelled}) => pipeline.generate(
-            selectedCategories: [cat(1, 'Symptoms')],
+            selectedCategories: [cat('1', 'Symptoms')],
             last30Days: true,
             profile: const ReportProfileInput(),
             onStage: onStage,
@@ -582,7 +582,7 @@ void main() {
       );
       String? rendered;
       final outcome = await pipeline.generate(
-        selectedCategories: [cat(1, 'Symptoms')],
+        selectedCategories: [cat('1', 'Symptoms')],
         last30Days: true,
         profile: const ReportProfileInput(),
         reportGenerationId: testId,

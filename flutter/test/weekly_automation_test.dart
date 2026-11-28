@@ -33,9 +33,9 @@ class _Sink implements WeeklyNotifier {
   }
 }
 
-QuickLogEntry _entry(int id, DateTime day) => QuickLogEntry(
+QuickLogEntry _entry(String id, DateTime day) => QuickLogEntry(
       id: id,
-      categoryId: 1,
+      categoryId: '1',
       body: 'entry $id',
       chips: '',
       manualText: '',
@@ -55,9 +55,9 @@ ReportSnapshot _goodSnap(WeeklyWeekWindow week) => ReportSnapshot(
       generationTimestampMs:
           DateTime(2026, 11, 15, 21, 30).millisecondsSinceEpoch,
       logEntries: [
-        for (var i = 0; i < 5; i++) _entry(i + 1, week.days[i]),
+        for (var i = 0; i < 5; i++) _entry('${i + 1}', week.days[i]),
       ],
-      categoriesMap: const {1: 'Symptoms'},
+      categoriesMap: const {'1': 'Symptoms'},
       dailyScoreSeries: _seriesOn(week.days, 60),
       sleepSeries: _seriesOn(week.days, 420),
     );
@@ -317,9 +317,9 @@ void main() {
             generationTimestampMs:
                 DateTime(2026, 11, 15, 21, 30).millisecondsSinceEpoch,
             logEntries: [
-              for (var i = 0; i < 7; i++) _entry(i + 1, days[i]),
+              for (var i = 0; i < 7; i++) _entry('${i + 1}', days[i]),
             ],
-            categoriesMap: const {1: 'Symptoms'},
+            categoriesMap: const {'1': 'Symptoms'},
             dailyScoreSeries: [
               ..._seriesOn(monSat, 60),
               (dateStrOf(sunday), 100),

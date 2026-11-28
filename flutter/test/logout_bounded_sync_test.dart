@@ -48,9 +48,9 @@ SettingsStore _fakeSettings(Map<String, String> map) =>
       delete: (k) async => map.remove(k),
     );
 
-QuickLogEntry _entry(int id) => QuickLogEntry(
+QuickLogEntry _entry(String id) => QuickLogEntry(
       id: id,
-      categoryId: 3,
+      categoryId: '3',
       body: 'entry $id',
       chips: '[]',
       manualText: '',
@@ -73,7 +73,7 @@ class _FlushBackend extends TabsBackend {
   final String? email;
   Completer<void>? postGate;
   bool postSucceeds = true;
-  final List<int> postedIds = [];
+  final List<String> postedIds = [];
   int postAttempts = 0;
   int logoutCalls = 0;
 
@@ -290,7 +290,7 @@ void main() {
       )..postGate = Completer<void>(); // the POST never lands
       expect(
         await LogEntryOutbox.instance.stage(
-          _entry(42),
+          _entry('42'),
           serverKnown: false,
           ownerEmail: 'a@example.com',
         ),
@@ -311,7 +311,7 @@ void main() {
       // F2 retention: the unconfirmed entry survives, owner-bound,
       // in memory AND on disk — not wiped, not posted.
       expect(LogEntryOutbox.instance.records.map((r) => r.entry.id),
-          contains(42));
+          contains('42'));
       expect(backend.postedIds, isEmpty);
       final blob = disk[LogEntryOutbox.storageKey];
       expect(blob, isNotNull);
@@ -330,7 +330,7 @@ void main() {
         sessionStore: session,
       )..postGate = Completer<void>();
       await LogEntryOutbox.instance.stage(
-        _entry(42),
+        _entry('42'),
         serverKnown: false,
         ownerEmail: 'a@example.com',
       );
@@ -345,7 +345,7 @@ void main() {
         isTrue,
       );
       expect(LogEntryOutbox.instance.records.map((r) => r.entry.id),
-          contains(42));
+          contains('42'));
 
       // H1: the abandoned flush's POST finally lands AFTER the
       // sign-out completed. It must not mutate the retained queue
@@ -354,7 +354,7 @@ void main() {
       stalled.postGate!.complete();
       await Future<void>.delayed(const Duration(milliseconds: 300));
       expect(LogEntryOutbox.instance.records.map((r) => r.entry.id),
-          contains(42),
+          contains('42'),
           reason: 'a flush abandoned at the sign-out timeout must '
               'stop mutating the queue it was retained from');
 
@@ -362,7 +362,7 @@ void main() {
       // and flushes through that account's session.
       final backA = _FlushBackend(email: 'a@example.com');
       expect(await LogEntryOutbox.instance.flush(backA), isTrue);
-      expect(backA.postedIds, [42]);
+      expect(backA.postedIds, ['42']);
       expect(LogEntryOutbox.instance.records, isEmpty);
 
       // Retain a second entry the same way, then a DIFFERENT
@@ -377,7 +377,7 @@ void main() {
         sessionStore: session2,
       )..postGate = Completer<void>();
       await LogEntryOutbox.instance.stage(
-        _entry(43),
+        _entry('43'),
         serverKnown: false,
         ownerEmail: 'a@example.com',
       );
@@ -393,13 +393,13 @@ void main() {
         isTrue,
       );
       expect(LogEntryOutbox.instance.records.map((r) => r.entry.id),
-          contains(43));
+          contains('43'));
       // The second abandoned POST lands late too; the retained
       // entry must still be intact for the owner check below.
       stalled2.postGate!.complete();
       await Future<void>.delayed(const Duration(milliseconds: 300));
       expect(LogEntryOutbox.instance.records.map((r) => r.entry.id),
-          contains(43));
+          contains('43'));
 
       expect(
         await LogEntryOutbox.instance
@@ -445,9 +445,9 @@ void main() {
       final backend = _FlushBackend(email: 'a@example.com')
         ..postGate = Completer<void>();
       final outbox = LogEntryOutbox.instance;
-      await outbox.stage(_entry(42),
+      await outbox.stage(_entry('42'),
           serverKnown: false, ownerEmail: 'a@example.com');
-      await outbox.stage(_entry(43),
+      await outbox.stage(_entry('43'),
           serverKnown: false, ownerEmail: 'a@example.com');
 
       final flushFuture = outbox.flush(backend);
@@ -464,7 +464,7 @@ void main() {
       expect(backend.postAttempts, 1,
           reason: 'the abandoned run must not post the second entry');
       expect(outbox.records.map((r) => r.entry.id),
-          containsAll([42, 43]),
+          containsAll(['42', '43']),
           reason: 'the abandoned run must not remove or re-mark '
               'the retained entries when its POST lands');
     });

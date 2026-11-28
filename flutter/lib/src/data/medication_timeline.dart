@@ -831,7 +831,7 @@ MedicationTimelineData buildMedicationTimeline({
     name: 'Symptoms',
     fallbackId: 1,
   );
-  int? migraineCategoryId;
+  String? migraineCategoryId;
   for (final c in categories) {
     if (c.name.trim().toLowerCase() == 'migraine symptoms & triggers') {
       migraineCategoryId = c.id;
@@ -860,7 +860,7 @@ MedicationTimelineData buildMedicationTimeline({
     // fatigue count as symptom logs.
     final body = e.body.toLowerCase();
     final legacySymptom =
-        e.categoryId == 0 &&
+        e.categoryId == '0' &&
         (body.contains('headache') ||
             body.contains('nausea') ||
             body.contains('fatigue'));

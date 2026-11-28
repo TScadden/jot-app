@@ -18,9 +18,9 @@ import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart';
 /// day that was skip-only-incomplete under the taken-only rule
 /// and is complete under the resolved rule.
 void main() {
-  const medCat = 8;
-  const moodCat = 6;
-  const goalsCat = 4;
+  const medCat = '8';
+  const moodCat = '6';
+  const goalsCat = '4';
 
   const founderMeds = [
     SummaryMedication(key: 'iva', name: 'Ivabradine', dose: '7.5 mg'),
@@ -47,8 +47,8 @@ void main() {
   ];
 
   QuickLogEntry entry({
-    required int id,
-    required int cat,
+    required String id,
+    required String cat,
     required String body,
     String chips = '[]',
     required DateTime at,
@@ -64,31 +64,31 @@ void main() {
   DateTime onNov25(int h, [int m = 0]) => DateTime(2026, 11, 25, h, m);
 
   List<QuickLogEntry> founderEntries({bool withCheckIn = true}) => [
-    entry(id: 1, cat: medCat, body: 'Took Ivabradine 7.5 mg', at: onNov25(8)),
-    entry(id: 2, cat: medCat, body: 'Took BPC-157 0.05', at: onNov25(8, 1)),
-    entry(id: 3, cat: medCat, body: 'Took SS-31 0.05', at: onNov25(8, 2)),
-    entry(id: 4, cat: medCat, body: 'Took MOTS-c 0.10', at: onNov25(8, 3)),
+    entry(id: '1', cat: medCat, body: 'Took Ivabradine 7.5 mg', at: onNov25(8)),
+    entry(id: '2', cat: medCat, body: 'Took BPC-157 0.05', at: onNov25(8, 1)),
+    entry(id: '3', cat: medCat, body: 'Took SS-31 0.05', at: onNov25(8, 2)),
+    entry(id: '4', cat: medCat, body: 'Took MOTS-c 0.10', at: onNov25(8, 3)),
     entry(
-      id: 5,
+      id: '5',
       cat: medCat,
       body: '[Corrected to Skipped] Took Desvenlafaxine Succinate ER 100mg',
       at: onNov25(21, 30),
     ),
     entry(
-      id: 6,
+      id: '6',
       cat: goalsCat,
       body: 'Completed reminder: Salt pills',
       at: onNov25(12),
     ),
     entry(
-      id: 7,
+      id: '7',
       cat: goalsCat,
       body: 'Completed habit: Physical therapy exercises',
       at: onNov25(12, 5),
     ),
     if (withCheckIn)
       entry(
-        id: 8,
+        id: '8',
         cat: moodCat,
         body: 'Feeling: 1/5 Today',
         chips: jsonEncode(const [feelingCheckInTag]),

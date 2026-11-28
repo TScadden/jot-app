@@ -547,6 +547,12 @@ void main() {
       expect(find.text('Native App Required'), findsNothing);
       expect(find.text(coachCalendarCardLimitation), findsNothing);
 
+      // ensureVisible: the §3 crisis card leaves a ~70px message
+      // viewport at the default test surface, so the approve
+      // button can sit below the fold and a bare tap misses it
+      // (hit-test warning verified, coach crisis package).
+      await tester.ensureVisible(find.text('Approve & Add'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Approve & Add'));
       await tester.pumpAndSettle();
 
@@ -563,7 +569,11 @@ void main() {
               'on 2026-10-20 at 02:30 PM. It should appear '
               'in your calendar app shortly.'),
           findsOneWidget);
-      expect(find.text('✓ Event Scheduled & Added to Calendar'),
+      // skipOffstage on this and the other post-action tag/pending
+      // expects in this group: appended cards can be built but
+      // scrolled offstage in the crisis-card viewport (see the
+      // ensureVisible note above). Assertions unchanged.
+      expect(find.text('✓ Event Scheduled & Added to Calendar', skipOffstage: false),
           findsOneWidget);
     });
 
@@ -577,6 +587,12 @@ void main() {
           find.text('This deletes every event with this exact title '
               'on this date, across all your calendars.'),
           findsOneWidget);
+      // ensureVisible: the §3 crisis card leaves a ~70px message
+      // viewport at the default test surface, so the approve
+      // button can sit below the fold and a bare tap misses it
+      // (hit-test warning verified, coach crisis package).
+      await tester.ensureVisible(find.text('Approve & Delete'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Approve & Delete'));
       await tester.pumpAndSettle();
       final deletes = bridge.callsTo('deleteEvents');
@@ -592,13 +608,19 @@ void main() {
           find.text('Successfully deleted "Dentist" scheduled for '
               '2026-10-20 from your calendar!'),
           findsNothing);
-      expect(find.text('✓ Event Deleted from Calendar'), findsOneWidget);
+      expect(find.text('✓ Event Deleted from Calendar', skipOffstage: false), findsOneWidget);
     });
 
     testWidgets('approve delete → rows=1 keeps native singular '
         'confirmation verbatim', (tester) async {
       final bridge = FakeCalendarBridge(deleteRows: 1);
       await pumpChat(tester, bridge: bridge, messages: const [_deleteMsg]);
+      // ensureVisible: the §3 crisis card leaves a ~70px message
+      // viewport at the default test surface, so the approve
+      // button can sit below the fold and a bare tap misses it
+      // (hit-test warning verified, coach crisis package).
+      await tester.ensureVisible(find.text('Approve & Delete'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Approve & Delete'));
       await tester.pumpAndSettle();
       expect(bridge.callsTo('deleteEvents'), hasLength(1));
@@ -606,7 +628,7 @@ void main() {
           find.text('Successfully deleted "Dentist" scheduled for '
               '2026-10-20 from your calendar!'),
           findsOneWidget);
-      expect(find.text('✓ Event Deleted from Calendar'), findsOneWidget);
+      expect(find.text('✓ Event Deleted from Calendar', skipOffstage: false), findsOneWidget);
     });
 
     testWidgets('flag-off deletion card → R48 limitation, NO scope '
@@ -628,6 +650,12 @@ void main() {
         'pending', (tester) async {
       final bridge = FakeCalendarBridge(deleteRows: 0);
       await pumpChat(tester, bridge: bridge, messages: const [_deleteMsg]);
+      // ensureVisible: the §3 crisis card leaves a ~70px message
+      // viewport at the default test surface, so the approve
+      // button can sit below the fold and a bare tap misses it
+      // (hit-test warning verified, coach crisis package).
+      await tester.ensureVisible(find.text('Approve & Delete'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Approve & Delete'));
       await tester.pumpAndSettle();
       expect(
@@ -635,7 +663,7 @@ void main() {
               'to delete.'),
           findsOneWidget);
       // Still pending: the card is offered again.
-      expect(find.text('Approve & Delete'), findsOneWidget);
+      expect(find.text('Approve & Delete', skipOffstage: false), findsOneWidget);
       expect(find.text('✓ Event Deleted from Calendar'), findsNothing);
     });
 
@@ -644,6 +672,12 @@ void main() {
       final bridge = FakeCalendarBridge(
           readGranted: false, writeGranted: false, grantOnRequest: true);
       await pumpChat(tester, bridge: bridge, messages: const [_addMsg]);
+      // ensureVisible: the §3 crisis card leaves a ~70px message
+      // viewport at the default test surface, so the approve
+      // button can sit below the fold and a bare tap misses it
+      // (hit-test warning verified, coach crisis package).
+      await tester.ensureVisible(find.text('Approve & Add'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Approve & Add'));
       await tester.pumpAndSettle();
       // Disclosure FIRST: no system request yet, no insert.
@@ -673,7 +707,7 @@ void main() {
       expect(bridge.callsTo('requestPermissions'), hasLength(1));
       // The grant replayed the pending approve.
       expect(bridge.callsTo('insertEvent'), hasLength(1));
-      expect(find.text('✓ Event Scheduled & Added to Calendar'),
+      expect(find.text('✓ Event Scheduled & Added to Calendar', skipOffstage: false),
           findsOneWidget);
     });
 
@@ -682,6 +716,12 @@ void main() {
       final bridge = FakeCalendarBridge(
           readGranted: false, writeGranted: false, grantOnRequest: false);
       await pumpChat(tester, bridge: bridge, messages: const [_addMsg]);
+      // ensureVisible: the §3 crisis card leaves a ~70px message
+      // viewport at the default test surface, so the approve
+      // button can sit below the fold and a bare tap misses it
+      // (hit-test warning verified, coach crisis package).
+      await tester.ensureVisible(find.text('Approve & Add'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Approve & Add'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Continue'));
@@ -701,6 +741,12 @@ void main() {
       final bridge = FakeCalendarBridge(
           readGranted: false, writeGranted: false, grantOnRequest: true);
       await pumpChat(tester, bridge: bridge, messages: const [_addMsg]);
+      // ensureVisible: the §3 crisis card leaves a ~70px message
+      // viewport at the default test surface, so the approve
+      // button can sit below the fold and a bare tap misses it
+      // (hit-test warning verified, coach crisis package).
+      await tester.ensureVisible(find.text('Approve & Add'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Approve & Add'));
       await tester.pumpAndSettle();
       expect(find.text('Calendar access needed'), findsOneWidget);
@@ -725,6 +771,12 @@ void main() {
       final bridge = FakeCalendarBridge(
           readGranted: false, writeGranted: false, grantOnRequest: true);
       await pumpChat(tester, bridge: bridge, messages: const [_addMsg]);
+      // ensureVisible: the §3 crisis card leaves a ~70px message
+      // viewport at the default test surface, so the approve
+      // button can sit below the fold and a bare tap misses it
+      // (hit-test warning verified, coach crisis package).
+      await tester.ensureVisible(find.text('Approve & Add'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Approve & Add'));
       await tester.pumpAndSettle();
       expect(find.text('Calendar access needed'), findsOneWidget);
@@ -749,6 +801,12 @@ void main() {
       final bridge = FakeCalendarBridge()
         ..throwInvalidArgsOnInsert = true;
       await pumpChat(tester, bridge: bridge, messages: const [_addMsg]);
+      // ensureVisible: the §3 crisis card leaves a ~70px message
+      // viewport at the default test surface, so the approve
+      // button can sit below the fold and a bare tap misses it
+      // (hit-test warning verified, coach crisis package).
+      await tester.ensureVisible(find.text('Approve & Add'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Approve & Add'));
       await tester.pumpAndSettle();
       expect(bridge.callsTo('insertEvent'), hasLength(1));
@@ -756,7 +814,7 @@ void main() {
           find.text('I could not add that to your calendar. Want me '
               'to try again?'),
           findsOneWidget);
-      expect(find.text('Approve & Add'), findsOneWidget); // pending
+      expect(find.text('Approve & Add', skipOffstage: false), findsOneWidget); // pending
       expect(find.text('✓ Event Scheduled & Added to Calendar'),
           findsNothing);
       expect(find.textContaining('has been added to your calendar'),
@@ -769,6 +827,12 @@ void main() {
       final bridge = FakeCalendarBridge()
         ..throwInvalidArgsOnDelete = true;
       await pumpChat(tester, bridge: bridge, messages: const [_deleteMsg]);
+      // ensureVisible: the §3 crisis card leaves a ~70px message
+      // viewport at the default test surface, so the approve
+      // button can sit below the fold and a bare tap misses it
+      // (hit-test warning verified, coach crisis package).
+      await tester.ensureVisible(find.text('Approve & Delete'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Approve & Delete'));
       await tester.pumpAndSettle();
       expect(bridge.callsTo('deleteEvents'), hasLength(1));
@@ -776,7 +840,7 @@ void main() {
           find.text('I could not remove that from your calendar. '
               'Want me to try again?'),
           findsOneWidget);
-      expect(find.text('Approve & Delete'), findsOneWidget); // pending
+      expect(find.text('Approve & Delete', skipOffstage: false), findsOneWidget); // pending
       expect(find.text('✓ Event Deleted from Calendar'), findsNothing);
       expect(find.textContaining('Successfully deleted'), findsNothing);
     });
@@ -786,10 +850,16 @@ void main() {
       final bridge = FakeCalendarBridge()
         ..insertOutcome = 'noWritableCalendar';
       await pumpChat(tester, bridge: bridge, messages: const [_addMsg]);
+      // ensureVisible: the §3 crisis card leaves a ~70px message
+      // viewport at the default test surface, so the approve
+      // button can sit below the fold and a bare tap misses it
+      // (hit-test warning verified, coach crisis package).
+      await tester.ensureVisible(find.text('Approve & Add'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Approve & Add'));
       await tester.pumpAndSettle();
       expect(find.text(coachCalendarNoWritableMessage), findsOneWidget);
-      expect(find.text('Approve & Add'), findsOneWidget);
+      expect(find.text('Approve & Add', skipOffstage: false), findsOneWidget);
       expect(find.text('✓ Event Scheduled & Added to Calendar'),
           findsNothing);
       expect(find.textContaining('has been added to your calendar'),
@@ -800,9 +870,27 @@ void main() {
         (tester) async {
       final bridge = FakeCalendarBridge()..insertOutcome = 'nullUri';
       await pumpChat(tester, bridge: bridge, messages: const [_addMsg]);
+      // ensureVisible: the §3 crisis card leaves a ~70px message
+      // viewport at the default test surface, so the approve
+      // button can sit below the fold and a bare tap misses it
+      // (hit-test warning verified, coach crisis package).
+      await tester.ensureVisible(find.text('Approve & Add'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Approve & Add'));
       await tester.pumpAndSettle();
-      expect(find.text(coachCalendarNullUriMessage), findsOneWidget);
+      expect(find.text(coachCalendarNullUriMessage, skipOffstage: false),
+          findsOneWidget);
+      // The longer null-URI error pushes the still-pending card
+      // past the list's build window (not built, so even
+      // skipOffstage cannot find it); scroll back to it, as a user
+      // would, before asserting it is still offered.
+      await tester.scrollUntilVisible(
+        find.text('Approve & Add'),
+        -100,
+        scrollable: find.descendant(
+            of: find.byType(ListView), matching: find.byType(Scrollable)),
+      );
+      await tester.pumpAndSettle();
       expect(find.text('Approve & Add'), findsOneWidget);
     });
 
@@ -810,13 +898,19 @@ void main() {
         'with visible code, proposal pending', (tester) async {
       final bridge = FakeCalendarBridge()..throwOnInsert = true;
       await pumpChat(tester, bridge: bridge, messages: const [_addMsg]);
+      // ensureVisible: the §3 crisis card leaves a ~70px message
+      // viewport at the default test surface, so the approve
+      // button can sit below the fold and a bare tap misses it
+      // (hit-test warning verified, coach crisis package).
+      await tester.ensureVisible(find.text('Approve & Add'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Approve & Add'));
       await tester.pumpAndSettle();
       expect(
           find.text('I could not add that to your calendar. Want me '
               'to try again?'),
           findsOneWidget);
-      expect(find.text('Approve & Add'), findsOneWidget);
+      expect(find.text('Approve & Add', skipOffstage: false), findsOneWidget);
     });
 
     testWidgets('flag off → R48 limitation treatment, approve '

@@ -40,14 +40,14 @@ Map<String, DailyBiometrics> bioMap(List<DailyBiometrics> rows) =>
 
 const categories = [
   QuickLogCategory(
-      id: 1,
+      id: '1',
       name: 'Symptoms',
       icon: 'circle',
       colorHex: '#CCCCCC',
       isDefault: true,
       sortOrder: 0),
   QuickLogCategory(
-      id: 6,
+      id: '6',
       name: 'Mood & Energy',
       icon: 'circle',
       colorHex: '#CCCCCC',
@@ -56,8 +56,8 @@ const categories = [
 ];
 
 QuickLogEntry entry({
-  required int id,
-  required int categoryId,
+  required String id,
+  required String categoryId,
   required String body,
   required String chips,
   String manualText = '',
@@ -72,9 +72,9 @@ QuickLogEntry entry({
       timestamp: timestamp,
     );
 
-QuickLogEntry feeling(int id, String dayKey, int level) => entry(
+QuickLogEntry feeling(String id, String dayKey, int level) => entry(
       id: id,
-      categoryId: 6,
+      categoryId: '6',
       body: 'Feeling: $level/5 Today',
       chips: '["Daily Ranking"]',
       timestamp: tsFor(dayKey),
@@ -167,9 +167,9 @@ void main() {
       expect(energyDayLabel(tsFor('2026-09-10', hour: 4, minute: 0)),
           '2026-09-10');
       final byDay = deriveFeelingByDay([
-        feeling(1, '2026-09-10', 2)
+        feeling('1', '2026-09-10', 2)
             .copyWithTimestamp(tsFor('2026-09-10', hour: 3, minute: 59)),
-        feeling(2, '2026-09-10', 4)
+        feeling('2', '2026-09-10', 4)
             .copyWithTimestamp(tsFor('2026-09-10', hour: 4, minute: 0)),
       ], categories);
       expect(byDay, {'2026-09-09': 2, '2026-09-10': 4});
@@ -188,19 +188,19 @@ void main() {
         '2026-06-23',
         '2026-06-24',
       ]) {
-        entries.add(feeling(id++, d, 5));
+        entries.add(feeling('${id++}', d, 5));
         rows.add(bio(d, score: 100));
       }
       // In-window low days: 9, scores 40.
       for (var i = 0; i < 9; i++) {
         final d = addDaysToDayKey('2026-09-10', i);
-        entries.add(feeling(id++, d, 1));
+        entries.add(feeling('${id++}', d, 1));
         rows.add(bio(d, score: 40));
       }
       // In-window high days: only 4, scores 50.
       for (var i = 0; i < 4; i++) {
         final d = addDaysToDayKey('2026-09-20', i);
-        entries.add(feeling(id++, d, 5));
+        entries.add(feeling('${id++}', d, 5));
         rows.add(bio(d, score: 50));
       }
       rows.add(bio('2026-09-28', score: 55)); // the latest input day
@@ -285,11 +285,11 @@ void main() {
       final rows = <DailyBiometrics>[];
       var id = 0;
       for (var i = 0; i < lowCount; i++) {
-        entries.add(feeling(id++, day(i), 2));
+        entries.add(feeling('${id++}', day(i), 2));
         rows.add(bio(day(i), score: 40));
       }
       for (var i = 0; i < highCount; i++) {
-        entries.add(feeling(id++, day(lowCount + i), 5));
+        entries.add(feeling('${id++}', day(lowCount + i), 5));
         rows.add(bio(day(lowCount + i), score: 80));
       }
       return computeCorrelationInsights(
@@ -335,15 +335,15 @@ void main() {
       final rows = <DailyBiometrics>[];
       var id = 0;
       for (var i = 0; i < 5; i++) {
-        entries.add(feeling(id++, day(i), 2));
+        entries.add(feeling('${id++}', day(i), 2));
         rows.add(bio(day(i), score: 40));
       }
       for (var i = 0; i < 5; i++) {
-        entries.add(feeling(id++, day(5 + i), 3)); // middle: neither group
+        entries.add(feeling('${id++}', day(5 + i), 3)); // middle: neither group
         rows.add(bio(day(5 + i), score: 100));
       }
       for (var i = 0; i < 9; i++) {
-        entries.add(feeling(id++, day(10 + i), 4));
+        entries.add(feeling('${id++}', day(10 + i), 4));
         rows.add(bio(day(10 + i), score: 80));
       }
       rows.add(bio(day(19), score: 1)); // no check-in: absent
@@ -409,8 +409,8 @@ void main() {
             sleep: flare ? 300 : 500, score: flare ? 40 : 80));
         if (flare) {
           entries.add(entry(
-            id: id++,
-            categoryId: 1,
+            id: '${id++}',
+            categoryId: '1',
             body: 'Flare day · Bad',
             chips: '["Flare Day", "Bad"]',
             timestamp: tsFor(day(i)),
@@ -498,8 +498,8 @@ void main() {
       final rows = <DailyBiometrics>[];
       var id = 0;
       QuickLogEntry intake(String d, int fluidMl) => entry(
-            id: id++,
-            categoryId: 1,
+            id: '${id++}',
+            categoryId: '1',
             body: 'Water',
             chips: '["Intake", "Water"]',
             manualText: '{"v":1,"kind":"Water","fluidMl":$fluidMl}',
@@ -604,8 +604,8 @@ void main() {
     test('A7 (engine half). mutating an input changes the '
         'fingerprint; the stale record keeps its throughDate', () {
       final entries = <QuickLogEntry>[
-        feeling(1, '2026-09-10', 2),
-        feeling(2, '2026-09-11', 5),
+        feeling('1', '2026-09-10', 2),
+        feeling('2', '2026-09-11', 5),
       ];
       final rows = bioMap([
         bio('2026-09-10', score: 40),
@@ -623,7 +623,7 @@ void main() {
           ...rows.values,
           bio('2026-09-12', score: 90),
         ]),
-        entries: [...entries, feeling(3, '2026-09-12', 5)],
+        entries: [...entries, feeling('3', '2026-09-12', 5)],
       );
       final fpAfter = computeCorrelationFingerprints(mutated);
       expect(fpAfter['F4/F4'], isNot(fpBefore['F4/F4']));
@@ -639,24 +639,24 @@ void main() {
         'salt-only days', () {
       final entries = <QuickLogEntry>[
         entry(
-          id: 1,
-          categoryId: 1,
+          id: '1',
+          categoryId: '1',
           body: 'Water · 16 fl oz',
           chips: '["Intake","Water"]',
           manualText: '{"v":1,"kind":"Water","fluidMl":473}',
           timestamp: tsFor('2026-09-05'),
         ),
         entry(
-          id: 2,
-          categoryId: 1,
+          id: '2',
+          categoryId: '1',
           body: 'Salt · 1 g',
           chips: '["Intake","Salt"]',
           manualText: '{"v":1,"kind":"Salt","sodiumMg":1000}',
           timestamp: tsFor('2026-09-06'),
         ),
         entry(
-          id: 3,
-          categoryId: 1,
+          id: '3',
+          categoryId: '1',
           body: 'Water',
           chips: '["Intake","Water"]',
           manualText: 'not a payload',
@@ -664,8 +664,8 @@ void main() {
         ),
         // Legacy ', '-joined chips shape still parses.
         entry(
-          id: 4,
-          categoryId: 1,
+          id: '4',
+          categoryId: '1',
           body: 'Water',
           chips: 'Intake, Water',
           manualText: '{"v":1,"kind":"Water","fluidMl":200}',
@@ -713,8 +713,8 @@ void main() {
         // Fractional fluid amount: the defect case. Must not be
         // truncated to 473 and counted as valid data.
         entry(
-          id: 11,
-          categoryId: 1,
+          id: '11',
+          categoryId: '1',
           body: 'Water',
           chips: '["Intake","Water"]',
           manualText: '{"v":1,"kind":"Water","fluidMl":473.5}',
@@ -722,8 +722,8 @@ void main() {
         ),
         // Whole-number int amount on the same day: still counts.
         entry(
-          id: 12,
-          categoryId: 1,
+          id: '12',
+          categoryId: '1',
           body: 'Water',
           chips: '["Intake","Water"]',
           manualText: '{"v":1,"kind":"Water","fluidMl":473}',
@@ -731,8 +731,8 @@ void main() {
         ),
         // Fractional sodium amount: also unparseable.
         entry(
-          id: 13,
-          categoryId: 1,
+          id: '13',
+          categoryId: '1',
           body: 'Salt',
           chips: '["Intake","Salt"]',
           manualText: '{"v":1,"kind":"Salt","sodiumMg":1000.5}',
@@ -741,8 +741,8 @@ void main() {
         // Whole-valued double (JSON "473.0") is the integer it is:
         // encoders vary, so this one counts.
         entry(
-          id: 14,
-          categoryId: 1,
+          id: '14',
+          categoryId: '1',
           body: 'Water',
           chips: '["Intake","Water"]',
           manualText: '{"v":1,"kind":"Water","fluidMl":473.0}',
@@ -863,8 +863,8 @@ void main() {
       for (var i = 0; i < 14; i++) {
         final hit = i.isEven;
         entries.add(entry(
-          id: id++,
-          categoryId: 1,
+          id: '${id++}',
+          categoryId: '1',
           body: 'Water',
           chips: '["Intake", "Water"]',
           manualText:
@@ -873,8 +873,8 @@ void main() {
         ));
         if (hit) {
           entries.add(entry(
-            id: id++,
-            categoryId: 1,
+            id: '${id++}',
+            categoryId: '1',
             body: 'Flare day · Bad',
             chips: '["Flare Day", "Bad"]',
             timestamp: tsFor(day(i + 1)),
