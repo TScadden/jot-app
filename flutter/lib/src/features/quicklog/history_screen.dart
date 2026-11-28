@@ -139,6 +139,28 @@ List<QuickLogCategory> filterCategoriesForPicker(
 /// identity check carries no date window either — the [04:00, +1d)
 /// energy-day window in [hasFeelingCheckIn] only decides whether
 /// TODAY already has a check-in, not whether an entry IS one.
+/// ROUND 4 (F1) — display identity for a synced workout: an
+/// entry presents as a synced workout when its chips carry the
+/// synced marker ([isSyncedWorkoutEntry]) OR the warmed
+/// [WorkoutSyncStore] holds a live, synced-origin link for its
+/// id. The link store is the identity of record (DESIGN §1.5
+/// R2): a History category edit replaces chips wholesale and
+/// strips both markers, so chips alone would lose the Workout
+/// presentation for exactly the entries the founder edited.
+/// When the store is not warmed it holds no links this process
+/// can know about, and chips alone decide — the same isWarmed
+/// discipline as the delete hook in this file. Manual-origin
+/// (adopted) links never make an entry a synced workout.
+bool isSyncedWorkoutForDisplay(
+  QuickLogEntry entry, {
+  WorkoutSyncStore? store,
+}) {
+  if (isSyncedWorkoutEntry(entry)) return true;
+  final s = store ?? WorkoutSyncStore.instance;
+  if (!s.isWarmed) return false;
+  return s.isSyncedWorkoutEntryId(entry.id);
+}
+
 bool isLockedCheckInEntry(
   QuickLogEntry entry,
   List<QuickLogCategory> categories,
@@ -290,7 +312,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   int? _categoryFilter;
   bool _todayOnly = false;
 
-  static const _chipInk = Color(0xFF0A0A0E); // native LegacyDarkChipInk
+  static const _chipInk = NotelColors.onPrimary; // native LegacyDarkChipInk
 
   @override
   void initState() {
@@ -596,28 +618,28 @@ class _HistoryScreenState extends State<HistoryScreen> {
       builder: (context) => AlertDialog(
         backgroundColor: NotelColors.surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text(
+        title: Text(
           'Delete entry?',
           style: TextStyle(
             color: NotelColors.textPrimary,
             fontWeight: FontWeight.bold,
           ),
         ),
-        content: const Text(
+        content: Text(
           'This cannot be undone.',
           style: TextStyle(color: NotelColors.textSecondary),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text(
+            child: Text(
               'Cancel',
               style: TextStyle(color: NotelColors.textSecondary),
             ),
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text(
+            child: Text(
               'Delete',
               style: TextStyle(color: NotelColors.error),
             ),
@@ -864,7 +886,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
+            Text(
               'History',
               style: TextStyle(
                 color: NotelColors.textPrimary,
@@ -876,7 +898,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
               _lastSyncAt != null
                   ? 'Last synced: ${_formatSyncTime(_lastSyncAt!)}'
                   : 'Saved locally',
-              style: const TextStyle(
+              style: TextStyle(
                 color: NotelColors.textSecondary,
                 fontSize: 11,
               ),
@@ -981,7 +1003,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Icon(
+            Icon(
               Icons.cloud_off_outlined,
               size: 56,
               color: NotelColors.textSecondary,
@@ -989,7 +1011,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
             const SizedBox(height: 16),
             Text(
               _loadError!,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 14,
                 height: 1.5,
                 color: NotelColors.textSecondary,
@@ -1020,11 +1042,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
       child: TextField(
         controller: _searchController,
         onChanged: (v) => setState(() => _searchQuery = v),
-        style: const TextStyle(color: NotelColors.textPrimary, fontSize: 14),
+        style: TextStyle(color: NotelColors.textPrimary, fontSize: 14),
         decoration: InputDecoration(
           hintText: 'Search entries…',
-          hintStyle: const TextStyle(color: NotelColors.textSecondary),
-          prefixIcon: const Icon(
+          hintStyle: TextStyle(color: NotelColors.textSecondary),
+          prefixIcon: Icon(
             Icons.search,
             color: NotelColors.textSecondary,
           ),
@@ -1036,7 +1058,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   },
                   // Audit 6d (Oct 27, 2026) — house label.
                   tooltip: 'Clear search',
-                  icon: const Icon(
+                  icon: Icon(
                     Icons.clear,
                     color: NotelColors.textSecondary,
                   ),
@@ -1198,7 +1220,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   Widget _buildLogsTab() {
     final filtered = _filtered;
     if (filtered.isEmpty) {
-      return const Center(
+      return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1238,8 +1260,22 @@ class _HistoryScreenState extends State<HistoryScreen> {
     // locked "Daily Ranking" tag on the card instead of the category
     // chip. All other entries keep the category chip.
     final lockedCheckIn = isLockedCheckInEntry(entry, _categories);
-    final chipLabel = lockedCheckIn ? feelingCheckInTag : cat?.name;
-    final chipColor = lockedCheckIn ? NotelColors.primary : accent;
+    // ROUND 4 (F1): a synced workout presents as Workout — the
+    // same override shape as the lockedCheckIn precedent above
+    // (special entry class overrides chipLabel + chipColor).
+    // Detection is chips OR the warmed link store, so the 65
+    // already-imported entries (filed under the founder's
+    // default category by the §5 chain) and category-edited,
+    // chip-stripped entries all present identically. The border
+    // accent above stays the real category's colour.
+    final syncedWorkout = isSyncedWorkoutForDisplay(entry);
+    final chipLabel = lockedCheckIn
+        ? feelingCheckInTag
+        : syncedWorkout
+            ? kWorkoutChip
+            : cat?.name;
+    final chipColor =
+        (lockedCheckIn || syncedWorkout) ? NotelColors.primary : accent;
     // R53 HI5: chip label ink. Primary case (incl. the locked
     // check-in tag, which shares this builder) uses primaryText on
     // its @15%-over-surface tint (5.92:1). For all other category
@@ -1254,7 +1290,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
           : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
       double luminance(double r, double g, double b) =>
           0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
-      const bg = NotelColors.surface;
+      final bg = NotelColors.surface;
       final tintLum = luminance(
         color.r * 0.15 + bg.r * 0.85,
         color.g * 0.15 + bg.g * 0.85,
@@ -1333,7 +1369,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 const SizedBox(height: 10),
                 Text(
                   entry.body,
-                  style: const TextStyle(
+                  style: TextStyle(
                     color: NotelColors.textPrimary,
                     fontSize: 15,
                     fontWeight: FontWeight.w500,
@@ -1348,7 +1384,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 // Manual entries show nothing.
                 if (isSyncedWorkoutEntry(entry)) ...[
                   const SizedBox(height: 6),
-                  const Row(
+                  Row(
                     key: ValueKey('synced_workout_marker'),
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -1470,6 +1506,13 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
   bool get _isCheckIn => isLockedCheckInEntry(_entry, widget.categories);
   bool get _isMedTab => isMedicationTabEntry(_entry);
 
+  /// ROUND 4 (F1): display detection for the title row + the
+  /// provenance banner — chips OR the warmed link store, so a
+  /// category-edited, chip-stripped synced entry keeps both via
+  /// its link. The category picker below keeps showing/using
+  /// the REAL category (a functional control, not a label).
+  bool get _isSyncedWorkout => isSyncedWorkoutForDisplay(_entry);
+
   /// Phase 1 item 4: an Intake-tagged entry's text edit routes to
   /// the intake editor sheet — never the free-text editor, which
   /// would clear the structured payload (editedEntryText semantics).
@@ -1569,7 +1612,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
     // before the entry body, and filled Edit / ghost Close actions
     // side by side. Layout only: sections, labels, the category
     // save-on-tap path and Edit behaviour are unchanged.
-    const sectionLabelStyle = TextStyle(
+    final sectionLabelStyle = TextStyle(
       color: NotelColors.primaryText,
       fontSize: 12,
       fontWeight: FontWeight.w800,
@@ -1580,7 +1623,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(28),
-        side: const BorderSide(color: NotelColors.legacyDarkHairline),
+        side: BorderSide(color: NotelColors.legacyDarkHairline),
       ),
       child: SingleChildScrollView(
         child: Padding(
@@ -1597,7 +1640,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                   height: 4,
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(99),
-                    color: Colors.white.withValues(alpha: 0.18),
+                    color: NotelColors.legacyDarkDivider,
                   ),
                 ),
               ),
@@ -1624,8 +1667,14 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                   ],
                   Expanded(
                     child: Text(
-                      _category?.name ?? 'Entry',
-                      style: const TextStyle(
+                      // ROUND 4 (F1): a synced workout's title-row
+                      // name reads Workout; the dot beside it stays
+                      // the real category's colour, and the picker
+                      // below keeps the real category.
+                      _isSyncedWorkout
+                          ? kWorkoutChip
+                          : _category?.name ?? 'Entry',
+                      style: TextStyle(
                         color: NotelColors.textPrimary,
                         fontSize: 27,
                         fontWeight: FontWeight.w800,
@@ -1638,7 +1687,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
               const SizedBox(height: 26),
             if (_isCheckIn)
               // Native locked note in place of every edit affordance.
-              const Row(
+              Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Icon(Icons.lock, size: 12, color: NotelColors.textSecondary),
@@ -1656,7 +1705,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                 ],
               )
             else if (_isMedTab)
-              const Text(
+              Text(
                 'LOGGED VIA MEDICATIONS TAB',
                 style: TextStyle(
                   color: NotelColors.primary,
@@ -1672,7 +1721,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
               // Provenance ONLY — the entry stays editable and
               // deletable like any log entry, so the picker and
               // Edit affordance below render unchanged.
-              if (isSyncedWorkoutEntry(_entry)) ...[
+              if (_isSyncedWorkout) ...[
                 const Text(
                   kSyncedWorkoutDetailBanner,
                   style: TextStyle(
@@ -1684,7 +1733,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                 ),
                 const SizedBox(height: 20),
               ],
-              const Text('CHANGE CATEGORY', style: sectionLabelStyle),
+              Text('CHANGE CATEGORY', style: sectionLabelStyle),
               const SizedBox(height: 12),
               // Search field (approved mock): directly under the
               // label, styled after History's own 'Search entries…'
@@ -1696,17 +1745,17 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                 key: const ValueKey('history_category_search_field'),
                 controller: _categorySearchController,
                 onChanged: (v) => setState(() => _categoryQuery = v),
-                style: const TextStyle(
+                style: TextStyle(
                   color: NotelColors.textPrimary,
                   fontSize: 14,
                 ),
                 decoration: InputDecoration(
                   hintText: TODO_JUNO_HISTORY_CATEGORY_SEARCH_HINT,
-                  hintStyle: const TextStyle(
+                  hintStyle: TextStyle(
                     color: NotelColors.textSecondary,
                     fontSize: 15,
                   ),
-                  prefixIcon: const Icon(
+                  prefixIcon: Icon(
                     Icons.search,
                     size: 20,
                     color: NotelColors.textSecondary,
@@ -1718,7 +1767,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                             setState(() => _categoryQuery = '');
                           },
                           tooltip: 'Clear search',
-                          icon: const Icon(
+                          icon: Icon(
                             Icons.clear,
                             color: NotelColors.textSecondary,
                           ),
@@ -1828,12 +1877,12 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
             Divider(
               height: 1,
               thickness: 1,
-              color: Colors.white.withValues(alpha: 0.07),
+              color: NotelColors.legacyDarkHairlineFaint,
             ),
             const SizedBox(height: 20),
             Text(
               entryCombinedText(_entry),
-              style: const TextStyle(
+              style: TextStyle(
                 color: NotelColors.textPrimary,
                 fontSize: 21,
                 height: 1.35,
@@ -1843,7 +1892,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
             const SizedBox(height: 9),
             Row(
               children: [
-                const Icon(
+                Icon(
                   Icons.access_time,
                   size: 16,
                   color: NotelColors.textSecondary,
@@ -1852,7 +1901,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                 Expanded(
                   child: Text(
                     'Logged on ${widget.formatDateTime(_entry.timestamp)}',
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: NotelColors.textSecondary,
                       fontSize: 14,
                     ),
@@ -1861,8 +1910,8 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
               ],
             ),
             if (chips.isNotEmpty) ...[
-              const SizedBox(height: 22),
-              const Text('ASSOCIATED TILES', style: sectionLabelStyle),
+              SizedBox(height: 22),
+              Text('ASSOCIATED TILES', style: sectionLabelStyle),
               const SizedBox(height: 12),
               Wrap(
                 spacing: 9,
@@ -1885,7 +1934,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (_isCheckIn && chip == feelingCheckInTag) ...[
-                            const Icon(
+                            Icon(
                               Icons.lock,
                               size: 12,
                               color: NotelColors.textSecondary,
@@ -1894,7 +1943,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                           ],
                           Text(
                             chip,
-                            style: const TextStyle(
+                            style: TextStyle(
                               color: NotelColors.primaryText,
                               fontSize: 14,
                               fontWeight: FontWeight.w600,
@@ -1907,7 +1956,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
               ),
               if (_isCheckIn) ...[
                 const SizedBox(height: 8),
-                const Text(
+                Text(
                   'This tag was added automatically and cannot be '
                   'changed.',
                   style: TextStyle(
@@ -1921,7 +1970,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
               const SizedBox(height: 12),
               Text(
                 _error!,
-                style: const TextStyle(color: NotelColors.error, fontSize: 13),
+                style: TextStyle(color: NotelColors.error, fontSize: 13),
               ),
             ],
             // Actions (approved mock): filled purple Edit + quiet
@@ -1968,13 +2017,13 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                   child: TextButton(
                     onPressed: () => Navigator.pop(context),
                     style: TextButton.styleFrom(
-                      backgroundColor: Colors.white.withValues(alpha: 0.05),
+                      backgroundColor: NotelColors.legacyDarkHairlineFaint,
                       foregroundColor: NotelColors.textPrimary,
                       padding: const EdgeInsets.symmetric(vertical: 14),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(14),
                         side: BorderSide(
-                          color: Colors.white.withValues(alpha: 0.10),
+                          color: NotelColors.legacyDarkHairline,
                         ),
                       ),
                     ),
@@ -2055,7 +2104,7 @@ class _EditEntryTextDialogState extends State<_EditEntryTextDialog> {
     return AlertDialog(
       backgroundColor: NotelColors.surface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      title: const Text(
+      title: Text(
         'Edit Entry Text',
         style: TextStyle(
           color: NotelColors.textPrimary,
@@ -2074,10 +2123,10 @@ class _EditEntryTextDialogState extends State<_EditEntryTextDialog> {
                 maxLines: null,
                 expands: true,
                 textAlignVertical: TextAlignVertical.top,
-                style: const TextStyle(color: NotelColors.textPrimary),
+                style: TextStyle(color: NotelColors.textPrimary),
                 decoration: InputDecoration(
                   labelText: 'Note Content',
-                  labelStyle: const TextStyle(color: NotelColors.textSecondary),
+                  labelStyle: TextStyle(color: NotelColors.textSecondary),
                   enabledBorder: OutlineInputBorder(
                     borderSide: BorderSide(
                       color: NotelColors.primary.withValues(alpha: 0.5),
@@ -2095,7 +2144,7 @@ class _EditEntryTextDialogState extends State<_EditEntryTextDialog> {
                 alignment: Alignment.centerLeft,
                 child: Text(
                   _error!,
-                  style: const TextStyle(
+                  style: TextStyle(
                     color: NotelColors.error,
                     fontSize: 13,
                   ),
@@ -2108,7 +2157,7 @@ class _EditEntryTextDialogState extends State<_EditEntryTextDialog> {
       actions: [
         TextButton(
           onPressed: _saving ? null : () => Navigator.pop(context),
-          child: const Text(
+          child: Text(
             'Cancel',
             style: TextStyle(color: NotelColors.textSecondary),
           ),

@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
@@ -213,6 +216,13 @@ class _Harness {
   HcAvailability probeResult = fakeHcSnapshot();
   int nowMsValue = 999000;
 
+  // ROUND 3 throw injection (1-based call indices; null = never).
+  int? throwOnAllocateCall;
+  bool throwOnEveryAllocate = false;
+  int? throwOnStageCall;
+  int? stageFalseOnCall;
+  Object? readRichError;
+
   int readCalls = 0;
   int allocateCalls = 0;
   int stageCalls = 0;
@@ -257,17 +267,27 @@ class _Harness {
         readRich: (days) async {
           readCalls++;
           expect(days, WorkoutSyncService.readWindowDays);
+          final err = readRichError;
+          if (err != null) throw err;
           return outcome;
         },
         fetchEntries: () async => pulled,
         fetchCategories: () async => categories,
         allocateId: (serverMaxId) async {
           allocateCalls++;
+          if (throwOnEveryAllocate ||
+              throwOnAllocateCall == allocateCalls) {
+            throw StateError('injected allocate failure');
+          }
           return outbox.allocateEntryId(
               serverMaxId: serverMaxId, ownerEmail: _owner);
         },
         stageEntry: (entry) async {
           stageCalls++;
+          if (throwOnStageCall == stageCalls) {
+            throw StateError('injected stage failure');
+          }
+          if (stageFalseOnCall == stageCalls) return false;
           return outbox.stage(entry, serverKnown: false, ownerEmail: _owner);
         },
         flushOutbox: () async {
@@ -277,6 +297,21 @@ class _Harness {
       );
 
   List<QuickLogEntry> get stagedEntries => outbox.entries;
+}
+
+/// A channel whose invoke throws [error] directly (ROUND 3):
+/// stands in for a Dart-origin failure on the channel call —
+/// the throw the rich read's generic catch must convert into a
+/// failed outcome.
+class _ThrowingChannel extends MethodChannel {
+  _ThrowingChannel(this.error) : super(HealthConnectService.channelName);
+
+  final Object error;
+
+  @override
+  Future<T?> invokeMethod<T>(String method, [dynamic arguments]) async {
+    throw error;
+  }
 }
 
 void main() {
@@ -800,6 +835,593 @@ void main() {
     });
   });
 
+  group('per-session isolation + run record (ROUND 3)', () {
+    List<WorkoutSession> fiveSessions() => [
+          for (var i = 0; i < 5; i++)
+            _s(1000000 + i * 3600000, 1000000 + i * 3600000 + 30 * 60000,
+                79,
+                hrAvg: 100, hrMax: 120, hcId: 'iso-$i'),
+        ];
+
+    test('poison session mid-list: skipped + counted, run completes',
+        () async {
+      final h = _Harness();
+      await h.init();
+      h.outcome = HcReadOutcome(value: fiveSessions());
+      h.throwOnStageCall = 2;
+      expect(await h.service().syncAfterCapture(), isTrue);
+      expect(h.stagedEntries, hasLength(4));
+      expect(h.store.links, hasLength(4));
+      // The skipped session holds NO link — next run retries it.
+      expect(h.store.linkForKey('hc:iso-1'), isNull);
+      final rec = h.store.lastRun!;
+      expect(rec.stage, 'done');
+      expect(rec.grantVerdict, 'granted');
+      expect(rec.sessionsRead, 5);
+      expect(rec.entriesCreated, 4);
+      expect(rec.entriesAdopted, 0);
+      expect(rec.sessionsSkipped, 1);
+      expect(rec.abortCode, 'StateError');
+      expect(h.store.lastSyncMs, h.nowMsValue);
+    });
+
+    test('poison FIRST session over the founder fixture: 27 created',
+        () async {
+      final h = _Harness();
+      await h.init();
+      h.outcome = HcReadOutcome(value: founderFixture());
+      h.throwOnAllocateCall = 1;
+      expect(await h.service().syncAfterCapture(), isTrue);
+      expect(h.stagedEntries, hasLength(27));
+      expect(h.store.links, hasLength(27));
+      final rec = h.store.lastRun!;
+      expect(rec.stage, 'done');
+      expect(rec.sessionsRead, 28);
+      expect(rec.entriesCreated, 27);
+      expect(rec.sessionsSkipped, 1);
+      expect(rec.abortCode, 'StateError');
+    });
+
+    test('every allocate throws (outbox-unloaded shape): 0 created, '
+        '5 skipped, stamped, no links', () async {
+      final h = _Harness();
+      await h.init();
+      h.outcome = HcReadOutcome(value: fiveSessions());
+      h.throwOnEveryAllocate = true;
+      expect(await h.service().syncAfterCapture(), isTrue);
+      expect(h.stagedEntries, isEmpty);
+      expect(h.store.links, isEmpty); // next run retries all five
+      expect(h.store.lastSyncMs, h.nowMsValue);
+      final rec = h.store.lastRun!;
+      expect(rec.stage, 'done');
+      expect(rec.entriesCreated, 0);
+      expect(rec.sessionsSkipped, 5);
+      expect(rec.abortCode, 'StateError');
+    });
+
+    test('stageEntry false counts as a STAGE_FAILED skip (FM-6)',
+        () async {
+      final h = _Harness();
+      await h.init();
+      h.outcome = HcReadOutcome(value: fiveSessions().sublist(0, 3));
+      h.stageFalseOnCall = 2;
+      expect(await h.service().syncAfterCapture(), isTrue);
+      expect(h.stagedEntries, hasLength(2));
+      expect(h.store.links, hasLength(2));
+      final rec = h.store.lastRun!;
+      expect(rec.entriesCreated, 2);
+      expect(rec.sessionsSkipped, 1);
+      expect(rec.abortCode, 'STAGE_FAILED');
+    });
+
+    test('enrichment-missing session imports with base data inside '
+        'a partial outcome', () async {
+      final h = _Harness();
+      await h.init();
+      final bare = _s(1000000, 1000000 + 30 * 60000, 79, hcId: 'bare-1');
+      final rich = _s(2000000, 2000000 + 30 * 60000, 0,
+          kcalActive: 50, hrAvg: 110, hrMax: 140, hcId: 'rich-1');
+      h.outcome = HcReadOutcome(
+        value: [bare, rich],
+        partialCode: 'EXERCISE_SESSIONS_RICH_PARTIAL',
+      );
+      expect(await h.service().syncAfterCapture(), isTrue);
+      expect(h.stagedEntries, hasLength(2));
+      final bareEntry =
+          h.stagedEntries.firstWhere((e) => e.timestamp == 1000000);
+      expect(bareEntry.body, 'Walking · 30 min');
+      expect(bareEntry.manualText, '');
+      final rec = h.store.lastRun!;
+      expect(rec.readPartial, isTrue);
+      expect(rec.entriesCreated, 2);
+      expect(rec.sessionsSkipped, 0);
+    });
+
+    test('record matches a clean founder-fixture run', () async {
+      final h = _Harness();
+      await h.init();
+      h.outcome = HcReadOutcome(value: founderFixture());
+      expect(await h.service().syncAfterCapture(), isTrue);
+      final rec = h.store.lastRun!;
+      expect(rec.stage, 'done');
+      expect(rec.grantVerdict, 'granted');
+      expect(rec.sessionsRead, 28);
+      expect(rec.entriesCreated, 28);
+      expect(rec.entriesAdopted, 0);
+      expect(rec.sessionsSkipped, 0);
+      expect(rec.readPartial, isFalse);
+      expect(rec.abortCode, isNull);
+      expect(rec.startedAtMs, h.nowMsValue);
+      expect(rec.finishedAtMs, h.nowMsValue);
+    });
+
+    test('record matches the abort paths', () async {
+      // Verified denial → gate/denied, no abort code.
+      var h = _Harness();
+      await h.init();
+      h.granted = const {};
+      h.outcome = HcReadOutcome(value: founderFixture());
+      expect(await h.service().syncAfterCapture(), isFalse);
+      var rec = h.store.lastRun!;
+      expect(rec.stage, 'gate');
+      expect(rec.grantVerdict, 'denied');
+      expect(rec.abortCode, isNull);
+      expect(rec.sessionsRead, isNull);
+
+      // Failed read → read stage + the bridge errorCode (FM-5).
+      h = _Harness();
+      await h.init();
+      h.outcome = const HcReadOutcome(
+        value: [],
+        errorCode: 'EXERCISE_SESSIONS_RICH_READ_FAILED',
+      );
+      expect(await h.service().syncAfterCapture(), isFalse);
+      rec = h.store.lastRun!;
+      expect(rec.stage, 'read');
+      expect(rec.grantVerdict, 'granted');
+      expect(rec.abortCode, 'EXERCISE_SESSIONS_RICH_READ_FAILED');
+
+      // Categories null → pull stage + fixed code.
+      h = _Harness();
+      await h.init();
+      h.categories = null;
+      h.outcome = HcReadOutcome(value: founderFixture());
+      expect(await h.service().syncAfterCapture(), isFalse);
+      rec = h.store.lastRun!;
+      expect(rec.stage, 'pull');
+      expect(rec.abortCode, 'CATEGORIES_UNAVAILABLE');
+      expect(rec.sessionsRead, 28);
+
+      // Probe unavailable → probe stage, verdict notChecked.
+      h = _Harness();
+      await h.init();
+      h.probeResult = fakeHcSnapshot(serviceAvailable: false);
+      expect(await h.service().syncAfterCapture(), isFalse);
+      rec = h.store.lastRun!;
+      expect(rec.stage, 'probe');
+      expect(rec.grantVerdict, 'notChecked');
+
+      // Probe grant layer unknown → probe stage, verdict unknown.
+      h = _Harness();
+      await h.init();
+      h.probeResult = const HcAvailability(
+        serviceAvailable: true,
+        grantedPermissions: null,
+        bridgeErrorCode: 'TEST',
+        stepsProbe: null,
+        persistedConnected: false,
+      );
+      expect(await h.service().syncAfterCapture(), isFalse);
+      rec = h.store.lastRun!;
+      expect(rec.stage, 'probe');
+      expect(rec.grantVerdict, 'unknown');
+
+      // Grant read throws → gate stage, verdict unknown.
+      h = _Harness();
+      await h.init();
+      h.grantedThrows = true;
+      expect(await h.service().syncAfterCapture(), isFalse);
+      rec = h.store.lastRun!;
+      expect(rec.stage, 'gate');
+      expect(rec.grantVerdict, 'unknown');
+    });
+
+    test('readRich closure throws (non-outcome) → failed run, '
+        'record names the exception type', () async {
+      final h = _Harness();
+      await h.init();
+      h.readRichError = TimeoutException('bridge stalled');
+      expect(await h.service().syncAfterCapture(), isFalse);
+      expect(h.stageCalls, 0);
+      expect(h.store.lastSyncMs, isNull);
+      final rec = h.store.lastRun!;
+      expect(rec.stage, 'read');
+      expect(rec.abortCode, 'TimeoutException');
+    });
+
+    test('adopted sessions count in entriesAdopted, not created',
+        () async {
+      final h = _Harness();
+      await h.init();
+      final t0 = DateTime(2026, 11, 20, 9).millisecondsSinceEpoch;
+      h.pulled = [
+        QuickLogEntry(
+          id: 900,
+          categoryId: 7,
+          body: 'Legs workout',
+          chips: 'Workout',
+          manualText: '',
+          timestamp: t0 + 5 * 60000,
+        ),
+      ];
+      h.outcome = HcReadOutcome(value: [
+        _s(t0, t0 + 30 * 60000, 79,
+            hrAvg: 100, hrMax: 130, hcId: 'adopt-1'),
+      ]);
+      expect(await h.service().syncAfterCapture(), isTrue);
+      final rec = h.store.lastRun!;
+      expect(rec.stage, 'done');
+      expect(rec.entriesAdopted, 1);
+      expect(rec.entriesCreated, 0);
+      expect(rec.sessionsSkipped, 0);
+    });
+
+    test('owner-unverified store: run aborts and records NOTHING',
+        () async {
+      // An unowned-but-populated blob warmed unbound: the
+      // service must not write the record (persist would
+      // re-stamp the unowned blob).
+      final disk = <String, String>{
+        WorkoutSyncStore.storageKey: jsonEncode({
+          'ownerEmail': null,
+          'links': {
+            'hc:seed': {
+              'state': 'linked',
+              'entryId': 1,
+              'origin': 'synced',
+              'hcId': 'seed',
+            },
+          },
+        }),
+      };
+      final store = WorkoutSyncStore.testInstance();
+      store.debugSetStore(
+        read: (k) async => disk[k],
+        write: (k, v) async => disk[k] = v,
+        delete: (k) async => disk.remove(k),
+      );
+      final outbox = LogEntryOutbox.instance;
+      outbox.debugReset();
+      final svc = WorkoutSyncService.withDeps(
+        store: store,
+        outbox: outbox,
+        probe: () async => fakeHcSnapshot(),
+        grantedPermissions: () async => const {kReadExercisePermission},
+        readRich: (days) async => const HcReadOutcome(value: []),
+        fetchEntries: () async => const [],
+        fetchCategories: () async => const [_exerciseCat, _generalCat],
+        allocateId: (max) async => throw StateError('unreachable'),
+        stageEntry: (e) async => throw StateError('unreachable'),
+        flushOutbox: () async {},
+        nowMs: () => 4242,
+      );
+      expect(await svc.syncAfterCapture(), isFalse);
+      expect(store.lastRun, isNull);
+      final blob = jsonDecode(disk[WorkoutSyncStore.storageKey]!)
+          as Map<String, dynamic>;
+      expect(blob.containsKey('lastRun'), isFalse);
+    });
+  });
+
+  group('enrichment repair pass (ROUND 4, DIAGNOSIS-ROUND4 §F2)', () {
+    const t0 = 1000000;
+    const targetLine =
+        'Total 62 kcal (incl. rest) · avg HR 104 · max HR 132';
+
+    WorkoutSession bare({String? title}) => _s(t0, t0 + 30 * 60000, 79,
+        title: title, hcId: 'repair-1');
+    WorkoutSession enriched({String? title}) => _s(
+        t0, t0 + 30 * 60000, 79,
+        title: title,
+        kcalTotal: 62,
+        hrAvg: 104,
+        hrMax: 132,
+        hcId: 'repair-1');
+
+    /// Runs one bare creation, lands the push, and leaves the
+    /// created entry in the pull — the founder's post-round-3
+    /// production shape, ready for a second (repair) run.
+    Future<({ _Harness h, QuickLogEntry created })> createdBare({
+      String? title,
+    }) async {
+      final h = _Harness();
+      await h.init();
+      h.outcome = HcReadOutcome(value: [bare(title: title)]);
+      expect(await h.service().syncAfterCapture(), isTrue);
+      final created = h.stagedEntries.single;
+      h.simulatePushLanded();
+      h.pulled = [created];
+      return (h: h, created: created);
+    }
+
+    test('(a) eligible repair stages once with the full line, '
+        'counts repaired not created', () async {
+      final s = await createdBare();
+      expect(s.created.manualText, '');
+      s.h.outcome = HcReadOutcome(value: [enriched()]);
+      expect(await s.h.service().syncAfterCapture(), isTrue);
+      expect(s.h.stageCalls, 2); // 1 create + 1 repair
+      expect(s.h.allocateCalls, 1); // a repair never allocates
+      expect(s.h.flushCalls, 2); // flush on repairedAny
+      final repaired = s.h.stagedEntries.single;
+      expect(repaired.id, s.created.id);
+      expect(repaired.body, s.created.body); // body untouched
+      expect(repaired.manualText, targetLine);
+      final rec = s.h.store.lastRun!;
+      expect(rec.entriesRepaired, 1);
+      expect(rec.entriesCreated, 0);
+      expect(rec.sessionsSkipped, 0);
+      // Link unchanged.
+      final link = s.h.store.linkForKey('hc:repair-1')!;
+      expect(link.state, WorkoutLinkState.linked);
+      expect(link.origin, WorkoutLinkOrigin.synced);
+      expect(link.entryId, s.created.id);
+    });
+
+    test('(a2) bare-title shape repairs to title + metrics', () async {
+      final s = await createdBare(title: 'Activity');
+      expect(s.created.manualText, 'Activity');
+      s.h.outcome = HcReadOutcome(value: [enriched(title: 'Activity')]);
+      expect(await s.h.service().syncAfterCapture(), isTrue);
+      expect(s.h.stagedEntries.single.manualText,
+          'Activity · $targetLine');
+      expect(s.h.store.lastRun!.entriesRepaired, 1);
+    });
+
+    test('(b) hand-edited manualText is untouched', () async {
+      final s = await createdBare();
+      s.h.pulled = [s.created.copyWith(manualText: 'my own note')];
+      s.h.outcome = HcReadOutcome(value: [enriched()]);
+      expect(await s.h.service().syncAfterCapture(), isTrue);
+      expect(s.h.stageCalls, 1); // create only
+      expect(s.h.stagedEntries, isEmpty);
+      expect(s.h.store.lastRun!.entriesRepaired, 0);
+    });
+
+    test('(c) adopted / manual-origin links are never repaired',
+        () async {
+      for (final (state, origin) in [
+        (WorkoutLinkState.adopted, WorkoutLinkOrigin.manual),
+        (WorkoutLinkState.adopted, WorkoutLinkOrigin.synced),
+        (WorkoutLinkState.linked, WorkoutLinkOrigin.manual),
+      ]) {
+        final h = _Harness();
+        await h.init();
+        await h.store.recordLink(
+          key: 'hc:repair-1',
+          entryId: 900,
+          state: state,
+          origin: origin,
+          hcId: 'repair-1',
+        );
+        h.pulled = [
+          const QuickLogEntry(
+            id: 900,
+            categoryId: 7,
+            body: 'Legs workout',
+            chips: 'Workout',
+            manualText: '',
+            timestamp: t0,
+          ),
+        ];
+        h.outcome = HcReadOutcome(value: [enriched()]);
+        expect(await h.service().syncAfterCapture(), isTrue);
+        expect(h.stageCalls, 0, reason: '$state/$origin');
+        expect(h.allocateCalls, 0);
+        expect(h.store.lastRun!.entriesRepaired, 0);
+      }
+    });
+
+    test('(d) tombstoned link: untouched, 0 created, 0 repaired',
+        () async {
+      final s = await createdBare();
+      await s.h.store.tombstoneForEntry(s.created.id);
+      s.h.pulled = []; // the deleted entry is gone from the pull
+      s.h.outcome = HcReadOutcome(value: [enriched()]);
+      expect(await s.h.service().syncAfterCapture(), isTrue);
+      expect(s.h.stageCalls, 1);
+      expect(s.h.allocateCalls, 1);
+      expect(s.h.stagedEntries, isEmpty);
+      final rec = s.h.store.lastRun!;
+      expect(rec.entriesCreated, 0);
+      expect(rec.entriesRepaired, 0);
+      expect(s.h.store.linkForKey('hc:repair-1')!.state,
+          WorkoutLinkState.tombstoned);
+    });
+
+    test('(e) linked entry absent from the pull: nothing staged, '
+        'nothing created', () async {
+      final s = await createdBare();
+      s.h.pulled = []; // link lives, entry missing from the pull
+      s.h.outcome = HcReadOutcome(value: [enriched()]);
+      expect(await s.h.service().syncAfterCapture(), isTrue);
+      expect(s.h.stageCalls, 1);
+      expect(s.h.allocateCalls, 1);
+      expect(s.h.stagedEntries, isEmpty);
+      expect(s.h.store.lastRun!.entriesRepaired, 0);
+      expect(s.h.store.linkForKey('hc:repair-1')!.state,
+          WorkoutLinkState.linked);
+    });
+
+    test('(f) session still metric-free: no stage', () async {
+      final s = await createdBare();
+      s.h.outcome = HcReadOutcome(value: [bare()]);
+      expect(await s.h.service().syncAfterCapture(), isTrue);
+      expect(s.h.stageCalls, 1);
+      expect(s.h.stagedEntries, isEmpty);
+      expect(s.h.store.lastRun!.entriesRepaired, 0);
+    });
+
+    test('(g) entry already at target: no stage', () async {
+      final h = _Harness();
+      await h.init();
+      h.outcome = HcReadOutcome(value: [enriched()]);
+      expect(await h.service().syncAfterCapture(), isTrue);
+      final created = h.stagedEntries.single;
+      expect(created.manualText, targetLine);
+      h.simulatePushLanded();
+      h.pulled = [created];
+      expect(await h.service().syncAfterCapture(), isTrue);
+      expect(h.stageCalls, 1);
+      expect(h.store.lastRun!.entriesRepaired, 0);
+    });
+
+    test('(h) repair stage false: counted skip, link unchanged',
+        () async {
+      final s = await createdBare();
+      s.h.stageFalseOnCall = 2; // the repair stage is call #2
+      s.h.outcome = HcReadOutcome(value: [enriched()]);
+      expect(await s.h.service().syncAfterCapture(), isTrue);
+      final rec = s.h.store.lastRun!;
+      expect(rec.entriesRepaired, 0);
+      expect(rec.sessionsSkipped, 1);
+      expect(rec.abortCode, 'STAGE_FAILED');
+      final link = s.h.store.linkForKey('hc:repair-1')!;
+      expect(link.state, WorkoutLinkState.linked);
+      expect(link.entryId, s.created.id);
+    });
+
+    test('(h2) repair stage throws: counted skip, link unchanged, '
+        'next run retries', () async {
+      final s = await createdBare();
+      s.h.throwOnStageCall = 2;
+      s.h.outcome = HcReadOutcome(value: [enriched()]);
+      expect(await s.h.service().syncAfterCapture(), isTrue);
+      var rec = s.h.store.lastRun!;
+      expect(rec.entriesRepaired, 0);
+      expect(rec.sessionsSkipped, 1);
+      expect(rec.abortCode, 'StateError');
+      // Next run (no injection) repairs it.
+      expect(await s.h.service().syncAfterCapture(), isTrue);
+      rec = s.h.store.lastRun!;
+      expect(rec.entriesRepaired, 1);
+      expect(s.h.stagedEntries.single.manualText, targetLine);
+    });
+
+    test('(i) body-edited entry (manualText cleared) is repaired '
+        'under its edited body', () async {
+      final s = await createdBare(title: 'Activity');
+      // The History text edit (editedEntryText): the edited
+      // combined text becomes the body, manualText clears to ''.
+      s.h.pulled = [
+        s.created.copyWith(body: 'My edited body', manualText: ''),
+      ];
+      s.h.outcome = HcReadOutcome(value: [enriched(title: 'Activity')]);
+      expect(await s.h.service().syncAfterCapture(), isTrue);
+      final repaired = s.h.stagedEntries.single;
+      expect(repaired.body, 'My edited body'); // his body stands
+      expect(repaired.manualText, 'Activity · $targetLine');
+      expect(s.h.store.lastRun!.entriesRepaired, 1);
+    });
+  });
+
+  group('founder-shape reproduction (ROUND 4 acceptance)', () {
+    // 65 sessions shaped like the founder's production state:
+    // titles in the server's pattern, enrichment null except the
+    // FIRST session (the one window the aggregate seam landed).
+    (int, int, int) groundTruth(int i) =>
+        i == 0 ? (129, 127, 174) : (40 + i, 90 + i % 40, 115 + i % 40);
+
+    List<WorkoutSession> shape65({required bool withEnrichment}) {
+      final base = DateTime(2025, 11, 3, 17, 49).millisecondsSinceEpoch;
+      const titles = <String?>[
+        null,
+        'Activity',
+        'Strength Training',
+        'Strength training',
+      ];
+      return [
+        for (var i = 0; i < 65; i++)
+          _s(
+            base + i * 86400000,
+            base + i * 86400000 + 30 * 60000,
+            i.isEven ? 79 : 0,
+            title: titles[i % 4],
+            hcId: 'prod-$i',
+            kcalTotal: (withEnrichment || i == 0)
+                ? groundTruth(i).$1
+                : null,
+            hrAvg: (withEnrichment || i == 0) ? groundTruth(i).$2 : null,
+            hrMax: (withEnrichment || i == 0) ? groundTruth(i).$3 : null,
+          ),
+      ];
+    }
+
+    test('bare 65 reproduce the server state; the enriched '
+        're-run repairs 64 to the ruled metrics lines', () async {
+      final h = _Harness();
+      await h.init();
+      h.outcome = HcReadOutcome(value: shape65(withEnrichment: false));
+      expect(await h.service().syncAfterCapture(), isTrue);
+      expect(h.stagedEntries, hasLength(65));
+      // Exactly 1 of 65 carries an HR/kcal part — the production
+      // count query's shape, reproduced at the service seam.
+      final withMetrics = h.stagedEntries
+          .where((e) => e.manualText.contains('avg HR'))
+          .toList();
+      expect(withMetrics, hasLength(1));
+      expect(withMetrics.single.manualText,
+          'Total 129 kcal (incl. rest) · avg HR 127 · max HR 174');
+      for (final e in h.stagedEntries) {
+        if (e.manualText.contains('avg HR')) continue;
+        // Title-only or empty — nothing else.
+        expect(e.manualText.isEmpty || !e.manualText.contains('·'),
+            isTrue,
+            reason: e.manualText);
+      }
+      final created = h.stagedEntries.toList();
+      h.simulatePushLanded();
+      h.pulled = created;
+
+      // The same sessions WITH ground-truth enrichment: the
+      // repair pass lands the ruled lines on 64 entries (the
+      // first is already at its target).
+      final enrichedSessions = shape65(withEnrichment: true);
+      h.outcome = HcReadOutcome(value: enrichedSessions);
+      expect(await h.service().syncAfterCapture(), isTrue);
+      final rec = h.store.lastRun!;
+      expect(rec.entriesCreated, 0);
+      expect(rec.entriesRepaired, 64);
+      // Exactly 64 NEW stages in run 2 (65 creates + 64 repairs);
+      // the first session was already at its target. (The outbox
+      // also re-surfaces run 1's persisted records from disk, so
+      // stagedEntries is not the repair count — stageCalls is.)
+      expect(h.stageCalls, 65 + 64);
+      expect(h.allocateCalls, 65);
+      final byTs = {for (final s in enrichedSessions) s.startMs: s};
+      for (final e in h.stagedEntries) {
+        expect(e.manualText, workoutMetricsLine(byTs[e.timestamp]!));
+        expect(e.manualText, contains('avg HR'));
+      }
+    });
+
+    test('the enriched 65 create the ruled metrics lines '
+        'directly', () async {
+      final h = _Harness();
+      await h.init();
+      final sessions = shape65(withEnrichment: true);
+      h.outcome = HcReadOutcome(value: sessions);
+      expect(await h.service().syncAfterCapture(), isTrue);
+      expect(h.stagedEntries, hasLength(65));
+      final byTs = {for (final s in sessions) s.startMs: s};
+      for (final e in h.stagedEntries) {
+        expect(e.manualText, workoutMetricsLine(byTs[e.timestamp]!));
+        expect(e.manualText, contains('avg HR'));
+      }
+      expect(h.store.lastRun!.entriesCreated, 65);
+    });
+  });
+
   group('rich read channel parse (health_connect_service)', () {
     const channel =
         MethodChannel(HealthConnectService.channelName);
@@ -895,6 +1517,24 @@ void main() {
       messenger.setMockMethodCallHandler(channel, (call) async => []);
       final outcome = await svc().readExerciseSessionsRich(400);
       expect(outcome.failed, isFalse);
+      expect(outcome.value, isEmpty);
+    });
+
+    test('non-Platform throw → failed outcome, errorCode UNEXPECTED '
+        '(ROUND 3, FM-3)', () async {
+      // The FM-3 shape is a throw that originates in DART (e.g. a
+      // TimeoutException off a bounded channel call, a cast
+      // error) — it reaches the read unwrapped. (A mock-HANDLER
+      // throw cannot stand in for it: the test messenger rewraps
+      // those as PlatformException with code 'error'.) A channel
+      // whose invokeMethod throws directly is the faithful seam.
+      final throwing = _ThrowingChannel(StateError('bridge exploded'));
+      final outcome = await HealthConnectService(channel: throwing)
+          .readExerciseSessionsRich(400);
+      expect(outcome.failed, isTrue);
+      expect(outcome.errorCode, 'UNEXPECTED');
+      // Details carry the exception CLASS only, never the message.
+      expect(outcome.errorDetails, 'StateError');
       expect(outcome.value, isEmpty);
     });
   });

@@ -36,6 +36,12 @@ class OnboardingConditionsScreen extends StatefulWidget {
   final OnboardingStore? onboardingStore;
   final TabsBackend? backend;
 
+  /// Onboarding reorder (Nov 27, 2026) — pre-account phase: when
+  /// true, this step is LOCAL ONLY (Juno ruling 3): no server
+  /// merge fetch on mount, no debounced push, no final push.
+  /// Default false = today's behavior.
+  final bool deferServerSync;
+
   const OnboardingConditionsScreen({
     super.key,
     required this.onBack,
@@ -43,6 +49,7 @@ class OnboardingConditionsScreen extends StatefulWidget {
     required this.onSkip,
     this.onboardingStore,
     this.backend,
+    this.deferServerSync = false,
   });
 
   @override
@@ -90,6 +97,8 @@ class _OnboardingConditionsScreenState
       if (!mounted) return;
       setState(() => _selected = List.of(local));
     } catch (_) {}
+    // Pre-account: zero network — no server merge fetch (ruling 3).
+    if (widget.deferServerSync) return;
     // Native pull-merge: server conditions join the local selection
     // (local order preserved, no case-insensitive duplicates).
     try {
@@ -134,6 +143,8 @@ class _OnboardingConditionsScreenState
   /// Native ConditionRepository debounce: 1.5s after the last edit,
   /// one profile push with the full conditions JSON string.
   void _schedulePush() {
+    // Pre-account: toggles stay local — no debounced push (ruling 3).
+    if (widget.deferServerSync) return;
     _pushDebounce?.cancel();
     _pushDebounce = Timer(const Duration(milliseconds: 1500), () {
       unawaited(_backend
@@ -146,10 +157,13 @@ class _OnboardingConditionsScreenState
     // selection before the flow moves on (native's later syncs push
     // the same field; this only tightens the timing).
     _pushDebounce?.cancel();
-    try {
-      await _backend
-          .postSyncProfile({'conditions': jsonEncode(_selected)});
-    } catch (_) {}
+    // Pre-account: no final push either (ruling 3).
+    if (!widget.deferServerSync) {
+      try {
+        await _backend
+            .postSyncProfile({'conditions': jsonEncode(_selected)});
+      } catch (_) {}
+    }
     if (!mounted) return;
     widget.onNavigateNext();
   }
@@ -190,7 +204,7 @@ class _OnboardingConditionsScreenState
             ),
           ),
           const SizedBox(height: 12),
-          const Text(
+          Text(
             'This helps us personalize your experience by suggesting '
             'the most relevant symptoms to track.',
             textAlign: TextAlign.center,
@@ -210,7 +224,7 @@ class _OnboardingConditionsScreenState
               child: Container(
                 height: 50,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: const Row(
+                child: Row(
                   children: [
                     Icon(Icons.search, color: NotelColors.primary, size: 20),
                     SizedBox(width: 12),
@@ -257,7 +271,7 @@ class _OnboardingConditionsScreenState
                           ),
                         ),
                         const SizedBox(width: 12),
-                        const Expanded(
+                        Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -307,7 +321,7 @@ class _OnboardingConditionsScreenState
                                         Expanded(
                                           child: Text(
                                             condition,
-                                            style: const TextStyle(
+                                            style: TextStyle(
                                               color: NotelColors.textPrimary,
                                               fontSize: 14,
                                               fontWeight: FontWeight.w500,
@@ -362,7 +376,7 @@ class _OnboardingConditionsScreenState
                 child: InkWell(
                   customBorder: const CircleBorder(),
                   onTap: () => setState(() => _searching = false),
-                  child: const SizedBox(
+                  child: SizedBox(
                     width: 36,
                     height: 36,
                     child: Icon(
@@ -374,7 +388,7 @@ class _OnboardingConditionsScreenState
                 ),
               ),
               const SizedBox(width: 12),
-              const Text(
+              Text(
                 'Search conditions',
                 style: TextStyle(
                   fontSize: 18,
@@ -387,15 +401,15 @@ class _OnboardingConditionsScreenState
           const SizedBox(height: 16),
           TextField(
             autofocus: true,
-            style: const TextStyle(
+            style: TextStyle(
               color: NotelColors.textPrimary,
               fontSize: 14,
             ),
             cursorColor: NotelColors.primary,
             decoration: InputDecoration(
               hintText: 'Search all conditions',
-              hintStyle: const TextStyle(color: NotelColors.textSecondary),
-              prefixIcon: const Icon(
+              hintStyle: TextStyle(color: NotelColors.textSecondary),
+              prefixIcon: Icon(
                 Icons.search,
                 color: NotelColors.textSecondary,
               ),
@@ -403,12 +417,12 @@ class _OnboardingConditionsScreenState
                   ? null
                   : IconButton(
                       onPressed: () => setState(() => _query = ''),
-                      icon: const Icon(
+                      icon: Icon(
                         Icons.close,
                         color: NotelColors.textSecondary,
                       ),
                     ),
-              enabledBorder: const OutlineInputBorder(
+              enabledBorder: OutlineInputBorder(
                 borderSide: BorderSide(color: NotelColors.textSecondary),
               ),
               focusedBorder: const OutlineInputBorder(
@@ -444,7 +458,7 @@ class _OnboardingConditionsScreenState
                         Expanded(
                           child: Text(
                             condition,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 14,
                               color: NotelColors.textPrimary,
                             ),
