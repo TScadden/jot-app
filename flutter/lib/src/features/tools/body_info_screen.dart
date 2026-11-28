@@ -787,14 +787,14 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
         backgroundColor: NotelColors.background,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(
+          icon: Icon(
             Icons.arrow_back,
             color: NotelColors.textPrimary,
             semanticLabel: 'Back',
           ),
           onPressed: () => Navigator.of(context).pop(),
         ),
-        title: const Text(
+        title: Text(
           'Body Info & Impact Map',
           style: TextStyle(
             fontSize: 20,
@@ -822,7 +822,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
           : ListView(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 110),
               children: [
-                const Column(
+                Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
@@ -870,7 +870,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
   // Figure palette (founder-approved mock, Nov 20, 2026): med/lab
   // impact = Tabs purple family, mild impact = muted teal, workout
   // = warm amber, unlit body = the art's grey-lavender.
-  static const _impactColor = Color(0xFF7C6EFF);
+  static const _impactColor = NotelColors.primary;
   static const _mildColor = Color(0xFF4FB3A9);
   static const _workoutColor = Color(0xFFFFB020);
   static const _panelColor = Color(0xFF0C1429);
@@ -882,11 +882,11 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
       decoration: BoxDecoration(
         color: NotelColors.surface.withValues(alpha: 0.85),
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+        border: Border.all(color: NotelColors.legacyDarkHairline),
       ),
       child: Column(
         children: [
-          const Text(
+          Text(
             'Body Impact Visualizer',
             style: TextStyle(
               fontSize: 22,
@@ -901,7 +901,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                 : _conditions.isEmpty
                 ? 'All body zones normal'
                 : '${_conditions.length} condition${_conditions.length == 1 ? '' : 's'} tracked',
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 14,
               color: NotelColors.textSecondary,
             ),
@@ -962,9 +962,9 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
     return Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.06),
+        color: NotelColors.legacyDarkHairlineFaint,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+        border: Border.all(color: NotelColors.legacyDarkHairline),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -1178,12 +1178,12 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
       decoration: BoxDecoration(
         color: NotelColors.surface.withValues(alpha: 0.85),
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+        border: Border.all(color: NotelColors.legacyDarkHairline),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
+          Row(
             children: [
               Icon(Icons.fitness_center, size: 20, color: _workoutColor),
               SizedBox(width: 10),
@@ -1198,7 +1198,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
             ],
           ),
           const SizedBox(height: 6),
-          const Text(
+          Text(
             'Tap a chip or type it below. Worked zones glow amber and fade over about two days.',
             style: TextStyle(
               fontSize: 13,
@@ -1247,18 +1247,18 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
               Expanded(
                 child: TextField(
                   controller: _workoutCtrl,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 14,
                     color: NotelColors.textPrimary,
                   ),
                   decoration: InputDecoration(
                     hintText: 'Try "leg workout 3 sets"',
-                    hintStyle: const TextStyle(
+                    hintStyle: TextStyle(
                       fontSize: 14,
                       color: NotelColors.textSecondary,
                     ),
                     filled: true,
-                    fillColor: Colors.white.withValues(alpha: 0.05),
+                    fillColor: NotelColors.legacyDarkHairlineFaint,
                     contentPadding: const EdgeInsets.symmetric(
                       horizontal: 14,
                       vertical: 12,
@@ -1266,13 +1266,13 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(14),
                       borderSide: BorderSide(
-                        color: Colors.white.withValues(alpha: 0.08),
+                        color: NotelColors.legacyDarkHairline,
                       ),
                     ),
                     enabledBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(14),
                       borderSide: BorderSide(
-                        color: Colors.white.withValues(alpha: 0.08),
+                        color: NotelColors.legacyDarkHairline,
                       ),
                     ),
                     focusedBorder: OutlineInputBorder(
@@ -1315,8 +1315,8 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
                 color: _workoutMsgIsError
-                    ? const Color(0xFFEF5350)
-                    : const Color(0xFF66BB6A),
+                    ? NotelColors.error
+                    : NotelColors.success,
               ),
             ),
           ],
@@ -1353,40 +1353,27 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
   /// Category for a workout entry, resolved by name from the
   /// re-pulled categories: Exercise → Workout → the default
   /// category → the first category → 7 (the Coach note flow's
-  /// fallback).
+  /// fallback). The chain itself is the shared [workoutCategoryId]
+  /// helper in body_workout.dart (extracted Nov 27, 2026 so
+  /// WorkoutSyncService files synced workouts identically — no
+  /// behaviour change here). GAP-18: ids are Strings end to end —
+  /// [QuickLogCategory.fromJson] adopts the server `clientId` for
+  /// UUID categories (its `id` is null in the pull), so the shared
+  /// chain sees the UUID exactly as it sees a legacy decimal id.
   String _workoutCategoryId(dynamic rawCategories) {
-    if (rawCategories is List) {
-      String? idOf(Map c) {
-        // GAP-18: UUID categories carry their id in `clientId`
-        // with `id` null; legacy rows carry the int id.
-        final raw = c['clientId'] ?? c['id'];
-        if (raw == null) return null;
-        final s = idStringFromJson(raw);
-        return s.isEmpty ? null : s;
-      }
-
-      for (final wanted in const ['exercise', 'workout']) {
-        for (final c in rawCategories) {
-          if (c is Map && '${c['name'] ?? ''}'.trim().toLowerCase() == wanted) {
-            final id = idOf(c);
-            if (id != null) return id;
-          }
-        }
-      }
-      for (final c in rawCategories) {
-        if (c is Map && c['isDefault'] == true) {
-          final id = idOf(c);
-          if (id != null) return id;
-        }
-      }
-      for (final c in rawCategories) {
-        if (c is Map) {
-          final id = idOf(c);
-          if (id != null) return id;
+    if (rawCategories is! List) return '7';
+    final categories = <QuickLogCategory>[];
+    for (final c in rawCategories) {
+      if (c is Map) {
+        try {
+          categories
+              .add(QuickLogCategory.fromJson(Map<String, dynamic>.from(c)));
+        } catch (_) {
+          // Skip a malformed row — the chain falls through.
         }
       }
     }
-    return '7';
+    return workoutCategoryId(categories);
   }
 
   /// Saves a workout as a normal log entry, mirroring the Coach
@@ -1485,7 +1472,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
         decoration: BoxDecoration(
           color: NotelColors.surface.withValues(alpha: 0.8),
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+          border: Border.all(color: NotelColors.legacyDarkHairlineFaint),
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1514,7 +1501,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                       Expanded(
                         child: Text(
                           '$label — Workout',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.bold,
                             color: NotelColors.textPrimary,
@@ -1567,7 +1554,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                       zoneNames.length <= 3
                           ? zoneNames.join(' · ')
                           : '${zoneNames.take(3).join(' · ')} +${zoneNames.length - 3} more',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 13,
                         height: 1.23,
                         color: NotelColors.textSecondary,
@@ -1587,7 +1574,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        const Expanded(
+        Expanded(
           child: Text(
             'Active Body Impact Zones',
             style: TextStyle(
@@ -1675,7 +1662,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
             border: Border.all(
               color: expanded
                   ? impact.color
-                  : Colors.white.withValues(alpha: 0.05),
+                  : NotelColors.legacyDarkHairlineFaint,
               width: expanded ? 2 : 1,
             ),
           ),
@@ -1705,7 +1692,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                             Expanded(
                               child: Text(
                                 impact.regionName,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 15,
                                   fontWeight: FontWeight.bold,
                                   color: NotelColors.textPrimary,
@@ -1755,7 +1742,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                         const SizedBox(height: 6),
                         Text(
                           impact.details,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 13,
                             height: 1.23,
                             color: NotelColors.textSecondary,
@@ -1796,7 +1783,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                         impact.originalLogText.isNotEmpty
                             ? '"${impact.originalLogText}"'
                             : 'Logged Entry #${impact.relatedLogId ?? ''}',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w500,
                           color: NotelColors.textPrimary,
@@ -1805,7 +1792,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                       const SizedBox(height: 8),
                       Text(
                         'Logged: $loggedText',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 11,
                           color: NotelColors.textSecondary,
                         ),
@@ -1833,7 +1820,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        const Text(
+        Text(
           'Your Conditions',
           style: TextStyle(
             fontSize: 16,
@@ -1849,7 +1836,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
           ),
           child: Text(
             '${_conditions.length} Active',
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.bold,
               color: NotelColors.primaryText,
@@ -1868,7 +1855,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
         decoration: BoxDecoration(
           color: NotelColors.surface,
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+          border: Border.all(color: NotelColors.legacyDarkHairlineFaint),
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1894,7 +1881,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                 children: [
                   Text(
                     condition.name,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.bold,
                       color: NotelColors.textPrimary,
@@ -1910,7 +1897,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                     ),
                   ),
                   const SizedBox(height: 6),
-                  const Text(
+                  Text(
                     'Diagnosed or suspected condition.',
                     style: TextStyle(
                       fontSize: 13,
@@ -1938,7 +1925,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
             color: NotelColors.primary.withValues(alpha: 0.6),
           ),
           const SizedBox(height: 12),
-          const Text(
+          Text(
             'All Body Zones Normal',
             style: TextStyle(
               fontSize: 15,
@@ -1947,7 +1934,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
             ),
           ),
           const SizedBox(height: 4),
-          const Text(
+          Text(
             'Log a lab draw, peptide shot, or medication entry to see real-time body impact tracking.',
             style: TextStyle(fontSize: 13, color: NotelColors.textSecondary),
             textAlign: TextAlign.center,
@@ -2005,7 +1992,7 @@ class _LegendDot extends StatelessWidget {
         const SizedBox(width: 6),
         Text(
           label,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 12,
             fontWeight: FontWeight.w600,
             color: NotelColors.textSecondary,

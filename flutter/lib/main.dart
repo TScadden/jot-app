@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:tabs_lab/src/data/auth_api.dart';
 import 'package:tabs_lab/src/data/billing_play_store.dart';
@@ -22,6 +24,7 @@ import 'package:tabs_lab/src/data/streak_store.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot_cache.dart';
 import 'package:tabs_lab/src/data/launch_trace.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+import 'package:tabs_lab/src/data/workout_sync_store.dart';
 import 'package:tabs_lab/src/data/medication_change_event_outbox.dart';
 import 'package:tabs_lab/src/data/medication_change_events.dart';
 import 'package:tabs_lab/src/data/quick_log_cache.dart';
@@ -54,6 +57,7 @@ import 'package:tabs_lab/src/features/home/chest_drop_presenter.dart';
 import 'package:tabs_lab/src/features/home/streak_celebration_presenter.dart';
 import 'package:tabs_lab/src/features/home/daily_score_screen.dart';
 import 'package:tabs_lab/src/features/shell/main_shell.dart';
+import 'package:tabs_lab/src/features/shell/tablet_content_shell.dart';
 import 'package:tabs_lab/src/data/onboarding_resume_gate.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_flow.dart';
 import 'package:tabs_lab/src/features/onboarding/post_onboarding_notification_card.dart';
@@ -63,6 +67,7 @@ import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/app_background.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/notel_theme.dart';
+import 'package:tabs_lab/src/theme/theme_mode_controller.dart';
 import 'package:sentry_flutter/sentry_flutter.dart'
     show SentryWidgetsFlutterBinding;
 
@@ -130,6 +135,12 @@ Future<void> _bootstrap() async {
     // memory before the first frame, ready to overlay the first
     // pull and retry on the first sync trigger.
     LogEntryOutbox.instance.warmFromDisk(currentEmail: sessionEmail),
+    // Workout sync (Nov 27, 2026) — same account-bound warm for
+    // the workout link/tombstone store: a previous account's
+    // links must never suppress or resurrect this account's
+    // workouts, and the tombstones must be in memory before the
+    // first capture can create entries.
+    WorkoutSyncStore.instance.warmFromDisk(currentEmail: sessionEmail),
     // Home First-Paint package (Nov 24, 2026) — same account-bound
     // warm for the Today Summary cache: its card seed reads memory
     // only, so without this the disk blob could never paint on a
@@ -151,6 +162,18 @@ Future<void> _bootstrap() async {
   } catch (_) {
     // Keep the default already in the token; the app must start
     // identically without the override.
+  }
+  // Theme-mode package (Nov 27, 2026): load the persisted theme
+  // mode BEFORE the first frame, next to the background load
+  // above — a LIGHT/SYSTEM value stored before the Oct 2026
+  // disabling takes effect on this first launch, with the
+  // matching NotelColors palette already selected, so there is
+  // no dark flash. Never throws (the controller's load resolves
+  // unreadable stores to DARK, the shipped default).
+  try {
+    await ThemeModeController.instance.load();
+  } catch (_) {
+    // Keep the dark default already in the tokens.
   }
   // Boundary migration (Nov 19, 2026 founder decision): load the
   // persisted Tabs-day cutover BEFORE the first frame, next to
@@ -222,13 +245,192 @@ Future<void> _bootstrap() async {
 /// inject their own client (here or at [AppFlow]) are unaffected.
 final WeatherApiClient sharedWeatherApiClient = WeatherApiClient();
 
-class TabsLabApp extends StatelessWidget {
+class TabsLabApp extends StatefulWidget {
   /// Injectable for tests; defaults to [sharedWeatherApiClient]
   /// (see its doc) — NOT a fresh client — so production shares one
   /// weather cache app-wide.
   final WeatherApiClient? weatherApi;
 
-  const TabsLabApp({super.key, this.weatherApi});
+  /// Theme-mode package (Nov 27, 2026) — injectable for tests;
+  /// defaults to the app-wide [ThemeModeController.instance] the
+  /// bootstrap loads before the first frame.
+  final ThemeModeController? themeModeController;
+
+  const TabsLabApp({super.key, this.weatherApi, this.themeModeController});
+
+  @override
+  State<TabsLabApp> createState() => _TabsLabAppState();
+}
+
+/// The app root's theme coordinator (theme-mode package, Nov 27,
+/// 2026). Holds the APPLIED mode/brightness — the one the tree is
+/// actually rendering — apart from the controller's target, so a
+/// mode change can be sequenced as the founder's cross-fade:
+///
+/// 1. capture the current frame through the root
+///    [RepaintBoundary] (the whole UI, every surface — including
+///    per-widget `NotelColors` painters a ThemeData-only
+///    transition could never fade);
+/// 2. flip the [NotelColors] palette + the MaterialApp
+///    theme/themeMode in one setState, so the new frame paints
+///    complete under the captured image;
+/// 3. fade the captured image out over 450ms ease-out, then
+///    remove it. The overlay is non-interactive throughout.
+///
+/// Tap-driven changes and System-driven platform changes take
+/// this same path (the controller notifies for both). Reduced
+/// motion (MediaQuery.disableAnimations) skips the fade and
+/// applies instantly, per the design audit's §8 absolute rule.
+/// If a capture genuinely fails, the switch applies without the
+/// fade rather than wedging the app on a stale frame.
+class _TabsLabAppState extends State<TabsLabApp>
+    with SingleTickerProviderStateMixin {
+  static const _fadeDuration = Duration(milliseconds: 450);
+
+  late final ThemeModeController _themeController;
+  late String _appliedMode;
+  late Brightness _appliedBrightness;
+
+  final GlobalKey _boundaryKey = GlobalKey();
+  late final AnimationController _fadeController;
+  late final Animation<double> _fadeOpacity;
+  ui.Image? _fadeImage;
+  bool _switchInFlight = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _themeController =
+        widget.themeModeController ?? ThemeModeController.instance;
+    _appliedMode = _themeController.mode;
+    _appliedBrightness = _themeController.resolvedBrightness;
+    // The palette must match the applied brightness from the
+    // first frame this root ever paints (the bootstrap already
+    // selected it for the production controller; an injected
+    // controller in tests may not have).
+    NotelColors.setBrightness(_appliedBrightness);
+    _fadeController = AnimationController(
+      vsync: this,
+      duration: _fadeDuration,
+    );
+    _fadeOpacity = Tween<double>(begin: 1, end: 0).animate(
+      CurvedAnimation(parent: _fadeController, curve: Curves.easeOut),
+    );
+    _fadeController.addStatusListener((status) {
+      if (status == AnimationStatus.completed) {
+        _fadeImage?.dispose();
+        if (mounted) setState(() => _fadeImage = null);
+      }
+    });
+    _themeController.addListener(_onThemeTargetChanged);
+    AppBackgroundController.instance.addListener(_onBackgroundChanged);
+  }
+
+  @override
+  void dispose() {
+    _themeController.removeListener(_onThemeTargetChanged);
+    AppBackgroundController.instance.removeListener(_onBackgroundChanged);
+    _fadeController.dispose();
+    _fadeImage?.dispose();
+    super.dispose();
+  }
+
+  void _onBackgroundChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _onThemeTargetChanged() {
+    final targetMode = _themeController.mode;
+    final targetBrightness = _themeController.resolvedBrightness;
+    if (targetMode == _appliedMode &&
+        targetBrightness == _appliedBrightness) {
+      return;
+    }
+    if (targetBrightness == _appliedBrightness) {
+      // Mode changed but the rendered brightness did not (e.g.
+      // DARK -> SYSTEM on a dark device): apply the mode label
+      // only — there is nothing to fade.
+      setState(() {
+        _appliedMode = targetMode;
+        _appliedBrightness = targetBrightness;
+      });
+      return;
+    }
+    unawaited(_switchWithFade(targetMode, targetBrightness));
+  }
+
+  Future<void> _switchWithFade(
+      String targetMode, Brightness targetBrightness) async {
+    if (_switchInFlight) {
+      // A switch is already animating; land on the newest target
+      // immediately rather than stacking captures.
+      _applySwitch(targetMode, targetBrightness);
+      return;
+    }
+    _switchInFlight = true;
+    try {
+      final reduceMotion =
+          MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+      ui.Image? snapshot;
+      if (!reduceMotion) {
+        snapshot = await _captureFrame();
+      }
+      if (!mounted) {
+        snapshot?.dispose();
+        return;
+      }
+      if (snapshot == null) {
+        // Reduced motion, or the capture genuinely failed:
+        // apply now (see the class doc).
+        _applySwitch(targetMode, targetBrightness);
+        return;
+      }
+      _fadeImage?.dispose();
+      _fadeImage = snapshot;
+      _applySwitch(targetMode, targetBrightness);
+      _fadeController.forward(from: 0);
+    } finally {
+      _switchInFlight = false;
+    }
+  }
+
+  void _applySwitch(String mode, Brightness brightness) {
+    // Palette first, then the rebuild: the frame the setState
+    // paints must already read the new tokens.
+    NotelColors.setBrightness(brightness);
+    setState(() {
+      _appliedMode = mode;
+      _appliedBrightness = brightness;
+    });
+  }
+
+  Future<ui.Image?> _captureFrame() async {
+    try {
+      final boundary = _boundaryKey.currentContext?.findRenderObject()
+          as RenderRepaintBoundary?;
+      if (boundary == null) return null;
+      final ratio =
+          MediaQuery.maybeOf(context)?.devicePixelRatio ?? 1.0;
+      // The capture rasterizes the CURRENT (pre-switch) layer
+      // tree; nothing has rebuilt yet, so the image is the old
+      // theme exactly as the user sees it. The timeout only
+      // guards a wedged rasterizer — a miss applies the switch
+      // unfaded instead of hanging the app.
+      final image = await boundary
+          .toImage(pixelRatio: ratio)
+          .timeout(const Duration(milliseconds: 250),
+              onTimeout: () => throw TimeoutException('theme capture'));
+      return image;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  ThemeMode get _appliedThemeMode => switch (_appliedMode) {
+        'LIGHT' => ThemeMode.light,
+        'SYSTEM' => ThemeMode.system,
+        _ => ThemeMode.dark,
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -236,23 +438,27 @@ class TabsLabApp extends StatelessWidget {
     // its theme when AppBackgroundController notifies, so a change
     // in the Developer Terminal re-skins the base background
     // app-wide immediately, with no restart. With no override the
-    // controller's color IS the shipped default and the theme is
-    // byte-identical to before.
-    return ListenableBuilder(
-      listenable: AppBackgroundController.instance,
-      builder: (context, _) => MaterialApp(
-        title: 'Tabs',
-        debugShowCheckedModeBanner: false,
-        // Round 22 — the app's first theme carried only the slide
-        // pageTransitionsTheme (navigation flash fix) and the scaffold
-        // background backstop. Round 28 — notelDarkTheme() (see
-        // notel_theme.dart) keeps both and adds the full dark
-        // ColorScheme + stock-surface sub-themes from the Notel
-        // palette, so built-in Material surfaces (date picker, dialogs,
-        // menus, snackbars) render dark instead of falling back to the
-        // default light theme. Screen colors stay per-widget literals.
-        theme: notelDarkTheme(
-            background: AppBackgroundController.instance.color),
+    // controller's color IS the active palette's background.
+    final background = AppBackgroundController.instance.color;
+    return MaterialApp(
+      title: 'Tabs',
+      debugShowCheckedModeBanner: false,
+      // Round 22 — the app's first theme carried only the slide
+      // pageTransitionsTheme (navigation flash fix) and the scaffold
+      // background backstop. Round 28 — notelDarkTheme() (see
+      // notel_theme.dart) keeps both and adds the full dark
+      // ColorScheme + stock-surface sub-themes from the Notel
+      // palette, so built-in Material surfaces (date picker, dialogs,
+      // menus, snackbars) render dark instead of falling back to the
+      // default light theme.
+      // Theme-mode package (Nov 27, 2026): the light theme joins
+      // as `theme`, the dark theme stays as `darkTheme`, and
+      // `themeMode` is the APPLIED mode held by this root (see
+      // _TabsLabAppState) — it moves only inside the cross-fade
+      // sequence, together with the NotelColors palette flip.
+      theme: notelLightTheme(background: background),
+      darkTheme: notelDarkTheme(background: background),
+      themeMode: _appliedThemeMode,
       // The root presenter's presentation channel (see
       // reportPresentationNavigatorKey): its dialogs must land
       // on THIS navigator.
@@ -271,21 +477,52 @@ class TabsLabApp extends StatelessWidget {
       // unmounted, and holds it across a backgrounding until the
       // next foreground (see StreakCelebrationPresenter /
       // StreakCelebrationService). It renders its child unchanged.
-      builder: (context, child) => StreakCelebrationPresenter(
-        // Chest drop prompt presenter (CHESTS, Nov 26, 2026):
-        // presents a fresh chest drop on the root navigator once
-        // the streak celebration has cleared (see
-        // ChestDropPresenter / ChestDropService). Renders its
-        // child unchanged.
-        child: ChestDropPresenter(
-          child: ReportGenerationPresenter(
-            service: ReportGenerationService.instance,
-            child: child ?? const SizedBox.shrink(),
+      // Theme-mode package: the presenters + Navigator sit inside
+      // the root RepaintBoundary the cross-fade captures, and the
+      // captured frame overlays them while it fades (see
+      // _TabsLabAppState).
+      builder: (context, child) => Stack(
+        children: [
+          RepaintBoundary(
+            key: _boundaryKey,
+            child: StreakCelebrationPresenter(
+              // Chest drop prompt presenter (CHESTS, Nov 26, 2026):
+              // presents a fresh chest drop on the root navigator once
+              // the streak celebration has cleared (see
+              // ChestDropPresenter / ChestDropService). Renders its
+              // child unchanged.
+              child: ChestDropPresenter(
+                child: ReportGenerationPresenter(
+                  service: ReportGenerationService.instance,
+                  // Tablet width adaptation: the content shell wraps
+                  // the navigator child INSIDE the presenter chain
+                  // (and inside the theme cross-fade boundary), so
+                  // presenter overlays stay full-screen while routes,
+                  // dialogs, sheets and the dock lay out in the
+                  // capped, centered column. Below the cap the shell
+                  // is layout-identical to no shell at all.
+                  child: TabletContentShell(
+                    child: child ?? const SizedBox.shrink(),
+                  ),
+                ),
+              ),
+            ),
           ),
-        ),
+          if (_fadeImage != null)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: FadeTransition(
+                  opacity: _fadeOpacity,
+                  child: RawImage(
+                    image: _fadeImage,
+                    fit: BoxFit.fill,
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
-        home: AppFlow(weatherApi: weatherApi ?? sharedWeatherApiClient),
-      ),
+      home: AppFlow(weatherApi: widget.weatherApi ?? sharedWeatherApiClient),
     );
   }
 }
@@ -367,7 +604,7 @@ enum _FlowStage { welcome, login, resolving, verifyEmail, onboarding, home }
 /// VC 100134 — which door entered the verifyEmail stage; the
 /// verify-success handler routes each origin to the destination
 /// that door would have reached unverified-free.
-enum _VerifyOrigin { register, login, restore }
+enum _VerifyOrigin { register, login, restore, preAccountRegister }
 
 class _AppFlowState extends State<AppFlow>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
@@ -403,15 +640,126 @@ class _AppFlowState extends State<AppFlow>
   /// stage; consumed (and cleared) by the verify-success handler.
   _VerifyOrigin? _verifyOrigin;
 
+  /// Onboarding reorder (Nov 27, 2026) — true while the
+  /// onboarding stage is running the PRE-ACCOUNT value flow
+  /// (Welcome "Get started" → consent → … → gems, no account yet).
+  bool _preAccountMode = false;
+
+  /// True when the login stage was entered from the gems →
+  /// register handoff. Registration from here CARRIES the
+  /// pre-account answers forward; a login from here WIPES them
+  /// (Juno ruling 3). Cleared on any plain Welcome entry/exit.
+  bool _loginPreAccountOrigin = false;
+
   void _goLogin(bool isRegister) {
     setState(() {
       _loginIsRegister = isRegister;
+      _loginPreAccountOrigin = false;
       _stage = _FlowStage.login;
     });
   }
 
   void _goWelcome() {
-    setState(() => _stage = _FlowStage.welcome);
+    setState(() {
+      _loginPreAccountOrigin = false;
+      _stage = _FlowStage.welcome;
+    });
+  }
+
+  /// The resume step for a pre-account run, from the persisted
+  /// marker: Juno probe (marker past consent with
+  /// hasConsented == false routes to CONSENT, never the marked
+  /// step), the m1 clamp (past Profile without profile text
+  /// clamps to Profile), and the pre-account ceiling (membership
+  /// / setupLoading are unreachable pre-account — clamp to gems).
+  Future<OnboardingStep> _computePreAccountResumeStep() async {
+    try {
+      if (!await _onboardingStore.getHasConsented()) {
+        return OnboardingStep.consent;
+      }
+      if (await _onboardingStore.getOnboardingComplete()) {
+        return OnboardingStep.consent;
+      }
+      final marker = await _onboardingStore.getStepMarker();
+      if (marker == null) return OnboardingStep.profileSetup;
+      if (marker < 0 || marker >= OnboardingStep.values.length) {
+        return OnboardingStep.consent;
+      }
+      var step = OnboardingStep.values[marker];
+      if (step.index > OnboardingStep.profileSetup.index) {
+        final context = await _onboardingStore.getUserContext();
+        if (context.trim().isEmpty) {
+          step = OnboardingStep.profileSetup;
+        }
+      }
+      if (step.index >= OnboardingStep.membership.index) {
+        step = OnboardingStep.gems;
+      }
+      return step;
+    } catch (_) {
+      return OnboardingStep.consent;
+    }
+  }
+
+  /// Welcome "Get started": enter (or resume) the pre-account
+  /// value flow. The 30-day expiry sweep runs first, before any
+  /// onboarding screen renders (Juno ruling 3).
+  void _enterPreAccountFlow() {
+    unawaited(() async {
+      try {
+        if (await _onboardingStore.isPreAccountExpired()) {
+          await _onboardingStore.clearPreAccountState();
+        }
+      } catch (_) {}
+      // Flag provenance (Vera F2 / Juno condition 7): resume is
+      // permitted ONLY for a run the in-progress flag actually
+      // marks. With the flag ABSENT, any payload already in the
+      // store is foreign / unstamped — wipe it and start at
+      // Consent BEFORE the flow's first marker write can mint
+      // flag=true over it. Flag-present resume is unchanged.
+      var flagPresent = false;
+      try {
+        flagPresent = await _onboardingStore.getPreAccountInProgress();
+        if (!flagPresent) {
+          await _onboardingStore.clearPreAccountState();
+        }
+      } catch (_) {}
+      final step = flagPresent
+          ? await _computePreAccountResumeStep()
+          : OnboardingStep.consent;
+      if (!mounted) return;
+      setState(() {
+        _preAccountMode = true;
+        _loginPreAccountOrigin = false;
+        _onboardingStep = step;
+        _stage = _FlowStage.onboarding;
+      });
+    }());
+  }
+
+  /// Gems → Register handoff: the pre-account flow hands off to
+  /// the login stage in register mode, flagged as pre-account
+  /// origin so LoginScreen shows Juno's disclosures and
+  /// _onRegisterSuccess carries the answers forward.
+  void _onPreAccountGemsComplete() {
+    setState(() {
+      _preAccountMode = false;
+      _loginPreAccountOrigin = true;
+      _loginIsRegister = true;
+      _stage = _FlowStage.login;
+    });
+  }
+
+  /// Pre-account consent decline ("Leave setup"): NO session
+  /// exists, so nothing is cleared — return to Welcome (Juno
+  /// ruling 4). The post-account decline (_onConsentDecline) is
+  /// untouched.
+  void _onPreAccountDecline() {
+    if (!mounted) return;
+    setState(() {
+      _preAccountMode = false;
+      _stage = _FlowStage.welcome;
+    });
   }
 
   // Round 29 (minimal, additive): Settings logout / account deletion
@@ -453,6 +801,8 @@ class _AppFlowState extends State<AppFlow>
     setState(() {
       _loggedInEmail = null;
       _verifyOrigin = null;
+      _preAccountMode = false;
+      _loginPreAccountOrigin = false;
       _stage = _FlowStage.welcome;
     });
   }
@@ -593,8 +943,41 @@ class _AppFlowState extends State<AppFlow>
 
   Future<void> _restoreSession() async {
     try {
+      // Onboarding reorder — the pre-account 30-day expiry sweep
+      // runs on EVERY launch, before any onboarding screen can
+      // render, token or not (Juno ruling 3).
+      try {
+        if (await _onboardingStore.isPreAccountExpired()) {
+          await _onboardingStore.clearPreAccountState();
+        }
+      } catch (_) {}
       final token = await _sessionStore.readToken();
-      if (token == null || token.trim().isEmpty) return;
+      if (token == null || token.trim().isEmpty) {
+        // No session: a live pre-account run resumes where it
+        // left off (marker + Juno probe + m1 clamp, computed by
+        // _computePreAccountResumeStep). Anything else keeps the
+        // fresh-install welcome behavior.
+        try {
+          if (await _onboardingStore.getPreAccountInProgress()) {
+            final step = await _computePreAccountResumeStep();
+            if (!mounted || _stage != _FlowStage.welcome) return;
+            setState(() {
+              _preAccountMode = true;
+              _onboardingStep = step;
+              _stage = _FlowStage.onboarding;
+            });
+          } else {
+            // Flag provenance (Vera F2 / Juno condition 7): with
+            // the in-progress flag ABSENT, any payload in the
+            // store is foreign / unstamped — wipe it here, before
+            // any onboarding screen can render, so a later Get
+            // started can never mint the flag over it or carry
+            // it into a new account. The app stays at Welcome.
+            await _onboardingStore.clearPreAccountState();
+          }
+        } catch (_) {}
+        return;
+      }
       // Round 31 fix pass (Vera NIT 2): the email read is isolated
       // (see _readEmailOrNull). A TOKEN-read failure keeps the outer
       // behavior: fall to welcome, without clearing anything.
@@ -650,6 +1033,12 @@ class _AppFlowState extends State<AppFlow>
       // finalize payload is dropped unsent here, before the
       // gate routes anywhere.
       unawaited(OnboardingSyncOutbox.instance.clearIfOwnerMismatch(email));
+      // Workout sync (Nov 27, 2026): same restore-claim
+      // enforcement for the workout link/tombstone store — a
+      // cold-start restore never passes through the login funnel,
+      // so without this claim a previous account's links could
+      // suppress this session's workout sync.
+      unawaited(WorkoutSyncStore.instance.clearIfOwnerMismatch(email));
       // VC 100134 — verification gate, AFTER the owner claims and
       // BEFORE the onboarding gate is consulted for routing: an
       // explicitly-unverified stored session restores INTO the
@@ -908,6 +1297,11 @@ class _AppFlowState extends State<AppFlow>
     // Optimistic logging: a previous account's unconfirmed entries
     // must never render under, or push into, the new account.
     unawaited(LogEntryOutbox.instance.clearIfOwnerMismatch(email));
+    // Workout sync (Nov 27, 2026): same enforcement for the
+    // workout link/tombstone store — retained for the SAME
+    // account across logout (a deleted workout stays deleted
+    // when he signs back in), dropped for a different account.
+    unawaited(WorkoutSyncStore.instance.clearIfOwnerMismatch(email));
     // R70 fix pass (Vera F1 / Juno C1) — same owner-mismatch
     // enforcement for the historical health store.
     unawaited(HealthHistoryStore.instance.clearIfOwnerMismatch(email));
@@ -975,7 +1369,23 @@ class _AppFlowState extends State<AppFlow>
     // never wired in: a previous account's (or older app
     // generation's) context/conditions survived into the next
     // account's onboarding and were pushed into its server profile.
-    final onboardingClaim = _onboardingStore.clearIfOwnerMismatch(email);
+    // Onboarding reorder (Juno ruling 3): a login to an EXISTING
+    // account wipes any pre-account answers + marker at login
+    // success, BEFORE that account's state loads — no merge, no
+    // post. The wipe chains ahead of the owner claim so its
+    // deletes land first; with no pre-account run present the
+    // chain is exactly the old claim.
+    final hadPreAccountOrigin = _loginPreAccountOrigin;
+    _loginPreAccountOrigin = false;
+    final onboardingClaim = () async {
+      try {
+        if (hadPreAccountOrigin ||
+            await _onboardingStore.getPreAccountInProgress()) {
+          await _onboardingStore.clearPreAccountState();
+        }
+      } catch (_) {}
+      return _onboardingStore.clearIfOwnerMismatch(email);
+    }();
     _onboardingClaim = onboardingClaim;
     unawaited(onboardingClaim);
     // Audit gap (Oct 28, 2026): HeartDataCache implements the same
@@ -1366,6 +1776,33 @@ class _AppFlowState extends State<AppFlow>
     // delete can never land after a stamp write).
     unawaited(HeartDataCache.instance.clearIfOwnerMismatch(email));
     unawaited(SettingsStore().clearIdentityIfOwnerMismatch(email));
+    // Onboarding reorder (Juno ruling 3/7): a registration that
+    // came through the pre-account value flow CARRIES the answers
+    // forward — the onboarding store is NOT wiped and NOT stamped
+    // fresh; only its owner is stamped to the new account, the
+    // resume marker moves to Membership, and the pre-account
+    // phase ends. (Every OTHER store's owner-mismatch clear above
+    // still ran.) A foreign unstamped state with no live
+    // pre-account run never reaches this branch and is still
+    // wiped by the plain-register path below.
+    final isPreAccountRegister = _loginPreAccountOrigin;
+    _loginPreAccountOrigin = false;
+    if (isPreAccountRegister) {
+      unawaited(
+          _onboardingStore.preservePreAccountForRegistration(email));
+      setState(() {
+        _loggedInEmail = email;
+        _preAccountMode = false;
+        _onboardingStep = OnboardingStep.membership;
+        if (emailVerified) {
+          _stage = _FlowStage.onboarding;
+        } else {
+          _verifyOrigin = _VerifyOrigin.preAccountRegister;
+          _stage = _FlowStage.verifyEmail;
+        }
+      });
+      return;
+    }
     unawaited(_onboardingStore
         .clearIfOwnerMismatch(email)
         .then((_) => _stampFreshAccountOnboarding()));
@@ -1414,6 +1851,14 @@ class _AppFlowState extends State<AppFlow>
         // onboarding at consent, flags stamped at register time.
         setState(() {
           _onboardingStep = OnboardingStep.consent;
+          _stage = _FlowStage.onboarding;
+        });
+      case _VerifyOrigin.preAccountRegister:
+        // Onboarding reorder: a pre-account registration resumes
+        // at MEMBERSHIP after verification — the value steps are
+        // already done and their answers are in the store.
+        setState(() {
+          _onboardingStep = OnboardingStep.membership;
           _stage = _FlowStage.onboarding;
         });
       case _VerifyOrigin.login:
@@ -1890,12 +2335,15 @@ class _AppFlowState extends State<AppFlow>
       children: [
         if (_stage == _FlowStage.welcome)
           WelcomeScreen(
-            onRegister: () => _goLogin(true),
+            // "Get started" enters the pre-account value flow;
+            // "Log In" is unchanged (plain login entry).
+            onRegister: _enterPreAccountFlow,
             onLogin: () => _goLogin(false),
           )
         else if (_stage == _FlowStage.login)
           LoginScreen(
             initialRegisterMode: _loginIsRegister,
+            isPreAccountRegister: _loginPreAccountOrigin,
             onBack: _goWelcome,
             onLoginSuccess: (s) =>
                 _onLoginSuccess(s.email, s.emailVerified),
@@ -1939,8 +2387,12 @@ class _AppFlowState extends State<AppFlow>
                 _stage = _FlowStage.verifyEmail;
               });
             },
+            preAccount: _preAccountMode,
+            onPreAccountComplete: _onPreAccountGemsComplete,
             onComplete: _onOnboardingComplete,
-            onDeclineConsent: () => unawaited(_onConsentDecline()),
+            onDeclineConsent: _preAccountMode
+                ? _onPreAccountDecline
+                : () => unawaited(_onConsentDecline()),
           )
         else
           MainShell(email: _loggedInEmail,

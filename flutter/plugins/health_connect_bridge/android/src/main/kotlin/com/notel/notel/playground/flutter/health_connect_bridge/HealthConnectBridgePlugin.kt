@@ -37,6 +37,7 @@ import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -50,6 +51,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.temporal.ChronoUnit
+import kotlin.math.roundToInt
 
 /// Health Connect bridge as a proper FlutterPlugin (extracted from
 /// MainActivity, where it previously lived as a hand-wired
@@ -101,6 +103,93 @@ import java.time.temporal.ChronoUnit
 /// - Context: HealthConnectClient and all file/content operations
 ///   use the application context from the plugin binding — the same
 ///   client and providers the Activity context resolved to.
+// BEGIN PURE ENRICHMENT (kotlinc harness extraction — keep this
+// block free of Android / Health Connect types so the harness can
+// compile it standalone with only the Kotlin stdlib).
+
+/// One heart-rate sample flattened out of its record: the sample
+/// time (epoch ms) and its beats per minute.
+data class HrSamplePoint(val timeMs: Long, val bpm: Int)
+
+/// One calorie record flattened to its interval + energy: the
+/// record's [startMs, endMs) span and its FULL energy in kcal.
+data class CalorieRecordSpan(val startMs: Long, val endMs: Long, val kcal: Double)
+
+/// The enrichment computed for one session window. Null = data
+/// absent (the zero rule: a computed 0 is missing data, never a
+/// shipped number).
+data class EnrichmentResult(
+    val kcalActive: Int?,
+    val kcalTotal: Int?,
+    val hrAvg: Int?,
+    val hrMax: Int?
+)
+
+/// ROUND 4 (workout sync F2) — the per-window enrichment
+/// bucketer. PURE: no client calls, no Android types — the record
+/// sets are read ONCE over the sessions span by the caller and
+/// bucketed here per unique [startMs, endMs) window.
+///
+/// Rules (DIAGNOSIS-ROUND4 §F2):
+/// - hrAvg = rounded mean of the samples with
+///   startMs ≤ t < endMs (a sample exactly at endMs is excluded,
+///   exactly at startMs included); hrMax = max such sample.
+/// - kcalTotal / kcalActive = sum of the FULL energy of every
+///   record whose [startMs, endMs) interval INTERSECTS the
+///   window (writers align calorie records to their sessions;
+///   a record straddling a window boundary counts once, in
+///   full), summed as doubles and rounded once at the end.
+/// - Zero rule (founder standing rule): any computed value ≤ 0
+///   ships null — an empty window yields all nulls, never 0.
+fun computeEnrichmentFromRecords(
+    startMs: Long,
+    endMs: Long,
+    hrSamples: List<HrSamplePoint>,
+    totalCalories: List<CalorieRecordSpan>,
+    activeCalories: List<CalorieRecordSpan>
+): EnrichmentResult {
+    var hrSum = 0L
+    var hrCount = 0
+    var hrMax: Int? = null
+    for (sample in hrSamples) {
+        if (sample.timeMs >= startMs && sample.timeMs < endMs) {
+            hrSum += sample.bpm
+            hrCount++
+            if (hrMax == null || sample.bpm > hrMax) hrMax = sample.bpm
+        }
+    }
+    val hrAvg: Int? = if (hrCount > 0) {
+        (hrSum.toDouble() / hrCount).roundToInt().takeIf { it > 0 }
+    } else {
+        null
+    }
+    val hrMaxOut: Int? = hrMax?.takeIf { it > 0 }
+
+    fun kcalInWindow(records: List<CalorieRecordSpan>): Int? {
+        var sum = 0.0
+        var any = false
+        for (record in records) {
+            // [record.start, record.end) intersects
+            // [startMs, endMs) — full energy counts.
+            if (record.startMs < endMs && record.endMs > startMs) {
+                sum += record.kcal
+                any = true
+            }
+        }
+        if (!any) return null
+        return sum.roundToInt().takeIf { it > 0 }
+    }
+
+    return EnrichmentResult(
+        kcalActive = kcalInWindow(activeCalories),
+        kcalTotal = kcalInWindow(totalCalories),
+        hrAvg = hrAvg,
+        hrMax = hrMaxOut
+    )
+}
+
+// END PURE ENRICHMENT
+
 class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware {
 
     companion object {
@@ -293,6 +382,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             "readStepsHistory" -> readStepsHistory(call.argument<Int>("days"), result)
             "readTotalCaloriesHistory" -> readTotalCaloriesHistory(call.argument<Int>("days"), result)
             "readExerciseSessions" -> readExerciseSessions(call.argument<Int>("days"), result)
+            "readExerciseSessionsRich" -> readExerciseSessionsRich(call.argument<Int>("days"), result)
             "readBloodPressure" -> readBloodPressure(call.argument<Int>("days"), result)
             "readSteps" -> readSteps(call.argument<String>("dateStr"), result)
             // Round 30: profile Auto-Fill reads (native
@@ -1216,6 +1306,397 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 )
             } catch (e: Exception) {
                 result.error("EXERCISE_SESSIONS_READ_FAILED", "Could not read exercise sessions.", hcErrorDetails(e))
+            }
+        }
+    }
+
+    /// Rich exercise sessions over [tomorrowStart - days,
+    /// tomorrowStart) — the workout-sync sibling of
+    /// [readExerciseSessions] (WORKOUT SYNC package, NATIVE.md §5).
+    /// The session read itself is identical to the badges read
+    /// (same window, 31-day chunking, pagination, nonMock filter,
+    /// ascending sort) and the badges method above stays untouched;
+    /// this method additionally ships the full per-session field
+    /// set and enriches each session from RECORD READS bucketed
+    /// per [start, end) window (ROUND 4 — see below).
+    ///
+    /// Enrichment discipline (ROUND 4, DIAGNOSIS-ROUND4 §F2 —
+    /// aggregate() REMOVED from this path: on the founder's real
+    /// data the combined per-window aggregate() shipped values
+    /// for exactly 1 of 65 windows while every other shipped
+    /// feature's HR/calories flow through record reads; the
+    /// record layer is the proven seam):
+    /// - After the sessions are collected, the three record sets
+    ///   are read ONCE over the sessions span [first.startTime,
+    ///   last.endTime): HeartRateRecord samples flattened to
+    ///   (timeMs, bpm) sorted by time, TotalCaloriesBurnedRecord
+    ///   and ActiveCaloriesBurnedRecord as (startMs, endMs,
+    ///   kcal) spans — each read chunked at 31 days, paginated,
+    ///   nonMock-filtered, exactly like the session read.
+    /// - Gating comes from ONE getGrantedPermissions() snapshot
+    ///   taken after the session read: HR only when
+    ///   READ_HEART_RATE is granted, each calorie type only when
+    ///   its own grant is present. A missing optional grant
+    ///   degrades those fields to null — it never fails the read.
+    /// - Each record type's read sits in its own try/catch: a
+    ///   failure nulls THAT type for all windows and sets the
+    ///   partial envelope (first exception class kept); it never
+    ///   fails the session read and never poisons other types.
+    ///   If ANY enrichment read failed (or the deadline below cut
+    ///   the reads short, or the grant snapshot itself failed),
+    ///   the result is the house partial envelope
+    ///   {items: [...], partialError: "<exception class>"} — the
+    ///   readHeartRateSamples contract — so a partial sync is
+    ///   distinguishable from a complete one. A failure of the
+    ///   session read itself fails the whole call with
+    ///   EXERCISE_SESSIONS_RICH_READ_FAILED.
+    /// - Per unique [start, end) window the enrichment is
+    ///   computed by the PURE bucketer
+    ///   [computeEnrichmentFromRecords] (no client calls inside
+    ///   it): hrAvg = rounded mean of in-window samples, hrMax =
+    ///   max in-window sample, kcal = sum of the FULL energy of
+    ///   records whose intervals intersect the window. Identical
+    ///   windows share one computed result (duplicate writers
+    ///   describing one session).
+    /// - The record reads carry the hardened-read discipline of
+    ///   readHeartRateSamples (overall deadline + cooperative
+    ///   isActive check between chunks). The deadline is 4
+    ///   minutes — just inside the Dart side's 4m30s
+    ///   requestTimeout — not the 25 s single-day bound: a
+    ///   400-day window can hold ~1,200 sessions. Breach between
+    ///   chunks returns the partial envelope with every session
+    ///   present and whatever enrichment was computed from the
+    ///   records read so far.
+    /// - Zero rule (founder standing rule): a computed value of
+    ///   0 for kcal or HR is a failed/absent read, never a
+    ///   number — those fields ship null, exactly like the
+    ///   history reads.
+    /// - No data / no sessions is a successful empty list, never
+    ///   an error. Health values (incl. title/notes text) are
+    ///   never logged.
+    ///
+    /// Dart shape (success): [{startMs, endMs, exerciseType, title,
+    /// notes, hcId, clientRecordId, clientRecordVersion, dataOrigin,
+    /// lastModifiedMs, recordingMethod, startZoneOffsetSec,
+    /// endZoneOffsetSec, kcalActive, kcalTotal, hrAvg, hrMax}]
+    /// sorted ascending by startMs, ALL keys always present
+    /// (null = data absent). Partial: {items: [...same maps...],
+    /// partialError}.
+    private fun readExerciseSessionsRich(days: Int?, result: MethodChannel.Result) {
+        val client = hcClientOrError(result) ?: return
+        val n = (days ?: 30).coerceIn(1, 400)
+        engineScope.launch {
+            try {
+                val zone = ZoneId.systemDefault()
+                val end = ZonedDateTime.now(zone).plusDays(1).truncatedTo(ChronoUnit.DAYS).toInstant()
+                val start = end.minus(n.toLong(), ChronoUnit.DAYS)
+                val records = mutableListOf<ExerciseSessionRecord>()
+                var chunkEnd = end
+                while (chunkEnd.isAfter(start)) {
+                    val chunkStart = maxOf(start, chunkEnd.minus(31, ChronoUnit.DAYS))
+                    var pageToken: String? = null
+                    do {
+                        val response = client.readRecords(
+                            ReadRecordsRequest(
+                                recordType = ExerciseSessionRecord::class,
+                                timeRangeFilter = TimeRangeFilter.between(chunkStart, chunkEnd),
+                                pageToken = pageToken
+                            )
+                        )
+                        records.addAll(response.records)
+                        pageToken = response.pageToken
+                    } while (pageToken != null)
+                    chunkEnd = chunkStart
+                }
+                // nonMock BEFORE enrichment: never spend record
+                // reads on mock sessions.
+                val sessions = nonMock(records).sortedBy { it.startTime }
+                if (sessions.isEmpty()) {
+                    result.success(emptyList<Map<String, Any?>>())
+                    return@launch
+                }
+
+                // One grant snapshot for the whole read; the
+                // per-type enrichment gates are built from it and
+                // from nothing else.
+                var partialError: String? = null
+                val granted: Set<String> = try {
+                    client.permissionController.getGrantedPermissions()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Snapshot failed: sessions still ship, with no
+                    // enrichment attempted, flagged partial — an
+                    // unknown grant layer must not fail the read.
+                    partialError = hcErrorDetails(e)
+                    emptySet()
+                }
+                val includeHr = granted.contains(
+                    HealthPermission.getReadPermission(HeartRateRecord::class)
+                )
+                val includeActiveCalories = granted.contains(
+                    HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class)
+                )
+                val includeTotalCalories = granted.contains(
+                    HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class)
+                )
+
+                // ── ROUND 4 enrichment: record reads over the
+                // sessions span, bucketed per window by the pure
+                // computeEnrichmentFromRecords (see header). Each
+                // type is gated by its own snapshot grant, read in
+                // its own try/catch, and fails independently.
+                val deadlineMs = SystemClock.elapsedRealtime() + 240_000L
+                var deadlineBreached = false
+                suspend fun deadlineHit(): Boolean {
+                    if (deadlineBreached) return true
+                    if (!currentCoroutineContext().isActive ||
+                        SystemClock.elapsedRealtime() > deadlineMs
+                    ) {
+                        deadlineBreached = true
+                        if (partialError == null) {
+                            partialError = hcErrorDetails(
+                                IllegalStateException(
+                                    "readExerciseSessionsRich enrichment deadline exceeded"
+                                )
+                            )
+                        }
+                        return true
+                    }
+                    return false
+                }
+
+                val spanStart = sessions.first().startTime
+                val spanEnd = sessions.last().endTime
+                val spanValid = spanEnd.isAfter(spanStart)
+
+                // Heart-rate samples ONCE over the span, flattened
+                // to (timeMs, bpm) and sorted by time. A deadline
+                // breach keeps the samples read so far; a read
+                // failure discards the type entirely (nulls for
+                // every window) and sets the partial envelope.
+                val hrSamples: List<HrSamplePoint> =
+                    if (includeHr && spanValid) {
+                        try {
+                            val recs = mutableListOf<HeartRateRecord>()
+                            var chunkStart = spanStart
+                            while (chunkStart.isBefore(spanEnd) &&
+                                !deadlineHit()
+                            ) {
+                                val chunkEnd = minOf(
+                                    chunkStart.plus(31, ChronoUnit.DAYS),
+                                    spanEnd
+                                )
+                                var pageToken: String? = null
+                                do {
+                                    val response = client.readRecords(
+                                        ReadRecordsRequest(
+                                            recordType =
+                                                HeartRateRecord::class,
+                                            timeRangeFilter =
+                                                TimeRangeFilter.between(
+                                                    chunkStart, chunkEnd
+                                                ),
+                                            pageToken = pageToken
+                                        )
+                                    )
+                                    recs.addAll(response.records)
+                                    pageToken = response.pageToken
+                                } while (pageToken != null && !deadlineHit())
+                                chunkStart = chunkEnd
+                            }
+                            nonMock(recs)
+                                .flatMap { record ->
+                                    record.samples.map { sample ->
+                                        HrSamplePoint(
+                                            sample.time.toEpochMilli(),
+                                            sample.beatsPerMinute.toInt()
+                                        )
+                                    }
+                                }
+                                .sortedBy { it.timeMs }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (partialError == null) {
+                                partialError = hcErrorDetails(e)
+                            }
+                            emptyList()
+                        }
+                    } else {
+                        emptyList()
+                    }
+
+                // Total-calorie spans ONCE over the span.
+                val totalCalorieSpans: List<CalorieRecordSpan> =
+                    if (includeTotalCalories && spanValid &&
+                        !deadlineBreached
+                    ) {
+                        try {
+                            val recs =
+                                mutableListOf<TotalCaloriesBurnedRecord>()
+                            var chunkStart = spanStart
+                            while (chunkStart.isBefore(spanEnd) &&
+                                !deadlineHit()
+                            ) {
+                                val chunkEnd = minOf(
+                                    chunkStart.plus(31, ChronoUnit.DAYS),
+                                    spanEnd
+                                )
+                                var pageToken: String? = null
+                                do {
+                                    val response = client.readRecords(
+                                        ReadRecordsRequest(
+                                            recordType =
+                                                TotalCaloriesBurnedRecord::class,
+                                            timeRangeFilter =
+                                                TimeRangeFilter.between(
+                                                    chunkStart, chunkEnd
+                                                ),
+                                            pageToken = pageToken
+                                        )
+                                    )
+                                    recs.addAll(response.records)
+                                    pageToken = response.pageToken
+                                } while (pageToken != null && !deadlineHit())
+                                chunkStart = chunkEnd
+                            }
+                            nonMock(recs).map { record ->
+                                CalorieRecordSpan(
+                                    record.startTime.toEpochMilli(),
+                                    record.endTime.toEpochMilli(),
+                                    record.energy.inKilocalories
+                                )
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (partialError == null) {
+                                partialError = hcErrorDetails(e)
+                            }
+                            emptyList()
+                        }
+                    } else {
+                        emptyList()
+                    }
+
+                // Active-calorie spans ONCE over the span.
+                val activeCalorieSpans: List<CalorieRecordSpan> =
+                    if (includeActiveCalories && spanValid &&
+                        !deadlineBreached
+                    ) {
+                        try {
+                            val recs =
+                                mutableListOf<ActiveCaloriesBurnedRecord>()
+                            var chunkStart = spanStart
+                            while (chunkStart.isBefore(spanEnd) &&
+                                !deadlineHit()
+                            ) {
+                                val chunkEnd = minOf(
+                                    chunkStart.plus(31, ChronoUnit.DAYS),
+                                    spanEnd
+                                )
+                                var pageToken: String? = null
+                                do {
+                                    val response = client.readRecords(
+                                        ReadRecordsRequest(
+                                            recordType =
+                                                ActiveCaloriesBurnedRecord::class,
+                                            timeRangeFilter =
+                                                TimeRangeFilter.between(
+                                                    chunkStart, chunkEnd
+                                                ),
+                                            pageToken = pageToken
+                                        )
+                                    )
+                                    recs.addAll(response.records)
+                                    pageToken = response.pageToken
+                                } while (pageToken != null && !deadlineHit())
+                                chunkStart = chunkEnd
+                            }
+                            nonMock(recs).map { record ->
+                                CalorieRecordSpan(
+                                    record.startTime.toEpochMilli(),
+                                    record.endTime.toEpochMilli(),
+                                    record.energy.inKilocalories
+                                )
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (partialError == null) {
+                                partialError = hcErrorDetails(e)
+                            }
+                            emptyList()
+                        }
+                    } else {
+                        emptyList()
+                    }
+
+                // Per unique window: the PURE bucketer (no client
+                // calls inside it); identical windows share one
+                // computed result.
+                val noEnrichment = EnrichmentResult(null, null, null, null)
+                val enrichmentByWindow =
+                    mutableMapOf<Pair<Instant, Instant>, EnrichmentResult>()
+                for (session in sessions) {
+                    val window = session.startTime to session.endTime
+                    if (enrichmentByWindow.containsKey(window)) continue
+                    enrichmentByWindow[window] =
+                        computeEnrichmentFromRecords(
+                            startMs = session.startTime.toEpochMilli(),
+                            endMs = session.endTime.toEpochMilli(),
+                            hrSamples = hrSamples,
+                            totalCalories = totalCalorieSpans,
+                            activeCalories = activeCalorieSpans
+                        )
+                }
+
+                val items = sessions.map { session ->
+                    val enrichment = enrichmentByWindow[
+                        session.startTime to session.endTime
+                    ] ?: noEnrichment
+                    mapOf<String, Any?>(
+                        "startMs" to session.startTime.toEpochMilli(),
+                        "endMs" to session.endTime.toEpochMilli(),
+                        "exerciseType" to session.exerciseType,
+                        "title" to session.title,
+                        "notes" to session.notes,
+                        "hcId" to session.metadata.id,
+                        "clientRecordId" to session.metadata.clientRecordId,
+                        "clientRecordVersion" to session.metadata.clientRecordVersion,
+                        "dataOrigin" to session.metadata.dataOrigin.packageName,
+                        "lastModifiedMs" to session.metadata.lastModifiedTime.toEpochMilli(),
+                        "recordingMethod" to session.metadata.recordingMethod,
+                        "startZoneOffsetSec" to session.startZoneOffset?.totalSeconds,
+                        "endZoneOffsetSec" to session.endZoneOffset?.totalSeconds,
+                        "kcalActive" to enrichment.kcalActive,
+                        "kcalTotal" to enrichment.kcalTotal,
+                        "hrAvg" to enrichment.hrAvg,
+                        "hrMax" to enrichment.hrMax
+                    )
+                }
+                val partial = partialError
+                if (partial != null) {
+                    result.success(
+                        mapOf(
+                            "items" to items,
+                            "partialError" to partial
+                        )
+                    )
+                } else {
+                    result.success(items)
+                }
+            } catch (e: CancellationException) {
+                // Engine detach cancelled the scope: no live caller
+                // remains to answer — propagate, don't error.
+                throw e
+            } catch (e: Exception) {
+                result.error(
+                    "EXERCISE_SESSIONS_RICH_READ_FAILED",
+                    "Could not read exercise sessions.",
+                    hcErrorDetails(e)
+                )
             }
         }
     }

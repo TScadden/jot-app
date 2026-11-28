@@ -13,6 +13,8 @@ import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/voice_input.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
+import 'package:tabs_lab/src/features/tools/body_workout.dart'
+    show isSyncedWorkoutEntry;
 import 'package:tabs_lab/src/features/tools/trends_screen.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -178,7 +180,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   bool _saveInFlight = false;
   String? _saveError;
 
-  static const _chipInk = Color(0xFF0A0A0E); // native LegacyDarkChipInk
+  static const _chipInk = NotelColors.onPrimary; // native LegacyDarkChipInk
 
   @override
   void initState() {
@@ -246,6 +248,16 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   }
 
   /// The outbox changed (its disk load landed, an entry was staged,
+  /// Workout sync (Nov 27, 2026): synced entries never become
+  /// recent suggestions — re-logging one from recents would copy
+  /// its chips verbatim and mint a MANUAL entry falsely marked
+  /// Health Connect (DESIGN §2.2). The filter lives here, on the
+  /// suggestions INPUT at every recompute site, not inside the
+  /// pure recentSuggestions function (its native-port contract
+  /// stays clean).
+  List<QuickLogEntry> _recentsInput(List<QuickLogEntry> entries) =>
+      entries.where((e) => !isSyncedWorkoutEntry(e)).toList();
+
   /// or a background push resolved): re-apply the pending overlay
   /// over whatever the last pull put on screen.
   void _onOutboxChanged() {
@@ -254,7 +266,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       _entries = _outbox.merge(_entries);
       _todayCount = todayEntryCount(_entries);
       _recentSuggestions = recentSuggestions(
-        _entries,
+        _recentsInput(_entries),
         activeMedicationNames: _activeMedicationNamesCache,
         medicationCategoryId: _medicationCategoryId,
       );
@@ -282,7 +294,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
           _entries = _outbox.merge(_entries);
           _todayCount = todayEntryCount(_entries);
           _recentSuggestions = recentSuggestions(
-            _entries,
+            _recentsInput(_entries),
             activeMedicationNames: _activeMedicationNamesCache,
             medicationCategoryId: _medicationCategoryId,
           );
@@ -314,7 +326,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
           .firstOrNull;
       final medNames = _activeMedicationNames(profile);
       final recents = recentSuggestions(
-        entries,
+        _recentsInput(entries),
         activeMedicationNames: medNames,
         medicationCategoryId: medCat?.id,
       );
@@ -582,7 +594,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       _entries = _outbox.merge([..._entries, entry]);
       _todayCount = todayEntryCount(_entries);
       _recentSuggestions = recentSuggestions(
-        _entries,
+        _recentsInput(_entries),
         activeMedicationNames: _activeMedicationNamesCache,
         medicationCategoryId: _medicationCategoryId,
       );
@@ -731,7 +743,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       builder: (context) => AlertDialog(
         backgroundColor: NotelColors.surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text(
+        title: Text(
           'New category',
           style: TextStyle(
             color: NotelColors.textPrimary,
@@ -767,7 +779,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text(
+            child: Text(
               'Cancel',
               style: TextStyle(color: NotelColors.textPrimary),
             ),
@@ -840,7 +852,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       builder: (context) => AlertDialog(
         backgroundColor: NotelColors.surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text(
+        title: Text(
           'Delete Subject?',
           style: TextStyle(
             color: NotelColors.textPrimary,
@@ -849,19 +861,19 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         ),
         content: Text(
           "Are you sure you want to delete '${cat.name}'? This will remove the subject from your quick logging list.",
-          style: const TextStyle(color: NotelColors.textSecondary),
+          style: TextStyle(color: NotelColors.textSecondary),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text(
+            child: Text(
               'Cancel',
               style: TextStyle(color: NotelColors.textPrimary),
             ),
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text(
+            child: Text(
               'Delete',
               style: TextStyle(
                 color: NotelColors.error,
@@ -926,14 +938,14 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       builder: (context) => AlertDialog(
         backgroundColor: NotelColors.surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text(
+        title: Text(
           'Tabs Premium',
           style: TextStyle(
             color: NotelColors.textPrimary,
             fontWeight: FontWeight.bold,
           ),
         ),
-        content: const Text(
+        content: Text(
           'AI suggestions need Tabs Premium. Manage your membership in Settings under Membership — subscriptions are purchased and managed through Google Play.',
           style: TextStyle(color: NotelColors.textSecondary),
         ),
@@ -963,7 +975,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       appBar: AppBar(
         backgroundColor: NotelColors.background,
         elevation: 0,
-        title: const Text(
+        title: Text(
           'Quick Log',
           style: TextStyle(
             color: NotelColors.textPrimary,
@@ -1033,7 +1045,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Icon(
+            Icon(
               Icons.cloud_off_outlined,
               size: 56,
               color: NotelColors.textSecondary,
@@ -1041,7 +1053,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
             const SizedBox(height: 16),
             Text(
               _loadError!,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 14,
                 height: 1.5,
                 color: NotelColors.textSecondary,
@@ -1088,7 +1100,13 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
             inputFormatters: [
               LengthLimitingTextInputFormatter(TextCaps.logEntryManualText),
             ],
-            style: const TextStyle(color: NotelColors.textPrimary, fontSize: 14),
+            // SCORECARD-3 #5 (from release): Enter saves the entry —
+            // _saveEntry is already fully guarded (re-checks
+            // _isLogEnabled, which folds in _saveInFlight), so the
+            // keyboard path cannot double-post.
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _saveEntry(),
+            style: TextStyle(color: NotelColors.textPrimary, fontSize: 14),
             cursorColor: activeCatColor,
             decoration: InputDecoration(
               counterText: '',
@@ -1113,7 +1131,23 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
             borderRadius: BorderRadius.circular(16),
             borderSide: BorderSide(color: activeCatColor),
           ),
-          suffixIcon: _hasTypedText
+          // SCORECARD-3 #1 (cosmetic): honour this field's own doc
+          // comment — while a save is in flight the suffix is a
+          // spinner (and no tappable Add), ahead of the typed/empty
+          // states below.
+          suffixIcon: _saveInFlight
+              ? Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: activeCatColor,
+                    ),
+                  ),
+                )
+              : _hasTypedText
               ? IconButton(
                   onPressed: _saveEntry,
                   icon: const Icon(Icons.add),
@@ -1142,7 +1176,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   }
 
   Widget _buildCategoriesLabel() {
-    return const Padding(
+    return Padding(
       padding: EdgeInsets.only(left: 16, top: 12, bottom: 4),
       child: Text(
         'Categories',
@@ -1164,7 +1198,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   Widget _buildCategoryRow() {
     if (_categories.isEmpty) {
       if (!_firstRefreshDone) return _buildCategorySkeleton();
-      return const Padding(
+      return Padding(
         padding: EdgeInsets.symmetric(horizontal: 16, vertical: 6),
         child: Text(
           'No categories found on your account.',
@@ -1306,7 +1340,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
                 color: NotelColors.primary.withValues(alpha: 0.25),
               ),
             ),
-            child: const Row(
+            child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(Icons.add, size: 16, color: NotelColors.primary),
@@ -1331,7 +1365,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Padding(
+        Padding(
           padding: EdgeInsets.only(left: 16, top: 8, bottom: 4),
           child: Text(
             'Recent suggestions',
@@ -1378,7 +1412,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(
+                          Icon(
                             Icons.history,
                             size: 14,
                             color: NotelColors.textSecondary,
@@ -1386,7 +1420,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
                           const SizedBox(width: 6),
                           Text(
                             label,
-                            style: const TextStyle(
+                            style: TextStyle(
                               color: NotelColors.textPrimary,
                               fontSize: 12,
                             ),
@@ -1438,7 +1472,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     } else if (!_isUnlimited && !_isAdmin) {
       body = Column(
         children: [
-          const Text(
+          Text(
             'Standard Access',
             style: TextStyle(
               color: NotelColors.textSecondary,
@@ -1460,7 +1494,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         ],
       );
     } else if (_chipsLoading) {
-      body = const Column(
+      body = Column(
         children: [
           SizedBox(
             width: 48,
@@ -1480,7 +1514,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
           Text(
             _chipsError!,
             textAlign: TextAlign.center,
-            style: const TextStyle(color: NotelColors.error, fontSize: 13),
+            style: TextStyle(color: NotelColors.error, fontSize: 13),
           ),
           const SizedBox(height: 12),
           TextButton(
@@ -1503,7 +1537,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     } else if (!_autoAiSuggestions && _chips.isEmpty) {
       body = Column(
         children: [
-          const Text(
+          Text(
             'No suggestions loaded',
             style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
           ),
@@ -1555,7 +1589,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     return Column(
       children: [
         ...rows,
-        const Padding(
+        Padding(
           padding: EdgeInsets.only(top: 4, bottom: 8),
           child: Text(
             'Quick notes are generated with AI using your data, so they may not always represent exactly what you are looking for.',
@@ -1625,7 +1659,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text(
+              Text(
                 'Your quick note',
                 style: TextStyle(
                   color: NotelColors.textSecondary,
@@ -1671,7 +1705,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
           const SizedBox(height: 8),
           Text(
             _composedText(),
-            style: const TextStyle(
+            style: TextStyle(
               color: NotelColors.textPrimary,
               // R49 HI7: entry-body role is 15sp (History parity).
               fontSize: 15,
@@ -1682,7 +1716,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
             const SizedBox(height: 8),
             Text(
               _saveError!,
-              style: const TextStyle(
+              style: TextStyle(
                 color: NotelColors.error,
                 fontSize: 12,
                 fontWeight: FontWeight.w500,

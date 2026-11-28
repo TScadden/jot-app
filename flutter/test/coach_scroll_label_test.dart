@@ -34,13 +34,20 @@ import 'test_helpers.dart';
 /// tools_r54 confirmation messages landed outside the list's build
 /// window and never rendered. The window must stay label-sized.)
 ///
-/// Scenario metrics at the 390x760 test surface (measured on the
+/// Scenario metrics at the test surface (measured on the
 /// pre-fix code): a 120-char reply gives maxScrollExtent 16 —
 /// inside the (8, 32) window — with the first label's rect at top
 /// 177.5 against a ListView top of 184: the label straddles the
 /// edge. A 150-char reply gives maxScrollExtent 38, just past the
 /// window. A 600-char reply gives maxScrollExtent 632 (genuinely
 /// long thread).
+///
+/// Surface height recalibrated 760 → 1165 when the §3 crisis
+/// resources card landed above the list (coach crisis package):
+/// the card takes 405px at 390 wide, which pushed every extent
+/// up by exactly 405 (120-char reply measured 421). Growing the
+/// surface by the card's height restores the measured extents
+/// (16 / 38 / 632) and every scenario premise unchanged.
 
 TabsBackend _backendFor(String reply) {
   final store = FakeSessionStore()..token = 'tok';
@@ -64,7 +71,7 @@ TabsBackend _backendFor(String reply) {
 }
 
 Future<void> _sendOneExchange(WidgetTester tester, String reply) async {
-  tester.view.physicalSize = const Size(390, 760);
+  tester.view.physicalSize = const Size(390, 1165);
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);

@@ -32,11 +32,20 @@ class OnboardingConnectionsScreen extends StatefulWidget {
   final VoidCallback onNavigateNext;
   final HealthConnectService? healthConnectService;
 
+  /// Onboarding reorder fix (Vera F1 / Juno condition 2): when
+  /// true, this step runs BEFORE an account exists and may use
+  /// ONLY grant-status read-back — no probe / evidence health
+  /// reads (see HealthConnectService.getGrantStatusOnly /
+  /// probeIosAvailabilityGrantOnly / requestPermissionsGrantOnly).
+  /// Post-account (default) behavior is unchanged.
+  final bool preAccount;
+
   const OnboardingConnectionsScreen({
     super.key,
     required this.onBack,
     required this.onNavigateNext,
     this.healthConnectService,
+    this.preAccount = false,
   });
 
   @override
@@ -81,7 +90,11 @@ class _OnboardingConnectionsScreenState
 
   Future<void> _loadStatus() async {
     if (_service.isIOS) {
-      final snapshot = await _service.probeIosAvailability();
+      // Pre-account: grant-status-only snapshot — no data-evidence
+      // reads (Vera F1). Post-account: the normal probe, unchanged.
+      final snapshot = widget.preAccount
+          ? await _service.probeIosAvailabilityGrantOnly()
+          : await _service.probeIosAvailability();
       if (mounted) setState(() => _iosAvailability = snapshot);
       return;
     }
@@ -92,7 +105,12 @@ class _OnboardingConnectionsScreenState
       }
     } catch (_) {}
     try {
-      final status = await _service.getStatus();
+      // Pre-account: grant-status-only — getStatus() would run
+      // probeReadAccess() (a real StepsRecord read) whenever
+      // READ_STEPS is granted (Vera F1). Post-account: unchanged.
+      final status = widget.preAccount
+          ? await _service.getGrantStatusOnly()
+          : await _service.getStatus();
       if (mounted) {
         setState(() {
           _status = status;
@@ -127,13 +145,23 @@ class _OnboardingConnectionsScreenState
         _error = null;
       });
       try {
-        await _service.requestPermissions();
+        // Pre-account: the grant-only request skips any probe
+        // read inside the request path (Vera F1).
+        if (widget.preAccount) {
+          await _service.requestPermissionsGrantOnly();
+        } else {
+          await _service.requestPermissions();
+        }
       } on HealthConnectException catch (e) {
         if (mounted) setState(() => _error = e.message);
       }
       if (!mounted) return;
       setState(() => _requesting = false);
-      final snapshot = await _service.probeIosAvailability();
+      // Pre-account re-check is grant-status-only too: the normal
+      // probe would run the data-evidence reads here (Vera F1).
+      final snapshot = widget.preAccount
+          ? await _service.probeIosAvailabilityGrantOnly()
+          : await _service.probeIosAvailability();
       if (mounted) setState(() => _iosAvailability = snapshot);
       return;
     }
@@ -145,7 +173,12 @@ class _OnboardingConnectionsScreenState
       _error = null;
     });
     try {
-      final granted = await _service.requestPermissions();
+      // Pre-account: grant-only request — the normal request runs
+      // probeReadAccess() on a full grant, a real health read
+      // that must not run before an account exists (Vera F1).
+      final granted = widget.preAccount
+          ? await _service.requestPermissionsGrantOnly()
+          : await _service.requestPermissions();
       if (!mounted) return;
       setState(() {
         _requesting = false;
@@ -199,7 +232,7 @@ class _OnboardingConnectionsScreenState
         title: Text(
           isIOS ? 'Skip Apple Health?' : 'Skip Health Connect?',
           textAlign: TextAlign.center,
-          style: const TextStyle(
+          style: TextStyle(
             fontWeight: FontWeight.bold,
             color: NotelColors.textPrimary,
           ),
@@ -212,7 +245,7 @@ class _OnboardingConnectionsScreenState
                   ? "Without it, Tabs can't read your:"
                   : "Without it, Tabs can't sync in your:",
               textAlign: TextAlign.center,
-              style: const TextStyle(
+              style: TextStyle(
                 color: NotelColors.textSecondary,
                 fontSize: 14,
               ),
@@ -235,7 +268,7 @@ class _OnboardingConnectionsScreenState
                     const SizedBox(width: 8),
                     Text(
                       item,
-                      style: const TextStyle(
+                      style: TextStyle(
                         color: NotelColors.textPrimary,
                         fontSize: 14,
                       ),
@@ -257,7 +290,7 @@ class _OnboardingConnectionsScreenState
                       'insights only use what you log by hand. You can '
                       'connect anytime in Settings.',
               textAlign: TextAlign.center,
-              style: const TextStyle(
+              style: TextStyle(
                 color: NotelColors.textSecondary,
                 fontSize: 14,
                 height: 20 / 14,
@@ -289,7 +322,7 @@ class _OnboardingConnectionsScreenState
               ),
               TextButton(
                 onPressed: () => Navigator.of(dialogContext).pop(true),
-                child: const Text(
+                child: Text(
                   'Skip anyway',
                   style: TextStyle(
                     color: NotelColors.textSecondary,
@@ -373,7 +406,7 @@ class _OnboardingConnectionsScreenState
                             ? 'Connect Apple Health'
                             : 'Connect Health Data',
                         textAlign: TextAlign.center,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 28,
                           fontWeight: FontWeight.w800,
                           color: NotelColors.textPrimary,
@@ -390,7 +423,7 @@ class _OnboardingConnectionsScreenState
                                 'from Apple Health.'
                             : 'Sync your heart rate and sleep data.',
                         textAlign: TextAlign.center,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 15,
                           color: NotelColors.textSecondary,
                           height: 22 / 15,
@@ -416,7 +449,7 @@ class _OnboardingConnectionsScreenState
                     border: Border.all(color: NotelColors.cardBorder),
                   ),
                   padding: const EdgeInsets.all(16),
-                  child: const Text(
+                  child: Text(
                     'Looks like you are already connected!',
                     textAlign: TextAlign.center,
                     style: TextStyle(
@@ -429,7 +462,7 @@ class _OnboardingConnectionsScreenState
               else if (_iosUnavailable) ...[
                 // Juno onboarding addendum §3: the signed State 4
                 // string replaces the connect-button area verbatim.
-                const Text(
+                Text(
                   'Apple Health is not available on this device, so '
                   'Tabs cannot read health data from it here. Your '
                   'logging, check-ins, and notes in Tabs still work.',
@@ -457,7 +490,7 @@ class _OnboardingConnectionsScreenState
                   const SizedBox(height: 8),
                   TextButton(
                     onPressed: _onManageInSettings,
-                    child: const Text(
+                    child: Text(
                       'Manage access in Settings',
                       style: TextStyle(
                         color: NotelColors.textSecondary,
@@ -472,7 +505,7 @@ class _OnboardingConnectionsScreenState
                         Text(
                           _error!,
                           textAlign: TextAlign.center,
-                          style: const TextStyle(
+                          style: TextStyle(
                             color: NotelColors.error,
                             fontSize: 13,
                           ),

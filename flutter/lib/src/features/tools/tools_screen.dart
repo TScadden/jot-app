@@ -19,6 +19,7 @@ import 'package:tabs_lab/src/features/tools/research_screen.dart';
 import 'package:tabs_lab/src/features/tools/tips_tricks_screen.dart';
 import 'package:tabs_lab/src/features/tools/tool_placeholder_screen.dart';
 import 'package:tabs_lab/src/features/tools/trends_screen.dart';
+import 'package:tabs_lab/src/features/shell/tablet_content_shell.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
@@ -307,7 +308,7 @@ class _ToolsScreenState extends State<ToolsScreen>
         backgroundColor: NotelColors.background,
         elevation: 0,
         automaticallyImplyLeading: false,
-        title: const Text(
+        title: Text(
           'Tools',
           style: TextStyle(
             fontSize: 22,
@@ -367,7 +368,7 @@ class _ToolsScreenState extends State<ToolsScreen>
           else
             IconButton(
               onPressed: () => setState(() => _editMode = true),
-              icon: const Icon(
+              icon: Icon(
                 Icons.swap_vert,
                 semanticLabel: 'Reorder tiles',
                 color: NotelColors.textSecondary,
@@ -382,29 +383,40 @@ class _ToolsScreenState extends State<ToolsScreen>
             child: _InfoBanner(editMode: _editMode),
           ),
           Expanded(
-            child: GridView(
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                mainAxisSpacing: 14,
-                crossAxisSpacing: 14,
-                // GAP-13: tiles are square at 1.0x text scale, but
-                // the tile's title/description block grows with the
-                // system text scale — a fixed square overflows its
-                // Column (+19 exceptions at 3.0x in the audit). The
-                // row extent grows by the measured text-block growth
-                // (~100dp per 1.0 of scale: wrapped title lines plus
-                // the 2-line description at the scaled line height);
-                // the grid scrolls, so taller rows stay usable.
-                mainAxisExtent: () {
-                  final width = MediaQuery.sizeOf(context).width;
-                  final cellWidth = (width - 32 - 14) / 2;
-                  final scale = MediaQuery.textScalerOf(context).scale(15) / 15;
-                  final extra = (scale - 1).clamp(0.0, 2.0) * 100;
-                  return cellWidth + extra;
-                }(),
-              ),
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 110),
-              children: [for (final tile in _tiles) _reorderableCell(tile)],
+            // MERGE (tablet + GAP-13): column count follows the
+            // EFFECTIVE content width (LayoutBuilder constraints, so
+            // split panes behave like phones) — 2 below
+            // TabletContentShell.wideBreakpoint, 4 at/above it —
+            // while the row extent grows with the effective text
+            // scale (GAP-13: a fixed square overflows its Column at
+            // 2.0x/3.0x; +100dp per scale step above 1.0, capped at
+            // 3.0, measured for the tile's title/description block).
+            // The grid scrolls, so taller rows stay usable.
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final crossAxisCount =
+                    constraints.maxWidth >= TabletContentShell.wideBreakpoint
+                        ? 4
+                        : 2;
+                final cellWidth = (constraints.maxWidth -
+                        32 -
+                        (crossAxisCount - 1) * 14) /
+                    crossAxisCount;
+                final scale = MediaQuery.textScalerOf(context).scale(15) / 15;
+                final extra = (scale - 1).clamp(0.0, 2.0) * 100;
+                return GridView(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: crossAxisCount,
+                    mainAxisSpacing: 14,
+                    crossAxisSpacing: 14,
+                    mainAxisExtent: cellWidth + extra,
+                  ),
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 110),
+                  children: [
+                    for (final tile in _tiles) _reorderableCell(tile)
+                  ],
+                );
+              },
             ),
           ),
         ],
@@ -427,27 +439,34 @@ class _ToolsScreenState extends State<ToolsScreen>
       editMode: _editMode,
       onTap: () => _onTileTap(tile),
     );
-    return DragTarget<ToolTile>(
-      onWillAcceptWithDetails: (details) => details.data.id != tile.id,
-      onAcceptWithDetails: (details) => _reorder(details.data.id, tile.id),
-      builder: (context, candidate, rejected) {
-        return LongPressDraggable<ToolTile>(
-          data: tile,
-          delay: const Duration(milliseconds: 350),
-          onDragStarted: () {
-            if (!_editMode) setState(() => _editMode = true);
-          },
-          feedback: Material(
-            color: Colors.transparent,
-            child: SizedBox(
-              width: (MediaQuery.sizeOf(context).width - 32 - 14) / 2,
-              child: _ToolCard(tile: tile, editMode: true, dragging: true),
+    // The feedback tile takes its width from the grid cell's own
+    // LayoutBuilder constraints — the effective (post-cap) cell
+    // width by construction, so the dragged tile always matches the
+    // cell it came from at every window size and column count. No
+    // raw screen/MediaQuery width is consulted (Juno C4).
+    return LayoutBuilder(
+      builder: (context, cellConstraints) => DragTarget<ToolTile>(
+        onWillAcceptWithDetails: (details) => details.data.id != tile.id,
+        onAcceptWithDetails: (details) => _reorder(details.data.id, tile.id),
+        builder: (context, candidate, rejected) {
+          return LongPressDraggable<ToolTile>(
+            data: tile,
+            delay: const Duration(milliseconds: 350),
+            onDragStarted: () {
+              if (!_editMode) setState(() => _editMode = true);
+            },
+            feedback: Material(
+              color: Colors.transparent,
+              child: SizedBox(
+                width: cellConstraints.maxWidth,
+                child: _ToolCard(tile: tile, editMode: true, dragging: true),
+              ),
             ),
-          ),
-          childWhenDragging: Opacity(opacity: 0.25, child: card),
-          child: card,
-        );
-      },
+            childWhenDragging: Opacity(opacity: 0.25, child: card),
+            child: card,
+          );
+        },
+      ),
     );
   }
 }
@@ -559,7 +578,7 @@ class _ToolCard extends StatelessWidget {
                 children: [
                   Text(
                     tile.title,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.bold,
                       height: 1.27,
@@ -571,7 +590,7 @@ class _ToolCard extends StatelessWidget {
                     tile.description,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 11,
                       height: 1.27,
                       color: NotelColors.textSecondary,
@@ -582,13 +601,13 @@ class _ToolCard extends StatelessWidget {
             ],
           ),
           if (editMode && !dragging)
-            const Positioned(
+            Positioned(
               top: 0,
               right: 0,
               child: Icon(
                 Icons.drag_handle,
                 size: 20,
-                color: Color(0x997C6EFF),
+                color: NotelColors.primary.withValues(alpha: 0.6),
                 semanticLabel: 'Drag handle',
               ),
             ),

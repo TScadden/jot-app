@@ -332,7 +332,7 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
           padding: EdgeInsets.zero,
           constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
           tooltip: 'Refresh weekly snapshot',
-          icon: const Icon(
+          icon: Icon(
             Icons.refresh,
             size: 16,
             color: NotelColors.textSecondary,
@@ -358,7 +358,7 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
             const SizedBox(height: 6),
             Text(
               data.emptyMessage ?? 'No data available past 7 days',
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 13,
                 color: NotelColors.textSecondary,
               ),
@@ -376,7 +376,7 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
       children: [
         Text(
           data.averageOrTotalText,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 12,
             fontWeight: FontWeight.w500,
             color: NotelColors.textSecondary,
@@ -384,7 +384,7 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
         ),
         // Blood Pressure Sys/Dia legend (native shows it when available).
         if (data.metric.isBloodPressure && data.isAvailable)
-          const Row(
+          Row(
             children: [
               _LegendDot(color: NotelColors.error),
               SizedBox(width: 4),
@@ -431,7 +431,7 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
           Expanded(
             child: Text(
               '${pt.dateStr} (${pt.dayLabel}): ${_formatValue(data, pt)}',
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.bold,
                 color: NotelColors.primaryText,
@@ -443,7 +443,7 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
             tooltip: 'Dismiss Tooltip',
-            icon: const Icon(
+            icon: Icon(
               Icons.close,
               size: 18,
               color: NotelColors.textSecondary,
@@ -626,7 +626,7 @@ class _MetricSelectorState extends State<_MetricSelector> {
             children: [
               Text(
                 widget.selected.displayName,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
                   color: NotelColors.primaryText,
@@ -1010,7 +1010,10 @@ class _SnapshotChartPainter extends CustomPainter {
           segment!.lineTo(pt.dx, pt.dy);
         }
         final isSel = selectedIndex == i;
-        canvas.drawCircle(pt, 3.5, Paint()..color = const Color(0xFFFFFFFF));
+        // Halo: the card surface itself, so the ring separates the
+        // dot from the line in both themes (the raw white halo was
+        // invisible on the light card).
+        canvas.drawCircle(pt, 3.5, Paint()..color = NotelColors.surface);
         canvas.drawCircle(
           pt,
           isSel ? 5 : 2,

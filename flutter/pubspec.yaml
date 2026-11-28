@@ -35,6 +35,11 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
   http: ^1.6.0
+  # Workout sync (Nov 27, 2026) — sha256 for the tier-3 dedup
+  # fingerprint key (DECISIONS decision 3). Already resolved in
+  # the lock as a transitive dep; promoted to direct, no version
+  # change.
+  crypto: ^3.0.3
   # Round 24 — Google sign-in (7.x, Credential Manager-based; see
   # lib/src/data/google_sign_in_service.dart).
   google_sign_in: ^7.2.0
@@ -163,6 +168,15 @@ flutter:
     # (normal + gold per tier) from the founder-approved mock v5
     # pipeline; do not recolor at runtime.
     - assets/chests/
+    # Gem Store (Nov 27, 2026) — Bandit's layered cosmetics:
+    # chair_{classic,ocean,crimson,midnight}.webp,
+    # bandit_{original,rose,sky,mint,sunset}.webp (base),
+    # bandit_eyes_<colorway>_<blink state 1-4>.webp (eye-band
+    # patches), book_{purple,teal,scarlet,gold}.webp,
+    # shades_{black,rose,gold}.webp. All 832x992 full-frame
+    # except the eye patches (band rect). Produced by the art
+    # package's segmentation pipeline; do not recolor at runtime.
+    - assets/bandit_store/
     - assets/fonts/Roboto-Regular.ttf
     - assets/fonts/Roboto-Bold.ttf
     - assets/fonts/Nunito-Variable.ttf

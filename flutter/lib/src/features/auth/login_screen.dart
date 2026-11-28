@@ -153,6 +153,15 @@ class LoginScreen extends StatefulWidget {
   /// defaults to the real on-device settings store.
   final SettingsStore? settingsStore;
 
+  /// Onboarding reorder (Nov 27, 2026) — true ONLY when this
+  /// register form was reached through the pre-account value flow
+  /// (Welcome → … → Gems → Register). Drives Juno's register
+  /// disclosures (ruling 6): the full handoff text in register
+  /// mode, and the short form directly above the create-account
+  /// button. Never shown in login mode, and never for a register
+  /// that did not come through the value flow.
+  final bool isPreAccountRegister;
+
   const LoginScreen({
     super.key,
     this.initialRegisterMode = true,
@@ -164,6 +173,7 @@ class LoginScreen extends StatefulWidget {
     this.googleSignInService,
     this.appleSignInService,
     this.settingsStore,
+    this.isPreAccountRegister = false,
   });
 
   @override
@@ -179,6 +189,13 @@ class _LoginScreenState extends State<LoginScreen> {
 
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
+  final _passwordFocusNode = FocusNode();
+
+  /// SCORECARD-3 #7 (validate on blur): the email field's focus node.
+  /// On focus loss a non-empty, malformed address sets the shared
+  /// [_errorMessage] line immediately instead of waiting for a server
+  /// round-trip at submit. Submit-time checks stay as the backstop.
+  final _emailFocusNode = FocusNode();
   bool _isLoading = false;
   String? _errorMessage;
 
@@ -189,10 +206,59 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _resetSent = false;
 
   @override
+  void initState() {
+    super.initState();
+    _emailFocusNode.addListener(_onEmailFocusChange);
+  }
+
+  /// SCORECARD-3 #7: blur validation for the email field. Fires only
+  /// on focus LOSS, only for a non-empty field, and reuses the
+  /// existing [_errorMessage] line — no new validation framework.
+  /// A valid address clears a format error left by an earlier blur
+  /// (never a server/submit error, which the next submit replaces).
+  void _onEmailFocusChange() {
+    if (_emailFocusNode.hasFocus) return;
+    final email = _emailController.text.trim();
+    if (email.isEmpty) return;
+    if (!_isPlausibleEmail(email)) {
+      setState(() => _errorMessage = 'Please enter a valid email address');
+    } else if (_errorMessage == 'Please enter a valid email address') {
+      setState(() => _errorMessage = null);
+    }
+  }
+
+  /// Basic format check for blur validation: one `@`, non-empty
+  /// local and domain parts, a dot in the domain, no spaces. The
+  /// server remains the authority at submit time.
+  static bool _isPlausibleEmail(String email) {
+    if (email.contains(' ')) return false;
+    final at = email.indexOf('@');
+    if (at <= 0 || at != email.lastIndexOf('@')) return false;
+    final domain = email.substring(at + 1);
+    return domain.length >= 3 && domain.contains('.');
+  }
+
+  @override
   void dispose() {
+    _emailFocusNode.removeListener(_onEmailFocusChange);
+    _emailFocusNode.dispose();
+    _passwordFocusNode.dispose();
     _emailController.dispose();
     _passwordController.dispose();
     super.dispose();
+  }
+
+  /// SCORECARD-3 #5 (Enter to submit): the one mode dispatch the
+  /// main button and the password field's `onSubmitted` both run, so
+  /// keyboard and tap submits can never drift apart.
+  void _submitCurrentMode() {
+    if (_isForgotPasswordMode) {
+      _onForgotPasswordPressed();
+    } else if (_isRegisterMode) {
+      _onRegisterPressed();
+    } else {
+      _onLoginPressed();
+    }
   }
 
   /// Round 5: real login. Mirrors the native `LoginViewModel.login()`
@@ -200,6 +266,12 @@ class _LoginScreenState extends State<LoginScreen> {
   /// session persistence + [LoginScreen.onLoginSuccess] or an inline
   /// error message.
   Future<void> _onLoginPressed() async {
+    // SCORECARD-3 #1 prerequisite for #5: entry guard, matching
+    // _onForgotPasswordPressed/_onGooglePressed/_onApplePressed.
+    // The button's disabled-while-loading state used to cover this;
+    // the keyboard-submit caller (password field onSubmitted) does
+    // not, so the guard now lives in the handler itself.
+    if (_isLoading) return;
     final email = _emailController.text.trim();
     final password = _passwordController.text;
     if (email.isEmpty || password.isEmpty) {
@@ -308,6 +380,9 @@ class _LoginScreenState extends State<LoginScreen> {
   /// then fires [LoginScreen.onRegisterSuccess] (onboarding entry —
   /// see the class doc).
   Future<void> _onRegisterPressed() async {
+    // SCORECARD-3 #1 prerequisite for #5: entry guard (see
+    // _onLoginPressed) — the keyboard-submit caller needs it here.
+    if (_isLoading) return;
     final email = _emailController.text.trim();
     final password = _passwordController.text;
     if (email.isEmpty || password.isEmpty) {
@@ -711,13 +786,35 @@ class _LoginScreenState extends State<LoginScreen> {
         children: [
           Text(
             _title,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 22,
               fontWeight: FontWeight.bold,
               color: NotelColors.textPrimary,
             ),
             textAlign: TextAlign.center,
           ),
+          // Juno ruling 6 — the full Gems → Register handoff
+          // disclosure, presented in register mode before the form
+          // can be submitted (pre-account-origin registers only).
+          if (widget.isPreAccountRegister &&
+              _isRegisterMode &&
+              !_isForgotPasswordMode) ...[
+            const SizedBox(height: 12),
+            Text(
+              'Your answers so far are saved only on this device. '
+              'Create your account and they\'ll be added to it. If '
+              'you log in to an account you already have instead, '
+              'they won\'t be added, and they\'ll be cleared from '
+              'this device.',
+              key: ValueKey('pre_account_handoff_disclosure'),
+              style: TextStyle(
+                fontSize: 13,
+                color: NotelColors.textSecondary,
+                height: 18 / 13,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ],
           const SizedBox(height: 20),
           // 13+ attestation (sign-up form only).
           if (_isRegisterMode && !_isForgotPasswordMode) ...[
@@ -741,7 +838,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         MaterialTapTargetSize.shrinkWrap,
                     visualDensity: VisualDensity.compact,
                   ),
-                  const Text(
+                  Text(
                     'I confirm I am 13 or older.',
                     style: TextStyle(
                       fontSize: 13,
@@ -759,7 +856,7 @@ class _LoginScreenState extends State<LoginScreen> {
           // field (which keeps whatever email was typed on the
           // login form — the controller is shared across modes).
           if (_isForgotPasswordMode) ...[
-            const Text(
+            Text(
               "Enter your email. If there's an account for it, we'll send you a link to set a new password.",
               style: TextStyle(
                 fontSize: 13,
@@ -786,9 +883,13 @@ class _LoginScreenState extends State<LoginScreen> {
                   _resetSent = false;
                 }),
                 style: TextButton.styleFrom(
+                  // SCORECARD-3 #2: 48dp hit box, visual text
+                  // unchanged (13sp, no extra padding) — the
+                  // hit >= 48 / visual < 48 pattern
+                  // a11y_audit_closures_test.dart enforces.
                   padding: EdgeInsets.zero,
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  minimumSize: const Size(48, 48),
+                  tapTargetSize: MaterialTapTargetSize.padded,
                 ),
                 child: const Text(
                   'Forgot Password?',
@@ -801,6 +902,24 @@ class _LoginScreenState extends State<LoginScreen> {
             )
           else
             const SizedBox(height: 8),
+          // Juno ruling 6 — the short form, directly above the
+          // create-account button, pre-account-origin register
+          // mode only (never login mode).
+          if (widget.isPreAccountRegister &&
+              _isRegisterMode &&
+              !_isForgotPasswordMode) ...[
+            Text(
+              'Saved only on this device until you create your '
+              'account.',
+              key: ValueKey('pre_account_short_disclosure'),
+              style: TextStyle(
+                fontSize: 12,
+                color: NotelColors.textSecondary,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 8),
+          ],
           // Main action button. "Log In" (login mode) performs the real
           // login (Round 5); "Sign Up" (register mode) performs the
           // real registration (Round 32); "Send Reset Link"
@@ -811,17 +930,7 @@ class _LoginScreenState extends State<LoginScreen> {
             width: double.infinity,
             height: 50,
             child: ElevatedButton(
-              onPressed: _isLoading
-                  ? null
-                  : () {
-                      if (_isForgotPasswordMode) {
-                        _onForgotPasswordPressed();
-                      } else if (_isRegisterMode) {
-                        _onRegisterPressed();
-                      } else {
-                        _onLoginPressed();
-                      }
-                    },
+              onPressed: _isLoading ? null : _submitCurrentMode,
               style: ElevatedButton.styleFrom(
                 backgroundColor: NotelColors.primary,
                 foregroundColor: NotelColors.background,
@@ -856,7 +965,7 @@ class _LoginScreenState extends State<LoginScreen> {
           // "Back to Log In" toggle directly below.
           if (_isForgotPasswordMode && _resetSent) ...[
             const SizedBox(height: 10),
-            const Text(
+            Text(
               "If there's an account for that email, a reset link is on its way. Check your inbox, open the link to set your new password, then come back and log in with your new password.",
               key: ValueKey('forgot_password_success'),
               style: TextStyle(
@@ -873,7 +982,7 @@ class _LoginScreenState extends State<LoginScreen> {
             Text(
               _errorMessage!,
               key: const ValueKey('login_error'),
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 13,
                 color: NotelColors.error,
               ),
@@ -885,7 +994,7 @@ class _LoginScreenState extends State<LoginScreen> {
             onPressed: _onToggleMode,
             child: Text(
               _toggleLabel,
-              style: const TextStyle(
+              style: TextStyle(
                 color: NotelColors.textSecondary,
                 fontSize: 13,
               ),
@@ -897,7 +1006,7 @@ class _LoginScreenState extends State<LoginScreen> {
               Expanded(
                 child: Divider(color: NotelColors.divider, thickness: 1),
               ),
-              const Text(
+              Text(
                 '  or  ',
                 style: TextStyle(
                   fontSize: 12,
@@ -977,17 +1086,21 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget _buildEmailField() {
     return TextField(
       controller: _emailController,
+      focusNode: _emailFocusNode,
+      // SCORECARD-3 #5: Enter advances to the password field.
+      textInputAction: TextInputAction.next,
+      onSubmitted: (_) => _passwordFocusNode.requestFocus(),
       keyboardType: TextInputType.emailAddress,
       autocorrect: false,
-      style: const TextStyle(color: NotelColors.textPrimary, fontSize: 16),
+      style: TextStyle(color: NotelColors.textPrimary, fontSize: 16),
       cursorColor: NotelColors.primary,
       decoration: InputDecoration(
         labelText: 'Email Address',
         labelStyle:
-            const TextStyle(color: NotelColors.textSecondary),
+            TextStyle(color: NotelColors.textSecondary),
         floatingLabelStyle:
             const TextStyle(color: NotelColors.primary),
-        prefixIcon: const Icon(Icons.email,
+        prefixIcon: Icon(Icons.email,
             color: NotelColors.textSecondary),
         filled: false,
         enabledBorder: OutlineInputBorder(
@@ -1007,19 +1120,24 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget _buildPasswordField() {
     return TextField(
       controller: _passwordController,
+      focusNode: _passwordFocusNode,
       obscureText: !_passwordVisible,
+      // SCORECARD-3 #5: Enter submits through the same dispatch
+      // the main button runs.
+      textInputAction: TextInputAction.done,
+      onSubmitted: (_) => _submitCurrentMode(),
       keyboardType: TextInputType.visiblePassword,
       autocorrect: false,
-      style: const TextStyle(color: NotelColors.textPrimary, fontSize: 16),
+      style: TextStyle(color: NotelColors.textPrimary, fontSize: 16),
       cursorColor: NotelColors.primary,
       decoration: InputDecoration(
         labelText: 'Password',
         labelStyle:
-            const TextStyle(color: NotelColors.textSecondary),
+            TextStyle(color: NotelColors.textSecondary),
         floatingLabelStyle:
             const TextStyle(color: NotelColors.primary),
         prefixIcon:
-            const Icon(Icons.lock, color: NotelColors.textSecondary),
+            Icon(Icons.lock, color: NotelColors.textSecondary),
         suffixIcon: IconButton(
           onPressed: () =>
               setState(() => _passwordVisible = !_passwordVisible),
@@ -1059,7 +1177,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Widget _buildTermsLine() {
-    const base = TextStyle(
+    final base = TextStyle(
         fontSize: 8.5, color: NotelColors.textSecondary);
     const link = TextStyle(
         fontSize: 8.5,
@@ -1069,19 +1187,19 @@ class _LoginScreenState extends State<LoginScreen> {
       alignment: WrapAlignment.center,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        const Text('By signing up you agree to our ', style: base),
+        Text('By signing up you agree to our ', style: base),
         GestureDetector(
           onTap: () =>
               _openLegalPage('https://api.jottracker.com/terms.html'),
-          child: const Text('Terms of Use', style: link),
+          child: Text('Terms of Use', style: link),
         ),
-        const Text(' and ', style: base),
+        Text(' and ', style: base),
         GestureDetector(
           onTap: () =>
               _openLegalPage('https://api.jottracker.com/privacy.html'),
-          child: const Text('Privacy Policy', style: link),
+          child: Text('Privacy Policy', style: link),
         ),
-        const Text('.', style: base),
+        Text('.', style: base),
       ],
     );
   }
