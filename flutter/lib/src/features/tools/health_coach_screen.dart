@@ -3982,7 +3982,7 @@ class _CrisisResourcesCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
+          Text(
             'Support, any time',
             style: TextStyle(
                 fontSize: 13,
@@ -3990,7 +3990,7 @@ class _CrisisResourcesCard extends StatelessWidget {
                 color: NotelColors.textPrimary),
           ),
           const SizedBox(height: 4),
-          const Text(
+          Text(
             'If things ever feel like too much, real people are there '
             'to listen and help, day or night. You do not need to be '
             'in crisis to use these lines.',
@@ -4009,7 +4009,7 @@ class _CrisisResourcesCard extends StatelessWidget {
             ],
             onLaunch: onLaunch,
           ),
-          const Divider(color: NotelColors.divider, height: 1),
+          Divider(color: NotelColors.divider, height: 1),
           _CrisisResourceRow(
             name: 'Crisis Text Line',
             detail: 'Support by text, day or night',
@@ -4021,7 +4021,7 @@ class _CrisisResourcesCard extends StatelessWidget {
             ],
             onLaunch: onLaunch,
           ),
-          const Divider(color: NotelColors.divider, height: 1),
+          Divider(color: NotelColors.divider, height: 1),
           _CrisisResourceRow(
             name: 'Emergency services',
             detail: 'If anyone is in danger right now',
@@ -4058,7 +4058,7 @@ class _CrisisResourceRow extends StatelessWidget {
         children: [
           Text(
             name,
-            style: const TextStyle(
+            style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
                 color: NotelColors.textPrimary),
@@ -4066,7 +4066,7 @@ class _CrisisResourceRow extends StatelessWidget {
           const SizedBox(height: 2),
           Text(
             detail,
-            style: const TextStyle(
+            style: TextStyle(
                 fontSize: 11, color: NotelColors.textSecondary),
           ),
           Wrap(
