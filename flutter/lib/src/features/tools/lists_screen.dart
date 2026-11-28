@@ -898,12 +898,12 @@ class _AddItemFieldState extends State<_AddItemField> {
                 inputFormatters: [
                   LengthLimitingTextInputFormatter(TextCaps.itemName),
                 ],
-                style: const TextStyle(
+                style: TextStyle(
                     color: NotelColors.textPrimary, fontSize: 14),
                 decoration: InputDecoration(
                   counterText: '',
                   hintText: 'Add an item...',
-              hintStyle: const TextStyle(
+              hintStyle: TextStyle(
                   color: NotelColors.textSecondary, fontSize: 14),
               filled: true,
               fillColor:
@@ -1005,7 +1005,7 @@ class _EditItemFieldState extends State<_EditItemField> {
                 inputFormatters: [
                   LengthLimitingTextInputFormatter(TextCaps.itemName),
                 ],
-                style: const TextStyle(
+                style: TextStyle(
                     color: NotelColors.textPrimary, fontSize: 14),
                 decoration: InputDecoration(
                   counterText: '',
@@ -1046,7 +1046,7 @@ class _EditItemFieldState extends State<_EditItemField> {
           },
         ),
             IconButton(
-              icon: const Icon(Icons.close,
+              icon: Icon(Icons.close,
                   size: 18,
                   color: NotelColors.textSecondary,
                   semanticLabel: 'Cancel'),

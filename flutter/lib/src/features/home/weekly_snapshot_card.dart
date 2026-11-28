@@ -312,7 +312,7 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
-                  child: const Text(
+                  child: Text(
                     'Weekly Snapshot',
                     style: TextStyle(
                       fontSize: 16,

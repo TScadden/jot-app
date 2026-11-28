@@ -123,8 +123,8 @@ WorkoutSession metricsFreeSession(WorkoutSession session) => WorkoutSession(
 /// paragraph — exactly where HR/calories belong).
 QuickLogEntry buildSyncedWorkoutEntry({
   required WorkoutSession session,
-  required int id,
-  required int categoryId,
+  required String id,
+  required String categoryId,
 }) {
   return QuickLogEntry(
     id: id,
@@ -151,8 +151,7 @@ class WorkoutSyncService {
       readRich: hc.readExerciseSessionsRich,
       fetchEntries: backend.fetchLogEntryDtos,
       fetchCategories: backend.fetchLogCategoriesOrNull,
-      allocateId: (serverMaxId) => outbox.allocateEntryIdForBackend(
-          backend: backend, serverMaxId: serverMaxId),
+      allocateId: () => outbox.allocateEntryIdForBackend(backend: backend),
       stageEntry: (entry) => outbox.stageForBackend(entry,
           backend: backend, serverKnown: false),
       flushOutbox: () async {
@@ -187,7 +186,7 @@ class WorkoutSyncService {
       _readRich;
   final Future<List<QuickLogEntry>> Function() _fetchEntries;
   final Future<List<QuickLogCategory>?> Function() _fetchCategories;
-  final Future<int> Function(int serverMaxId) _allocateId;
+  final Future<String> Function() _allocateId;
   final Future<bool> Function(QuickLogEntry entry) _stageEntry;
   final Future<void> Function() _flushOutbox;
   final int Function() _nowMs;
@@ -332,10 +331,9 @@ class WorkoutSyncService {
       final pulled = await _fetchEntries();
       final merged = outbox.merge(pulled);
       final categoryId = workoutCategoryId(categories);
-      var serverMaxId = 0;
-      for (final e in pulled) {
-        if (e.id > serverMaxId) serverMaxId = e.id;
-      }
+      // GAP-18: no serverMaxId high-water is computed — entry ids
+      // are random v4 UUIDs from the outbox allocator, so creation
+      // needs no snapshot of the pulled ids.
 
       // ── Per session, oldest first (DESIGN §4) ────────────────
       // PER-SESSION ISOLATION (ROUND 3, FM-1/FM-2): each
@@ -435,8 +433,7 @@ class WorkoutSyncService {
           //    run. Stage-then-link is deliberate: if the link
           //    write fails, the next run's overlap rule adopts
           //    the unlinked entry instead of duplicating it.
-          final id = await _allocateId(serverMaxId);
-          if (id > serverMaxId) serverMaxId = id;
+          final id = await _allocateId();
           final entry = buildSyncedWorkoutEntry(
             session: session,
             id: id,

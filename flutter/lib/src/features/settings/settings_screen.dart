@@ -1831,9 +1831,9 @@ class _SettingsScreenState extends State<SettingsScreen>
                 inputFormatters: [
                   LengthLimitingTextInputFormatter(TextCaps.personalContext),
                 ],
-                style: const TextStyle(
+                style: TextStyle(
                     color: NotelColors.textPrimary, fontSize: 13),
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   hintText: 'Add background info here…',
                   hintStyle: TextStyle(
                       color: NotelColors.textSecondary, fontSize: 12),
@@ -2915,8 +2915,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                 inputFormatters: [
                   LengthLimitingTextInputFormatter(TextCaps.nickname),
                 ],
-                style: const TextStyle(color: NotelColors.textPrimary),
-                decoration: const InputDecoration(
+                style: TextStyle(color: NotelColors.textPrimary),
+                decoration: InputDecoration(
                     hintText: 'Enter nickname...',
                     hintStyle: TextStyle(color: NotelColors.textSecondary),
                     counterText: ''),
@@ -3819,7 +3819,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                 inputFormatters: [
                   LengthLimitingTextInputFormatter(TextCaps.noteTitle),
                 ],
-                style: const TextStyle(color: NotelColors.textPrimary),
+                style: TextStyle(color: NotelColors.textPrimary),
                 decoration: const InputDecoration(
                     labelText: 'Title (Optional)', counterText: ''),
               ),
@@ -3841,7 +3841,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                 inputFormatters: [
                   LengthLimitingTextInputFormatter(TextCaps.noteBody),
                 ],
-                style: const TextStyle(color: NotelColors.textPrimary),
+                style: TextStyle(color: NotelColors.textPrimary),
                 decoration: const InputDecoration(
                     labelText: 'Note content / Text message',
                     counterText: ''),
@@ -4333,7 +4333,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                 LengthLimitingTextInputFormatter(
                     TextCaps.professionalUpdates),
               ],
-              style: const TextStyle(color: NotelColors.textPrimary),
+              style: TextStyle(color: NotelColors.textPrimary),
               decoration: const InputDecoration(
                   labelText: 'What did they say?', counterText: ''),
             ),
@@ -4412,7 +4412,7 @@ class _SettingsScreenState extends State<SettingsScreen>
               inputFormatters: [
                 if (cap != null) LengthLimitingTextInputFormatter(cap),
               ],
-              style: const TextStyle(color: NotelColors.textPrimary),
+              style: TextStyle(color: NotelColors.textPrimary),
               decoration:
                   cap == null ? null : const InputDecoration(counterText: ''),
             ),

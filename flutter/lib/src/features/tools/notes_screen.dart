@@ -612,7 +612,7 @@ class _NotesScreenState extends State<NotesScreen> {
             inputFormatters: [
               LengthLimitingTextInputFormatter(TextCaps.noteTitle),
             ],
-            style: const TextStyle(
+            style: TextStyle(
                 color: NotelColors.textPrimary, fontSize: 14),
             decoration: InputDecoration(
               hintText: 'Title (optional)...',
@@ -645,7 +645,7 @@ class _NotesScreenState extends State<NotesScreen> {
                   inputFormatters: [
                     LengthLimitingTextInputFormatter(TextCaps.noteBody),
                   ],
-                  style: const TextStyle(
+                  style: TextStyle(
                       color: NotelColors.textPrimary, fontSize: 14),
                   decoration: InputDecoration(
                     hintText: 'Write a note...',
@@ -848,8 +848,8 @@ class _EditNoteDialogState extends State<_EditNoteDialog> {
             inputFormatters: [
               LengthLimitingTextInputFormatter(TextCaps.noteTitle),
             ],
-            style: const TextStyle(color: NotelColors.textPrimary),
-            decoration: const InputDecoration(
+            style: TextStyle(color: NotelColors.textPrimary),
+            decoration: InputDecoration(
               hintText: 'Title (optional)...',
               hintStyle: TextStyle(color: NotelColors.textSecondary),
               counterText: '',
@@ -870,8 +870,8 @@ class _EditNoteDialogState extends State<_EditNoteDialog> {
             inputFormatters: [
               LengthLimitingTextInputFormatter(TextCaps.noteBody),
             ],
-            style: const TextStyle(color: NotelColors.textPrimary),
-            decoration: const InputDecoration(
+            style: TextStyle(color: NotelColors.textPrimary),
+            decoration: InputDecoration(
               hintText: 'Note content...',
               hintStyle: TextStyle(color: NotelColors.textSecondary),
               counterText: '',

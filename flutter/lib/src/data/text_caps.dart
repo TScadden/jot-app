@@ -104,7 +104,7 @@ class CapCounter extends StatelessWidget {
               Text(
                 counter,
                 textAlign: TextAlign.right,
-                style: const TextStyle(
+                style: TextStyle(
                   color: NotelColors.textSecondary,
                   fontSize: 12,
                 ),
@@ -133,7 +133,7 @@ class AtCapMessage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (currentLength < cap) return const SizedBox.shrink();
-    return const Padding(
+    return Padding(
       padding: EdgeInsets.only(top: 6),
       child: Text(
         TextCaps.atCapMessage,

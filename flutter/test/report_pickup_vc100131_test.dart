@@ -642,7 +642,7 @@ void main() {
           kind: kind,
           focusKey: 'health',
           last30Days: true,
-          categoryIds: const [1],
+          categoryIds: const ['1'],
         ),
       );
     }

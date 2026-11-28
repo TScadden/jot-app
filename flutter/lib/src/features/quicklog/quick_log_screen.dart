@@ -762,8 +762,8 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
               inputFormatters: [
                 LengthLimitingTextInputFormatter(TextCaps.categoryName),
               ],
-              style: const TextStyle(color: NotelColors.textPrimary),
-              decoration: const InputDecoration(
+              style: TextStyle(color: NotelColors.textPrimary),
+              decoration: InputDecoration(
                 hintText: 'Category name…',
                 hintStyle: TextStyle(color: NotelColors.textSecondary),
                 counterText: '',
@@ -1111,7 +1111,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
             decoration: InputDecoration(
               counterText: '',
               hintText: 'Add optional details about these symptoms…',
-          hintStyle: const TextStyle(
+          hintStyle: TextStyle(
             color: NotelColors.textSecondary,
             fontSize: 13,
           ),

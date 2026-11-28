@@ -1461,7 +1461,7 @@ class _HeartScreenState extends State<HeartScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const FittedBox(
+                    FittedBox(
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
                       child: Text(
@@ -1483,13 +1483,13 @@ class _HeartScreenState extends State<HeartScreen> {
                               text: data.awakeAvg != null
                                   ? '${data.awakeAvg}'
                                   : '--',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 color: NotelColors.textPrimary,
                                 fontSize: 40,
                                 fontWeight: FontWeight.w900,
                               ),
                             ),
-                            const TextSpan(
+                            TextSpan(
                               text: ' bpm',
                               style: TextStyle(
                                 color: NotelColors.textSecondary,
@@ -1590,7 +1590,7 @@ class _HeartScreenState extends State<HeartScreen> {
               // GAP-13: title shrinks to fit beside the 48dp
               // info target at large text scales (scaleDown is
               // a no-op until the text actually needs the room).
-              const Flexible(
+              Flexible(
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
@@ -1677,7 +1677,7 @@ class _HeartScreenState extends State<HeartScreen> {
                   const SizedBox(width: 6),
                   // GAP-13: legend labels wrap within the item
                   // instead of overflowing the card at scale.
-                  const Flexible(
+                  Flexible(
                     child: Text(
                       'Heart rate',
                       style: TextStyle(
@@ -1700,7 +1700,7 @@ class _HeartScreenState extends State<HeartScreen> {
                     ),
                   ),
                   const SizedBox(width: 6),
-                  const Flexible(
+                  Flexible(
                     child: Text(
                       'Resting range (45 to 70 bpm)',
                       style: TextStyle(
@@ -1728,7 +1728,7 @@ class _HeartScreenState extends State<HeartScreen> {
                       data.peakBpm != null
                           ? 'Peak ${data.peakBpm} bpm'
                           : 'Peak --',
-                      style: const TextStyle(
+                      style: TextStyle(
                         color: NotelColors.textSecondary,
                         fontSize: 11,
                       ),
@@ -1847,7 +1847,7 @@ class _HeartScreenState extends State<HeartScreen> {
                         children: [
                           // GAP-13: label shrinks to fit the
                           // header column at large text scales.
-                          const Flexible(
+                          Flexible(
                             child: FittedBox(
                               fit: BoxFit.scaleDown,
                               alignment: Alignment.centerLeft,

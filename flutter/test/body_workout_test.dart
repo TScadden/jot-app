@@ -522,8 +522,8 @@ void main() {
     final table = shippedTable();
 
     QuickLogEntry entryWith(String body, String chips) => QuickLogEntry(
-          id: 1,
-          categoryId: 7,
+          id: '1',
+          categoryId: '7',
           body: body,
           chips: chips,
           manualText: '',
@@ -602,7 +602,7 @@ void main() {
 
     test('workoutCategoryId chain: Exercise → Workout → default → '
         'first → 7', () {
-      QuickLogCategory cat(int id, String name, {bool isDefault = false}) =>
+      QuickLogCategory cat(String id, String name, {bool isDefault = false}) =>
           QuickLogCategory(
             id: id,
             name: name,
@@ -612,22 +612,22 @@ void main() {
             sortOrder: 0,
           );
       expect(
-        workoutCategoryId([cat(7, 'General', isDefault: true), cat(5, 'Exercise')]),
-        5,
+        workoutCategoryId([cat('7', 'General', isDefault: true), cat('5', 'Exercise')]),
+        '5',
       );
       expect(
-        workoutCategoryId([cat(7, 'General', isDefault: true), cat(9, 'Workout')]),
-        9,
+        workoutCategoryId([cat('7', 'General', isDefault: true), cat('9', 'Workout')]),
+        '9',
       );
       // Name match is trimmed + case-insensitive (Body precedent).
-      expect(workoutCategoryId([cat(5, ' exercise ')]), 5);
+      expect(workoutCategoryId([cat('5', ' exercise ')]), '5');
       expect(
         workoutCategoryId(
-            [cat(3, 'Symptoms'), cat(7, 'General', isDefault: true)]),
-        7,
+            [cat('3', 'Symptoms'), cat('7', 'General', isDefault: true)]),
+        '7',
       );
-      expect(workoutCategoryId([cat(3, 'Symptoms'), cat(4, 'Mood')]), 3);
-      expect(workoutCategoryId(const []), 7);
+      expect(workoutCategoryId([cat('3', 'Symptoms'), cat('4', 'Mood')]), '3');
+      expect(workoutCategoryId(const []), '7');
     });
   });
 }
