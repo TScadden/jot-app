@@ -119,6 +119,12 @@ class WorkoutSyncRunRecord {
   final int? sessionsRead;
   final int entriesCreated;
   final int entriesAdopted;
+
+  /// Entries whose metrics line a ROUND 4 repair pass restored
+  /// in place (staged over the existing row, never a creation).
+  /// Additive + lenient-parsed: records written before ROUND 4
+  /// carry no such key and read back as 0.
+  final int entriesRepaired;
   final int sessionsSkipped;
 
   /// The read succeeded but enrichment was partial.
@@ -137,6 +143,7 @@ class WorkoutSyncRunRecord {
     required this.sessionsRead,
     required this.entriesCreated,
     required this.entriesAdopted,
+    this.entriesRepaired = 0,
     required this.sessionsSkipped,
     required this.readPartial,
     required this.abortCode,
@@ -150,6 +157,7 @@ class WorkoutSyncRunRecord {
         if (sessionsRead != null) 'sessionsRead': sessionsRead,
         'entriesCreated': entriesCreated,
         'entriesAdopted': entriesAdopted,
+        'entriesRepaired': entriesRepaired,
         'sessionsSkipped': sessionsSkipped,
         'readPartial': readPartial,
         if (abortCode != null) 'abortCode': abortCode,
@@ -184,6 +192,7 @@ class WorkoutSyncRunRecord {
       sessionsRead: sessionsReadRaw is num ? sessionsReadRaw.toInt() : null,
       entriesCreated: count('entriesCreated'),
       entriesAdopted: count('entriesAdopted'),
+      entriesRepaired: count('entriesRepaired'),
       sessionsSkipped: count('sessionsSkipped'),
       readPartial: raw['readPartial'] == true,
       abortCode: abortRaw is String && abortRaw.isNotEmpty ? abortRaw : null,
@@ -283,6 +292,34 @@ class WorkoutSyncStore {
 
   /// The dedup key an entry id is linked under, or null.
   String? keyForEntry(int entryId) => _reverse[entryId];
+
+  /// ROUND 4 (F1) display identity: true when [entryId] holds a
+  /// LIVE link whose origin is synced — the entry was created by
+  /// workout sync (a `linked` link, or an `adopted` link over a
+  /// synced-marked entry). Tombstoned links and manual-origin
+  /// links are NOT synced workouts for display. Synchronous and
+  /// memory-only: an unwarmed store knows no links and answers
+  /// false (History falls back to the entry's chips alone, the
+  /// same isWarmed discipline as its delete hook).
+  bool isSyncedWorkoutEntryId(int entryId) {
+    if (!_warmed) return false;
+    final link = linkForEntry(entryId);
+    if (link == null || link.isTombstoned) return false;
+    return link.origin == WorkoutLinkOrigin.synced;
+  }
+
+  /// Snapshot of every entry id that [isSyncedWorkoutEntryId]
+  /// holds for (empty when unwarmed).
+  Set<int> syncedWorkoutEntryIds() {
+    if (!_warmed) return const {};
+    return {
+      for (final link in _links.values)
+        if (!link.isTombstoned &&
+            link.origin == WorkoutLinkOrigin.synced &&
+            link.entryId != null)
+          link.entryId!,
+    };
+  }
 
   static String? _normalizeEmail(String? email) {
     final e = email?.trim().toLowerCase();

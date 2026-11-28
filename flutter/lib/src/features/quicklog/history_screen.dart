@@ -139,6 +139,28 @@ List<QuickLogCategory> filterCategoriesForPicker(
 /// identity check carries no date window either — the [04:00, +1d)
 /// energy-day window in [hasFeelingCheckIn] only decides whether
 /// TODAY already has a check-in, not whether an entry IS one.
+/// ROUND 4 (F1) — display identity for a synced workout: an
+/// entry presents as a synced workout when its chips carry the
+/// synced marker ([isSyncedWorkoutEntry]) OR the warmed
+/// [WorkoutSyncStore] holds a live, synced-origin link for its
+/// id. The link store is the identity of record (DESIGN §1.5
+/// R2): a History category edit replaces chips wholesale and
+/// strips both markers, so chips alone would lose the Workout
+/// presentation for exactly the entries the founder edited.
+/// When the store is not warmed it holds no links this process
+/// can know about, and chips alone decide — the same isWarmed
+/// discipline as the delete hook in this file. Manual-origin
+/// (adopted) links never make an entry a synced workout.
+bool isSyncedWorkoutForDisplay(
+  QuickLogEntry entry, {
+  WorkoutSyncStore? store,
+}) {
+  if (isSyncedWorkoutEntry(entry)) return true;
+  final s = store ?? WorkoutSyncStore.instance;
+  if (!s.isWarmed) return false;
+  return s.isSyncedWorkoutEntryId(entry.id);
+}
+
 bool isLockedCheckInEntry(
   QuickLogEntry entry,
   List<QuickLogCategory> categories,
@@ -1238,8 +1260,22 @@ class _HistoryScreenState extends State<HistoryScreen> {
     // locked "Daily Ranking" tag on the card instead of the category
     // chip. All other entries keep the category chip.
     final lockedCheckIn = isLockedCheckInEntry(entry, _categories);
-    final chipLabel = lockedCheckIn ? feelingCheckInTag : cat?.name;
-    final chipColor = lockedCheckIn ? NotelColors.primary : accent;
+    // ROUND 4 (F1): a synced workout presents as Workout — the
+    // same override shape as the lockedCheckIn precedent above
+    // (special entry class overrides chipLabel + chipColor).
+    // Detection is chips OR the warmed link store, so the 65
+    // already-imported entries (filed under the founder's
+    // default category by the §5 chain) and category-edited,
+    // chip-stripped entries all present identically. The border
+    // accent above stays the real category's colour.
+    final syncedWorkout = isSyncedWorkoutForDisplay(entry);
+    final chipLabel = lockedCheckIn
+        ? feelingCheckInTag
+        : syncedWorkout
+            ? kWorkoutChip
+            : cat?.name;
+    final chipColor =
+        (lockedCheckIn || syncedWorkout) ? NotelColors.primary : accent;
     // R53 HI5: chip label ink. Primary case (incl. the locked
     // check-in tag, which shares this builder) uses primaryText on
     // its @15%-over-surface tint (5.92:1). For all other category
@@ -1470,6 +1506,13 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
   bool get _isCheckIn => isLockedCheckInEntry(_entry, widget.categories);
   bool get _isMedTab => isMedicationTabEntry(_entry);
 
+  /// ROUND 4 (F1): display detection for the title row + the
+  /// provenance banner — chips OR the warmed link store, so a
+  /// category-edited, chip-stripped synced entry keeps both via
+  /// its link. The category picker below keeps showing/using
+  /// the REAL category (a functional control, not a label).
+  bool get _isSyncedWorkout => isSyncedWorkoutForDisplay(_entry);
+
   /// Phase 1 item 4: an Intake-tagged entry's text edit routes to
   /// the intake editor sheet — never the free-text editor, which
   /// would clear the structured payload (editedEntryText semantics).
@@ -1624,7 +1667,13 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                   ],
                   Expanded(
                     child: Text(
-                      _category?.name ?? 'Entry',
+                      // ROUND 4 (F1): a synced workout's title-row
+                      // name reads Workout; the dot beside it stays
+                      // the real category's colour, and the picker
+                      // below keeps the real category.
+                      _isSyncedWorkout
+                          ? kWorkoutChip
+                          : _category?.name ?? 'Entry',
                       style: TextStyle(
                         color: NotelColors.textPrimary,
                         fontSize: 27,
@@ -1672,7 +1721,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
               // Provenance ONLY — the entry stays editable and
               // deletable like any log entry, so the picker and
               // Edit affordance below render unchanged.
-              if (isSyncedWorkoutEntry(_entry)) ...[
+              if (_isSyncedWorkout) ...[
                 const Text(
                   kSyncedWorkoutDetailBanner,
                   style: TextStyle(

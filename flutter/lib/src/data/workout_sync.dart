@@ -7,10 +7,17 @@
 /// link exists → link (don't create) on a manual-overlap match →
 /// otherwise create the entry through the SAME outbox
 /// allocate/stage/flush path as a manual save, then record the
-/// link. Sync is CREATE-ONLY: it never modifies a linked entry,
-/// and a deleted synced entry stays deleted (the store's
-/// tombstone is consulted before every creation — there is no
-/// server tombstone, DESIGN §1.2).
+/// link. Sync is CREATE-ONLY with ONE amendment (ROUND 4,
+/// DIAGNOSIS-ROUND4 §F2): the link-exists branch attempts an
+/// enrichment REPAIR — a linked, synced-origin entry whose
+/// current manualText is a shape sync itself wrote when
+/// enrichment was missing (the metrics-free line, or '' after
+/// a body edit; the native aggregate() seam shipped nulls for
+/// 64 of the founder's 65 windows) is staged in place with the
+/// metrics line the session yields now. Nothing else about a
+/// linked entry is ever modified, and a deleted synced entry
+/// stays deleted (the store's tombstone is consulted before
+/// every creation — there is no server tombstone, DESIGN §1.2).
 ///
 /// Fail-closed throughout: any gate failure, read failure, or
 /// pull failure means zero creations and zero stamps — the run
@@ -87,6 +94,26 @@ String workoutMetricsLine(WorkoutSession session) {
   if (hrMax != null && hrMax > 0) parts.add('max HR $hrMax');
   return parts.join(' · ');
 }
+
+/// [session] with every enrichment field nulled — the shape the
+/// ROUND 4 repair guard compares against: [workoutMetricsLine]
+/// of this copy is precisely the line sync itself wrote when
+/// enrichment was missing ('' or the bare title).
+WorkoutSession metricsFreeSession(WorkoutSession session) => WorkoutSession(
+      startMs: session.startMs,
+      endMs: session.endMs,
+      exerciseType: session.exerciseType,
+      title: session.title,
+      notes: session.notes,
+      hcId: session.hcId,
+      clientRecordId: session.clientRecordId,
+      clientRecordVersion: session.clientRecordVersion,
+      dataOrigin: session.dataOrigin,
+      lastModifiedMs: session.lastModifiedMs,
+      recordingMethod: session.recordingMethod,
+      startZoneOffsetSec: session.startZoneOffsetSec,
+      endZoneOffsetSec: session.endZoneOffsetSec,
+    );
 
 /// Builds the log entry for one session (DESIGN §2.2 as amended
 /// by DECISIONS decision 6): body is the type label + WALL-CLOCK
@@ -201,6 +228,7 @@ class WorkoutSyncService {
     int? sessionsRead;
     var entriesCreated = 0;
     var entriesAdopted = 0;
+    var entriesRepaired = 0;
     var sessionsSkipped = 0;
     var readPartial = false;
     String? abortCode;
@@ -217,6 +245,7 @@ class WorkoutSyncService {
           sessionsRead: sessionsRead,
           entriesCreated: entriesCreated,
           entriesAdopted: entriesAdopted,
+          entriesRepaired: entriesRepaired,
           sessionsSkipped: sessionsSkipped,
           readPartial: readPartial,
           abortCode: abortCode,
@@ -318,14 +347,72 @@ class WorkoutSyncService {
       // so the next run retries it.
       stage = 'loop';
       var createdAny = false;
+      var repairedAny = false;
       for (final session in sessions) {
         final key = session.dedupKey;
         try {
-          // 1. Any link state → skip. This alone makes re-syncs,
-          //    400-day windows, and re-installs idempotent, and
-          //    makes deletes permanent. NOT a failure skip — the
-          //    normal idempotent path; never counted as skipped.
-          if (store.linkForKey(key) != null) continue;
+          // 1. Any link state → never create. This alone makes
+          //    re-syncs, 400-day windows, and re-installs
+          //    idempotent, and makes deletes permanent. NOT a
+          //    failure skip — the normal idempotent path; never
+          //    counted as skipped.
+          //
+          //    ROUND 4 repair amendment (DIAGNOSIS-ROUND4 §F2):
+          //    before continuing, a LINKED, SYNCED-origin link
+          //    gets one repair attempt — eligible only when the
+          //    linked entry is present in the merged pull, the
+          //    session NOW yields a metrics line, and the
+          //    entry's current manualText is one of the shapes
+          //    sync itself wrote when the aggregate seam
+          //    shipped nulls: the metrics-free line for the
+          //    same session ('' or the bare title), or '' under
+          //    a user BODY edit (editedEntryText clears
+          //    manualText — the metrics line is provenance data
+          //    for the workout, and restoring it under an
+          //    edited body is the intended repair). Any other
+          //    current value means a human hand touched the
+          //    text — leave it alone. Adopted/manual-origin
+          //    links are the user's own records — never
+          //    repaired; tombstoned links carry no entryId and
+          //    are skipped by construction (a deleted workout
+          //    can never be staged, updated, or resurrected); a
+          //    linked entry absent from the pull is never
+          //    created. A repair stages through the SAME stage
+          //    dep as creation (stage() only ever upgrades
+          //    serverKnown) and counts as a repair, not a
+          //    creation; a repair throw lands in this session's
+          //    catch below as a counted skip, link unchanged.
+          final existingLink = store.linkForKey(key);
+          if (existingLink != null) {
+            if (existingLink.state == WorkoutLinkState.linked &&
+                existingLink.origin == WorkoutLinkOrigin.synced &&
+                existingLink.entryId != null) {
+              final linkedEntry = merged
+                  .where((e) => e.id == existingLink.entryId)
+                  .firstOrNull;
+              if (linkedEntry != null) {
+                final targetLine = workoutMetricsLine(session);
+                final metricsFreeLine =
+                    workoutMetricsLine(metricsFreeSession(session));
+                if (targetLine != metricsFreeLine &&
+                    (linkedEntry.manualText == metricsFreeLine ||
+                        linkedEntry.manualText.isEmpty) &&
+                    targetLine != linkedEntry.manualText) {
+                  final staged = await _stageEntry(
+                    linkedEntry.copyWith(manualText: targetLine),
+                  );
+                  if (!staged) {
+                    sessionsSkipped++;
+                    abortCode ??= 'STAGE_FAILED';
+                  } else {
+                    entriesRepaired++;
+                    repairedAny = true;
+                  }
+                }
+              }
+            }
+            continue;
+          }
 
           // 2. Manual-overlap match → link, don't create.
           final match = _overlapMatch(session, merged);
@@ -378,7 +465,7 @@ class WorkoutSyncService {
           continue;
         }
       }
-      if (createdAny) {
+      if (createdAny || repairedAny) {
         // Exactly like a manual save (Quick Log's
         // _applyLocalEntry): fire-and-forget; failures stay
         // queued as failed and retry on the next trigger.
@@ -444,4 +531,8 @@ class WorkoutSyncService {
     }
     return bestSynced ?? bestManual;
   }
+}
+
+extension<T> on Iterable<T> {
+  T? get firstOrNull => isEmpty ? null : first;
 }
