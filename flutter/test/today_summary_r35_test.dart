@@ -11,6 +11,7 @@ import 'package:tabs_lab/src/data/auth_api.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
+import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/onboarding_store.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
@@ -108,7 +109,7 @@ HabitDto habit(String id, String title,
         {String target = 'Anytime', List<String> logs = const []}) =>
     HabitDto(id: id, title: title, logs: logs, targetTime: target);
 
-QuickLogEntry entry(int id, int categoryId, String body, DateTime at) =>
+QuickLogEntry entry(String id, String categoryId, String body, DateTime at) =>
     QuickLogEntry(
       id: id,
       categoryId: categoryId,
@@ -143,8 +144,8 @@ void main() {
       List<HabitDto> habits = const [],
       TodayPlanLocalState local = const TodayPlanLocalState(),
       List<QuickLogEntry> entries = const [],
-      int? medCategoryId,
-      int? goalsCategoryId = 4,
+      String? medCategoryId,
+      String? goalsCategoryId = '4',
       DateTime? now,
     }) =>
         buildTodayPlan(
@@ -190,7 +191,7 @@ void main() {
               isEnabled: true),
         ],
         entries: [
-          entry(7, 4, 'Completed reminder: A', DateTime(2026, 10, 13, 8, 5)),
+          entry('7', '4', 'Completed reminder: A', DateTime(2026, 10, 13, 8, 5)),
         ],
       );
       expect(data.summaryText, 'Everything planned for today is complete');
@@ -206,9 +207,9 @@ void main() {
         meds: const [
           SummaryMedication(key: 'm1', name: 'MedA', dose: '5mg'),
         ],
-        medCategoryId: 8,
+        medCategoryId: '8',
         entries: [
-          entry(1, 8, '[Corrected to Skipped] Took MedA 5mg',
+          entry('1', '8', '[Corrected to Skipped] Took MedA 5mg',
               DateTime(2026, 10, 13, 8)),
         ],
       );
@@ -225,10 +226,10 @@ void main() {
           SummaryMedication(key: 'm1', name: 'MedA', dose: '5mg'),
           SummaryMedication(key: 'm2', name: 'MedB', dose: '10mg'),
         ],
-        medCategoryId: 8,
+        medCategoryId: '8',
         entries: [
-          entry(1, 8, 'Took MedA 5mg', DateTime(2026, 10, 13, 8)),
-          entry(2, 8, '[Corrected to Skipped] Took MedB 10mg',
+          entry('1', '8', 'Took MedA 5mg', DateTime(2026, 10, 13, 8)),
+          entry('2', '8', '[Corrected to Skipped] Took MedB 10mg',
               DateTime(2026, 10, 13, 8, 5)),
         ],
       );
@@ -245,12 +246,12 @@ void main() {
           SummaryMedication(key: 'm1', name: 'MedA', dose: '5mg'),
           SummaryMedication(key: 'm2', name: 'MedB', dose: '10mg'),
         ],
-        medCategoryId: 8,
+        medCategoryId: '8',
         local: const TodayPlanLocalState(medActions: {
           'm2|Daily': DoseStatus.snoozed,
         }),
         entries: [
-          entry(1, 8, '[Corrected to Skipped] Took MedA 5mg',
+          entry('1', '8', '[Corrected to Skipped] Took MedA 5mg',
               DateTime(2026, 10, 13, 8)),
         ],
       );
@@ -268,9 +269,9 @@ void main() {
           SummaryMedication(key: 'm1', name: 'MedA', dose: '5mg'),
         ],
         habits: [habit('h1', 'Stretch')],
-        medCategoryId: 8,
+        medCategoryId: '8',
         entries: [
-          entry(1, 8, '[Corrected to Skipped] Took MedA 5mg',
+          entry('1', '8', '[Corrected to Skipped] Took MedA 5mg',
               DateTime(2026, 10, 13, 8)),
         ],
       );
@@ -326,7 +327,7 @@ void main() {
               isEnabled: true),
         ],
         entries: [
-          entry(7, 4, 'Completed reminder: done',
+          entry('7', '4', 'Completed reminder: done',
               DateTime(2026, 10, 13, 6, 5)),
         ],
       );
@@ -352,7 +353,7 @@ void main() {
       // therefore absent from the rendered plan.
       final withEntry = build(
         habits: [habit('h1', 'Stretch', logs: [_today])],
-        entries: [entry(9, 4, 'Completed habit: Stretch', _now)],
+        entries: [entry('9', '4', 'Completed habit: Stretch', _now)],
         now: _now,
       );
       expect(withEntry.items, isEmpty);
@@ -375,7 +376,7 @@ void main() {
       final withEntry = build(
         reminders: [rem],
         entries: [
-          entry(7, 4, 'Completed reminder: A', DateTime(2026, 10, 13, 8, 5)),
+          entry('7', '4', 'Completed reminder: A', DateTime(2026, 10, 13, 8, 5)),
         ],
       );
       expect(withEntry.items, isEmpty);
@@ -395,7 +396,7 @@ void main() {
           habits: const [],
           localState: local,
           entries: entries,
-          medicationCategoryId: 8,
+          medicationCategoryId: '8',
           now: _now,
         );
 
@@ -410,7 +411,7 @@ void main() {
     test('a today "Took …" entry in the Medication category marks '
         'taken — and the dose leaves the rendered plan (R41)', () {
       final data = build(entries: [
-        entry(10, 8, 'Took Ivabradine 7.5 mg', _now),
+        entry('10', '8', 'Took Ivabradine 7.5 mg', _now),
       ]);
       expect(data.items, isEmpty);
       expect(data.plannedCount, 1);
@@ -431,7 +432,7 @@ void main() {
     test('a "[Corrected to Skipped]" entry marks SKIPPED (never '
         'taken) — and the dose leaves the rendered plan (R41)', () {
       final data = build(entries: [
-        entry(10, 8, '[Corrected to Skipped] Took Ivabradine 7.5 mg', _now),
+        entry('10', '8', '[Corrected to Skipped] Took Ivabradine 7.5 mg', _now),
       ]);
       expect(data.items, isEmpty);
       expect(data.plannedCount, 1);
@@ -453,13 +454,13 @@ void main() {
     test('per-item record unchanged: skipped evidence stands as '
         'skipped and never as taken (adherence views unaffected)', () {
       final entries = [
-        entry(10, 8, '[Corrected to Skipped] Took Ivabradine 7.5 mg', _now),
+        entry('10', '8', '[Corrected to Skipped] Took Ivabradine 7.5 mg', _now),
       ];
       expect(
         medSkippedFromEntries(
           medName: 'Ivabradine',
           todayEntries: entries,
-          medicationCategoryId: 8,
+          medicationCategoryId: '8',
         ),
         isTrue,
       );
@@ -467,7 +468,7 @@ void main() {
         medTakenFromEntries(
           medName: 'Ivabradine',
           todayEntries: entries,
-          medicationCategoryId: 8,
+          medicationCategoryId: '8',
         ),
         isFalse,
       );
@@ -475,7 +476,7 @@ void main() {
 
     test('yesterday\'s "Took …" entry does not leak into today', () {
       final data = build(entries: [
-        entry(10, 8, 'Took Ivabradine 7.5 mg',
+        entry('10', '8', 'Took Ivabradine 7.5 mg',
             _now.subtract(const Duration(days: 1))),
       ]);
       expect(data.items.single.status, DoseStatus.pending);
@@ -488,7 +489,7 @@ void main() {
         local: const TodayPlanLocalState(medActions: {
           'uuid-1|Daily': DoseStatus.skipped,
         }),
-        entries: [entry(10, 8, 'Took Ivabradine 7.5 mg', _now)],
+        entries: [entry('10', '8', 'Took Ivabradine 7.5 mg', _now)],
       );
       expect(skippedLocal.items, isEmpty); // taken per the entry
       expect(skippedLocal.remainingCount, 0);
@@ -496,7 +497,7 @@ void main() {
         local: const TodayPlanLocalState(medActions: {
           'uuid-1|Daily': DoseStatus.pending,
         }),
-        entries: [entry(10, 8, 'Took Ivabradine 7.5 mg', _now)],
+        entries: [entry('10', '8', 'Took Ivabradine 7.5 mg', _now)],
       );
       expect(pendingLocal.items, isEmpty);
       expect(pendingLocal.remainingCount, 0);
@@ -645,7 +646,7 @@ void main() {
         habits: const [],
         localState: const TodayPlanLocalState(),
         entries: const [],
-        medicationCategoryId: 8,
+        medicationCategoryId: '8',
         now: _now,
       );
       expect(data.items.single.title, 'Ivabradine');
@@ -769,10 +770,10 @@ void main() {
         habits: const [],
         localState: const TodayPlanLocalState(),
         entries: [
-          entry(3, 8, '[Corrected to Skipped] Took M 1',
+          entry('3', '8', '[Corrected to Skipped] Took M 1',
               DateTime(2026, 10, 13, 8, 0)),
         ],
-        medicationCategoryId: 8,
+        medicationCategoryId: '8',
         now: now,
       );
       expect(data.items, isEmpty);
@@ -944,18 +945,18 @@ void main() {
       final now = DateTime(2026, 10, 13, 12, 0);
       final windowStart = DateTime(2026, 10, 6); // today − 7d midnight
       final entries = [
-        entry(1, 1, 'Migraine', now), // category match
-        entry(2, 0, 'bad Headache today', now), // legacy fallback
-        entry(3, 0, 'Lunch', now), // categoryId 0, no keyword → no
-        entry(4, 2, 'Headache', now), // keyword, wrong category → no
-        entry(5, 1, 'At window start', windowStart), // inclusive → yes
-        entry(6, 1, 'Before window',
+        entry('1', '1', 'Migraine', now), // category match
+        entry('2', '0', 'bad Headache today', now), // legacy fallback
+        entry('3', '0', 'Lunch', now), // categoryId 0, no keyword → no
+        entry('4', '2', 'Headache', now), // keyword, wrong category → no
+        entry('5', '1', 'At window start', windowStart), // inclusive → yes
+        entry('6', '1', 'Before window',
             windowStart.subtract(const Duration(milliseconds: 1))),
-        entry(7, 1, 'Future', now.add(const Duration(hours: 1))),
+        entry('7', '1', 'Future', now.add(const Duration(hours: 1))),
       ];
       expect(
         countSymptomLogs(
-            entries: entries, symptomsCategoryId: 1, now: now),
+            entries: entries, symptomsCategoryId: '1', now: now),
         3,
       );
     });
@@ -1291,11 +1292,12 @@ void main() {
         'is_completed': true,
       });
       // Plus exactly one real log entry, in the Goals & Habits
-      // category, id = max existing (900) + 1.
+      // category, under a fresh v4 UUID (GAP-18; was max
+      // existing (900) + 1 = 901).
       expect(postedEntries, hasLength(1));
       expect(postedEntries.single['body'], 'Completed habit: Stretch');
       expect(postedEntries.single['categoryId'], 4);
-      expect(postedEntries.single['id'], 901);
+      expect(isUuidV4(postedEntries.single['id'] as String), isTrue);
     });
 
     test('med Take posts the native "Took …" entry and the next load '
@@ -1417,10 +1419,10 @@ void main() {
         habits: const [],
         localState: const TodayPlanLocalState(),
         entries: [
-          entry(55, 8, '[Corrected to Skipped] Took Ivabradine 7.5 mg',
+          entry('55', '8', '[Corrected to Skipped] Took Ivabradine 7.5 mg',
               _now),
         ],
-        medicationCategoryId: 8,
+        medicationCategoryId: '8',
         now: _now,
       );
       expect(plan.items, isEmpty);

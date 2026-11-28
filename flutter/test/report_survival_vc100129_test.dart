@@ -101,11 +101,11 @@ class ThrowingTokenStore extends FakeSessionStore {
       throw StateError('secure storage unavailable');
 }
 
-QuickLogCategory cat(int id, String name) => QuickLogCategory(
+QuickLogCategory cat(String id, String name) => QuickLogCategory(
     id: id, name: name, icon: 'x', colorHex: '#FF0000',
-    isDefault: true, sortOrder: id);
+    isDefault: true, sortOrder: int.tryParse(id) ?? 0);
 
-QuickLogEntry entry(int id, int catId) => QuickLogEntry(
+QuickLogEntry entry(String id, String catId) => QuickLogEntry(
     id: id,
     categoryId: catId,
     body: 'b$id',
@@ -117,14 +117,14 @@ const testRequest = ReportRequestIdentity(
   kind: 'standard',
   focusKey: 'health',
   last30Days: false,
-  categoryIds: [1, 5],
+  categoryIds: ['1', '5'],
 );
 
 ReportSnapshot snap() => ReportSnapshot(
       last30Days: false,
       generationTimestampMs: DateTime.now().millisecondsSinceEpoch,
-      logEntries: [entry(1, 1)],
-      categoriesMap: const {1: 'Symptoms'},
+      logEntries: [entry('1', '1')],
+      categoriesMap: const {'1': 'Symptoms'},
     );
 
 AiAttemptRecord attemptRec(int n, AiFailureClass cls, {int? status}) =>
@@ -210,7 +210,7 @@ void main() {
       final back = await store.read();
       expect(back, isNotNull);
       expect(back!.outcomeKind, JournalOutcomeKind.decision);
-      expect(back.request.categoryIds, [1, 5]);
+      expect(back.request.categoryIds, ['1', '5']);
       expect(back.request.kind, 'standard');
       expect(back.attempts.single.failureClass, AiFailureClass.connection);
       expect(back.failureClass, AiFailureClass.connection);
@@ -355,7 +355,7 @@ void main() {
       final s = serviceOver(mem);
       await s.restoreSettled;
       expect(s.interruptedEntry, isNotNull);
-      expect(s.interruptedEntry!.request.categoryIds, [1, 5]);
+      expect(s.interruptedEntry!.request.categoryIds, ['1', '5']);
       expect(s.isGenerating, isFalse);
       expect(s.pendingShare, isNull);
       expect(s.pendingFailure, isNull);
@@ -482,7 +482,7 @@ void main() {
       addTearDown(() => dir.deleteSync(recursive: true));
       var collects = 0, aiCalls = 0, renders = 0, saves = 0;
 
-      final backend = FakeBackend()..entries = [entry(1, 1)];
+      final backend = FakeBackend()..entries = [entry('1', '1')];
       final s1 = serviceOver(mem);
       await s1.restoreSettled;
       final pipeline = ReportGenerationPipeline(
@@ -511,7 +511,7 @@ void main() {
       final downloadsGate = Completer<bool>();
       unawaited(s1.start(
         ({required onStage, required isCancelled}) => pipeline.generate(
-          selectedCategories: [cat(1, 'Symptoms')],
+          selectedCategories: [cat('1', 'Symptoms')],
           last30Days: false,
           profile: const ReportProfileInput(),
           onStage: onStage,
@@ -615,7 +615,7 @@ void main() {
 
     test('pipeline: preDispatch exhausts as a fatal failure in '
         'exactly 1 attempt with its own class', () async {
-      final backend = FakeBackend()..entries = [entry(1, 1)];
+      final backend = FakeBackend()..entries = [entry('1', '1')];
       var calls = 0;
       final pipeline = ReportGenerationPipeline(
         collector: ReportDataCollector(
@@ -637,7 +637,7 @@ void main() {
         delay: (_) async {},
       );
       final outcome = await pipeline.generate(
-        selectedCategories: [cat(1, 'Symptoms')],
+        selectedCategories: [cat('1', 'Symptoms')],
         last30Days: true,
         profile: const ReportProfileInput(),
         renderPdf: (s, summary,
@@ -677,8 +677,8 @@ void main() {
       final s = ReportSnapshot(
         last30Days: false,
         generationTimestampMs: 0,
-        logEntries: [entry(1, 1)],
-        categoriesMap: const {1: 'Symptoms'},
+        logEntries: [entry('1', '1')],
+        categoriesMap: const {'1': 'Symptoms'},
         correlationInsights: [
           rec('F1', double.nan, 70),
           rec('F1', 65, double.infinity),
@@ -696,8 +696,8 @@ void main() {
       final s = ReportSnapshot(
         last30Days: false,
         generationTimestampMs: 0,
-        logEntries: [entry(1, 1)],
-        categoriesMap: const {1: 'Symptoms'},
+        logEntries: [entry('1', '1')],
+        categoriesMap: const {'1': 'Symptoms'},
         correlationInsights: [
           rec('F1', double.nan, 70),
           rec('F1', 65, 70),
@@ -712,7 +712,7 @@ void main() {
   group('R-1 F4 — collection deadline', () {
     test('a hung collection surfaces as ReportCollectionTimeout '
         'and the pipeline maps it to a named failure', () async {
-      final backend = FakeBackend()..entries = [entry(1, 1)];
+      final backend = FakeBackend()..entries = [entry('1', '1')];
       final collector = ReportDataCollector(
         backend: backend,
         hc: FakeHc(),
@@ -722,7 +722,7 @@ void main() {
       );
       await expectLater(
         collector.collect(
-          selectedCategories: [cat(1, 'Symptoms')],
+          selectedCategories: [cat('1', 'Symptoms')],
           last30Days: true,
           profile: const ReportProfileInput(),
         ),
@@ -734,7 +734,7 @@ void main() {
         delay: (_) async {},
       );
       final outcome = await pipeline.generate(
-        selectedCategories: [cat(1, 'Symptoms')],
+        selectedCategories: [cat('1', 'Symptoms')],
         last30Days: true,
         profile: const ReportProfileInput(),
         renderPdf: (s, summary,
@@ -820,7 +820,7 @@ void main() {
         write: (k, v) async => storeMem[k] = v,
         delete: (k) async => storeMem.remove(k),
       );
-      final backend = FakeBackend()..entries = [entry(1, 1)];
+      final backend = FakeBackend()..entries = [entry('1', '1')];
       final service = serviceOver(mem,
           clock: () => DateTime(2026, 11, 13, 9, 0));
       await service.restoreSettled;
@@ -931,7 +931,7 @@ void main() {
       expect(stored.request.kind, 'standard');
       expect(stored.request.focusKey, 'health');
       expect(stored.request.last30Days, isFalse);
-      expect(stored.request.categoryIds, [1, 5]);
+      expect(stored.request.categoryIds, ['1', '5']);
     });
 
     test('2. autoRestoreInterrupted: a second call — concurrent '
@@ -1104,7 +1104,7 @@ void main() {
         kind: 'clinician',
         focusKey: 'clinician',
         last30Days: true,
-        categoryIds: [9],
+        categoryIds: ['9'],
       );
       // No await between construction and start(): the restore
       // is still in flight (its journal read has not landed)
@@ -1139,12 +1139,12 @@ void main() {
               'as interrupted over a live generation');
       expect(s.pendingShare, isNull);
       expect(s.pendingFailure, isNull);
-      expect(s.journalEntry!.request.categoryIds, [9]);
+      expect(s.journalEntry!.request.categoryIds, ['9']);
       final stored =
           await ReportGenerationJournal.inMemory(mem).read();
       expect(stored!.outcomeKind, JournalOutcomeKind.running);
       expect(stored.request.kind, 'clinician');
-      expect(stored.request.categoryIds, [9]);
+      expect(stored.request.categoryIds, ['9']);
       expect(stored.generationId, s.journalEntry!.generationId);
 
       gate.complete();
@@ -1191,7 +1191,7 @@ void main() {
           kind: 'clinician',
           focusKey: 'clinician',
           last30Days: true,
-          categoryIds: [9],
+          categoryIds: ['9'],
         ),
       );
       expect(secondCalls, 0);
@@ -1203,7 +1203,7 @@ void main() {
       expect(stored!.generationId, liveGeneration);
       expect(stored.outcomeKind, JournalOutcomeKind.running);
       expect(stored.stage, ReportStage.syncing.name);
-      expect(stored.request.categoryIds, [1, 5]);
+      expect(stored.request.categoryIds, ['1', '5']);
 
       gate.complete();
       await first;
@@ -1258,7 +1258,7 @@ void main() {
       expect(mid.savedPath, isNull);
       expect(mid.finishedAtMs, isNull);
       expect(mid.request.kind, 'standard');
-      expect(mid.request.categoryIds, [1, 5]);
+      expect(mid.request.categoryIds, ['1', '5']);
       expect(mid.request.last30Days, isFalse);
       final rerunGeneration = mid.generationId;
 
@@ -1269,7 +1269,7 @@ void main() {
       await s3.restoreSettled;
       expect(s3.interruptedEntry, isNotNull);
       expect(s3.interruptedEntry!.generationId, rerunGeneration);
-      expect(s3.interruptedEntry!.request.categoryIds, [1, 5]);
+      expect(s3.interruptedEntry!.request.categoryIds, ['1', '5']);
       expect(s3.isGenerating, isFalse);
       expect(s3.pendingShare, isNull);
       expect(s3.pendingFailure, isNull);

@@ -71,7 +71,7 @@ bool isSyncedWorkoutEntry(QuickLogEntry entry) {
 /// `isDefault` category → the first category → literal 7.
 /// Category and workout-ness are orthogonal: workout identity is
 /// the chip; this is filing only.
-int workoutCategoryId(List<QuickLogCategory> categories) {
+String workoutCategoryId(List<QuickLogCategory> categories) {
   for (final wanted in const ['exercise', 'workout']) {
     for (final c in categories) {
       if (c.name.trim().toLowerCase() == wanted) return c.id;
@@ -81,7 +81,7 @@ int workoutCategoryId(List<QuickLogCategory> categories) {
     if (c.isDefault) return c.id;
   }
   if (categories.isNotEmpty) return categories.first.id;
-  return 7;
+  return '7';
 }
 
 /// Display names for the canonical zone ids.

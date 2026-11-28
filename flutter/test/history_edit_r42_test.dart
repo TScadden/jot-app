@@ -166,15 +166,15 @@ void main() {
 
   group('pure edit helpers (native EntryDetailViewModel ports)', () {
     const entry = QuickLogEntry(
-      id: 42,
-      categoryId: 3,
+      id: '42',
+      categoryId: '3',
       body: 'Brain fog',
       chips: '["Symptoms"]',
       manualText: 'extra note',
       timestamp: 123456,
     );
     const general = QuickLogCategory(
-      id: 7,
+      id: '7',
       name: 'General',
       icon: 'circle',
       colorHex: '#CCCCCC',
@@ -221,8 +221,8 @@ void main() {
     test('dedupe: intake entry shows body only, payload never renders',
         () {
       const intake = QuickLogEntry(
-        id: 77,
-        categoryId: 3,
+        id: '77',
+        categoryId: '3',
         body: 'Water · 16 fl oz',
         chips: '["Intake","Water"]',
         manualText: '{"v":1,"kind":"Water","fluidMl":473}',
@@ -234,11 +234,11 @@ void main() {
 
     test('text edit keeps id/timestamp, clears manualText', () {
       final edited = editedEntryText(entry, 'New text');
-      expect(edited.id, 42);
+      expect(edited.id, '42');
       expect(edited.timestamp, 123456);
       expect(edited.body, 'New text');
       expect(edited.manualText, '');
-      expect(edited.categoryId, 3);
+      expect(edited.categoryId, '3');
       expect(edited.chips, '["Symptoms"]');
       // The upsert payload shape carries that same id.
       final payload = edited.toSyncJson();
@@ -249,8 +249,8 @@ void main() {
 
     test('category edit replaces chips with JSON array of the name', () {
       final edited = editedEntryCategory(entry, general);
-      expect(edited.id, 42);
-      expect(edited.categoryId, 7);
+      expect(edited.id, '42');
+      expect(edited.categoryId, '7');
       expect(edited.chips, '["General"]');
       expect(edited.body, 'Brain fog');
       expect(edited.manualText, 'extra note');
@@ -259,32 +259,32 @@ void main() {
     test('picker order is sortOrder ASC (native CategoryDao)', () {
       final cats = [
         const QuickLogCategory(
-            id: 6, name: 'Mood & Energy', icon: '', colorHex: '',
+            id: '6', name: 'Mood & Energy', icon: '', colorHex: '',
             isDefault: true, sortOrder: 5),
         const QuickLogCategory(
-            id: 3, name: 'Symptoms', icon: '', colorHex: '',
+            id: '3', name: 'Symptoms', icon: '', colorHex: '',
             isDefault: true, sortOrder: 1),
         general,
       ];
       expect(
         sortedCategoriesForPicker(cats).map((c) => c.id),
-        [7, 3, 6],
+        ['7', '3', '6'],
       );
     });
 
     test('check-in detection: mood category + Daily Ranking chip', () {
       final cats = [general, const QuickLogCategory(
-          id: 6, name: 'Mood & Energy', icon: '', colorHex: '',
+          id: '6', name: 'Mood & Energy', icon: '', colorHex: '',
           isDefault: true, sortOrder: 5)];
       final checkIn = entry.copyWith(
-          categoryId: 6, chips: '["Daily Ranking"]');
+          categoryId: '6', chips: '["Daily Ranking"]');
       expect(isLockedCheckInEntry(checkIn, cats), isTrue);
       // Same chip in another category is NOT a check-in.
       expect(isLockedCheckInEntry(
           entry.copyWith(chips: '["Daily Ranking"]'), cats), isFalse);
       // Mood category without the reserved chip is NOT locked.
       expect(isLockedCheckInEntry(
-          entry.copyWith(categoryId: 6, chips: '["Symptoms"]'), cats),
+          entry.copyWith(categoryId: '6', chips: '["Symptoms"]'), cats),
           isFalse);
     });
 
@@ -442,7 +442,7 @@ void main() {
       expect(find.text('Phantom edit'), findsOneWidget);
       expect(find.text('Brain fog all morning'), findsNothing);
       expect(find.text('Not synced'), findsOneWidget);
-      expect(LogEntryOutbox.instance.failedIds, contains(42));
+      expect(LogEntryOutbox.instance.failedIds, contains('42'));
       // The server, meanwhile, still holds the old text.
       expect(server.entries.single['body'], 'Brain fog all morning');
     });
@@ -465,7 +465,7 @@ void main() {
           findsNothing);
       expect(find.text('General'), findsWidgets);
       expect(server.entries.single['categoryId'], 3);
-      expect(LogEntryOutbox.instance.failedIds, contains(42));
+      expect(LogEntryOutbox.instance.failedIds, contains('42'));
       await tester.tap(find.text('Close'));
       await tester.pumpAndSettle();
       expect(find.text('Not synced'), findsOneWidget);

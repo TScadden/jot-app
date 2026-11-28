@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
+import 'package:tabs_lab/src/data/text_caps.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/workout_sync_store.dart';
 import 'package:tabs_lab/src/features/tools/body_workout.dart';
@@ -195,7 +197,7 @@ extension _StringNotBlank on String {
 /// completion notification corrects it immediately.
 class LogEntrySyncBadge extends StatelessWidget {
   final LogEntryOutbox outbox;
-  final int entryId;
+  final String entryId;
 
   const LogEntrySyncBadge({
     super.key,
@@ -276,7 +278,7 @@ class HistoryScreen extends StatefulWidget {
   /// set, once the initial load lands, the entry with this id is
   /// opened in its detail dialog — the Today Summary completion
   /// line's tap lands on THAT entry, not the list top.
-  final int? focusEntryId;
+  final String? focusEntryId;
 
   final LogEntryOutbox? outbox;
 
@@ -303,13 +305,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
   /// Ids present in the most recent raw server pull, before the
   /// outbox overlay. This is how an edit knows whether its row is a
   /// server-known update or a still-local creation.
-  Set<int> _serverEntryIds = const {};
+  Set<String> _serverEntryIds = const {};
   List<QuickLogCategory> _categories = const [];
   DateTime? _lastSyncAt;
 
   String _searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
-  int? _categoryFilter;
+  String? _categoryFilter;
   bool _todayOnly = false;
 
   static const _chipInk = NotelColors.onPrimary; // native LegacyDarkChipInk
@@ -523,20 +525,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
     return list;
   }
 
-  /// F1: the id is allocated by the outbox AFTER its disk load
-  /// settles (see [LogEntryOutbox.allocateEntryId]) — never
-  /// synchronously from a possibly-unloaded [LogEntryOutbox.maxId],
-  /// which could hand a killed session's pending id to a new entry
-  /// and let stage() overwrite the pending record.
-  Future<int> _nextEntryId() {
-    var serverMaxId = 0;
-    for (final e in _entries) {
-      if (e.id > serverMaxId) serverMaxId = e.id;
-    }
-    return _outbox.allocateEntryIdForBackend(
-      backend: _backend,
-      serverMaxId: serverMaxId,
-    );
+  /// F1 + GAP-18: the id is allocated by the outbox AFTER its
+  /// disk load settles (see [LogEntryOutbox.allocateEntryId]) —
+  /// a client-generated random v4 UUID, so two devices logging
+  /// offline can never allocate the same id.
+  Future<String> _nextEntryId() {
+    return _outbox.allocateEntryIdForBackend(backend: _backend);
   }
 
   /// The moved circular-arrow button: native `repeatLastEntry()`
@@ -2047,8 +2041,10 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
 }
 
 /// Native "Edit Entry Text" dialog: one field labelled "Note Content"
-/// holding the combined text (no character limit, no empty-text
-/// validation — native has neither), Save / Cancel. Save calls
+/// holding the combined text (no empty-text validation — native has
+/// none), Save / Cancel. GAP-9 (Juno §1c1): the combined text is
+/// capped at the log-entry body cap of 10,000 with the prose
+/// counter + at-cap line. Save calls
 /// [onSave] with `updateText(edited, "")` semantics; on a LOCAL
 /// persistence failure the dialog stays open with the error shown
 /// and nothing is adopted. On local acceptance the dialog closes at
@@ -2122,9 +2118,14 @@ class _EditEntryTextDialogState extends State<_EditEntryTextDialog> {
                 controller: _controller,
                 maxLines: null,
                 expands: true,
+                maxLength: TextCaps.logEntryBody,
+                inputFormatters: [
+                  LengthLimitingTextInputFormatter(TextCaps.logEntryBody),
+                ],
                 textAlignVertical: TextAlignVertical.top,
                 style: TextStyle(color: NotelColors.textPrimary),
                 decoration: InputDecoration(
+                  counterText: '',
                   labelText: 'Note Content',
                   labelStyle: TextStyle(color: NotelColors.textSecondary),
                   enabledBorder: OutlineInputBorder(
@@ -2137,6 +2138,10 @@ class _EditEntryTextDialogState extends State<_EditEntryTextDialog> {
                   ),
                 ),
               ),
+            ),
+            CapCounter(
+              controller: _controller,
+              cap: TextCaps.logEntryBody,
             ),
             if (_error != null) ...[
               const SizedBox(height: 12),

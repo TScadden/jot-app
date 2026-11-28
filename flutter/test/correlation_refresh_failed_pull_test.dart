@@ -61,14 +61,14 @@ int _tsFor(String dayKey, {int hour = 12}) {
 
 const _categories = [
   QuickLogCategory(
-      id: 1,
+      id: '1',
       name: 'Symptoms',
       icon: 'circle',
       colorHex: '#CCCCCC',
       isDefault: true,
       sortOrder: 0),
   QuickLogCategory(
-      id: 6,
+      id: '6',
       name: 'Mood & Energy',
       icon: 'circle',
       colorHex: '#CCCCCC',
@@ -94,8 +94,8 @@ List<QuickLogEntry> _richEntries() {
   // Feeling check-ins (F4) on offsets 0..19.
   for (var i = 0; i < 20; i++) {
     out.add(QuickLogEntry(
-      id: id++,
-      categoryId: 6,
+      id: '${id++}',
+      categoryId: '6',
       body: 'Feeling: ${i.isEven ? 5 : 1}/5 Today',
       chips: '["Daily Ranking"]',
       manualText: '',
@@ -105,8 +105,8 @@ List<QuickLogEntry> _richEntries() {
   // Flare days (F2 incidence / F3) on offsets 2, 5, 8.
   for (final i in [2, 5, 8]) {
     out.add(QuickLogEntry(
-      id: id++,
-      categoryId: 1,
+      id: '${id++}',
+      categoryId: '1',
       body: 'Flare',
       chips: '["Flare Day"]',
       manualText: '',
@@ -118,8 +118,8 @@ List<QuickLogEntry> _richEntries() {
   // F2 score splits land in the numbers state.
   for (var i = 0; i < 14; i++) {
     out.add(QuickLogEntry(
-      id: id++,
-      categoryId: 7,
+      id: '${id++}',
+      categoryId: '7',
       body: 'Water',
       chips: '["Intake", "Water"]',
       manualText: jsonEncode(

@@ -32,18 +32,18 @@ const _askBody =
 const _askGuidance =
     'In Health Connect, go to App permissions, then Tabs, then Additional access, and turn on Access data in the background.';
 
-QuickLogCategory _cat(int id, String name) => QuickLogCategory(
+QuickLogCategory _cat(String id, String name) => QuickLogCategory(
   id: id,
   name: name,
   icon: 'x',
   colorHex: '#FF0000',
   isDefault: true,
-  sortOrder: id,
+  sortOrder: int.tryParse(id) ?? 0,
 );
 
-QuickLogEntry _entry(int id, DateTime day) => QuickLogEntry(
+QuickLogEntry _entry(String id, DateTime day) => QuickLogEntry(
   id: id,
-  categoryId: 1,
+  categoryId: '1',
   body: 'entry $id',
   chips: '',
   manualText: '',
@@ -57,8 +57,8 @@ ReportSnapshot _snap({bool blocked = false}) {
     weekStart: _week.start,
     weekEnd: _week.end,
     generationTimestampMs: _sundayNight.millisecondsSinceEpoch,
-    logEntries: [for (var i = 0; i < 5; i++) _entry(i + 1, days[i])],
-    categoriesMap: const {1: 'Symptoms'},
+    logEntries: [for (var i = 0; i < 5; i++) _entry('${i + 1}', days[i])],
+    categoriesMap: const {'1': 'Symptoms'},
     dailyScoreSeries: [for (final d in days) (dateStrOf(d), 60)],
     sleepSeries: [for (final d in days) (dateStrOf(d), 420)],
     sectionMetadata: blocked
@@ -85,7 +85,7 @@ class _Backend extends TabsBackend {
 
   @override
   Future<List<QuickLogCategory>> fetchLogCategories() async => [
-    _cat(1, 'Symptoms'),
+    _cat('1', 'Symptoms'),
   ];
 
   @override

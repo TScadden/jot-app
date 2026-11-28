@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/body_figure_store.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/voice_input.dart';
 import 'package:tabs_lab/src/data/workout_table.dart';
 import 'package:tabs_lab/src/features/tools/body_workout.dart';
@@ -57,7 +58,7 @@ class BodyImpact {
   final int timestampMs;
   final int durationMinutes;
   final String originalLogText;
-  final int? relatedLogId;
+  final String? relatedLogId;
 
   /// True when the source entry carried mild-severity words
   /// (the engine's `isMild`). The figure renders mild impacts in
@@ -538,10 +539,10 @@ List<BodyImpact> mapAiBodyImpacts(
   for (final raw in items) {
     if (raw is! Map) continue;
     final logIdRaw = raw['logId'];
-    final logId = logIdRaw is num
-        ? logIdRaw.toInt()
-        : int.tryParse('${logIdRaw ?? ''}');
-    if (logId == null) continue;
+    // GAP-18: entry ids are strings (legacy ints in decimal form,
+    // new rows UUIDs) — the AI payload's logId parses the same way.
+    final logId = logIdRaw == null ? null : idStringFromJson(logIdRaw);
+    if (logId == null || logId.isEmpty) continue;
     final entry = byId[logId];
     final regionRaw = '${raw['region'] ?? ''}'.toUpperCase();
     const known = {
@@ -749,7 +750,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
     // list; any failure keeps the local list untouched.
     final candidateIds = local
         .map((i) => i.relatedLogId)
-        .whereType<int>()
+        .whereType<String>()
         .toSet();
     if (candidateIds.isEmpty) return;
     final candidates = entries
@@ -1355,9 +1356,12 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
   /// fallback). The chain itself is the shared [workoutCategoryId]
   /// helper in body_workout.dart (extracted Nov 27, 2026 so
   /// WorkoutSyncService files synced workouts identically — no
-  /// behaviour change here).
-  int _workoutCategoryId(dynamic rawCategories) {
-    if (rawCategories is! List) return 7;
+  /// behaviour change here). GAP-18: ids are Strings end to end —
+  /// [QuickLogCategory.fromJson] adopts the server `clientId` for
+  /// UUID categories (its `id` is null in the pull), so the shared
+  /// chain sees the UUID exactly as it sees a legacy decimal id.
+  String _workoutCategoryId(dynamic rawCategories) {
+    if (rawCategories is! List) return '7';
     final categories = <QuickLogCategory>[];
     for (final c in rawCategories) {
       if (c is Map) {
@@ -1374,9 +1378,9 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
 
   /// Saves a workout as a normal log entry, mirroring the Coach
   /// note flow's discipline: invalidate → re-pull → abort visibly
-  /// on a failed pull (never fall through to id math on stale
-  /// data) → id = maxId + 1 → post. On success the zone state is
-  /// re-derived locally from the pulled entries + the new entry.
+  /// on a failed pull → id = a random v4 UUID (GAP-18; was
+  /// maxId + 1) → post. On success the zone state is re-derived
+  /// locally from the pulled entries + the new entry.
   Future<void> _logWorkout(String text) async {
     if (_loggingWorkout) return;
     setState(() {
@@ -1394,17 +1398,9 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
         );
         return;
       }
-      var maxId = 0;
-      for (final e in rawEntries) {
-        if (e is Map) {
-          final rawId = e['id'];
-          final id = rawId is num ? rawId.toInt() : int.tryParse('$rawId') ?? 0;
-          if (id > maxId) maxId = id;
-        }
-      }
       final now = DateTime.now().millisecondsSinceEpoch;
       final entry = QuickLogEntry(
-        id: maxId + 1,
+        id: generateUuidV4(),
         categoryId: _workoutCategoryId(pull['categories']),
         body: text,
         chips: kWorkoutChip,

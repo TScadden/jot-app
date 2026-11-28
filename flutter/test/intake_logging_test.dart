@@ -47,9 +47,9 @@ final _catsNoHydration = [
 ];
 
 QuickLogEntry _intakeEntry({
-  required int id,
+  required String id,
   required IntakeDraft draft,
-  int categoryId = 7,
+  String categoryId = '7',
 }) =>
     buildIntakeEntry(id: id, categoryId: categoryId, draft: draft);
 
@@ -74,7 +74,7 @@ class _Server {
   bool failPosts;
   Completer<void>? postGate;
   final List<Map<String, dynamic>> capturedPosts = [];
-  final List<int> capturedDeletes = [];
+  final List<String> capturedDeletes = [];
   final List<String> requestLog = [];
 
   TabsBackend backend() {
@@ -103,7 +103,11 @@ class _Server {
         final rows = (decoded['entries'] as List).cast<Map<String, dynamic>>();
         capturedPosts.addAll(rows);
         for (final row in rows) {
-          final i = entries.indexWhere((e) => e['id'] == row['id']);
+          // GAP-18: ids compare in string form — a seeded int id
+          // and its posted string form are the same entry (the
+          // production upsert keys them identically).
+          final i =
+              entries.indexWhere((e) => '${e['id']}' == '${row['id']}');
           if (i >= 0) {
             entries[i] = {...entries[i], ...row};
           } else {
@@ -114,9 +118,12 @@ class _Server {
       }
       if (request.url.path.startsWith('/api/sync/entries/') &&
           request.method == 'DELETE') {
-        final id = int.parse(request.url.path.split('/').last);
+        // GAP-18: the delete path carries the string sync id
+        // (a UUID for new entries) — the production server
+        // classifies it the same way.
+        final id = request.url.path.split('/').last;
         capturedDeletes.add(id);
-        entries.removeWhere((e) => e['id'] == id);
+        entries.removeWhere((e) => '${e['id']}' == id);
         return http.Response('{"ok":true}', 200);
       }
       return http.Response('not found', 404);
@@ -240,11 +247,11 @@ void main() {
       DateTime at(int h) => DateTime(2026, 10, 28, h);
       final entries = [
         _intakeEntry(
-          id: 1,
+        id: '1',
           draft: IntakeDraft(kind: 'Water', fluidMl: 473, time: at(8)),
         ),
         _intakeEntry(
-          id: 2,
+        id: '2',
           draft: IntakeDraft(
             kind: 'Electrolyte drink',
             fluidMl: 355,
@@ -253,7 +260,7 @@ void main() {
           ),
         ),
         _intakeEntry(
-          id: 3,
+        id: '3',
           draft: IntakeDraft(
             kind: 'Salt',
             sodiumMg: 393,
@@ -262,7 +269,7 @@ void main() {
           ),
         ),
         _intakeEntry(
-          id: 4,
+        id: '4',
           draft: IntakeDraft(kind: 'Water', fluidMl: 250, time: at(13)),
         ),
       ];
@@ -283,14 +290,14 @@ void main() {
       final day = DateTime(2026, 10, 28, 12, 0);
       final ts = DateTime(2026, 10, 28, 9).millisecondsSinceEpoch;
       QuickLogEntry raw({
-        required int id,
+        required String id,
         required String chips,
         required String manualText,
         String body = 'x',
       }) =>
           QuickLogEntry(
             id: id,
-            categoryId: 7,
+            categoryId: '7',
             body: body,
             chips: chips,
             manualText: manualText,
@@ -298,25 +305,25 @@ void main() {
           );
       final entries = [
         // Tagged, corrupt payload.
-        raw(id: 1, chips: '["Intake","Water"]', manualText: 'not json'),
+        raw(id: '1', chips: '["Intake","Water"]', manualText: 'not json'),
         // Tagged, absent payload.
-        raw(id: 2, chips: '["Intake","Salt"]', manualText: ''),
+        raw(id: '2', chips: '["Intake","Salt"]', manualText: ''),
         // Tagged, wrong payload version.
         raw(
-          id: 3,
+          id: '3',
           chips: '["Intake","Water"]',
           manualText: '{"v":2,"kind":"Water","fluidMl":500}',
         ),
         // Untagged free text mentioning water/salt — never parsed.
         raw(
-          id: 4,
+          id: '4',
           chips: '[]',
           manualText: '',
           body: 'drank 16 oz water and took salt pills',
         ),
         // Payload-shaped manualText but NO reserved tag.
         raw(
-          id: 5,
+          id: '5',
           chips: '["Daily Ranking"]',
           manualText: '{"v":1,"kind":"Water","fluidMl":500}',
         ),
@@ -350,9 +357,9 @@ void main() {
         expect(IntakePayload.tryParse(bad), isNull, reason: bad);
       }
       final ts = DateTime(2026, 10, 28, 9).millisecondsSinceEpoch;
-      QuickLogEntry raw(int id, String manualText) => QuickLogEntry(
+      QuickLogEntry raw(String id, String manualText) => QuickLogEntry(
             id: id,
-            categoryId: 7,
+            categoryId: '7',
             body: 'x',
             chips: '["Intake","Water"]',
             manualText: manualText,
@@ -360,8 +367,8 @@ void main() {
           );
       final totals = intakeTotalsForDay(
         [
-          raw(1, '{"v":1,"kind":"Water","fluidMl":473.5}'),
-          raw(2, '{"v":1,"kind":"Water","fluidMl":-473}'),
+          raw('1', '{"v":1,"kind":"Water","fluidMl":473.5}'),
+          raw('2', '{"v":1,"kind":"Water","fluidMl":-473}'),
         ],
         now: DateTime(2026, 10, 28, 12),
       );
@@ -378,8 +385,8 @@ void main() {
       expect(parseIntakeChips(''), isEmpty);
       expect(parseIntakeChips('not json'), ['not json']);
       final legacy = QuickLogEntry(
-        id: 1,
-        categoryId: 7,
+        id: '1',
+        categoryId: '7',
         body: 'Water · 16 fl oz',
         chips: 'Intake, Water',
         manualText: '{"v":1,"kind":"Water","fluidMl":473}',
@@ -393,8 +400,8 @@ void main() {
       // A joined string that merely mentions the word in prose is
       // not the tag.
       final prose = QuickLogEntry(
-        id: 2,
-        categoryId: 7,
+        id: '2',
+        categoryId: '7',
         body: 'x',
         chips: 'Not an Intake entry, honestly',
         manualText: '',
@@ -411,7 +418,7 @@ void main() {
       final day = DateTime(2026, 10, 28, 12, 0);
       DateTime at(int h) => DateTime(2026, 10, 28, h);
       final saltEntered = _intakeEntry(
-        id: 1,
+        id: '1',
         draft: IntakeDraft(
           kind: 'Salt',
           sodiumMg: saltMgToSodiumMg(1000),
@@ -425,7 +432,7 @@ void main() {
       var totals = intakeTotalsForDay([saltEntered], now: day);
       expect(totals.sodiumMg, 393);
       final sodiumEntered = _intakeEntry(
-        id: 2,
+        id: '2',
         draft: IntakeDraft(kind: 'Salt', sodiumMg: 500, time: at(10)),
       );
       totals = intakeTotalsForDay([saltEntered, sodiumEntered], now: day);
@@ -437,7 +444,7 @@ void main() {
     test('5: energy-day boundary — 03:59 and 04:00 land on '
         'different intake days', () {
       final before = _intakeEntry(
-        id: 1,
+        id: '1',
         draft: IntakeDraft(
           kind: 'Water',
           fluidMl: 100,
@@ -445,7 +452,7 @@ void main() {
         ),
       );
       final after = _intakeEntry(
-        id: 2,
+        id: '2',
         draft: IntakeDraft(
           kind: 'Water',
           fluidMl: 200,
@@ -507,11 +514,11 @@ void main() {
       DateTime at(int d, int h) => DateTime(2026, 10, d, h);
       final entries = [
         _intakeEntry(
-          id: 1,
+        id: '1',
           draft: IntakeDraft(kind: 'Water', fluidMl: 1500, time: at(27, 10)),
         ),
         _intakeEntry(
-          id: 2,
+        id: '2',
           draft: IntakeDraft(kind: 'Water', fluidMl: 1500, time: at(28, 10)),
         ),
       ];
@@ -559,7 +566,7 @@ void main() {
       final entries = [
         // Day A: fluid exactly at target, sodium one below.
         _intakeEntry(
-          id: 1,
+        id: '1',
           draft: IntakeDraft(
             kind: 'Electrolyte drink',
             fluidMl: 500,
@@ -569,7 +576,7 @@ void main() {
         ),
         // Day B: fluid one below, sodium exactly at target.
         _intakeEntry(
-          id: 2,
+        id: '2',
           draft: IntakeDraft(
             kind: 'Electrolyte drink',
             fluidMl: 499,
@@ -595,7 +602,7 @@ void main() {
 
   group('category resolution (Q4 — name only, no fallback)', () {
     test('name hit at any id; a miss is null even when id 1 exists', () {
-      QuickLogCategory cat(int id, String name) => QuickLogCategory(
+      QuickLogCategory cat(String id, String name) => QuickLogCategory(
             id: id,
             name: name,
             icon: 'circle',
@@ -603,9 +610,9 @@ void main() {
             isDefault: true,
             sortOrder: 0,
           );
-      expect(resolveIntakeCategoryId([cat(7, 'Hydration')]), 7);
-      expect(resolveIntakeCategoryId([cat(9, 'hydration')]), 9);
-      expect(resolveIntakeCategoryId([cat(1, 'Symptoms')]), isNull);
+      expect(resolveIntakeCategoryId([cat('7', 'Hydration')]), '7');
+      expect(resolveIntakeCategoryId([cat('9', 'hydration')]), '9');
+      expect(resolveIntakeCategoryId([cat('1', 'Symptoms')]), isNull);
       expect(resolveIntakeCategoryId(const []), isNull);
     });
   });
@@ -839,7 +846,7 @@ void main() {
         'contribution', () {
       final day = DateTime(2026, 10, 28, 12, 0);
       final original = _intakeEntry(
-        id: 9,
+        id: '9',
         draft: IntakeDraft(
           kind: 'Water',
           fluidMl: 473,
@@ -867,7 +874,7 @@ void main() {
   group('backfill (§9 item 12)', () {
     test('12: a declared past time lands in that time\'s day totals', () {
       final entry = _intakeEntry(
-        id: 1,
+        id: '1',
         draft: IntakeDraft(
           kind: 'Water',
           fluidMl: 473,
@@ -903,7 +910,7 @@ void main() {
       final entries = [
         // Oct 26: fluid 600 / sodium 500 — hit / hit.
         _intakeEntry(
-          id: 1,
+        id: '1',
           draft: IntakeDraft(
             kind: 'Electrolyte drink',
             fluidMl: 600,
@@ -914,7 +921,7 @@ void main() {
         // Oct 27: NO entries — no-data, absent everywhere.
         // Oct 28: fluid 300 / sodium 450 — miss / hit.
         _intakeEntry(
-          id: 2,
+        id: '2',
           draft: IntakeDraft(
             kind: 'Electrolyte drink',
             fluidMl: 300,
@@ -966,7 +973,7 @@ void main() {
       final staged = LogEntryOutbox.instance.records;
       expect(staged, hasLength(1));
       expect(staged.single.entry.body, 'Water · 16 fl oz');
-      expect(staged.single.entry.categoryId, 7);
+      expect(staged.single.entry.categoryId, '7');
       expect(
         IntakePayload.tryParse(staged.single.entry.manualText)?.fluidMl,
         473,
@@ -1319,7 +1326,7 @@ void main() {
 
   group('History guards (§9 item 13)', () {
     final intakeServerEntry = _entryJson(_intakeEntry(
-      id: 21,
+        id: '21',
       draft: IntakeDraft(
         kind: 'Water',
         fluidMl: 473,
@@ -1336,7 +1343,7 @@ void main() {
       expect(entryCombinedText(entry), isNot(contains('fluidMl')));
       // (3) Category change: categoryId only, chips preserved.
       const symptoms = QuickLogCategory(
-        id: 3,
+        id: '3',
         name: 'Symptoms',
         icon: 'circle',
         colorHex: '#CCCCCC',
@@ -1344,13 +1351,13 @@ void main() {
         sortOrder: 0,
       );
       final moved = editedEntryCategory(entry, symptoms);
-      expect(moved.categoryId, 3);
+      expect(moved.categoryId, '3');
       expect(moved.chips, entry.chips);
       expect(moved.manualText, entry.manualText);
       // A NON-intake entry keeps the existing replace-chips rule.
       final ordinary = QuickLogEntry(
-        id: 5,
-        categoryId: 7,
+        id: '5',
+        categoryId: '7',
         body: 'note',
         chips: '["Misc"]',
         manualText: '',

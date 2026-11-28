@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
@@ -41,7 +42,7 @@ import 'test_helpers.dart';
 ///   reaches the cloud blob).
 
 const medCategory = QuickLogCategory(
-  id: 8,
+  id: '8',
   name: 'Medication',
   icon: 'pill',
   colorHex: '#7C6EFF',
@@ -69,8 +70,8 @@ MedicationEntry medEntry({
     );
 
 QuickLogEntry logEntry({
-  int id = 1,
-  int categoryId = 8,
+  String id = '1',
+  String categoryId = '8',
   required String body,
   required DateTime at,
 }) =>
@@ -180,14 +181,23 @@ List<Map<String, dynamic>> pushedMedRows(MedsBackend backend) {
       .cast<Map<String, dynamic>>();
 }
 
+/// GAP-18: the planner takes its entry ids from an injected
+/// generator (production: random v4 UUIDs). These payload/dedupe
+/// tests inject a deterministic sequence so allocation order is
+/// asserted exactly, as the old max+1 assertions did.
+String Function() sequentialIds(int start) {
+  var n = start;
+  return () => '${++n}';
+}
+
 void main() {
   group('buildMedTakeLogEntries: payload (dual-reader take shape)', () {
-    test('body/category/chips/manualText/timestamp + max+1 id', () {
+    test('body/category/chips/manualText/timestamp + generated id', () {
       final existing = [
-        logEntry(id: 41, body: 'Felt dizzy', at: _now),
+        logEntry(id: '41', body: 'Felt dizzy', at: _now),
         // The max id is over ALL entries, not just today's.
         logEntry(
-            id: 57,
+      id: '57',
             body: 'Old entry',
             at: _now.subtract(const Duration(days: 3))),
       ];
@@ -196,10 +206,11 @@ void main() {
         existingEntries: existing,
         categories: const [medCategory],
         now: _now,
+        idGenerator: sequentialIds(57),
       )!;
       final e = out.single;
-      expect(e.id, 58);
-      expect(e.categoryId, 8);
+      expect(e.id, '58');
+      expect(e.categoryId, '8');
       expect(e.body, 'Took Ivabradine 7.5mg');
       // Vera F3 dual-reader payload: the Medication Tab chip +
       // the manualText carrying Body Info's gate phrase, its
@@ -227,7 +238,7 @@ void main() {
         existingEntries: const [],
         categories: const [
           QuickLogCategory(
-              id: 42,
+              id: '42',
               name: 'Medication',
               icon: '',
               colorHex: '',
@@ -236,7 +247,7 @@ void main() {
         ],
         now: _now,
       )!;
-      expect(out.single.categoryId, 42);
+      expect(out.single.categoryId, '42');
     });
 
     test('category falls back to the seeded Medication id 8', () {
@@ -245,7 +256,7 @@ void main() {
         existingEntries: const [],
         categories: const [
           QuickLogCategory(
-              id: 8,
+              id: '8',
               name: 'Meds',
               icon: '',
               colorHex: '',
@@ -254,7 +265,7 @@ void main() {
         ],
         now: _now,
       )!;
-      expect(out.single.categoryId, 8);
+      expect(out.single.categoryId, '8');
     });
 
     test('unresolvable category → null (caller posts nothing)', () {
@@ -273,7 +284,7 @@ void main() {
           existingEntries: const [],
           categories: const [
             QuickLogCategory(
-                id: 3,
+                id: '3',
                 name: 'Symptoms',
                 icon: '',
                 colorHex: '',
@@ -300,7 +311,7 @@ void main() {
       final out = buildMedTakeLogEntries(
         meds: [medEntry(name: 'Ivabradine', dose: '7.5mg')],
         existingEntries: [
-          logEntry(id: 9, body: 'Took Ivabradine 7.5mg', at: _now),
+          logEntry(id: '9', body: 'Took Ivabradine 7.5mg', at: _now),
         ],
         categories: const [medCategory],
         now: _now,
@@ -316,7 +327,7 @@ void main() {
       final out = buildMedTakeLogEntries(
         meds: [medEntry(name: 'Pyridostigmine', dose: '60mg')],
         existingEntries: [
-          logEntry(id: 9, body: 'Took Pyridostigmine 60mg', at: _now),
+          logEntry(id: '9', body: 'Took Pyridostigmine 60mg', at: _now),
         ],
         categories: const [medCategory],
         now: _now,
@@ -329,15 +340,16 @@ void main() {
         meds: [medEntry(name: 'Ivabradine', dose: '7.5mg')],
         existingEntries: [
           logEntry(
-              id: 9,
+      id: '9',
               body: 'Took Ivabradine 7.5mg',
               at: _now.subtract(const Duration(days: 1))),
         ],
         categories: const [medCategory],
         now: _now,
+        idGenerator: sequentialIds(9),
       )!;
       expect(out.single.body, 'Took Ivabradine 7.5mg');
-      expect(out.single.id, 10);
+      expect(out.single.id, '10');
     });
 
     test('a "Took …" entry in ANOTHER category does NOT dedupe', () {
@@ -345,8 +357,8 @@ void main() {
         meds: [medEntry(name: 'Ivabradine', dose: '7.5mg')],
         existingEntries: [
           logEntry(
-              id: 9,
-              categoryId: 1,
+      id: '9',
+              categoryId: '1',
               body: 'Took Ivabradine 7.5mg',
               at: _now),
         ],
@@ -363,7 +375,7 @@ void main() {
         meds: [medEntry(name: 'Ivabradine', dose: '7.5mg')],
         existingEntries: [
           logEntry(
-              id: 9,
+      id: '9',
               body: '[Corrected to Skipped] Took Ivabradine 7.5mg',
               at: _now),
         ],
@@ -374,7 +386,7 @@ void main() {
     });
 
     test(
-        'Took All coverage: one entry per untaken med, order preserved, ids sequential from max+1',
+        'Took All coverage: one entry per untaken med, order preserved, ids drawn in order from the generator',
         () {
       final out = buildMedTakeLogEntries(
         meds: [
@@ -383,14 +395,15 @@ void main() {
           medEntry(id: 'c', name: 'Midodrine', dose: '5mg'),
         ],
         existingEntries: [
-          logEntry(id: 20, body: 'Took Pyridostigmine 60mg', at: _now),
+          logEntry(id: '20', body: 'Took Pyridostigmine 60mg', at: _now),
         ],
         categories: const [medCategory],
         now: _now,
+        idGenerator: sequentialIds(20),
       )!;
       expect(out.map((e) => e.body),
           ['Took Ivabradine 7.5mg', 'Took Midodrine 5mg']);
-      expect(out.map((e) => e.id), [21, 22]);
+      expect(out.map((e) => e.id), ['21', '22']);
     });
 
     test(
@@ -428,7 +441,7 @@ void main() {
         habits: const [],
         localState: const TodayPlanLocalState(),
         entries: built,
-        medicationCategoryId: 8,
+        medicationCategoryId: '8',
         now: _now,
       );
       expect(plan.plannedCount, 1);
@@ -441,7 +454,7 @@ void main() {
         medTakenFromEntries(
           medName: 'Ivabradine',
           todayEntries: built,
-          medicationCategoryId: 8,
+          medicationCategoryId: '8',
         ),
         isTrue,
       );
@@ -610,7 +623,7 @@ void main() {
       ], configure: (b) {
         b.entries = [
           logEntry(
-              id: 41,
+      id: '41',
               body: 'Unrelated',
               at: DateTime.now().subtract(const Duration(days: 2))),
         ];
@@ -622,8 +635,8 @@ void main() {
 
       expect(backend.entryPosts, hasLength(1));
       final e = backend.entryPosts.single.single;
-      expect(e.id, 42);
-      expect(e.categoryId, 8);
+      expect(isUuidV4(e.id), isTrue);
+      expect(e.categoryId, '8');
       expect(e.body, 'Took Ivabradine 7.5mg');
       expect(e.chips, '["Medication Tab"]');
       expect(e.manualText,
@@ -693,7 +706,7 @@ void main() {
             dose: '60mg',
             frequency: '3x daily'),
       ], configure: (b) {
-        b.entries = [logEntry(id: 5, body: 'Earlier', at: DateTime.now())];
+        b.entries = [logEntry(id: '5', body: 'Earlier', at: DateTime.now())];
         return b;
       });
 
@@ -705,7 +718,10 @@ void main() {
       final posted = backend.entryPosts.single;
       expect(posted.map((e) => e.body),
           ['Took Ivabradine 7.5mg', 'Took Pyridostigmine 60mg']);
-      expect(posted.map((e) => e.id), [6, 7]);
+      // GAP-18: screen-flow ids are fresh v4 UUIDs (the
+      // planner's production generator), distinct per entry.
+      expect(posted.map((e) => isUuidV4(e.id)), [true, true]);
+      expect(posted.map((e) => e.id).toSet(), hasLength(2));
     });
 
     testWidgets(

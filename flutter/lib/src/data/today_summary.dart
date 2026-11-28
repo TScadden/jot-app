@@ -9,6 +9,7 @@ import 'package:tabs_lab/src/data/health_history_queries.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
@@ -344,7 +345,7 @@ class SummaryReminder {
 // exact name first, then by the native seeded id when a category
 // carries it (`DefaultCategories`: Symptoms id 1, Medication id 8).
 
-int? resolveSummaryCategoryId(
+String? resolveSummaryCategoryId(
   List<QuickLogCategory> categories, {
   required String name,
   required int fallbackId,
@@ -353,7 +354,9 @@ int? resolveSummaryCategoryId(
     if (c.name.trim().toLowerCase() == name.toLowerCase()) return c.id;
   }
   for (final c in categories) {
-    if (c.id == fallbackId) return c.id;
+    // GAP-18: category ids are strings now; the seeded fallback
+    // ids (Symptoms 1, Medication 8) are legacy numeric ids.
+    if (c.id == '$fallbackId') return c.id;
   }
   return null;
 }
@@ -465,7 +468,7 @@ class TodayPlanData {
 bool medTakenFromEntries({
   required String medName,
   required List<QuickLogEntry> todayEntries,
-  required int? medicationCategoryId,
+  required String? medicationCategoryId,
 }) {
   if (medicationCategoryId == null) return false;
   for (final e in todayEntries) {
@@ -488,7 +491,7 @@ bool medTakenFromEntries({
 bool medSkippedFromEntries({
   required String medName,
   required List<QuickLogEntry> todayEntries,
-  required int? medicationCategoryId,
+  required String? medicationCategoryId,
 }) {
   if (medicationCategoryId == null) return false;
   const prefix = '[Corrected to Skipped] Took ';
@@ -529,7 +532,7 @@ String reminderCompletionBody(String reminderTitle) =>
 bool _completionEntryPresent({
   required String body,
   required List<QuickLogEntry> todayEntries,
-  required int? goalsCategoryId,
+  required String? goalsCategoryId,
 }) {
   if (goalsCategoryId == null) return false;
   for (final e in todayEntries) {
@@ -544,7 +547,7 @@ bool _completionEntryPresent({
 bool habitCompletedFromEntries({
   required String habitTitle,
   required List<QuickLogEntry> todayEntries,
-  required int? goalsCategoryId,
+  required String? goalsCategoryId,
 }) =>
     _completionEntryPresent(
       body: habitCompletionBody(habitTitle),
@@ -558,7 +561,7 @@ bool habitCompletedFromEntries({
 bool reminderCompletedFromEntries({
   required String reminderTitle,
   required List<QuickLogEntry> todayEntries,
-  required int? goalsCategoryId,
+  required String? goalsCategoryId,
 }) =>
     _completionEntryPresent(
       body: reminderCompletionBody(reminderTitle),
@@ -596,8 +599,8 @@ TodayPlanData buildTodayPlan({
   required List<HabitDto> habits,
   required TodayPlanLocalState localState,
   required List<QuickLogEntry> entries,
-  required int? medicationCategoryId,
-  int? goalsCategoryId,
+  required String? medicationCategoryId,
+  String? goalsCategoryId,
   required DateTime now,
 }) {
   final todayStr = dateStrOf(now);
@@ -779,7 +782,7 @@ class TrendComparison {
 /// whose body names headache/nausea/fatigue.
 int countSymptomLogs({
   required List<QuickLogEntry> entries,
-  required int? symptomsCategoryId,
+  required String? symptomsCategoryId,
   required DateTime now,
 }) {
   final today = DateTime(now.year, now.month, now.day);
@@ -792,7 +795,7 @@ int countSymptomLogs({
     final matchesCategory =
         symptomsCategoryId != null && e.categoryId == symptomsCategoryId;
     final body = e.body.toLowerCase();
-    final matchesLegacy = e.categoryId == 0 &&
+    final matchesLegacy = e.categoryId == '0' &&
         (body.contains('headache') ||
             body.contains('nausea') ||
             body.contains('fatigue'));
@@ -1453,8 +1456,8 @@ class TodaySummaryLoader {
 
   /// Posts one Round 41 completion entry ([body]) into the
   /// "Goals & Habits" category through the entries write path
-  /// (`POST /api/sync/entries`, fresh id = max + 1 — the round-19
-  /// discipline the med take uses). Idempotent per body: an entry
+  /// (`POST /api/sync/entries`, fresh id = a random v4 UUID since
+  /// GAP-18; previously max + 1). Idempotent per body: an entry
   /// that already stands is not duplicated. False when the category
   /// cannot be resolved or the post fails — the caller then treats
   /// the check-off as NOT landed (no phantom completion).
@@ -1480,13 +1483,11 @@ class TodaySummaryLoader {
         return true; // Already logged — exactly one entry stands.
       }
     }
-    var maxId = 0;
-    for (final e in entries) {
-      if (e.id > maxId) maxId = e.id;
-    }
+    // GAP-18: fresh id = a random v4 UUID (was max + 1, the
+    // per-device scheme that collided across phones).
     final ok = await backend.postLogEntries([
       QuickLogEntry(
-        id: maxId + 1,
+        id: generateUuidV4(),
         categoryId: goalsCategoryId,
         body: body,
         chips: '[]',
@@ -1681,10 +1682,9 @@ class TodaySummaryLoader {
         // exists — so the log is recovered on the next flush instead
         // of being silently dropped.
         await _stageNewMedEntry(
-          categoryId: 8,
+          categoryId: '8',
           body: body,
           timestamp: at.millisecondsSinceEpoch,
-          serverMaxId: _maxEntryId(entries),
         );
         backend.invalidateSyncPull();
         return;
@@ -1711,8 +1711,17 @@ class TodaySummaryLoader {
         // A take with no standing entry, or a Round 41 skip from
         // pending (logged directly in the corrected shape — see the
         // method doc).
+        // GAP-18: the new entry's id is a client-generated random
+        // v4 UUID — never maxId+1, which collided across devices
+        // logging offline. This is a DIRECT post, so the id is
+        // generated locally: a UUID needs no allocator state, and
+        // routing the post through the outbox's load gate would
+        // silently drop the take whenever the outbox disk load
+        // failed, even though the post itself could have landed.
+        // (The outbox allocator remains the id source for
+        // stage-first flows, where the owner-bound load matters.)
         entry = QuickLogEntry(
-          id: _maxEntryId(entries) + 1,
+          id: generateUuidV4(),
           categoryId: medCategoryId,
           body: body,
           chips: '[]',
@@ -1721,18 +1730,9 @@ class TodaySummaryLoader {
         );
         serverKnown = false;
       }
-      await _deliverMedEntry(entry,
-          serverKnown: serverKnown, serverMaxId: _maxEntryId(entries));
+      await _deliverMedEntry(entry, serverKnown: serverKnown);
       backend.invalidateSyncPull();
     });
-  }
-
-  static int _maxEntryId(List<QuickLogEntry> entries) {
-    var maxId = 0;
-    for (final e in entries) {
-      if (e.id > maxId) maxId = e.id;
-    }
-    return maxId;
   }
 
   /// Posts one medication entry, checking the result the way
@@ -1741,7 +1741,7 @@ class TodaySummaryLoader {
   /// On failure the entry is staged in [LogEntryOutbox] instead of
   /// dropped (C-07). Never throws.
   Future<void> _deliverMedEntry(QuickLogEntry entry,
-      {required bool serverKnown, required int serverMaxId}) async {
+      {required bool serverKnown}) async {
     var ok = false;
     try {
       ok = await backend.postLogEntries([entry]);
@@ -1767,7 +1767,6 @@ class TodaySummaryLoader {
         categoryId: entry.categoryId,
         body: entry.body,
         timestamp: entry.timestamp,
-        serverMaxId: serverMaxId,
       );
     }
   }
@@ -1785,15 +1784,13 @@ class TodaySummaryLoader {
   /// never saw, so the entry is left unstaged rather than risk a
   /// second silent loss.
   Future<void> _stageNewMedEntry({
-    required int categoryId,
+    required String categoryId,
     required String body,
     required int timestamp,
-    required int serverMaxId,
   }) async {
     try {
       final id = await LogEntryOutbox.instance.allocateEntryIdForBackend(
         backend: backend,
-        serverMaxId: serverMaxId,
       );
       await LogEntryOutbox.instance.stageForBackend(
         QuickLogEntry(
@@ -1813,7 +1810,7 @@ class TodaySummaryLoader {
   }
 
   QuickLogEntry? _findTookEntry(String medName, List<QuickLogEntry> entries,
-      int medCategoryId, DateTime now) {
+      String medCategoryId, DateTime now) {
     final todayStr = dateStrOf(now);
     for (final e in entries) {
       if (e.categoryId != medCategoryId) continue;

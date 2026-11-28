@@ -38,7 +38,7 @@ enum WorkoutLinkOrigin { synced, manual }
 /// and [origin] are null.
 class WorkoutLink {
   final WorkoutLinkState state;
-  final int? entryId;
+  final String? entryId;
   final WorkoutLinkOrigin? origin;
 
   /// The raw HC record id, kept while the link is live so a
@@ -86,7 +86,15 @@ class WorkoutLink {
     final hcIdRaw = raw['hcId'];
     return WorkoutLink(
       state: state,
-      entryId: entryIdRaw is num ? entryIdRaw.toInt() : null,
+      // GAP-18: entry ids are Strings end to end. Blobs written
+      // by pre-GAP-18 builds carry the legacy int form — adopt it
+      // as its decimal string, the same dual-scheme rule as the
+      // sync pull (idStringFromJson).
+      entryId: entryIdRaw is num
+          ? '${entryIdRaw.toInt()}'
+          : (entryIdRaw is String && entryIdRaw.isNotEmpty
+              ? entryIdRaw
+              : null),
       origin: WorkoutLinkOrigin.values
           .where((o) => o.name == originName)
           .firstOrNull,
@@ -247,7 +255,7 @@ class WorkoutSyncStore {
   /// In-memory reverse index entryId → session key, rebuilt on
   /// load and maintained on every mutation. The History delete
   /// hook looks links up by entry.
-  final Map<int, String> _reverse = {};
+  final Map<String, String> _reverse = {};
 
   String? _ownerEmail;
   String? get ownerEmail => _ownerEmail;
@@ -285,13 +293,13 @@ class WorkoutSyncStore {
 
   /// The link for an entry id (reverse lookup — the delete
   /// hook's entry point), or null when the entry is not linked.
-  WorkoutLink? linkForEntry(int entryId) {
+  WorkoutLink? linkForEntry(String entryId) {
     final key = _reverse[entryId];
     return key == null ? null : _links[key];
   }
 
   /// The dedup key an entry id is linked under, or null.
-  String? keyForEntry(int entryId) => _reverse[entryId];
+  String? keyForEntry(String entryId) => _reverse[entryId];
 
   /// ROUND 4 (F1) display identity: true when [entryId] holds a
   /// LIVE link whose origin is synced — the entry was created by
@@ -301,7 +309,7 @@ class WorkoutSyncStore {
   /// memory-only: an unwarmed store knows no links and answers
   /// false (History falls back to the entry's chips alone, the
   /// same isWarmed discipline as its delete hook).
-  bool isSyncedWorkoutEntryId(int entryId) {
+  bool isSyncedWorkoutEntryId(String entryId) {
     if (!_warmed) return false;
     final link = linkForEntry(entryId);
     if (link == null || link.isTombstoned) return false;
@@ -310,7 +318,7 @@ class WorkoutSyncStore {
 
   /// Snapshot of every entry id that [isSyncedWorkoutEntryId]
   /// holds for (empty when unwarmed).
-  Set<int> syncedWorkoutEntryIds() {
+  Set<String> syncedWorkoutEntryIds() {
     if (!_warmed) return const {};
     return {
       for (final link in _links.values)
@@ -481,7 +489,7 @@ class WorkoutSyncStore {
   /// has any link.
   Future<void> recordLink({
     required String key,
-    required int entryId,
+    required String entryId,
     required WorkoutLinkState state,
     required WorkoutLinkOrigin origin,
     String? hcId,
@@ -508,7 +516,7 @@ class WorkoutSyncStore {
   /// it exactly (via [restoreLink]), or null when the entry was
   /// never linked.
   Future<({String key, WorkoutLink link})?> tombstoneForEntry(
-      int entryId) async {
+      String entryId) async {
     await _ensureWarmed();
     final key = _reverse[entryId];
     if (key == null) return null;

@@ -17,6 +17,7 @@ import 'package:tabs_lab/src/data/medications.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/reminder_alarm_sync.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart';
@@ -909,10 +910,13 @@ List<String> coachLogDigestLines(
   required DateTime now,
   int cap = 20,
 }) {
-  final catNames = <int, String>{
+  final catNames = <String, String>{
     for (final c in categories)
-      if (_asIntOr(c['id'], -1) >= 0)
-        _asIntOr(c['id'], 0): coachPlainText('${c['name'] ?? ''}'),
+      // GAP-18: key by the string sync id (UUID categories carry
+      // it in `clientId` with `id` null).
+      if (idStringFromJson(c['clientId'] ?? c['id']).isNotEmpty)
+        idStringFromJson(c['clientId'] ?? c['id']):
+            coachPlainText('${c['name'] ?? ''}'),
   };
   final cutoff = DateTime(now.year, now.month, now.day)
       .subtract(const Duration(days: 14))
@@ -925,7 +929,7 @@ List<String> coachLogDigestLines(
     if (body.isEmpty) body = coachPlainText('${e['manualText'] ?? ''}');
     if (body.isEmpty) continue;
     if (body.length > 160) body = '${body.substring(0, 157)}...';
-    final catId = _asIntOr(e['categoryId'], 0);
+    final catId = idStringFromJson(e['categoryId']);
     final cat = catNames[catId] ?? 'General';
     final date = _coachDateStr(DateTime.fromMillisecondsSinceEpoch(ts));
     rows.add((
@@ -962,7 +966,7 @@ String buildCoachBodyLoadHistory(
   final cutoffDay = DateTime(now.year, now.month, now.day)
       .subtract(const Duration(days: 14));
   for (final e in entries) {
-    if (_asIntOr(e['categoryId'], -1) != moodId) continue;
+    if (idStringFromJson(e['categoryId']) != moodId) continue;
     if (!chipsContainFeelingTag('${e['chips'] ?? ''}')) continue;
     final m = RegExp(r'Feeling:\s*([1-5])\s*/\s*5')
         .firstMatch('${e['body'] ?? ''}');
@@ -3363,38 +3367,33 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
   /// Round 48 fix round (Vera F2, coach half): the re-pull is
   /// NULL-CHECKED before any id math. On a failed pull the old
   /// code fell through with maxId 0 and posted
-  /// `QuickLogEntry(id: 1, …)` — an id-keyed upsert that would
+  /// `QuickLogEntry(id: '1', …)` — an id-keyed upsert that would
   /// overwrite the user's real entry 1. A failed pull now aborts
   /// honestly: visible specific error, zero posts.
   Future<CoachApprovalOutcome> _approveNote(String noteText) async {
     try {
       final categories = <String, String>{
         for (final c in widget.pullCategories)
-          if (_asIntOr(c['id'], 0) != 0 || '${c['id']}' == '0')
-            '${c['id']}': '${c['name'] ?? ''}',
+          // GAP-18: key by the string sync id (UUID categories
+          // carry it in `clientId` with `id` null — keying on
+          // '${c['id']}' would file them all under "null").
+          if (idStringFromJson(c['clientId'] ?? c['id']).isNotEmpty)
+            idStringFromJson(c['clientId'] ?? c['id']):
+                '${c['name'] ?? ''}',
       };
       final categoryId =
-          await _backend.classifyCoachNote(noteText, categories) ?? 7;
+          await _backend.classifyCoachNote(noteText, categories) ?? '7';
       _backend.invalidateSyncPull();
       final pull = await _backend.fetchSyncPull();
       if (pull == null) {
         return const CoachApprovalOutcome.failure(
             coachNotePullFailedMessage);
       }
-      final entries = pull['entries'];
-      var maxId = 0;
-      if (entries is List) {
-        for (final e in entries) {
-          if (e is Map) {
-            final id = _asIntOr(e['id'], 0);
-            if (id > maxId) maxId = id;
-          }
-        }
-      }
       final now = DateTime.now().millisecondsSinceEpoch;
       final saved = await _backend.postLogEntries([
         QuickLogEntry(
-          id: maxId + 1,
+          // GAP-18: fresh id is a random v4 UUID (was maxId + 1).
+          id: generateUuidV4(),
           categoryId: categoryId,
           body: noteText,
           chips: '',
@@ -3439,14 +3438,16 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       // navigation-time widget.pullCategories.
       final wanted =
           (parsed.logEntryCategory ?? '').trim().toLowerCase();
-      int? categoryId;
+      String? categoryId;
       final pulledCategories = pull['categories'];
       if (wanted.isNotEmpty && pulledCategories is List) {
         for (final c in pulledCategories) {
           if (c is Map &&
               '${c['name'] ?? ''}'.trim().toLowerCase() == wanted) {
-            final id = _asIntOr(c['id'], -999);
-            if (id != -999) categoryId = id;
+            // GAP-18: UUID categories carry their id in
+            // `clientId` with `id` null.
+            final rawId = c['clientId'] ?? c['id'];
+            if (rawId != null) categoryId = idStringFromJson(rawId);
             break;
           }
         }
@@ -3455,16 +3456,10 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
         return const CoachApprovalOutcome.failure(
             coachLogEntryUnknownCategoryMessage);
       }
-      var maxId = 0;
-      for (final e in entries) {
-        if (e is Map) {
-          final id = _asIntOr(e['id'], 0);
-          if (id > maxId) maxId = id;
-        }
-      }
       final saved = await _backend.postLogEntries([
         QuickLogEntry(
-          id: maxId + 1,
+          // GAP-18: fresh id is a random v4 UUID (was maxId + 1).
+          id: generateUuidV4(),
           categoryId: categoryId,
           body: parsed.logEntryText ?? '',
           chips: '',
