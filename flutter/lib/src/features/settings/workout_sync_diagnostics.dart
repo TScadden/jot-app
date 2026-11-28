@@ -96,6 +96,8 @@ class _WorkoutSyncDiagnosticsCardState
           const SizedBox(height: 4),
           Text('Entries adopted: ${run.entriesAdopted}', style: style),
           const SizedBox(height: 4),
+          Text('Entries repaired: ${run.entriesRepaired}', style: style),
+          const SizedBox(height: 4),
           Text('Sessions skipped: ${run.sessionsSkipped}', style: style),
           const SizedBox(height: 4),
           Text('Partial read: ${run.readPartial ? 'yes' : 'no'}',
