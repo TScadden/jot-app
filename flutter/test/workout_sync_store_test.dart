@@ -29,7 +29,7 @@ void main() {
       await store.warmFromDisk(currentEmail: 'a@example.com');
       await store.recordLink(
         key: 'hc:uuid-1',
-        entryId: 581,
+        entryId: '581',
         state: WorkoutLinkState.linked,
         origin: WorkoutLinkOrigin.synced,
         hcId: 'uuid-1',
@@ -41,7 +41,7 @@ void main() {
       final link = fresh.linkForKey('hc:uuid-1');
       expect(link, isNotNull);
       expect(link!.state, WorkoutLinkState.linked);
-      expect(link.entryId, 581);
+      expect(link.entryId, '581');
       expect(link.origin, WorkoutLinkOrigin.synced);
       expect(link.hcId, 'uuid-1');
       expect(fresh.lastSyncMs, 123456);
@@ -54,14 +54,14 @@ void main() {
       await store.warmFromDisk(currentEmail: 'a@example.com');
       await store.recordLink(
         key: 'hc:uuid-9',
-        entryId: 42,
+        entryId: '42',
         state: WorkoutLinkState.adopted,
         origin: WorkoutLinkOrigin.manual,
       );
-      expect(store.keyForEntry(42), 'hc:uuid-9');
-      expect(store.linkForEntry(42)?.state, WorkoutLinkState.adopted);
-      expect(store.linkForEntry(43), isNull);
-      expect(store.keyForEntry(43), isNull);
+      expect(store.keyForEntry('42'), 'hc:uuid-9');
+      expect(store.linkForEntry('42')?.state, WorkoutLinkState.adopted);
+      expect(store.linkForEntry('43'), isNull);
+      expect(store.keyForEntry('43'), isNull);
     });
   });
 
@@ -73,38 +73,38 @@ void main() {
       await store.warmFromDisk(currentEmail: 'a@example.com');
       await store.recordLink(
         key: 'hc:linked-synced',
-        entryId: 581,
+        entryId: '581',
         state: WorkoutLinkState.linked,
         origin: WorkoutLinkOrigin.synced,
       );
       await store.recordLink(
         key: 'hc:adopted-synced',
-        entryId: 582,
+        entryId: '582',
         state: WorkoutLinkState.adopted,
         origin: WorkoutLinkOrigin.synced,
       );
       await store.recordLink(
         key: 'hc:adopted-manual',
-        entryId: 900,
+        entryId: '900',
         state: WorkoutLinkState.adopted,
         origin: WorkoutLinkOrigin.manual,
       );
-      expect(store.isSyncedWorkoutEntryId(581), isTrue);
-      expect(store.isSyncedWorkoutEntryId(582), isTrue);
-      expect(store.isSyncedWorkoutEntryId(900), isFalse);
-      expect(store.isSyncedWorkoutEntryId(999), isFalse);
-      expect(store.syncedWorkoutEntryIds(), {581, 582});
+      expect(store.isSyncedWorkoutEntryId('581'), isTrue);
+      expect(store.isSyncedWorkoutEntryId('582'), isTrue);
+      expect(store.isSyncedWorkoutEntryId('900'), isFalse);
+      expect(store.isSyncedWorkoutEntryId('999'), isFalse);
+      expect(store.syncedWorkoutEntryIds(), {'581', '582'});
 
-      await store.tombstoneForEntry(581);
-      expect(store.isSyncedWorkoutEntryId(581), isFalse);
-      expect(store.syncedWorkoutEntryIds(), {582});
+      await store.tombstoneForEntry('581');
+      expect(store.isSyncedWorkoutEntryId('581'), isFalse);
+      expect(store.syncedWorkoutEntryIds(), {'582'});
     });
 
     test('unwarmed store answers false / empty', () async {
       final disk = <String, String>{};
       final store = makeStore(disk);
       expect(store.isWarmed, isFalse);
-      expect(store.isSyncedWorkoutEntryId(581), isFalse);
+      expect(store.isSyncedWorkoutEntryId('581'), isFalse);
       expect(store.syncedWorkoutEntryIds(), isEmpty);
     });
   });
@@ -117,16 +117,16 @@ void main() {
       await store.warmFromDisk(currentEmail: 'a@example.com');
       await store.recordLink(
         key: 'hc:uuid-1',
-        entryId: 581,
+        entryId: '581',
         state: WorkoutLinkState.linked,
         origin: WorkoutLinkOrigin.synced,
         hcId: 'uuid-1',
       );
 
-      final prior = await store.tombstoneForEntry(581);
+      final prior = await store.tombstoneForEntry('581');
       expect(prior, isNotNull);
       expect(prior!.key, 'hc:uuid-1');
-      expect(prior.link.entryId, 581);
+      expect(prior.link.entryId, '581');
 
       // In memory: stripped, reverse entry gone.
       final link = store.linkForKey('hc:uuid-1');
@@ -135,8 +135,8 @@ void main() {
       expect(link.entryId, isNull);
       expect(link.hcId, isNull);
       expect(link.origin, isNull);
-      expect(store.linkForEntry(581), isNull);
-      expect(store.keyForEntry(581), isNull);
+      expect(store.linkForEntry('581'), isNull);
+      expect(store.keyForEntry('581'), isNull);
 
       // On disk: the blob row is EXACTLY {state: tombstoned} —
       // entryId, hcId, and every other field are dropped; only
@@ -151,7 +151,7 @@ void main() {
       await fresh.warmFromDisk(currentEmail: 'a@example.com');
       expect(fresh.linkForKey('hc:uuid-1')!.state,
           WorkoutLinkState.tombstoned);
-      expect(fresh.linkForEntry(581), isNull);
+      expect(fresh.linkForEntry('581'), isNull);
     });
 
     test('restoreLink brings back the exact prior record', () async {
@@ -160,29 +160,29 @@ void main() {
       await store.warmFromDisk(currentEmail: 'a@example.com');
       await store.recordLink(
         key: 'hc:uuid-2',
-        entryId: 77,
+        entryId: '77',
         state: WorkoutLinkState.adopted,
         origin: WorkoutLinkOrigin.manual,
         hcId: 'uuid-2',
       );
-      final prior = await store.tombstoneForEntry(77);
+      final prior = await store.tombstoneForEntry('77');
       await store.restoreLink(prior!.key, prior.link);
       final link = store.linkForKey('hc:uuid-2');
       expect(link!.state, WorkoutLinkState.adopted);
-      expect(link.entryId, 77);
+      expect(link.entryId, '77');
       expect(link.origin, WorkoutLinkOrigin.manual);
-      expect(store.keyForEntry(77), 'hc:uuid-2');
+      expect(store.keyForEntry('77'), 'hc:uuid-2');
       // The restore persisted too.
       final fresh = makeStore(disk);
       await fresh.warmFromDisk(currentEmail: 'a@example.com');
-      expect(fresh.linkForEntry(77)?.state, WorkoutLinkState.adopted);
+      expect(fresh.linkForEntry('77')?.state, WorkoutLinkState.adopted);
     });
 
     test('tombstone of an unlinked entry is a no-op null', () async {
       final disk = <String, String>{};
       final store = makeStore(disk);
       await store.warmFromDisk(currentEmail: 'a@example.com');
-      expect(await store.tombstoneForEntry(999), isNull);
+      expect(await store.tombstoneForEntry('999'), isNull);
       expect(disk.containsKey(WorkoutSyncStore.storageKey), isFalse);
     });
   });
@@ -396,12 +396,12 @@ void main() {
       await store.recordRun(record);
       await store.recordLink(
         key: 'hc:uuid-1',
-        entryId: 581,
+        entryId: '581',
         state: WorkoutLinkState.linked,
         origin: WorkoutLinkOrigin.synced,
         hcId: 'uuid-1',
       );
-      await store.tombstoneForEntry(581);
+      await store.tombstoneForEntry('581');
 
       final blob = blobOf(disk);
       // The tombstoned link's JSON still carries ONLY {state}.

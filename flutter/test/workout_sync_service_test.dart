@@ -181,7 +181,7 @@ List<WorkoutSession> founderFixture() => [
     ];
 
 const _exerciseCat = QuickLogCategory(
-  id: 5,
+  id: '5',
   name: 'Exercise',
   icon: 'circle',
   colorHex: '#4ECDC4',
@@ -189,7 +189,7 @@ const _exerciseCat = QuickLogCategory(
   sortOrder: 2,
 );
 const _generalCat = QuickLogCategory(
-  id: 7,
+  id: '7',
   name: 'General',
   icon: 'circle',
   colorHex: '#CCCCCC',
@@ -273,14 +273,13 @@ class _Harness {
         },
         fetchEntries: () async => pulled,
         fetchCategories: () async => categories,
-        allocateId: (serverMaxId) async {
+        allocateId: () async {
           allocateCalls++;
           if (throwOnEveryAllocate ||
               throwOnAllocateCall == allocateCalls) {
             throw StateError('injected allocate failure');
           }
-          return outbox.allocateEntryId(
-              serverMaxId: serverMaxId, ownerEmail: _owner);
+          return outbox.allocateEntryId(ownerEmail: _owner);
         },
         stageEntry: (entry) async {
           stageCalls++;
@@ -394,8 +393,8 @@ void main() {
         _s(t0, t0 + 30 * 60000, 79, hrAvg: 100, hrMax: 130, hcId: 'walk-1');
     QuickLogEntry manualAt(int ts, {String chips = 'Workout'}) =>
         QuickLogEntry(
-          id: 900,
-          categoryId: 7,
+          id: '900',
+          categoryId: '7',
           body: 'Legs workout',
           chips: chips,
           manualText: '',
@@ -413,7 +412,7 @@ void main() {
       final link = h.store.linkForKey('hc:walk-1');
       expect(link!.state, WorkoutLinkState.adopted);
       expect(link.origin, WorkoutLinkOrigin.manual);
-      expect(link.entryId, 900);
+      expect(link.entryId, '900');
     });
 
     test('manual Workout entry exactly at start − 10 min → adopted',
@@ -456,8 +455,8 @@ void main() {
       h.pulled = [
         manualAt(t0 + 20 * 60000),
         const QuickLogEntry(
-          id: 901,
-          categoryId: 7,
+          id: '901',
+          categoryId: '7',
           body: 'Morning walk',
           chips: 'Workout',
           manualText: '',
@@ -466,8 +465,8 @@ void main() {
       ];
       // Rebuild the near candidate with its real timestamp.
       h.pulled[1] = QuickLogEntry(
-        id: 901,
-        categoryId: 7,
+        id: '901',
+        categoryId: '7',
         body: 'Morning walk',
         chips: 'Workout',
         manualText: '',
@@ -475,7 +474,7 @@ void main() {
       );
       h.outcome = HcReadOutcome(value: [walk()]);
       expect(await h.service().syncAfterCapture(), isTrue);
-      expect(h.store.linkForKey('hc:walk-1')!.entryId, 901);
+      expect(h.store.linkForKey('hc:walk-1')!.entryId, '901');
     });
 
     test('two sessions the same day → 2 new', () async {
@@ -497,12 +496,12 @@ void main() {
       await h.init();
       // A prior run staged this entry, then died before the link
       // write (§1.3 step 4 ordering).
-      final stagedId = await h.outbox.allocateEntryId(
-          serverMaxId: 0, ownerEmail: _owner);
+      final stagedId =
+          await h.outbox.allocateEntryId(ownerEmail: _owner);
       await h.outbox.stage(
         QuickLogEntry(
           id: stagedId,
-          categoryId: 5,
+          categoryId: '5',
           body: 'Walking · 30 min',
           chips: 'Workout, Health Connect',
           manualText: 'avg HR 100 · max HR 130',
@@ -635,28 +634,28 @@ void main() {
     test('entry shape: body, chips, timestamp, category', () {
       final entry = buildSyncedWorkoutEntry(
         session: base(kcalActive: 62, hrAvg: 104, hrMax: 132),
-        id: 581,
-        categoryId: 5,
+        id: '581',
+        categoryId: '5',
       );
-      expect(entry.id, 581);
+      expect(entry.id, '581');
       expect(entry.body, 'Walking · 34 min');
       expect(entry.chips, 'Workout, Health Connect');
       expect(entry.timestamp, 1000000); // session startMs
-      expect(entry.categoryId, 5);
+      expect(entry.categoryId, '5');
       // Type labels: 79 → Walking, 0 → Workout, unknown → Workout.
       expect(
         buildSyncedWorkoutEntry(
           session: _s(0, 27 * 60000, 0, hcId: 'y'),
-          id: 1,
-          categoryId: 7,
+          id: '1',
+          categoryId: '7',
         ).body,
         'Workout · 27 min',
       );
       expect(
         buildSyncedWorkoutEntry(
           session: _s(0, 27 * 60000, 999, hcId: 'z'),
-          id: 1,
-          categoryId: 7,
+          id: '1',
+          categoryId: '7',
         ).body,
         'Workout · 27 min',
       );
@@ -1046,8 +1045,8 @@ void main() {
       final t0 = DateTime(2026, 11, 20, 9).millisecondsSinceEpoch;
       h.pulled = [
         QuickLogEntry(
-          id: 900,
-          categoryId: 7,
+          id: '900',
+          categoryId: '7',
           body: 'Legs workout',
           chips: 'Workout',
           manualText: '',
@@ -1100,7 +1099,7 @@ void main() {
         readRich: (days) async => const HcReadOutcome(value: []),
         fetchEntries: () async => const [],
         fetchCategories: () async => const [_exerciseCat, _generalCat],
-        allocateId: (max) async => throw StateError('unreachable'),
+        allocateId: () async => throw StateError('unreachable'),
         stageEntry: (e) async => throw StateError('unreachable'),
         flushOutbox: () async {},
         nowMs: () => 4242,
@@ -1199,15 +1198,15 @@ void main() {
         await h.init();
         await h.store.recordLink(
           key: 'hc:repair-1',
-          entryId: 900,
+          entryId: '900',
           state: state,
           origin: origin,
           hcId: 'repair-1',
         );
         h.pulled = [
           const QuickLogEntry(
-            id: 900,
-            categoryId: 7,
+            id: '900',
+            categoryId: '7',
             body: 'Legs workout',
             chips: 'Workout',
             manualText: '',

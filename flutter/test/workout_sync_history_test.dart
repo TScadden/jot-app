@@ -149,7 +149,7 @@ Future<({WorkoutSyncStore store, Map<String, String> disk})>
   if (withLink) {
     await store.recordLink(
       key: 'hc:uuid-581',
-      entryId: 581,
+      entryId: '581',
       state: WorkoutLinkState.linked,
       origin: WorkoutLinkOrigin.synced,
       hcId: 'uuid-581',
@@ -271,8 +271,8 @@ void main() {
       // …and the link restored with it (not left tombstoned).
       final link = ws.store.linkForKey('hc:uuid-581');
       expect(link!.state, WorkoutLinkState.linked);
-      expect(link.entryId, 581);
-      expect(ws.store.keyForEntry(581), 'hc:uuid-581');
+      expect(link.entryId, '581');
+      expect(ws.store.keyForEntry('581'), 'hc:uuid-581');
     });
 
     testWidgets('local-only synced delete tombstones via the cancel path',
@@ -288,8 +288,8 @@ void main() {
       final outbox = _freshOutbox();
       await outbox.stage(
         QuickLogEntry(
-          id: 581,
-          categoryId: 7,
+          id: '581',
+          categoryId: '7',
           body: 'Walking · 34 min',
           chips: 'Workout, Health Connect',
           manualText: '',
@@ -462,7 +462,7 @@ void main() {
       final link = ws.store.linkForKey('hc:uuid-581');
       expect(link, isNotNull);
       expect(link!.state, WorkoutLinkState.linked);
-      expect(link.entryId, 581);
+      expect(link.entryId, '581');
     });
   });
 }
