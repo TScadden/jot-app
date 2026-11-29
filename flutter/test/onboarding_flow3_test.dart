@@ -332,7 +332,13 @@ void main() {
     testWidgets('activeSubscriber → subscriber panel', (tester) async {
       await pumpPanel(tester, BillingGateState.activeSubscriber);
       expect(find.text("You're Premium"), findsOneWidget);
-      expect(find.text('Manage Subscription'), findsOneWidget);
+      // Wave E1: the orphaned 'Manage Subscription' button was
+      // removed from BillingPanel — its only production host
+      // (onboarding) can never reach this state, so the button
+      // was unreachable with a permanently null callback. The
+      // reachable manage surface is Settings → Membership
+      // (train2_get_help_e1_test.dart).
+      expect(find.text('Manage Subscription'), findsNothing);
       expect(find.byType(VerifyEmailGate), findsNothing);
     });
 

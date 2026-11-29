@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
@@ -35,11 +36,17 @@ class RevenueCatPlansPanel extends StatefulWidget {
   /// Play panel's `ctaKey`).
   final Key? ctaKey;
 
+  /// Injectable URL launcher for the manage-subscriptions action
+  /// (the `SettingsScreen.urlLauncher` pattern). Null in
+  /// production: url_launcher in an external application.
+  final Future<bool> Function(Uri uri)? urlLauncher;
+
   const RevenueCatPlansPanel({
     super.key,
     required this.service,
     this.onUnlimited,
     this.ctaKey,
+    this.urlLauncher,
   });
 
   @override
@@ -72,6 +79,21 @@ class _RevenueCatPlansPanelState extends State<RevenueCatPlansPanel> {
   void dispose() {
     unawaited(_sub?.cancel());
     super.dispose();
+  }
+
+  /// Wave E1 (SCORECARD-12 item 8) — the manage-subscriptions
+  /// action: opens Apple's subscriptions page through the
+  /// established url_launcher pattern. The pinned RevenueCat SDK
+  /// (purchases_flutter 11.0.4) has no
+  /// `Purchases.showManageSubscriptions()`; see
+  /// [appStoreSubscriptionManagementUrl].
+  Future<void> _openManageSubscriptions() async {
+    final uri = Uri.parse(appStoreSubscriptionManagementUrl);
+    final launch = widget.urlLauncher ??
+        (Uri u) => launchUrl(u, mode: LaunchMode.externalApplication);
+    try {
+      await launch(uri);
+    } catch (_) {}
   }
 
   void _maybeFireUnlimited() {
@@ -203,11 +225,26 @@ class _RevenueCatPlansPanelState extends State<RevenueCatPlansPanel> {
         // panel's F-4 rule, with the store name corrected for iOS.
         // TODO_JUNO: confirm this line in the Juno pass (the Play
         // wording is register-verified; this is its iOS twin).
-        Text(
-          'Cancel anytime in the App Store',
-          key: ValueKey('rc_paywall_cancel_method'),
-          textAlign: TextAlign.center,
-          style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
+        // Wave E1: the line is now the manage-subscriptions
+        // ACTION (48dp hit area, the Settings manage row's R49
+        // SE4 construction) — same copy, no longer text only.
+        Center(
+          child: GestureDetector(
+            key: const ValueKey('rc_manage_subscriptions'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () => unawaited(_openManageSubscriptions()),
+            child: Container(
+              height: 48,
+              alignment: Alignment.center,
+              child: Text(
+                'Cancel anytime in the App Store',
+                key: ValueKey('rc_paywall_cancel_method'),
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    color: NotelColors.textSecondary, fontSize: 11),
+              ),
+            ),
+          ),
         ),
         const SizedBox(height: 4),
         Text(
