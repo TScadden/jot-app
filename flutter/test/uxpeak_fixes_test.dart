@@ -356,12 +356,18 @@ void main() {
   });
 
   group('Item 2 — Daily Score on the Today Summary card face', () {
-    Future<void> pumpCard(
+    Future<SemanticsHandle> pumpCard(
       WidgetTester tester, {
       int? score,
       bool pending = false,
       VoidCallback? onTap,
     }) async {
+      // The semantics finders below need the semantics tree
+      // built (the daily_score_refresh_test precedent). The
+      // caller disposes the returned handle at the end of the
+      // test body — addTearDown runs after the framework's
+      // handle verification and fails the test.
+      final semantics = tester.ensureSemantics();
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -374,12 +380,18 @@ void main() {
         ),
       );
       await tester.pump();
+      // A second frame so the semantics tree is compiled before
+      // the bySemanticsLabel finders run (under parallel-suite
+      // load a single frame proved not to be enough).
+      await tester.pump();
+      return semantics;
     }
 
     testWidgets('score face renders on the card at 72dp with the '
         'label, band chip, and band semantics; tap fires', (tester) async {
       var tapped = false;
-      await pumpCard(tester, score: 78, onTap: () => tapped = true);
+      final semantics =
+          await pumpCard(tester, score: 78, onTap: () => tapped = true);
       final face = find.descendant(
         of: find.byType(TodaySummaryCard),
         matching: find.byType(DailyScoreFace),
@@ -388,20 +400,30 @@ void main() {
       expect(tester.getSize(face), const Size(72, 72));
       expect(find.text('Daily Score'), findsOneWidget);
       expect(find.text('Good'), findsOneWidget); // 78 → Good band
-      expect(find.bySemanticsLabel('Daily Score 78, Good'), findsOneWidget);
+      // Start-anchored: the face's painted number merges into
+      // the same semantics node after the label (house pattern,
+      // see daily_score_r70_test).
+      expect(
+        find.bySemanticsLabel(RegExp(r'^Daily Score 78, Good')),
+        findsOneWidget,
+      );
       await tester.tap(face);
       expect(tapped, isTrue);
+      semantics.dispose();
     });
 
     testWidgets('pending state carries the band\'s waiting semantics',
         (tester) async {
-      await pumpCard(tester, pending: true, onTap: () {});
+      final semantics =
+          await pumpCard(tester, pending: true, onTap: () {});
       expect(find.byType(DailyScoreFace), findsOneWidget);
       expect(
-        find.bySemanticsLabel('Daily Score, waiting for today\'s health data'),
+        find.bySemanticsLabel(
+            RegExp(r"^Daily Score, waiting for today's health data")),
         findsOneWidget,
       );
       expect(find.text('Waiting'), findsOneWidget);
+      semantics.dispose();
     });
 
     testWidgets('standalone mount (no score seams) renders no face',

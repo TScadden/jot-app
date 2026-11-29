@@ -356,11 +356,13 @@ void main() {
       await _pumpHistory(tester, server);
 
       // The card chip is Workout (primary override); 'General'
-      // survives only as the category FILTER chip and the manual
-      // entry's own card chip — the synced card no longer reads
-      // it (pre-fix this count was 3).
+      // survives only as the manual entry's own card chip — the
+      // synced card no longer reads it (pre-fix this count was
+      // 3). The category FILTER chip carries its per-option
+      // count since the Nov 29, 2026 UXPeak fix ('General · 2').
       expect(find.text('Workout'), findsOneWidget);
-      expect(find.text('General'), findsNWidgets(2));
+      expect(find.text('General'), findsOneWidget);
+      expect(find.text('General · 2'), findsOneWidget);
       // The provenance marker row is unchanged.
       expect(find.text('Synced from Health Connect'), findsOneWidget);
     });
@@ -373,9 +375,9 @@ void main() {
 
       // Card: chip is Workout even though the chips were stripped
       // and the filing category is Symptoms ('Symptoms' remains
-      // only as the filter chip).
+      // only as the filter chip, counted since Nov 29, 2026).
       expect(find.text('Workout'), findsOneWidget);
-      expect(find.text('Symptoms'), findsOneWidget);
+      expect(find.text('Symptoms · 1'), findsOneWidget);
 
       await tester.tap(find.text('Walking · 34 min'));
       await tester.pumpAndSettle();
@@ -424,9 +426,11 @@ void main() {
       final server = _FakeServer([_manualEntry()]);
       await _pumpHistory(tester, server);
 
-      // Card chip + filter chip both read the category name; no
-      // Workout label anywhere.
-      expect(find.text('General'), findsNWidgets(2));
+      // Card chip reads the category name and the filter chip
+      // reads it with its count (Nov 29, 2026); no Workout label
+      // anywhere.
+      expect(find.text('General'), findsOneWidget);
+      expect(find.text('General · 1'), findsOneWidget);
       expect(find.text('Workout'), findsNothing);
 
       await tester.tap(find.text('Felt tired after lunch'));

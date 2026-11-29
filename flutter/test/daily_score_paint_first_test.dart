@@ -237,9 +237,10 @@ void main() {
         'stored today score shows in the circle while the snapshot is '
         'stalled; after it completes an updated score replaces it',
         (tester) async {
-      // Home redesign: the header pairing is gone — the corner
-      // band's bare face paints the number, and the verdict reaches
-      // assistive tech via the pairing semantics label only.
+      // Home redesign + UXPeak fix (Nov 29, 2026): the header
+      // pairing is gone — the bare face on the Today Summary
+      // card paints the number, and the verdict reaches
+      // assistive tech via the pairing semantics label.
       final semantics = tester.ensureSemantics();
       final store = _fakeStore(_FakeStore());
       final today = DateTime.now();
@@ -282,10 +283,21 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump();
+      // UXPeak fix (Nov 29, 2026): the score now sits in the
+      // Today Summary card (StaggeredEntrance index 2 — a 160ms
+      // delay, then a 450ms fade; the pre-start Opacity(0) frame
+      // is excluded from the semantics tree). Elapse past the
+      // entrance start before the semantics assertions below;
+      // the snapshot gate is untouched, so the paint-first
+      // condition (stored score shown while stalled) is intact.
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump();
       // Stored score painted while the snapshot is still stalled.
       expect(gate.isCompleted, isFalse);
       expect(find.text('100'), findsOneWidget);
-      expect(find.text('Great'), findsNothing);
+      // UXPeak fix (Nov 29, 2026): the band word renders as the
+      // visible chip beside the face on the Today Summary card.
+      expect(find.text('Great'), findsOneWidget);
       expect(
         find.bySemanticsLabel(RegExp(r'^Daily Score 100, Great')),
         findsOneWidget,
@@ -295,7 +307,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump();
       expect(find.text('72'), findsOneWidget);
-      expect(find.text('Good'), findsNothing);
+      expect(find.text('Good'), findsOneWidget);
       expect(
         find.bySemanticsLabel(RegExp(r'^Daily Score 72, Good')),
         findsOneWidget,
