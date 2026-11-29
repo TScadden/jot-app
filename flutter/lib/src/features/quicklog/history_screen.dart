@@ -657,9 +657,6 @@ class _HistoryScreenState extends State<HistoryScreen> {
       ),
     );
   }
-      ),
-    );
-  }
 
   Future<void> _undoDelete(
     QuickLogEntry entry,
