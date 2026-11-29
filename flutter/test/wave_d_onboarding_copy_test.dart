@@ -1,9 +1,13 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/onboarding_store.dart';
+import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/voice_input.dart';
 import 'package:tabs_lab/src/features/onboarding/profile_setup_screen.dart';
+import 'package:tabs_lab/src/features/onboarding/setup_loading_screen.dart';
 
 /// Wave D — D3 (SCORECARD-11 §4 item 3; copy: JUNO-WAVE-D-COPY,
 /// Juno's signed strings byte-exact). Tappable quick-picks ahead
@@ -180,6 +184,163 @@ void main() {
       await tester.tap(next);
       await tester.pump();
       expect(advanced, isTrue);
+    });
+  });
+
+  _d4Main();
+}
+
+/// Wave D — D4 (SCORECARD-11 §4 item 4; copy: JUNO-WAVE-D-COPY,
+/// Juno's signed heading/templates/closing byte-exact). "Here's
+/// what you told us" on setup loading's finished state: pure
+/// reflection of the user's own inputs — conditions chosen, goal
+/// text verbatim, trackers actually built from their text. Empty
+/// elements are omitted; all three empty renders nothing.
+class _SetupBackend extends TabsBackend {
+  List<String>? generated;
+
+  @override
+  Future<List<String>?> generateCategories(String userContext) async =>
+      generated;
+  @override
+  Future<List<QuickLogCategory>> fetchLogCategories() async => const [];
+  @override
+  Future<bool> postLogCategories(List<QuickLogCategory> cats) async => true;
+  @override
+  Future<bool> postSyncProfile(Map<String, dynamic> fields) async => true;
+}
+
+Future<void> _pumpSetupFinished(
+  WidgetTester tester, {
+  required Map<String, String> storeMap,
+  required _SetupBackend backend,
+}) async {
+  tester.view.physicalSize = const Size(1080, 2400);
+  tester.view.devicePixelRatio = 3.0;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(MaterialApp(
+    home: SetupLoadingScreen(
+      onNavigateMain: () {},
+      onboardingStore: _fakeStore(storeMap),
+      backend: backend,
+    ),
+  ));
+  await tester.pump();
+  // Finalize runs its 2 s settle before the finished state.
+  await tester.pump(const Duration(seconds: 3));
+  await tester.pump();
+  expect(find.text('Your profile is all set up!'), findsOneWidget);
+}
+
+void _d4Main() {
+  group('D4 reflective summary', () {
+    testWidgets('all three elements render with Juno\'s exact '
+        'templates, below the unchanged confirmation', (tester) async {
+      const goal = 'I want to track my symptoms day to day.\n'
+          'I have POTS and bad afternoons.';
+      final backend = _SetupBackend()
+        ..generated = ['Energy crashes', 'Brain fog'];
+      await _pumpSetupFinished(
+        tester,
+        storeMap: {
+          OnboardingStore.userContextKey: goal,
+          OnboardingStore.userConditionsKey:
+              jsonEncode(['POTS', 'Chronic Migraine']),
+        },
+        backend: backend,
+      );
+      expect(find.text('Welcome to Tabs'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('setup_reflective_summary')),
+        findsOneWidget,
+      );
+      expect(find.text("Here's what you told us"), findsOneWidget);
+      expect(
+        find.text("You told us you're tracking: POTS, Chronic Migraine"),
+        findsOneWidget,
+      );
+      // The goal text is quoted VERBATIM — newline and all.
+      expect(find.text('In your words: "$goal"'), findsOneWidget);
+      expect(
+        find.text('From what you wrote, Tabs built these trackers: '
+            'Energy crashes, Brain fog'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('You can change any of this anytime in Settings.'),
+        findsOneWidget,
+      );
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    });
+
+    testWidgets('conditions only: goal and trackers lines are '
+        'omitted, never filled', (tester) async {
+      final backend = _SetupBackend()..generated = ['Unused'];
+      await _pumpSetupFinished(
+        tester,
+        storeMap: {
+          OnboardingStore.userConditionsKey: jsonEncode(['Asthma']),
+        },
+        backend: backend,
+      );
+      expect(find.text("Here's what you told us"), findsOneWidget);
+      expect(find.text("You told us you're tracking: Asthma"),
+          findsOneWidget);
+      expect(find.textContaining('In your words:'), findsNothing);
+      expect(find.textContaining('Tabs built these trackers:'),
+          findsNothing);
+      expect(
+        find.text('You can change any of this anytime in Settings.'),
+        findsOneWidget,
+      );
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    });
+
+    testWidgets('goal only with generation unavailable: the '
+        'fallback categories are NOT claimed as built from the '
+        'user\'s text', (tester) async {
+      final backend = _SetupBackend()..generated = null;
+      await _pumpSetupFinished(
+        tester,
+        storeMap: {
+          OnboardingStore.userContextKey:
+              'Standing too long makes me dizzy most days.',
+        },
+        backend: backend,
+      );
+      expect(
+        find.text('In your words: "Standing too long makes me '
+            'dizzy most days."'),
+        findsOneWidget,
+      );
+      expect(find.textContaining("You told us you're tracking:"),
+          findsNothing);
+      expect(find.textContaining('Tabs built these trackers:'),
+          findsNothing);
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    });
+
+    testWidgets('all three empty: the summary does not render at '
+        'all and the finished state is exactly today\'s welcome',
+        (tester) async {
+      final backend = _SetupBackend();
+      await _pumpSetupFinished(
+        tester,
+        storeMap: const {},
+        backend: backend,
+      );
+      expect(
+        find.byKey(const ValueKey('setup_reflective_summary')),
+        findsNothing,
+      );
+      expect(find.text("Here's what you told us"), findsNothing);
+      expect(
+        find.text('You can change any of this anytime in Settings.'),
+        findsNothing,
+      );
+      expect(find.text('Welcome to Tabs'), findsOneWidget);
+      expect(find.text('Start keeping Tabs'), findsOneWidget);
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
     });
   });
 }

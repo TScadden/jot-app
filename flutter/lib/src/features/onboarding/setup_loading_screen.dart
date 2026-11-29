@@ -112,6 +112,16 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
   int _dotCount = 1;
   Timer? _dotTimer;
 
+  /// Wave D (D4, JUNO-WAVE-D-COPY): the reflective summary's
+  /// captured inputs, read during [_finalize] — the conditions
+  /// the user selected (in their selection order), their profile
+  /// free-text verbatim, and the tracking categories actually
+  /// built from that text. Each renders only when non-empty; all
+  /// three empty → no summary at all.
+  List<String> _summaryConditions = const [];
+  String _summaryGoalText = '';
+  List<String> _summaryTrackers = const [];
+
   @override
   void initState() {
     super.initState();
@@ -138,18 +148,30 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
     try {
       userContext = await _store.getUserContext();
     } catch (_) {}
+    // D4: the conditions the user chose, in selection order.
+    var chosenConditions = <String>[];
+    try {
+      chosenConditions = await _store.getConditions();
+    } catch (_) {}
 
     // 1. Category names: server-generated from the context when
     // possible, native's fallback list otherwise.
     var names = _fallbackCategories;
+    // D4: the trackers line may only name categories built FROM
+    // the user's text — the server-generated set. The fallback
+    // list is not built from anything they wrote, so a fallback
+    // run leaves the line empty (omitted, per Juno's rule).
+    var generatedFromText = false;
     if (userContext.isNotEmpty) {
       try {
         final generated = await _backend.generateCategories(userContext);
         if (generated != null && generated.isNotEmpty) {
           names = generated;
+          generatedFromText = true;
         }
       } catch (_) {}
     }
+    var builtTrackers = <String>[];
 
     // 2. Merge into the server category list (full-list replace
     // endpoint — existing rows must ride along or they'd be deleted
@@ -182,6 +204,9 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
         merged.add(category);
         addedCategories.add(category);
         takenNames.add(name.toLowerCase());
+      }
+      if (generatedFromText) {
+        builtTrackers = [for (final c in addedCategories) c.name];
       }
       if (merged.length != existing.length || addedCategories.isNotEmpty) {
         var posted = false;
@@ -239,7 +264,84 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
     } catch (_) {}
 
     if (!mounted) return;
-    setState(() => _finished = true);
+    setState(() {
+      _summaryConditions = chosenConditions;
+      _summaryGoalText = userContext;
+      _summaryTrackers = builtTrackers;
+      _finished = true;
+    });
+  }
+
+  /// D4 — the summary renders only when at least one reflected
+  /// element is non-empty (Juno's omission rule: no filler, and
+  /// all three empty means no summary at all).
+  bool get _hasSummary =>
+      _summaryConditions.isNotEmpty ||
+      _summaryGoalText.trim().isNotEmpty ||
+      _summaryTrackers.isNotEmpty;
+
+  /// Wave D (D4, JUNO-WAVE-D-COPY — Juno's signed heading,
+  /// templates and closing line, byte-exact): "Here's what you
+  /// told us" — a pure reflection of the user's own onboarding
+  /// inputs, below the unchanged Welcome confirmation. No chart,
+  /// no projection, no outcome language. Empty elements are
+  /// omitted entirely. The goal line's display may truncate for
+  /// layout (Juno: a build detail); the full text stays editable
+  /// in the profile.
+  Widget _reflectiveSummary() {
+    final lineStyle = TextStyle(
+      fontSize: 14,
+      color: NotelColors.textSecondary,
+      height: 20 / 14,
+    );
+    return Column(
+      key: const ValueKey('setup_reflective_summary'),
+      children: [
+        Text(
+          "Here's what you told us",
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
+            color: NotelColors.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 10),
+        if (_summaryConditions.isNotEmpty) ...[
+          Text(
+            "You told us you're tracking: "
+            '${_summaryConditions.join(', ')}',
+            textAlign: TextAlign.center,
+            style: lineStyle,
+          ),
+          const SizedBox(height: 6),
+        ],
+        if (_summaryGoalText.trim().isNotEmpty) ...[
+          Text(
+            'In your words: "$_summaryGoalText"',
+            textAlign: TextAlign.center,
+            style: lineStyle,
+            maxLines: 4,
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 6),
+        ],
+        if (_summaryTrackers.isNotEmpty) ...[
+          Text(
+            'From what you wrote, Tabs built these trackers: '
+            '${_summaryTrackers.join(', ')}',
+            textAlign: TextAlign.center,
+            style: lineStyle,
+          ),
+          const SizedBox(height: 6),
+        ],
+        Text(
+          'You can change any of this anytime in Settings.',
+          textAlign: TextAlign.center,
+          style: lineStyle,
+        ),
+      ],
+    );
   }
 
   @override
@@ -326,6 +428,19 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
                   height: _banditHeight,
                   child: CoachMascotFigure(height: _banditHeight),
                 ),
+                if (_finished && _hasSummary) ...[
+                  const SizedBox(height: 24),
+                  // The summary lives in a flexible scrollable
+                  // slot: the finished column's fixed content
+                  // (logo, title, Bandit, button) must never be
+                  // pushed into overflow by a long reflection on
+                  // a short surface.
+                  Flexible(
+                    child: SingleChildScrollView(
+                      child: _reflectiveSummary(),
+                    ),
+                  ),
+                ],
                 const Spacer(),
                 if (_finished) ...[
                   OnboardingPrimaryButton(
