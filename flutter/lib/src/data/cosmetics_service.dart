@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'package:tabs_lab/src/data/cosmetics.dart';
 import 'package:tabs_lab/src/data/crash_reporting.dart';
@@ -17,6 +19,15 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 /// - State arrives in the profile sync payload (`cosmetics`) and
 ///   in purchase/equip responses; [adoptCosmetics] is the single
 ///   adoption point.
+/// - Cold-start hydration (Nov 29, 2026): every adoption is also
+///   mirrored to a local, account-bound disk blob, and
+///   [hydrateFromDisk] seeds the service from that blob during
+///   app init — before Home's first frame, with zero network
+///   calls — so the equipped look paints immediately instead of
+///   flashing the defaults until a pull lands. Hydration never
+///   overrides a server payload: adoptions stay authoritative,
+///   and the Home app-open refresh now fires independently of
+///   the gems settle chain (see home_screen.dart).
 /// - purchase() is NEVER optimistic: ownership/balance change
 ///   only when the server answers. Each user purchase ATTEMPT
 ///   gets ONE idempotency key ([newPurchaseAttempt]); a retry of
@@ -74,6 +85,17 @@ class StorePurchaseResult {
 }
 
 class CosmeticsService extends ChangeNotifier {
+  /// Disk key for the locally persisted cosmetics blob (the
+  /// cold-start hydration source — see [hydrateFromDisk]).
+  static const String storageKey = 'cosmetics_v1';
+
+  /// Shipped-binary marker + persisted-blob source tag (Bandit
+  /// cosmetics cold-start fix, Nov 29, 2026): written into every
+  /// persisted blob by [_persist], so the hydration code path is
+  /// identifiable in the shipped AAB's libapp.so strings.
+  static const String hydrationSourceTag =
+      'cosmetics-hydration-v1-local-profile-blob';
+
   CosmeticsService({
     StorePurchaseCall? purchase,
     StoreEquipCall? equip,
@@ -88,6 +110,27 @@ class CosmeticsService extends ChangeNotifier {
   CosmeticsService._singleton() : this();
 
   static final CosmeticsService instance = CosmeticsService._singleton();
+
+  // HomeDataCache-style injectable storage: unit tests pass
+  // in-memory fakes so no test touches platform channels.
+  Future<String?> Function(String key) _read =
+      (key) => const FlutterSecureStorage().read(key: key);
+  Future<void> Function(String key, String value) _write =
+      (key, value) =>
+          const FlutterSecureStorage().write(key: key, value: value);
+  Future<void> Function(String key) _delete =
+      (key) => const FlutterSecureStorage().delete(key: key);
+
+  @visibleForTesting
+  void debugSetStore({
+    required Future<String?> Function(String key) read,
+    required Future<void> Function(String key, String value) write,
+    Future<void> Function(String key)? delete,
+  }) {
+    _read = read;
+    _write = write;
+    if (delete != null) _delete = delete;
+  }
 
   static String Function() _defaultKeyGen() {
     var counter = 0;
@@ -115,6 +158,26 @@ class CosmeticsService extends ChangeNotifier {
   CosmeticsState _state = CosmeticsState.defaults;
   bool _loaded = false;
 
+  // ── Cold-start hydration (Nov 29, 2026) ─────────────────────
+  // The cosmetics half of the locally persisted profile: every
+  // server adoption is mirrored to disk (see [_persist]) so the
+  // NEXT cold start can seed the equipped look from the blob
+  // before Home's first frame — the same account-bound,
+  // encrypted-at-rest pattern as GemService / StreakStore. The
+  // blob's cosmetics originate from the profile sync payload
+  // (the payload that also carries e.g. the manual BP logs);
+  // the server stays authoritative — hydration only fills the
+  // pre-payload window and any server payload landing later
+  // overrides it through the unchanged adoption paths.
+  bool _diskLoaded = false;
+  String? _ownerEmail;
+  String? _claimedOwner;
+
+  static String? _normalizeEmail(String? email) {
+    final e = email?.trim().toLowerCase();
+    return (e == null || e.isEmpty) ? null : e;
+  }
+
   /// In-flight purchase attempts by item id → their idempotency
   /// key. An entry lives from the attempt's first request until
   /// the attempt resolves (success, or the caller abandons it via
@@ -140,6 +203,129 @@ class CosmeticsService extends ChangeNotifier {
     _state = CosmeticsState.fromPayload(raw);
     _loaded = true;
     notifyListeners();
+    // Mirror the adopted look into the local hydration blob so
+    // the next cold start paints it without a network wait.
+    unawaited(_persist());
+  }
+
+  // ── Local persistence + startup hydration ───────────────────
+
+  /// Loads the persisted blob into memory exactly once. Seeds
+  /// the equipped look ONLY when no server payload has landed
+  /// yet ([_loaded] false) — a payload that already arrived this
+  /// session is never overwritten by the older disk image.
+  /// Hydration deliberately does NOT set [_loaded]: that flag
+  /// means "a server payload landed" (the store's load-failure
+  /// state keys off it), and a disk seed is not one.
+  ///
+  /// Fail-soft by construction (never throws): a storage READ
+  /// failure is neither an empty disk nor a corrupt blob (the
+  /// C-04 doctrine) — it leaves [_diskLoaded] false so the next
+  /// call retries, and leaves state and owner bindings untouched.
+  /// A blob owned by a different account than the claimed owner
+  /// is dropped (memory seed skipped, disk deleted) instead of
+  /// surfacing under the wrong session.
+  Future<void> ensureDiskLoaded() async {
+    if (_diskLoaded) return;
+    final String? raw;
+    try {
+      raw = await _read(storageKey);
+    } catch (_) {
+      return;
+    }
+    _diskLoaded = true;
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return;
+      final owner = decoded['ownerEmail'];
+      _ownerEmail = owner is String ? _normalizeEmail(owner) : null;
+      if (_claimedOwner != null && _ownerEmail != _claimedOwner) {
+        _ownerEmail = _claimedOwner;
+        unawaited(_deleteQuietly());
+        return;
+      }
+      if (_loaded) return;
+      final cosmetics = decoded['cosmetics'];
+      if (cosmetics == null) return;
+      _state = CosmeticsState.fromPayload(cosmetics);
+      notifyListeners();
+    } catch (_) {
+      // A corrupt blob starts from defaults; the next server
+      // adoption rewrites it. Never wedge startup on it.
+    }
+  }
+
+  Future<void> _deleteQuietly() async {
+    try {
+      await _delete(storageKey);
+    } catch (_) {}
+  }
+
+  /// Startup hydration entry (called from `main()`'s bootstrap
+  /// alongside the other account-bound cache warms, BEFORE the
+  /// first frame): binds the blob to the stored session account
+  /// and seeds the equipped look from disk. Zero network calls.
+  /// Never throws — any failure leaves the defaults standing and
+  /// startup proceeds identically.
+  Future<void> hydrateFromDisk({String? currentEmail}) async {
+    try {
+      final expected = _normalizeEmail(currentEmail);
+      if (expected != null) {
+        _claimedOwner = expected;
+        if (_ownerEmail != null && _ownerEmail != expected) {
+          // A hydrated look from a previous account must never
+          // paint under this session.
+          _state = CosmeticsState.defaults;
+          unawaited(_deleteQuietly());
+        }
+        _ownerEmail = expected;
+      }
+      await ensureDiskLoaded();
+    } catch (_) {
+      // Hydration is a paint optimization only; defaults stand.
+    }
+  }
+
+  /// Account binding (GemService / StreakStore parity): called
+  /// from the login funnel and the cold-start restore claim with
+  /// the current session email. The claim + any in-memory wipe
+  /// happen synchronously, before the first await. A null/empty
+  /// [email] (no session) never drops anything. Never throws.
+  Future<void> clearIfOwnerMismatch(String? email) async {
+    final expected = _normalizeEmail(email);
+    if (expected == null) return;
+    _claimedOwner = expected;
+    if (_ownerEmail != null && _ownerEmail != expected) {
+      _state = CosmeticsState.defaults;
+      _loaded = false;
+      unawaited(_deleteQuietly());
+    }
+    _ownerEmail = expected;
+    await ensureDiskLoaded();
+  }
+
+  /// Persists the current state as the hydration blob. Gated on
+  /// a completed disk load (the C-02b warm gate): the ensured
+  /// load runs first so a partial in-memory image can never
+  /// overwrite an unread blob — and so the write is stamped with
+  /// the blob's true owner. Never throws; a failed write keeps
+  /// the in-memory state and the next adoption retries.
+  Future<void> _persist() async {
+    try {
+      await ensureDiskLoaded();
+      if (!_diskLoaded) return;
+      await _write(
+        storageKey,
+        jsonEncode({
+          'ownerEmail': _ownerEmail,
+          'source': hydrationSourceTag,
+          'cosmetics': _state.toPayload(),
+        }),
+      );
+    } catch (_) {
+      // In-memory state survives; disk just won't have this one.
+    }
   }
 
   /// Adopt the cosmetics carried by a full profile payload (the
@@ -289,6 +475,10 @@ class CosmeticsService extends ChangeNotifier {
       final body = r.body;
       if (body != null && body.containsKey('cosmetics')) {
         adoptCosmetics(body['cosmetics']);
+      } else {
+        // The optimistic flip stands as truth: mirror it into
+        // the hydration blob like an adoption would.
+        unawaited(_persist());
       }
       return true;
     }
@@ -311,5 +501,8 @@ class CosmeticsService extends ChangeNotifier {
     _state = CosmeticsState.defaults;
     _loaded = false;
     _attemptKeys.clear();
+    _diskLoaded = false;
+    _ownerEmail = null;
+    _claimedOwner = null;
   }
 }
