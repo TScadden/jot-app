@@ -81,6 +81,65 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
   bool _saving = false;
   bool _listening = false;
 
+  /// Wave D (D3, JUNO-WAVE-D-COPY — Juno's signed strings,
+  /// byte-exact): the tappable quick-picks ahead of the free-text
+  /// box. A tap inserts the pick's starter line into the box as
+  /// plain editable text; a second tap removes that line. The
+  /// picks are a starting ramp, never a replacement or a gate:
+  /// zero taps is a complete way through this step and the free
+  /// text stays fully sufficient on its own.
+  static const _quickPicks = <({String label, String starter})>[
+    (
+      label: 'Track my symptoms day to day',
+      starter: 'I want to track my symptoms day to day.',
+    ),
+    (
+      label: 'Notice patterns over time',
+      starter: 'I want to notice patterns over time.',
+    ),
+    (
+      label: 'Get ready for doctor visits',
+      starter: 'I want to be ready for doctor visits.',
+    ),
+    (
+      label: 'Keep track of treatments I try',
+      starter: 'I want to keep track of the treatments I try.',
+    ),
+    (
+      label: 'Keep everything in one place',
+      starter: 'I want to keep everything in one place.',
+    ),
+  ];
+
+  /// A pick reads active while its starter line stands in the box
+  /// as its own line — once the user edits that line it is simply
+  /// their text, and the pick reads inactive again.
+  bool _isPickActive(({String label, String starter}) pick) => _controller
+      .text
+      .split('\n')
+      .any((line) => line.trim() == pick.starter);
+
+  void _togglePick(({String label, String starter}) pick) {
+    final text = _controller.text;
+    final lines = text.split('\n');
+    final index = lines.indexWhere((line) => line.trim() == pick.starter);
+    final String next;
+    if (index >= 0) {
+      lines.removeAt(index);
+      next = lines.join('\n');
+    } else if (text.isEmpty) {
+      next = pick.starter;
+    } else if (text.endsWith('\n')) {
+      next = '$text${pick.starter}';
+    } else {
+      next = '$text\n${pick.starter}';
+    }
+    _controller.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+  }
+
   VoiceInput get _voice => widget.voiceInput ?? VoiceInput();
 
   /// Native word count: trimmed split on whitespace, non-blank tokens.
@@ -306,6 +365,53 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                         ),
                       ),
                       const SizedBox(height: 20),
+                      // Wave D (D3): Juno's signed prompt, the five
+                      // picks, and the signed microcopy — above the
+                      // free-text box, never instead of it.
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'What brought you to Tabs? Tap any that '
+                          'fit, or just write below.',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                            color: NotelColors.textPrimary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (var i = 0; i < _quickPicks.length; i++)
+                              _QuickPickChip(
+                                key: ValueKey('profile_quick_pick_$i'),
+                                label: _quickPicks[i].label,
+                                selected: _isPickActive(_quickPicks[i]),
+                                onTap: () => _togglePick(_quickPicks[i]),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'Tapping adds a starting line to the box. '
+                          'Change or delete any of it — your own words '
+                          'work just as well.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: NotelColors.textSecondary,
+                            height: 17 / 12,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 20),
                       Align(
                         alignment: Alignment.centerLeft,
                         child: Text(
@@ -475,6 +581,58 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Wave D (D3) — one tappable quick-pick pill. Selected state is
+/// the primary-tinted fill + primary border; the label is Juno's
+/// signed pick text, in the user's first-person activity voice.
+class _QuickPickChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _QuickPickChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: Material(
+        color: selected
+            ? NotelColors.primary.withValues(alpha: 0.18)
+            : NotelColors.surface,
+        shape: StadiumBorder(
+          side: BorderSide(
+            color: selected ? NotelColors.primary : NotelColors.cardBorder,
+          ),
+        ),
+        child: InkWell(
+          customBorder: const StadiumBorder(),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+                color: selected
+                    ? NotelColors.textPrimary
+                    : NotelColors.textSecondary,
+              ),
+            ),
           ),
         ),
       ),
