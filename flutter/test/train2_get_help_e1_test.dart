@@ -259,6 +259,53 @@ void main() {
       expect(launched.map((u) => u.toString()),
           ['https://apps.apple.com/account/subscriptions']);
     });
+
+    // Wave D closing item C1 (Vera, Train 2 review follow-up):
+    // the iOS unavailable-plans fallback also carries the manage
+    // row, for Android parity.
+    testWidgets(
+        'iOS unavailable-plans fallback shows the App Store manage '
+        'row below the plans and tapping it attempts the '
+        'subscriptions URL', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      try {
+        final launched = <Uri>[];
+        // Not unlimited and NO RevenueCat service threaded: the
+        // defensive fallback branch.
+        await _pumpSettings(tester, isUnlimited: false, launched: launched);
+        await _openMembership(tester);
+
+        expect(
+            find.text('Subscriptions are purchased through the App '
+                'Store in the Tabs app. This build cannot start a '
+                'subscription yet.'),
+            findsOneWidget);
+        expect(find.text('Cancel anytime in the App Store'),
+            findsOneWidget);
+        expect(
+            find.byKey(const ValueKey('manage_subscription_ios')),
+            findsOneWidget);
+        // The row renders BELOW the unavailable plans block.
+        final plansY = tester
+            .getTopLeft(find.text('Subscriptions are purchased '
+                'through the App Store in the Tabs app. This build '
+                'cannot start a subscription yet.'))
+            .dy;
+        final rowY = tester
+            .getTopLeft(
+                find.byKey(const ValueKey('manage_subscription_ios')))
+            .dy;
+        expect(rowY, greaterThan(plansY));
+
+        await tester
+            .tap(find.byKey(const ValueKey('manage_subscription_ios')));
+        await tester.pumpAndSettle();
+        expect(launched.map((u) => u.toString()),
+            ['https://apps.apple.com/account/subscriptions']);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
   });
 }
 
