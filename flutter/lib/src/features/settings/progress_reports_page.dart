@@ -1189,7 +1189,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
       const SizedBox(height: 8),
       Row(children: [
         _pickerButton(
-            label: 'This Month',
+            label: 'Last 30 days',
             selected: _last30Days,
             onTap: () => _pickRange(true)),
         const SizedBox(width: 8),

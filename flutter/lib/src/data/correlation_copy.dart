@@ -27,23 +27,35 @@ const String correlationLagHeader = 'Your score the next day';
 /// Means render rounded to whole points (Juno's S2 shape).
 String _whole(double v) => v.round().toString();
 
-/// S2: `On {A} ({n} days), your Daily Score averaged {mean}. On
-/// {B} ({m} days), it averaged {mean}.`
+/// S2: `On {A} ({n} days), your Daily Score averaged {mean} ·
+/// middle score {median}. On {B} ({m} days), it averaged {mean} ·
+/// middle score {median}.` (Juno ruling, Nov 29, 2026: the median
+/// joins each group's clause inline, in the "middle score"
+/// plain-words form. A null median omits that group's median
+/// segment only — never a placeholder.)
 String correlationComparisonSentence({
   required String groupALabel,
   required int groupAN,
   required double groupAMean,
+  double? groupAMedian,
   required String groupBLabel,
   required int groupBN,
   required double groupBMean,
+  double? groupBMedian,
 }) =>
-    'On $groupALabel ($groupAN days), your Daily Score averaged ${_whole(groupAMean)}. On $groupBLabel ($groupBN days), it averaged ${_whole(groupBMean)}.';
+    'On $groupALabel ($groupAN days), your Daily Score averaged ${_whole(groupAMean)}${groupAMedian == null ? '' : ' · middle score ${_whole(groupAMedian)}'}. On $groupBLabel ($groupBN days), it averaged ${_whole(groupBMean)}${groupBMedian == null ? '' : ' · middle score ${_whole(groupBMedian)}'}.';
 
 /// Detail-expansion median line: `Middle score: {median}`.
 String correlationMedianLine(double median) =>
     'Middle score: ${_whole(median)}';
 
-// ── S3 — standing caption (every card, every render) ───────────────
+// ── S3 — standing caption ──────────────────────────────────────────
+//
+// Juno ruling, Nov 29, 2026: the caution prints ONCE per screen,
+// inside [correlationIntro], and is no longer rendered on any
+// card. The constant is retained (its text is the intro's second
+// and third sentences, and the copy-lint list pins it); only the
+// per-card renders were removed.
 
 const String correlationCaption =
     'A pattern in your records, not a cause. Other things differed between these days too.';

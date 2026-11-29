@@ -605,9 +605,9 @@ void main() {
   });
 
   group('widgets: Home header', () {
-    testWidgets('score face appears in the corner band with today\'s '
-        'persisted score (redesign: bare face, no verdict text on Home)',
-        (tester) async {
+    testWidgets('score face appears in the Today Summary card with '
+        'today\'s persisted score (UXPeak: promoted from the corner '
+        'band, verdict chip beside it)', (tester) async {
       final semantics = tester.ensureSemantics();
       final fake = _FakeStore();
       final store = _fakeStore(fake);
@@ -646,13 +646,15 @@ void main() {
       // Redesign body has five staggered children — the last
       // entrance timer runs 320ms; elapse past it before test end.
       await tester.pump(const Duration(milliseconds: 100));
-      // Redesign: the header pairing (circle + number + verdict
-      // column) is gone. The corner band carries the bare face;
-      // the score and verdict reach assistive tech through the
-      // pairing's semantics label, and NO verdict text renders.
+      // Redesign + UXPeak fix (Nov 29, 2026): the header pairing
+      // (circle + number + verdict column) is gone, and the bare
+      // face moved out of the corner band into the Today Summary
+      // card face, where the verdict renders as the band-word
+      // chip beside it; the score and verdict also reach
+      // assistive tech through the pairing's semantics label.
       expect(find.byType(DailyScoreCircle), findsNothing);
       expect(find.byType(DailyScoreFace), findsOneWidget);
-      expect(find.text('Great'), findsNothing);
+      expect(find.text('Great'), findsOneWidget);
       expect(
         // Start-anchored: the face's own painted number merges
         // into the same semantics node after the pairing label.

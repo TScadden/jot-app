@@ -535,10 +535,42 @@ class _HistoryScreenState extends State<HistoryScreen> {
     }
     final q = _searchQuery.trim().toLowerCase();
     if (q.isNotEmpty) {
-      list = list.where((e) => e.body.toLowerCase().contains(q)).toList();
+      // UXPeak fix (Nov 29, 2026; Juno item 4): the match is
+      // widened beyond body text to the entry's category name
+      // (resolved by categoryId) and its chip labels, so the
+      // ruled hint ('Search symptoms, meds, notes…') tells the
+      // truth. Case-insensitive substring, in-memory, instant.
+      list = list.where((e) {
+        if (e.body.toLowerCase().contains(q)) return true;
+        final catName = _categories
+            .where((c) => c.id == e.categoryId)
+            .firstOrNull
+            ?.name
+            .toLowerCase();
+        if (catName != null && catName.contains(q)) return true;
+        return parseEntryChips(e.chips)
+            .any((chip) => chip.toLowerCase().contains(q));
+      }).toList();
     }
     return list;
   }
+
+  /// UXPeak fix (Nov 29, 2026; Juno item 5): the TODAY chip's
+  /// count — entries in the FULL [_entries] list at or after
+  /// local midnight today, the identical predicate [_filtered]
+  /// applies. Chip counts never move with search text, category
+  /// selection, or the TODAY toggle.
+  int get _todayEntryCount {
+    final now = DateTime.now();
+    final midnight =
+        DateTime(now.year, now.month, now.day).millisecondsSinceEpoch;
+    return _entries.where((e) => e.timestamp >= midnight).length;
+  }
+
+  /// UXPeak fix (Nov 29, 2026; Juno item 5): a category chip's
+  /// count over the FULL [_entries] list.
+  int _categoryEntryCount(String categoryId) =>
+      _entries.where((e) => e.categoryId == categoryId).length;
 
   /// F1 + GAP-18: the id is allocated by the outbox AFTER its
   /// disk load settles (see [LogEntryOutbox.allocateEntryId]) —
@@ -1080,6 +1112,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   children: [
                     _buildSearchBar(),
                     _buildCategoryFilterRow(),
+                    _buildEntryCountLine(),
                     Expanded(child: _buildLogsTab()),
                   ],
                 ),
@@ -1196,7 +1229,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         onChanged: (v) => setState(() => _searchQuery = v),
         style: TextStyle(color: NotelColors.textPrimary, fontSize: 14),
         decoration: InputDecoration(
-          hintText: 'Search entries…',
+          hintText: 'Search symptoms, meds, notes…',
           hintStyle: TextStyle(color: NotelColors.textSecondary),
           prefixIcon: Icon(
             Icons.search,
@@ -1272,7 +1305,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                       ),
                     ),
                     child: Text(
-                      'TODAY',
+                      'TODAY · $_todayEntryCount',
                       style: TextStyle(
                         color: on ? _chipInk : NotelColors.textSecondary,
                         fontSize: 12,
@@ -1312,7 +1345,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                       ),
                     ),
                     child: Text(
-                      'ALL',
+                      'ALL · ${_entries.length}',
                       style: TextStyle(
                         color:
                             allSelected ? _chipInk : NotelColors.textSecondary,
@@ -1353,7 +1386,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     ),
                   ),
                   child: Text(
-                    cat.name,
+                    '${cat.name} · ${_categoryEntryCount(cat.id)}',
                     style: TextStyle(
                       color: selected ? _chipInk : NotelColors.textSecondary,
                       fontSize: 12,
@@ -1369,9 +1402,32 @@ class _HistoryScreenState extends State<HistoryScreen> {
     );
   }
 
+  /// UXPeak fix (Nov 29, 2026; Juno item 1a): the live set size,
+  /// directly under the filter chip row. Renders in EVERY list
+  /// state (including both empty states) and updates from
+  /// [_filtered] as search/filters change. Ruled format: `1 entry`
+  /// / `{N} entries` — no prefix, no suffix, no period.
+  Widget _buildEntryCountLine() {
+    final n = _filtered.length;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Text(
+          n == 1 ? '1 entry' : '$n entries',
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        ),
+      ),
+    );
+  }
+
   Widget _buildLogsTab() {
     final filtered = _filtered;
     if (filtered.isEmpty) {
+      // UXPeak fix (Nov 29, 2026; Juno items 1b/1c): the empty
+      // state is split — genuinely no entries vs. entries exist
+      // but none match the current search/filters. One ruled
+      // string per state, no helper lines.
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1379,7 +1435,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
             CoachMascotFigure(height: 96),
             SizedBox(height: 12),
             Text(
-              'No entries yet',
+              _entries.isEmpty
+                  ? 'No entries yet'
+                  : 'No entries match your search or filters',
               style: TextStyle(color: NotelColors.textSecondary),
             ),
           ],

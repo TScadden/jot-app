@@ -91,6 +91,45 @@ List<BpUiRecord> mergeBpUiRecords({
   return out;
 }
 
+/// UXPeak fix (Nov 29, 2026; Juno item 3, ruling §3a–3e): the
+/// average line rendered under the Latest Reading card.
+///
+/// Record-set trace: the screen's list is NOT a 30-day set.
+/// [_records] merges ALL manual readings (decoded from the
+/// profile blob `manualBloodPressureLogs` with no date filter of
+/// any kind — the log dialog's date picker runs from year 2000
+/// and CSV import is likewise unbounded) with Health Connect's
+/// `readBloodPressure(30)` (last 30 days only), de-duplicated by
+/// timestamp (Health Connect copy wins), zero/negative readings
+/// dropped, newest first. Averaging all of [_records] under a
+/// "last 30 days" label would therefore be false whenever a
+/// manual reading older than 30 days exists.
+///
+/// Ruled computation: average only the subset of those same
+/// records with `timeEpochMs >= nowMs − 30 days` (rolling window,
+/// the same cutoff shape as progress_report.dart's `_last30Days`);
+/// systolic and diastolic averaged separately, each `.round()`ed.
+/// N ≥ 2 renders the average form; N = 1 renders the
+/// single-reading form (a single reading is never labeled an
+/// average — Weekly Report v2 precedent); N = 0 returns null and
+/// the line is absent. No interpretation labels (Juno §3e).
+String? bpAverageLine(List<BpUiRecord> records, int nowMs) {
+  final cutoff = nowMs - 30 * 24 * 60 * 60 * 1000;
+  final windowed = [
+    for (final u in records)
+      if (u.record.timeEpochMs >= cutoff) u.record,
+  ];
+  if (windowed.isEmpty) return null;
+  if (windowed.length == 1) {
+    final r = windowed.single;
+    return 'Single reading: ${r.systolic} / ${r.diastolic} mmHg · last 30 days';
+  }
+  final n = windowed.length;
+  final sysMean = windowed.fold<int>(0, (sum, r) => sum + r.systolic) / n;
+  final diaMean = windowed.fold<int>(0, (sum, r) => sum + r.diastolic) / n;
+  return 'Average ${sysMean.round()} / ${diaMean.round()} mmHg · last 30 days · $n readings';
+}
+
 /// "Oct 11, 2026 · 6:16 PM" — small local formatter (no intl dep allowed).
 String formatBpDateTime(int timeEpochMs) {
   final d = DateTime.fromMillisecondsSinceEpoch(timeEpochMs);
@@ -1117,6 +1156,10 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
   @override
   Widget build(BuildContext context) {
     final latest = _records.isEmpty ? null : _records.first;
+    // Juno item 3: the average line under the Latest Reading
+    // card (null = absent, per ruling §3d).
+    final averageLine =
+        bpAverageLine(_records, DateTime.now().millisecondsSinceEpoch);
     return Scaffold(
       backgroundColor: NotelColors.background,
       appBar: AppBar(
@@ -1172,6 +1215,14 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
                 children: [
                   if (_hcNotice != null) _noticeBanner(_hcNotice!),
                   _latestCard(latest),
+                  if (averageLine != null) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      averageLine,
+                      style: TextStyle(
+                          fontSize: 13, color: NotelColors.textSecondary),
+                    ),
+                  ],
                   const SizedBox(height: 24),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
