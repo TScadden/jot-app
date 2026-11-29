@@ -239,7 +239,11 @@ void main() {
       await store.warmFromDisk(currentEmail: 'a@example.com');
       await store.recordLink(
         key: 'hc:uuid-581',
-        entryId: 581,
+        // Integration conversion (PR #190 × release String-id
+        // conversion): entry ids are Strings in app code now;
+        // the wire fixtures below stay numeric, matching release's
+        // own test convention (syncIdWireValue round-trips them).
+        entryId: '581',
         state: WorkoutLinkState.linked,
         origin: WorkoutLinkOrigin.synced,
         hcId: 'uuid-581',
@@ -280,8 +284,8 @@ void main() {
       expect(server.upsertedIds, contains(581));
       final link = store.linkForKey('hc:uuid-581');
       expect(link!.state, WorkoutLinkState.linked);
-      expect(link.entryId, 581);
-      expect(store.keyForEntry(581), 'hc:uuid-581');
+      expect(link.entryId, '581');
+      expect(store.keyForEntry('581'), 'hc:uuid-581');
     });
   });
 }
