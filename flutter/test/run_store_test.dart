@@ -216,9 +216,11 @@ void main() {
       await store.addRun(_record('r1',
           entryId: 'e1', state: RunEntryLinkState.linked));
 
-      final prior = await store.tombstoneForEntry('e1');
-      expect(prior, isNotNull);
-      expect(prior!.entryId, 'e1');
+      final tombstone = await store.tombstoneForEntry('e1');
+      expect(tombstone, isNotNull);
+      expect(tombstone!.persisted, isTrue);
+      final prior = tombstone.prior;
+      expect(prior.entryId, 'e1');
 
       final tombstoned = store.runById('r1')!;
       expect(tombstoned.isTombstoned, isTrue);
@@ -233,12 +235,69 @@ void main() {
       expect(fresh.runById('r1')!.isTombstoned, isTrue);
       expect(fresh.tombstonedWindows(), hasLength(1));
 
-      await fresh.restoreRecord(prior);
+      expect(await fresh.restoreRecord(prior), isTrue);
       final restored = fresh.runById('r1')!;
       expect(restored.entryId, 'e1');
       expect(restored.entryLinkState, RunEntryLinkState.linked);
       expect(fresh.recordForEntry('e1')!.id, 'r1');
       expect(fresh.tombstonedWindows(), isEmpty);
+    });
+
+    test('tombstone persist failure reports persisted:false and '
+        'rolls memory back to the live link (Vera c2)', () async {
+      final disk = _Disk();
+      final store = disk.newStore();
+      await store.warmFromDisk(currentEmail: _owner);
+      await store.addRun(_record('r1',
+          entryId: 'e1', state: RunEntryLinkState.linked));
+
+      disk.failWrites = true;
+      final result = await store.tombstoneForEntry('e1');
+      expect(result, isNotNull);
+      expect(result!.persisted, isFalse);
+      expect(result.prior.entryId, 'e1');
+      // Memory matches disk: no phantom tombstone.
+      expect(store.runById('r1')!.isTombstoned, isFalse);
+      expect(store.recordForEntry('e1')!.id, 'r1');
+      expect(store.tombstonedWindows(), isEmpty);
+
+      // Read back through a fresh instance: the link is intact.
+      disk.failWrites = false;
+      final fresh = disk.newStore();
+      await fresh.warmFromDisk(currentEmail: _owner);
+      expect(fresh.runById('r1')!.isTombstoned, isFalse);
+      expect(fresh.runById('r1')!.entryId, 'e1');
+      expect(fresh.tombstonedWindows(), isEmpty);
+    });
+
+    test('restoreRecord persist failure returns false and leaves '
+        'the durable tombstone standing (Vera c2)', () async {
+      final disk = _Disk();
+      final store = disk.newStore();
+      await store.warmFromDisk(currentEmail: _owner);
+      await store.addRun(_record('r1',
+          entryId: 'e1', state: RunEntryLinkState.linked));
+      final tombstone = await store.tombstoneForEntry('e1');
+      expect(tombstone!.persisted, isTrue);
+
+      disk.failWrites = true;
+      expect(await store.restoreRecord(tombstone.prior), isFalse);
+      // Memory rolled back to match disk: still tombstoned.
+      expect(store.runById('r1')!.isTombstoned, isTrue);
+      expect(store.tombstonedWindows(), hasLength(1));
+
+      disk.failWrites = false;
+      final fresh = disk.newStore();
+      await fresh.warmFromDisk(currentEmail: _owner);
+      expect(fresh.runById('r1')!.isTombstoned, isTrue);
+      expect(fresh.tombstonedWindows(), hasLength(1));
+
+      // With writes healthy the same restore succeeds durably.
+      expect(await fresh.restoreRecord(tombstone.prior), isTrue);
+      final restored = disk.newStore();
+      await restored.warmFromDisk(currentEmail: _owner);
+      expect(restored.runById('r1')!.entryId, 'e1');
+      expect(restored.tombstonedWindows(), isEmpty);
     });
 
     test('tombstone of an unlinked entry returns null', () async {

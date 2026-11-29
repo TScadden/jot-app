@@ -66,6 +66,15 @@ class _Harness {
   final storeDisk = <String, String>{};
   final outboxDisk = <String, String>{};
   bool failStoreWrites = false;
+
+  /// One-shot store-write failure (Vera condition 2 seam): the
+  /// Nth RunStore write (1-based) throws; -1 disables. Lets a
+  /// test fail exactly the link persist after addRun succeeded.
+  int storeWriteCount = 0;
+  int failStoreWriteOnCall = -1;
+  bool failStage = false;
+  bool failAllocate = false;
+  bool failFetch = false;
   late final RunStore store;
   late final LogEntryOutbox outbox;
 
@@ -82,7 +91,10 @@ class _Harness {
     store.debugSetStore(
       read: (k) async => storeDisk[k],
       write: (k, v) async {
-        if (failStoreWrites) throw StateError('injected write failure');
+        storeWriteCount++;
+        if (failStoreWrites || storeWriteCount == failStoreWriteOnCall) {
+          throw StateError('injected write failure');
+        }
         storeDisk[k] = v;
       },
       delete: (k) async => storeDisk.remove(k),
@@ -100,14 +112,21 @@ class _Harness {
   RunImportService service() => RunImportService.withDeps(
         store: store,
         outbox: outbox,
-        fetchEntries: () async => pulled,
+        fetchEntries: () async {
+          if (failFetch) throw StateError('injected fetch failure');
+          return pulled;
+        },
         fetchCategories: () async => categories,
         allocateId: () async {
           allocateCalls++;
+          if (failAllocate) throw StateError('injected allocate failure');
           return outbox.allocateEntryId(ownerEmail: _owner);
         },
-        stageEntry: (entry, {required bool serverKnown}) =>
-            outbox.stage(entry, serverKnown: serverKnown, ownerEmail: _owner),
+        stageEntry: (entry, {required bool serverKnown}) async {
+          if (failStage) return false;
+          return outbox.stage(entry,
+              serverKnown: serverKnown, ownerEmail: _owner);
+        },
         flushOutbox: () async {
           flushCalls++;
         },
@@ -357,6 +376,82 @@ void main() {
       expect((outcome as RunImportFailure).code, 'CATEGORIES_UNAVAILABLE');
       expect(h.staged, isEmpty);
     });
+
+    test('stage failure rolls the stored record back; a retry is a '
+        'genuine fresh attempt that creates the entry (Vera c1)',
+        () async {
+      final h = _Harness();
+      await h.init();
+      h.failStage = true;
+      final outcome = await h.service().importParsed(_run());
+      expect(outcome, isA<RunImportFailure>());
+      expect((outcome as RunImportFailure).code, 'STAGE_FAILED');
+      expect((outcome as RunImportFailure).record, isNull);
+      // No residue: the store is empty in memory AND on disk, so
+      // the retry cannot hit the duplicate dialog.
+      expect(h.store.runs, isEmpty);
+      expect((await h.freshStore()).runs, isEmpty);
+      expect(h.staged, isEmpty);
+
+      h.failStage = false;
+      final retry = await h.service().importParsed(_run());
+      expect(retry, isA<RunImportCreated>());
+      expect(h.staged, hasLength(1));
+      final record = (retry as RunImportCreated).record;
+      expect(record.entryId, h.staged.single.id);
+      expect(record.entryLinkState, RunEntryLinkState.linked);
+      expect((await h.freshStore()).runById(record.id)!.entryId,
+          h.staged.single.id);
+    });
+
+    test('allocate failure rolls the stored record back; a retry '
+        'succeeds (Vera c1)', () async {
+      final h = _Harness();
+      await h.init();
+      h.failAllocate = true;
+      final outcome = await h.service().importParsed(_run());
+      expect(outcome, isA<RunImportFailure>());
+      expect((outcome as RunImportFailure).code, 'ALLOCATE_FAILED');
+      expect((outcome as RunImportFailure).record, isNull);
+      expect((await h.freshStore()).runs, isEmpty);
+      expect(h.staged, isEmpty);
+
+      h.failAllocate = false;
+      final retry = await h.service().importParsed(_run());
+      expect(retry, isA<RunImportCreated>());
+      expect(h.staged, hasLength(1));
+      expect((await h.freshStore()).runs, hasLength(1));
+    });
+
+    test('link persist failure is not a success: the record rolls '
+        'back and a retry links via tier-3 adoption (Vera c2)',
+        () async {
+      final h = _Harness();
+      await h.init();
+      // Write 1 is addRun's persist; write 2 is the link persist
+      // (restoreRun) — fail exactly that one.
+      h.failStoreWriteOnCall = 2;
+      final outcome = await h.service().importParsed(_run());
+      expect(outcome, isA<RunImportFailure>());
+      expect((outcome as RunImportFailure).code, 'STORE_WRITE_FAILED');
+      // The durable blob holds NO record claiming the link (the
+      // rollback's write 3 removed it entirely).
+      expect((await h.freshStore()).runs, isEmpty);
+      // The staged entry honestly remains in the outbox.
+      expect(h.staged, hasLength(1));
+      final stagedId = h.staged.single.id;
+
+      // Retry: no duplicate (the record is gone), and tier 3
+      // adopts the already-staged entry — the link the first
+      // attempt failed to persist is created now, for real.
+      final retry = await h.service().importParsed(_run());
+      expect(retry, isA<RunImportAdopted>());
+      final record = (retry as RunImportAdopted).record;
+      expect(record.entryId, stagedId);
+      final fresh = await h.freshStore();
+      expect(fresh.recordForEntry(stagedId)!.id, record.id);
+      expect(h.staged, hasLength(1)); // no second entry created
+    });
   });
 
   group('delete / Undo (Juno D5, both directions)', () {
@@ -402,6 +497,29 @@ void main() {
       expect((await h.freshStore()).runs, hasLength(1));
     });
 
+    test('Runs delete aborts before any destructive step when the '
+        'entry snapshot fetch fails for a server-known, '
+        'non-pending entry (Vera c4)', () async {
+      final h = _Harness();
+      await h.init();
+      final created =
+          (await h.service().importParsed(_run())) as RunImportCreated;
+      final entryId = created.record.entryId!;
+      // Simulate the flushed state: the entry reached the server
+      // and its outbox record is gone (non-pending, server-known).
+      await h.outbox.cancel(entryId, ownerEmail: _owner);
+      expect(h.outbox.recordFor(entryId), isNull);
+      // The snapshot pull now fails while a server DELETE would
+      // have succeeded — the stranding window.
+      h.failFetch = true;
+      expect(await h.service().deleteRun(created.record.id), isNull);
+      expect(h.serverDeleteCalls, 0); // aborted before the DELETE
+      // The record is kept, still linked.
+      final fresh = await h.freshStore();
+      expect(fresh.runs, hasLength(1));
+      expect(fresh.runById(created.record.id)!.entryId, entryId);
+    });
+
     test('Runs delete aborts honestly when the server DELETE fails',
         () async {
       final h = _Harness();
@@ -425,8 +543,10 @@ void main() {
       final entryId = created.record.entryId!;
 
       // The History delete hook's store effect.
-      final prior = await h.store.tombstoneForEntry(entryId);
-      expect(prior, isNotNull);
+      final tombstone = await h.store.tombstoneForEntry(entryId);
+      expect(tombstone, isNotNull);
+      expect(tombstone!.persisted, isTrue);
+      final prior = tombstone.prior;
       final fresh = await h.freshStore();
       expect(fresh.runById(created.record.id)!.isTombstoned, isTrue);
       expect(fresh.tombstonedWindows(), hasLength(1));
@@ -438,7 +558,7 @@ void main() {
       expect(h.staged, hasLength(1)); // only the original stage
 
       // History Undo restores the link exactly.
-      await h.store.restoreRecord(prior!);
+      expect(await h.store.restoreRecord(prior), isTrue);
       final restored = await h.freshStore();
       expect(restored.runById(created.record.id)!.entryId, entryId);
       expect(restored.tombstonedWindows(), isEmpty);

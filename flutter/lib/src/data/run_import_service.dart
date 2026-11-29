@@ -113,10 +113,12 @@ class RunImportDuplicate extends RunImportOutcome {
 class RunImportFailure extends RunImportOutcome {
   final String code;
 
-  /// The stored-but-unlinked record when the record landed but
-  /// the entry stage failed (a later import of the same file is
-  /// a duplicate; the Runs list shows the run). Null when
-  /// nothing was stored.
+  /// Always null since the Vera-condition fix round: an import
+  /// that fails after the record was stored (allocate, stage,
+  /// or the link persist) rolls the record back, so a failure
+  /// outcome never carries a stored-but-unlinked record and a
+  /// retry of the same file is a genuine fresh attempt. The
+  /// field is kept for shape compatibility.
   final RunRecord? record;
   const RunImportFailure(this.code, {this.record});
 }
@@ -259,7 +261,12 @@ class RunImportService {
     try {
       entryId = await _allocateId();
     } catch (_) {
-      return RunImportFailure('ALLOCATE_FAILED', record: unlinked);
+      // Vera condition 1: roll the just-stored unlinked record
+      // back, so the failure leaves nothing and a retry is a
+      // genuine fresh attempt (the workout-sync retry-correctness
+      // precedent: a failed stage leaves nothing behind).
+      await store.removeRun(unlinked.id);
+      return const RunImportFailure('ALLOCATE_FAILED');
     }
     final entry = buildImportedRunEntry(
       run: run,
@@ -270,16 +277,27 @@ class RunImportService {
     try {
       staged = await _stageEntry(entry, serverKnown: false);
     } catch (_) {
-      return RunImportFailure('STAGE_FAILED', record: unlinked);
+      await store.removeRun(unlinked.id);
+      return const RunImportFailure('STAGE_FAILED');
     }
     if (!staged) {
-      return RunImportFailure('STAGE_FAILED', record: unlinked);
+      await store.removeRun(unlinked.id);
+      return const RunImportFailure('STAGE_FAILED');
     }
     final linked = unlinked.copyWith(
       entryId: entryId,
       entryLinkState: RunEntryLinkState.linked,
     );
-    await store.restoreRun(linked);
+    // Vera condition 2: the link persist's bool is the outcome.
+    // A failed persist must not produce a success claiming a
+    // link the durable blob lacks — roll the record back like
+    // the stage failures above and report the honest failure.
+    // The staged entry stays in the outbox; a retry finds it
+    // through tier-3 adoption and links to it then.
+    if (!await store.restoreRun(linked)) {
+      await store.removeRun(unlinked.id);
+      return const RunImportFailure('STORE_WRITE_FAILED');
+    }
     unawaited(_flushOutbox());
     return RunImportCreated(linked);
   }
@@ -341,6 +359,7 @@ class RunImportService {
     LogEntryOutboxRecord? cancelled;
     if (entryId != null && !record.isTombstoned) {
       // Snapshot the entry for Undo before anything is removed.
+      var fetchFailed = false;
       try {
         final pulled = await _fetchEntries();
         entry = outbox
@@ -349,9 +368,22 @@ class RunImportService {
             .firstOrNull;
       } catch (_) {
         entry = null;
+        fetchFailed = true;
       }
       entry ??= outbox.recordFor(entryId)?.entry;
       final pending = outbox.recordFor(entryId);
+      // Vera condition 4: the entry is server-known (not pending
+      // in the outbox) and no snapshot could be obtained because
+      // the pull failed. Proceeding would let the server DELETE
+      // succeed while Undo holds no entry to restore — Juno §D5
+      // counts failure to restore either surface as a gate
+      // failure. Abort before any destructive step, record kept
+      // (the honest-abort shape). A pull that SUCCEEDED with the
+      // entry absent is different: the merged view proves no
+      // entry exists to strand, so the delete proceeds.
+      if (fetchFailed && entry == null && pending == null) {
+        return null;
+      }
       if (pending != null) {
         cancelled = await _cancelPending(entryId);
         if (cancelled == null) return null; // delete did not happen

@@ -709,10 +709,23 @@ class _HistoryScreenState extends State<HistoryScreen> {
     }
     // Runs tool (Nov 29, 2026): the run's tombstone is lifted
     // with the entry, exactly like the workout link above.
+    // Vera condition 2: the restore's persist bool is handled
+    // like the entry restore's above — a false means the lift
+    // is not durable, so the undo is reported honestly with the
+    // try-again error instead of a silent memory-only success.
     final priorRun = priorRunRecord;
     if (priorRun != null) {
-      await RunStore.instance.restoreRecord(priorRun);
+      final runRestored =
+          await RunStore.instance.restoreRecord(priorRun);
       if (!mounted) return;
+      if (!runRestored) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("Couldn't undo that delete — try again."),
+          ),
+        );
+        return;
+      }
     }
     setState(() {
       if (_entries.any((e) => e.id == entry.id)) return;
@@ -795,10 +808,29 @@ class _HistoryScreenState extends State<HistoryScreen> {
       // later first HC sync recreates the entry; the workout
       // sync consult reads these windows). Same warmed-store
       // gate, same restore symmetry on every failure exit.
-      final priorRunRecord = RunStore.instance.isWarmed
+      final runTombstone = RunStore.instance.isWarmed
           ? await RunStore.instance.tombstoneForEntry(entry.id)
           : null;
       if (!mounted) return;
+      if (runTombstone != null && !runTombstone.persisted) {
+        // Vera condition 2: the run tombstone did not durably
+        // persist (the store rolled its memory back to match
+        // disk, so the run still claims its live link). Deleting
+        // the entry now would reopen the HC-resurrection path
+        // the tombstone exists to close. Abort the delete
+        // honestly — the same shape as the cancel-null exit
+        // below: restore the workout link and surface the
+        // try-again error with the entry kept.
+        await restoreWorkoutLink();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("Couldn't delete that entry — try again."),
+          ),
+        );
+        return;
+      }
+      final priorRunRecord = runTombstone?.prior;
       Future<void> restoreRunRecord() async {
         final prior = priorRunRecord;
         if (prior == null) return;

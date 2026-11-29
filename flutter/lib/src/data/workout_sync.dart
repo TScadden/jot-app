@@ -525,11 +525,17 @@ class WorkoutSyncService {
     }
   }
 
-  /// True when [session]'s window overlaps a tombstoned
-  /// imported run's window, expanded by the same ±10-minute
-  /// grace as the overlap rule. A throwing consult answers
-  /// false (fail-open toward the normal sync path — the consult
-  /// is a suppression, never a creation gate).
+  /// True when [session] genuinely corresponds to a tombstoned
+  /// imported run: BOTH window edges within the ±10-minute
+  /// grace of the tombstoned run's window (the fingerprint
+  /// tier's start+elapsed evidence). Mere overlap is NOT enough
+  /// — a distinct neighboring session that ends shortly before
+  /// the run starts, or starts shortly after it ends, must sync
+  /// normally (Vera condition 3: the earlier overlap match
+  /// permanently and invisibly suppressed such sessions). A
+  /// throwing consult answers false (fail-open toward the
+  /// normal sync path — the consult is a suppression, never a
+  /// creation gate).
   bool _matchesRunTombstone(WorkoutSession session) {
     final List<({int startMs, int endMs})> windows;
     try {
@@ -538,8 +544,12 @@ class WorkoutSyncService {
       return false;
     }
     for (final w in windows) {
-      if (session.endMs < w.startMs - kWorkoutOverlapGraceMs) continue;
-      if (session.startMs > w.endMs + kWorkoutOverlapGraceMs) continue;
+      if ((session.startMs - w.startMs).abs() > kWorkoutOverlapGraceMs) {
+        continue;
+      }
+      if ((session.endMs - w.endMs).abs() > kWorkoutOverlapGraceMs) {
+        continue;
+      }
       return true;
     }
     return false;

@@ -504,15 +504,31 @@ class RunStore {
   }
 
   /// Restores a record captured by [removeRun] / a delete
-  /// snapshot (Undo). Returns the persist result.
+  /// snapshot (Undo). Returns the persist result; on a failed
+  /// persist memory is rolled back to the prior state, so
+  /// memory never claims a restore the durable blob lacks
+  /// (Vera condition 2 — the persist-bool discipline).
   Future<bool> restoreRun(RunRecord record) async {
     await _ensureWarmed();
+    final prior = _runs[record.id];
     _runs[record.id] = record;
     final entryId = record.entryId;
     if (entryId != null && !record.isTombstoned) {
       _reverse[entryId] = record.id;
     }
-    return persist();
+    if (await persist()) return true;
+    // Roll back: the restore is NOT stored.
+    if (prior == null) {
+      _runs.remove(record.id);
+    } else {
+      _runs[record.id] = prior;
+    }
+    if (entryId != null) _reverse.remove(entryId);
+    final priorEntryId = prior?.entryId;
+    if (priorEntryId != null && !prior!.isTombstoned) {
+      _reverse[priorEntryId] = record.id;
+    }
+    return false;
   }
 
   /// Sets (or replaces) the History-entry link on a record and
@@ -540,29 +556,41 @@ class RunStore {
   /// hook): the record stays (Runs is the detail's home), marked
   /// tombstoned with its entry link dropped, so neither a
   /// re-upload nor a later HC sync recreates the entry. Returns
-  /// the PRIOR record so Undo/failure paths restore it exactly,
-  /// or null when the entry was never linked to a run.
-  Future<RunRecord?> tombstoneForEntry(String entryId) async {
+  /// the PRIOR record plus whether the tombstone PERSISTED, or
+  /// null when the entry was never linked to a run. On a failed
+  /// persist memory is rolled back to the prior record, so a
+  /// `persisted: false` result means memory and disk both still
+  /// hold the live link — the caller must not proceed as if the
+  /// tombstone happened (Vera condition 2: a memory-only
+  /// tombstone is lost on restart and reopens the HC-resurrection
+  /// path the consult exists to close).
+  Future<({RunRecord prior, bool persisted})?> tombstoneForEntry(
+      String entryId) async {
     await _ensureWarmed();
     final runId = _reverse[entryId];
     if (runId == null) return null;
     final prior = _runs[runId];
     if (prior == null) return null;
-    if (!prior.isTombstoned) {
-      _runs[runId] = prior.copyWith(
-        clearEntry: true,
-        entryLinkState: RunEntryLinkState.tombstoned,
-      );
-      _reverse.remove(entryId);
-      await persist();
-    }
-    return prior;
+    if (prior.isTombstoned) return (prior: prior, persisted: true);
+    _runs[runId] = prior.copyWith(
+      clearEntry: true,
+      entryLinkState: RunEntryLinkState.tombstoned,
+    );
+    _reverse.remove(entryId);
+    if (await persist()) return (prior: prior, persisted: true);
+    // Roll back: the tombstone is NOT stored.
+    _runs[runId] = prior;
+    _reverse[entryId] = runId;
+    return (prior: prior, persisted: false);
   }
 
   /// Restores a record captured by [tombstoneForEntry] or
   /// [removeRun] exactly (delete-failure / Undo symmetry).
-  Future<void> restoreRecord(RunRecord prior) async {
-    await restoreRun(prior);
+  /// Returns the persist result — false means the restore is
+  /// not durable and memory was rolled back to match disk
+  /// (Vera condition 2).
+  Future<bool> restoreRecord(RunRecord prior) async {
+    return restoreRun(prior);
   }
 }
 
