@@ -314,6 +314,14 @@ class _HistoryScreenState extends State<HistoryScreen> {
   String? _categoryFilter;
   bool _todayOnly = false;
 
+  /// Vera Wave A Condition 3: fetch generation guard for
+  /// [_fetchIntoState]. Monotonically increasing; only the newest
+  /// fetch may apply its result / setState. A stale in-flight
+  /// revalidate (e.g. a delete's fetch holding a pre-Undo snapshot)
+  /// landing after a newer fetch must not overwrite `_entries`
+  /// with its stale pull and hide a just-restored row.
+  int _fetchGeneration = 0;
+
   static const _chipInk = NotelColors.onPrimary; // native LegacyDarkChipInk
 
   @override
@@ -418,10 +426,15 @@ class _HistoryScreenState extends State<HistoryScreen> {
     bool quiet = false,
     bool retryPending = true,
   }) async {
+    // Vera Wave A Condition 3: claim a generation; every apply
+    // point below re-checks it, so only the newest fetch lands.
+    final generation = ++_fetchGeneration;
+    bool isNewest() => generation == _fetchGeneration;
     _primeOutbox();
     try {
       final pull = await _backend.fetchSyncPull();
       if (!mounted) return;
+      if (!isNewest()) return;
       if (pull == null) {
         // Quiet failure keeps the displayed data; only the bare
         // initial load surfaces the error screen — and only when
@@ -449,20 +462,21 @@ class _HistoryScreenState extends State<HistoryScreen> {
       });
       // Categories ride the same cached pull (no extra fetch).
       final cats = await _backend.fetchLogCategories();
-      if (mounted) {
+      if (mounted && isNewest()) {
         setState(() {
           _categories = cats;
         });
       }
-      if (!quiet && mounted) _maybeOpenFocusedEntry();
+      if (!quiet && mounted && isNewest()) _maybeOpenFocusedEntry();
       // History opening is a normal sync trigger: rows staged by an
       // earlier session (including one killed before its push) retry
       // here, behind the already-rendered list.
-      if (retryPending && mounted) {
+      if (retryPending && mounted && isNewest()) {
         unawaited(_flushOutboxThenRevalidate());
       }
     } catch (_) {
       if (!mounted) return;
+      if (!isNewest()) return;
       if (!quiet) {
         setState(() {
           _loading = false;
@@ -606,42 +620,114 @@ class _HistoryScreenState extends State<HistoryScreen> {
     unawaited(HomeDataCache.instance.persist());
   }
 
-  Future<void> _deleteEntry(QuickLogEntry entry) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: NotelColors.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(
-          'Delete entry?',
-          style: TextStyle(
-            color: NotelColors.textPrimary,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        content: Text(
-          'This cannot be undone.',
-          style: TextStyle(color: NotelColors.textSecondary),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(
-              'Cancel',
-              style: TextStyle(color: NotelColors.textSecondary),
+  /// Wave A remainder (SCORECARD-9 #5): the "Entry removed" toast
+  /// for a successful delete, carrying Undo (strings signed by
+  /// Juno verbatim). [index] is the row's captured position;
+  /// [cancelledRecord] is the pending outbox record the delete
+  /// cancelled, if any — Undo restores it exactly (the same
+  /// machinery the server-failure path below uses), otherwise it
+  /// re-stages the entry through the outbox upsert on its original
+  /// id, so a server-deleted row is recreated in place by the same
+  /// idempotent write the edit path reuses — never duplicated.
+  /// [priorWorkoutLink] is the workout-sync link the delete
+  /// tombstoned, if any — Undo restores it via
+  /// [WorkoutSyncStore.restoreLink] so the restored entry keeps
+  /// its live link and the next workout sync treats it as the
+  /// live entry it is, not as a deleted one.
+  void _showRemovedSnackBar(
+    QuickLogEntry entry,
+    int index, {
+    LogEntryOutboxRecord? cancelledRecord,
+    ({String key, WorkoutLink link})? priorWorkoutLink,
+  }) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Text('Entry removed'),
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () => unawaited(
+            _undoDelete(
+              entry,
+              index,
+              cancelledRecord,
+              priorWorkoutLink: priorWorkoutLink,
             ),
           ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(
-              'Delete',
-              style: TextStyle(color: NotelColors.error),
-            ),
-          ),
-        ],
+        ),
       ),
     );
-    if (confirmed != true) return;
+  }
+
+  Future<void> _undoDelete(
+    QuickLogEntry entry,
+    int index,
+    LogEntryOutboxRecord? cancelledRecord, {
+    ({String key, WorkoutLink link})? priorWorkoutLink,
+  }) async {
+    // Vera Wave A Condition 1 (BLOCKING, data loss): the outbox
+    // stage/restore bool is the contract — false means the local
+    // write itself failed, no outbox record exists, and the entry
+    // must NOT be presented as restored. Reinserting it anyway
+    // rendered it with no outbox record (read as Synced) while
+    // the server row stayed deleted, so it vanished permanently
+    // on the next load after a visibly successful Undo. On false:
+    // keep it out of `_entries`, do not restore the workout link
+    // (the tombstone stands — the entry stays deleted), do not
+    // sync the Home count or flush, and surface the honest
+    // try-again error so the user knows the entry stays deleted.
+    final bool restoredOk;
+    if (cancelledRecord != null) {
+      restoredOk =
+          await _outbox.restoreForBackend(cancelledRecord, backend: _backend);
+    } else {
+      restoredOk = await _outbox.stageForBackend(
+        entry,
+        backend: _backend,
+        serverKnown: true,
+      );
+    }
+    if (!mounted) return;
+    if (!restoredOk) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("Couldn't undo that delete — try again."),
+        ),
+      );
+      return;
+    }
+    // The entry is back, so its workout link is restored with it —
+    // the delete's tombstone is lifted exactly (DESIGN §1.4
+    // failure symmetry, same restore the delete-failure exits use).
+    final prior = priorWorkoutLink;
+    if (prior != null) {
+      await WorkoutSyncStore.instance.restoreLink(prior.key, prior.link);
+      if (!mounted) return;
+    }
+    setState(() {
+      if (_entries.any((e) => e.id == entry.id)) return;
+      final restored = [..._entries];
+      restored.insert(
+        index > restored.length ? restored.length : index,
+        entry,
+      );
+      _entries = restored;
+    });
+    _syncHomeEntryCount(todayEntryCount(_entries));
+    unawaited(_flushOutboxThenRevalidate());
+  }
+
+  Future<void> _deleteEntry(QuickLogEntry entry) async {
+    // Juno ruling (PR #190 merge condition): NO confirmation
+    // dialog precedes this delete. Every successful path below
+    // offers Undo via the "Entry removed" snackbar
+    // (_showRemovedSnackBar), so the old dialog's "This cannot be
+    // undone." copy was false on every path that reached it. This
+    // is the only History single-entry delete flow — both entry
+    // points (the card delete button and the intake editor
+    // sheet's delete action, via _EntryDetailDialog.onDeleteEntry)
+    // funnel here, and no non-Undo irreversible variant exists in
+    // this screen — so the dialog is removed entirely and the
+    // delete proceeds directly.
     // In-flight interplay: a push already on the wire may be
     // carrying this very row. Deleting underneath it would let the
     // push resurrect the row server-side after the delete (a
@@ -717,8 +803,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
         if (!pendingRecord.serverKnown) {
           setState(() => _entries = [..._entries]..removeAt(index));
           _syncHomeEntryCount(todayEntryCount(_entries));
-          ScaffoldMessenger.of(context)
-              .showSnackBar(const SnackBar(content: Text('Entry removed')));
+          _showRemovedSnackBar(
+            entry,
+            index,
+            cancelledRecord: cancelledRecord,
+            priorWorkoutLink: priorWorkoutLink,
+          );
           return;
         }
       }
@@ -732,8 +822,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
         // Round 59: deleting a today entry lowers the strip/widget
         // count the same way creating one raises it.
         _syncHomeEntryCount(todayEntryCount(_entries));
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Entry removed')));
+        _showRemovedSnackBar(
+          entry,
+          index,
+          cancelledRecord: cancelledRecord,
+          priorWorkoutLink: priorWorkoutLink,
+        );
         // Quiet background reconcile — never blanks the screen.
         unawaited(_revalidate());
       } else {
@@ -1245,7 +1339,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   /// Native `EntryCard`: 16dp card, accent-color border,
   /// category chip, body (max 4 lines), timestamp + sync badge,
-  /// delete with confirmation. (Left accent strip removed
+  /// delete (no confirmation dialog — the delete offers Undo;
+  /// Juno ruling, PR #190). (Left accent strip removed
   /// Oct 27, 2026 at the founder's direction; the border stays.)
   Widget _buildEntryCard(QuickLogEntry entry) {
     final cat = _categories.where((c) => c.id == entry.categoryId).firstOrNull;
@@ -1456,8 +1551,9 @@ class _EntryDetailDialog extends StatefulWidget {
   final String Function(int timestamp) formatDateTime;
   final Future<bool> Function(QuickLogEntry updated) onSave;
 
-  /// Phase 1 item 4 — the History delete flow (confirmation +
-  /// outbox-aware delete), handed to the intake editor sheet's
+  /// Phase 1 item 4 — the History delete flow (outbox-aware
+  /// delete, no confirmation dialog — Undo is offered instead;
+  /// Juno ruling, PR #190), handed to the intake editor sheet's
   /// delete action when an intake entry is edited from here.
   final Future<void> Function(QuickLogEntry entry)? onDeleteEntry;
 
@@ -1575,8 +1671,8 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
           : () async {
               final entry = _entry;
               // Close this detail dialog first; the delete flow
-              // (its own confirmation + outbox semantics) runs
-              // against the History list underneath.
+              // (its own outbox semantics, no confirmation dialog)
+              // runs against the History list underneath.
               Navigator.of(context).pop();
               await widget.onDeleteEntry!(entry);
             },
