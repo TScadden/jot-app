@@ -6,6 +6,7 @@ import 'package:tabs_lab/src/data/correlation_engine.dart';
 import 'package:tabs_lab/src/data/correlation_insight_store.dart';
 import 'package:tabs_lab/src/data/quick_log_cache.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 
@@ -389,6 +390,30 @@ class _PatternsScreenState extends State<PatternsScreen> {
             for (var i = 0; i < visible.length; i++) ...[
               if (i > 0) const SizedBox(height: 12),
               _InsightCard(record: visible[i]),
+            ],
+            if (_loaded && _records.isEmpty) ...[
+              // Wave D (D5, SCORECARD-11 §4 item 5; Juno's
+              // condition): Bandit keeps the user company on the
+              // genuine no-data-yet state — a loaded store with
+              // zero records, i.e. the new-user placeholder state
+              // rendered above. He sits BELOW the placeholder
+              // cards: the list is lazy, and leading with him
+              // would push the first-run cards out of the built
+              // range. The existing CoachMascotFigure and its
+              // motion gates only: no new art, no new animation,
+              // no copy of his own, and this surface's copy is
+              // byte-for-byte unchanged. Never on the Slot 1 error
+              // state (that branch replaces this list entirely)
+              // and never on any incomplete/missed-day surface —
+              // this screen has none, and the condition is the
+              // empty store, not a day state.
+              const SizedBox(height: 24),
+              const Center(
+                child: CoachMascotFigure(
+                  key: ValueKey('patterns_empty_bandit'),
+                  height: 96,
+                ),
+              ),
             ],
           ],
           const SizedBox(height: 94),
