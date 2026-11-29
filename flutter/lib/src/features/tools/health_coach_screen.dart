@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
+import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/calendar_service.dart';
 import 'package:tabs_lab/src/data/coach_memory_store.dart';
 import 'package:tabs_lab/src/data/knowledge_documents.dart';
@@ -1631,6 +1632,13 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
   @override
   void initState() {
     super.initState();
+    // Analytics (Nov 28, 2026): the Coach surface opened — the
+    // event carries no content, ever (allowlist: coach_opened is
+    // never content).
+    Analytics.capture(AnalyticsEvent.coachOpened);
+    Analytics.capture(AnalyticsEvent.screenViewed, properties: {
+      'screen': AnalyticsScreen.coach.wireName,
+    });
     _loadCalendarFlag();
     _load();
   }

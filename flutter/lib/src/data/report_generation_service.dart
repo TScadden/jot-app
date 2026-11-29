@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/widgets.dart';
 
+import 'analytics.dart';
 import 'progress_report.dart';
 import 'report_generation_journal.dart';
 import 'report_ready_notification.dart';
@@ -1079,6 +1080,16 @@ class ReportGenerationService extends ChangeNotifier {
         notifyListeners();
       case ReportReady ready:
         _pendingShare = ready;
+        // Analytics (Nov 28, 2026): a report finishes generating.
+        // The kind comes from this run's own request identity —
+        // the weekly pipeline carries kind 'weekly'; the Progress
+        // Reports page's generations are 'progress'. Cancelled and
+        // failed outcomes never reach this case.
+        Analytics.capture(AnalyticsEvent.reportGenerated, properties: {
+          'report_kind': _currentEntry?.request.kind == 'weekly'
+              ? AnalyticsReportKind.weekly.wireName
+              : AnalyticsReportKind.progress.wireName,
+        });
         _journalFinishReady(ready);
         notifyListeners();
         if (userIsPresent) {

@@ -119,6 +119,17 @@ dependencies:
   # iOS purchases honestly unavailable; see RevenueCatConfig).
   purchases_flutter: ^11.0.4
   sentry_flutter: ^10.2.0
+  # PostHog product analytics (clean-room build, Nov 28, 2026) —
+  # client-only, gated behind POSTHOG_ENABLED + POSTHOG_API_KEY
+  # dart-defines (see lib/src/data/analytics.dart). Pinned to the
+  # 5.58.x line verified in BRAM-REPORT.md §3.
+  posthog_flutter: 5.58.4
+  # PostHog global properties (Juno enum ruling §4.1, Nov 28,
+  # 2026): app_version / build_number are read from the platform's
+  # own record of the shipped build via PackageInfo — never a
+  # hand-maintained literal. Already resolved in the lock as a
+  # transitive dep (10.2.2); promoted to direct, no version change.
+  package_info_plus: ^10.2.2
   # Streak upgrade (Nov 18, 2026) — the celebration / milestone
   # share action hands the generated share-card PNG to the Android
   # system share sheet via share_plus (spec addendum: no in-app

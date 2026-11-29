@@ -87,6 +87,13 @@ class SettingsStore extends ChangeNotifier {
   // migrated installs).
   static const navBarStyleKey = 'settings_nav_bar_style';
   static const themeModeKey = 'settings_theme_mode';
+  // PostHog analytics opt-out (Nov 28, 2026; Juno ruling §5): the
+  // Settings → Privacy "Usage analytics" toggle. Default ON
+  // (disclosed-default). Device-only like every key in this store —
+  // never synced, and the value itself is NEVER sent as an
+  // analytics property. OFF closes the Analytics wrapper gate and
+  // calls the SDK opt-out (see analytics.dart).
+  static const usageAnalyticsKey = 'settings_usage_analytics_enabled';
   static const userContextHiddenKey = 'settings_user_context_hidden';
   static const checkInReminderKey = 'settings_checkin_reminder_enabled';
   static const lastSyncTimeKey = 'settings_last_sync_time';
@@ -248,6 +255,17 @@ class SettingsStore extends ChangeNotifier {
   /// listeners re-read the key.
   Future<void> setThemeMode(String v) async {
     await _write(themeModeKey, v);
+    notifyListeners();
+  }
+
+  /// Usage analytics opt-out (Juno ruling §5): default ON. The
+  /// setter notifies like [setShowNavLabels] so any live listener
+  /// re-reads the stored value; the Settings toggle additionally
+  /// drives Analytics.setEnabled directly at runtime.
+  Future<bool> getUsageAnalyticsEnabled() =>
+      _readBool(usageAnalyticsKey, true);
+  Future<void> setUsageAnalyticsEnabled(bool v) async {
+    await _writeBool(usageAnalyticsKey, v);
     notifyListeners();
   }
 
@@ -673,6 +691,7 @@ class SettingsStore extends ChangeNotifier {
       liquidGlassKey,
       navBarStyleKey,
       themeModeKey,
+      usageAnalyticsKey,
       userContextHiddenKey,
       checkInReminderKey,
       lastSyncTimeKey,

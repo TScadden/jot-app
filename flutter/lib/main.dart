@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/auth_api.dart';
 import 'package:tabs_lab/src/data/billing_play_store.dart';
 import 'package:tabs_lab/src/data/revenuecat_purchases_store.dart';
@@ -172,6 +173,13 @@ Future<void> _bootstrap() async {
   // unreadable stores to DARK, the shipped default).
   try {
     await ThemeModeController.instance.load();
+    // Analytics `theme` global (Juno enum ruling, Nov 28, 2026,
+    // §5): wire the provider only AFTER the stored preference has
+    // been read, so the key is omitted — never defaulted — before
+    // that read. The provider reads the controller's live mode,
+    // which the Settings Appearance picker keeps current through
+    // applyMode, so captures always carry the actual selection.
+    Analytics.themeProvider = () => ThemeModeController.instance.mode;
   } catch (_) {
     // Keep the dark default already in the tokens.
   }
@@ -190,6 +198,20 @@ Future<void> _bootstrap() async {
   } catch (_) {
     // Keep the uninitialized (legacy) derivation; the app must
     // start identically without the cutover.
+  }
+  // PostHog analytics bootstrap (Nov 28, 2026; Juno ruling §5):
+  // read the stored Settings → Privacy "Usage analytics"
+  // preference (default ON) and hand it to the wrapper BEFORE the
+  // first frame. The SDK inside starts opted-out and opts in only
+  // from this read; in default builds (no POSTHOG_ENABLED /
+  // POSTHOG_API_KEY dart-defines) the bootstrap is a no-op and the
+  // SDK never initialises. Never throws: analytics must never
+  // block or break app start.
+  try {
+    final usageEnabled = await SettingsStore().getUsageAnalyticsEnabled();
+    await Analytics.bootstrap(usageEnabled: usageEnabled);
+  } catch (_) {
+    // App start continues identically without analytics.
   }
   // V-1 correction — the ONE app-level notification bootstrap:
   // plugin.initialize for the foreground isolate happens here,
@@ -1591,6 +1613,11 @@ class _AppFlowState extends State<AppFlow>
   // never blocked on a sync.
   void _triggerAppOpenCapture() {
     unawaited(HealthHistorySync.instance.captureOnAppOpen());
+    // Analytics (Nov 28, 2026): this is the app's own app-open
+    // choke point — every cold/warm start that reaches Home lands
+    // here (and only here), which is exactly the allowlist's
+    // app_opened meaning. No-op unless the canary gate is open.
+    Analytics.capture(AnalyticsEvent.appOpened);
   }
 
   /// Optimistic-logging retry trigger: every home landing is a
@@ -2277,6 +2304,13 @@ class _AppFlowState extends State<AppFlow>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Analytics (Nov 28, 2026): the app leaves the foreground —
+    // the allowlist's app_backgrounded point. (Lifecycle
+    // autocapture is OFF in the SDK config; this is the explicit
+    // wrapper capture.)
+    if (state == AppLifecycleState.paused) {
+      Analytics.capture(AnalyticsEvent.appBackgrounded);
+    }
     // Forward resumes to the billing sync (native ON_RESUME →
     // checkSubscriptionStatus).
     if (state == AppLifecycleState.resumed) {

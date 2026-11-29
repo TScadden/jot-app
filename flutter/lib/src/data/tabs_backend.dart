@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/auth_api.dart';
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
@@ -737,6 +738,13 @@ class TabsBackend {
 
   Future<({Map<String, dynamic>? body, int fetchEpoch})>
       _getSyncPullEpochChecked() async {
+    // Analytics (Nov 28, 2026): this is the one place a sync run
+    // actually finishes — the epoch-checked pull. TTL-cached serves
+    // never reach here, so they fire nothing (no sync run occurred).
+    // Result + duration BUCKET only; never the body, never a raw
+    // duration. This pipeline has no partial state, so the enum's
+    // `partial` value is never emitted from here.
+    final syncWatch = Stopwatch()..start();
     var fetchEpoch = _pullMutationEpoch;
     var body = await _getJson('/api/sync/pull');
     var reissues = 0;
@@ -748,8 +756,19 @@ class TabsBackend {
       body = await _getJson('/api/sync/pull');
     }
     if (body != null && _pullMutationEpoch != fetchEpoch) {
+      Analytics.capture(AnalyticsEvent.syncCompleted, properties: {
+        'result': AnalyticsSyncResult.failed.wireName,
+        'duration_bucket': Analytics.durationBucket(syncWatch.elapsed),
+      });
       return (body: null, fetchEpoch: fetchEpoch);
     }
+    Analytics.capture(AnalyticsEvent.syncCompleted, properties: {
+      'result': (body != null
+              ? AnalyticsSyncResult.success
+              : AnalyticsSyncResult.failed)
+          .wireName,
+      'duration_bucket': Analytics.durationBucket(syncWatch.elapsed),
+    });
     return (body: body, fetchEpoch: fetchEpoch);
   }
 

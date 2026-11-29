@@ -46,6 +46,8 @@ library;
 
 import 'dart:async';
 
+import 'analytics.dart';
+
 /// Build-time RevenueCat configuration. Never a committed literal.
 abstract final class RevenueCatConfig {
   /// The RevenueCat PUBLIC API key for the iOS app (starts with
@@ -454,6 +456,19 @@ class RevenueCatService {
     try {
       final info = await _store.purchasePackage(package.identifier);
       await _adopt(info);
+      // Analytics (Nov 28, 2026): Premium activates on this NEW
+      // purchase (iOS). restore() below fires NO event — restores
+      // are excluded per the allowlist's scope limits. The plan
+      // comes from the picked package itself.
+      if (info.premiumActive) {
+        Analytics.capture(AnalyticsEvent.subscriptionStarted, properties: {
+          'plan': (package.isYearly
+                  ? AnalyticsPlan.yearly
+                  : AnalyticsPlan.monthly)
+              .wireName,
+        });
+        Analytics.premiumProvider = () => true;
+      }
       _emit(_state.copyWith(phase: RevenueCatPhase.ready));
     } on RevenueCatPurchaseCancelled {
       // Silent by design: back to ready, no message at all.

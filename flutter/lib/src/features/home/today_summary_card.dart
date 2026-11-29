@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/daily_summary_open_signal.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/migraine_controller.dart';
@@ -531,6 +532,13 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
   Future<void> _openSheet() async {
     if (_sheetOpen) return;
     _sheetOpen = true;
+    // Analytics (Nov 28, 2026): the Daily Summary sheet opens —
+    // this is the sheet's ONLY open path (card tap and the
+    // notification-tap signal both delegate here).
+    Analytics.capture(AnalyticsEvent.dailySummaryViewed);
+    Analytics.capture(AnalyticsEvent.screenViewed, properties: {
+      'screen': AnalyticsScreen.summary.wireName,
+    });
     try {
       await showModalBottomSheet<void>(
         context: context,

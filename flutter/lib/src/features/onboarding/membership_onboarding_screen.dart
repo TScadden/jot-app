@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
@@ -105,6 +106,13 @@ class _MembershipOnboardingScreenState
   @override
   void initState() {
     super.initState();
+    // Analytics (Nov 28, 2026): the onboarding paywall is shown.
+    Analytics.capture(AnalyticsEvent.screenViewed, properties: {
+      'screen': AnalyticsScreen.paywall.wireName,
+    });
+    Analytics.capture(AnalyticsEvent.paywallViewed, properties: {
+      'placement': AnalyticsPaywallPlacement.onboardingMembership.wireName,
+    });
     _backend = widget.backend ?? TabsBackend();
     _checkUnlimited();
   }
