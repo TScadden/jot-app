@@ -1566,7 +1566,7 @@ class _AddBpDialogState extends State<_AddBpDialog> {
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w600,
-            color: selected ? Colors.white : NotelColors.textSecondary,
+            color: selected ? NotelColors.onPrimary : NotelColors.textSecondary,
           ),
         ),
       ),
