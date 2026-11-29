@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'package:tabs_lab/src/data/chest_service.dart';
 import 'package:tabs_lab/src/data/cosmetics.dart';
@@ -193,6 +194,11 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
       switch (result.status) {
         case GemSpendStatus.success:
         case GemSpendStatus.replay:
+          // Wave D (D2d): bounded haptic — the streak screen's
+          // exact call, confirming the user's Gem Store purchase
+          // (success, or the idempotent replay of their verified
+          // purchase). Cap/insufficient/failed never reach here.
+          HapticFeedback.lightImpact();
           if (result.balance != null) {
             _freezeSuccessBalance = result.balance;
           } else {
@@ -1163,6 +1169,10 @@ class _GemStoreItemDetailState extends State<GemStoreItemDetail> {
       case StorePurchaseStatus.success:
         // §8: fires only on the VERIFIED server purchase; the
         // balance is the response's server balance.
+        // Wave D (D2d): bounded haptic — the streak screen's
+        // exact call, confirming the user's Gem Store purchase.
+        // Insufficient/alreadyOwned/failed never reach here.
+        HapticFeedback.lightImpact();
         setState(() => _successBalance = result.balance ?? _gems.balance);
       case StorePurchaseStatus.insufficient:
         // The balance moved under us; the insufficient line now

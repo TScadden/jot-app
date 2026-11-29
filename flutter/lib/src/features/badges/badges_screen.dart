@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'package:tabs_lab/src/data/badge_engine.dart';
 import 'package:tabs_lab/src/data/badge_store.dart';
@@ -1028,6 +1029,16 @@ class _BadgeUnlockDialogState extends State<BadgeUnlockDialog> {
   final GlobalKey _shareBoundaryKey = GlobalKey();
   ({BadgeMetric metric, int rungIndex})? _shareTarget;
   bool _sharing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // Wave D (D2e): bounded haptic — the streak screen's exact
+    // call, at the badge-earned moment: this dialog is presented
+    // only when a batch of badges was just earned, so its arrival
+    // IS the earned moment. Fires once per presentation.
+    HapticFeedback.lightImpact();
+  }
 
   Future<void> _shareBadge(BadgeMetric metric, int rungIndex) async {
     if (_sharing) return;

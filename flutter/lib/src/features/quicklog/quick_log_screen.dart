@@ -678,6 +678,11 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         return;
       }
       _applyLocalEntry(entry);
+      // Wave D (D2b): bounded haptic — the streak screen's exact
+      // call, confirming the user's deliberate quick-log submit.
+      // Fires ONLY here, on the staged-success path: the failed
+      // stage above and the catch below never reach it.
+      HapticFeedback.lightImpact();
       // Analytics (Nov 28, 2026): a log save succeeded (the entry
       // is durable on device). Method only — never the content.
       Analytics.capture(AnalyticsEvent.quickLogCompleted, properties: {
