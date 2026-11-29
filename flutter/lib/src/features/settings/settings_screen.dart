@@ -2013,6 +2013,44 @@ class _SettingsScreenState extends State<SettingsScreen>
         ],
         padding: EdgeInsets.zero,
       ),
+      const SizedBox(height: 16),
+      // Get Help group (Juno, JUNO-HELP-COPY.md §1/§4, signed
+      // 2026-11-28): three link rows with Juno's exact labels,
+      // subtitles and destinations, in Juno's order. The footer
+      // legal rows below (Terms of Use / Privacy Policy / Open
+      // Source Licenses) are NOT part of this group and are
+      // untouched. No "What's Upcoming" row exists — Juno ruled
+      // it out explicitly.
+      _sectionLabel('Get Help'),
+      _card(
+        [
+          _helpRow(
+            key: const ValueKey('help_center_row'),
+            icon: Icons.help_outline,
+            title: 'Help Center',
+            subtitle: 'Guides and answers for Tabs features.',
+            url: 'https://jottracker.com/help',
+          ),
+          Divider(color: NotelColors.divider, height: 1),
+          _helpRow(
+            key: const ValueKey('contact_support_row'),
+            icon: Icons.mail_outline,
+            title: 'Contact Support',
+            subtitle:
+                'support@jottracker.com — we aim to reply within 2 business days.',
+            url: 'mailto:support@jottracker.com',
+          ),
+          Divider(color: NotelColors.divider, height: 1),
+          _helpRow(
+            key: const ValueKey('whats_new_row'),
+            icon: Icons.new_releases_outlined,
+            title: "What's New",
+            subtitle: 'What changed in recent updates.',
+            url: 'https://jottracker.com/help/whats-new',
+          ),
+        ],
+        padding: EdgeInsets.zero,
+      ),
       const SizedBox(height: 24),
       // 4. Log out pill (native :1142-1154, color 0xFF801515)
       SizedBox(
@@ -2152,6 +2190,52 @@ class _SettingsScreenState extends State<SettingsScreen>
                       fontWeight: FontWeight.w500,
                       // R49 SE7: row-title role unified at 16.
                       fontSize: 16)),
+            ),
+            Icon(Icons.chevron_right,
+                size: 20, color: NotelColors.textSecondary),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Get Help link row (Juno, JUNO-HELP-COPY.md §1): the
+  /// [_menuRow] construction (icon, 16sp medium title, chevron,
+  /// 16dp padding) plus Juno's signed subtitle, opening [url]
+  /// through [_openUrl] — the footer links' mechanism, which
+  /// parses any URI, so the Contact Support `mailto:` rides the
+  /// same path as the https rows.
+  Widget _helpRow({
+    required Key key,
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required String url,
+  }) {
+    return InkWell(
+      key: key,
+      onTap: () => _openUrl(url),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        child: Row(
+          children: [
+            Icon(icon, color: NotelColors.textSecondary, size: 22),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title,
+                      style: TextStyle(
+                          color: NotelColors.textPrimary,
+                          fontWeight: FontWeight.w500,
+                          fontSize: 16)),
+                  const SizedBox(height: 2),
+                  Text(subtitle,
+                      style: TextStyle(
+                          color: NotelColors.textSecondary, fontSize: 12)),
+                ],
+              ),
             ),
             Icon(Icons.chevron_right,
                 size: 20, color: NotelColors.textSecondary),
@@ -2325,35 +2409,7 @@ class _SettingsScreenState extends State<SettingsScreen>
         // cancel line, so no link is rendered (no substituted URL).
         if (!_isIos) ...[
         const SizedBox(height: 12),
-        Center(
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () => _openUrl(
-                // Takeover Phase 2 fix: this link named the LAB
-                // package (com.notel.notel.playground.flutter),
-                // whose Play subscriptions page does not exist.
-                // Subscriptions live under the production package.
-                //
-                // Audit 1c fix: the sku must be the ONE Play
-                // product ID (jot_membership_monthly) for both
-                // base plans — the old ternary sent the
-                // non-existent product jot_membership_yearly when
-                // the yearly plan was selected. See
-                // BillingProducts.subscriptionManagementUrl.
-                BillingProducts.subscriptionManagementUrl),
-            // R49 SE4: 48dp hit area (was ≈15dp of bare text);
-            // the 11sp label itself is unchanged.
-            child: Container(
-              height: 48,
-              alignment: Alignment.center,
-              child: const Text(
-                  'Manage or cancel anytime in Google Play Subscriptions',
-                  textAlign: TextAlign.center,
-                  style:
-                      TextStyle(color: NotelColors.primary, fontSize: 11)),
-            ),
-          ),
-        ),
+        _playManageRow(),
         ],
       ] else ...[
         const SizedBox(height: 20),
@@ -2363,6 +2419,25 @@ class _SettingsScreenState extends State<SettingsScreen>
                 color: NotelColors.textSecondary,
                 fontSize: 12,
                 fontWeight: FontWeight.w500)),
+        // Wave E1 (SCORECARD-12 item 8): the manage/cancel row
+        // renders for subscribed users too — previously it lived
+        // only in the !effectiveUnlimited branch above, so the
+        // one person who needs it (an active subscriber) never
+        // saw it in this section.
+        //
+        // effectiveUnlimited rule: effectiveUnlimited conflates
+        // Play subscribers, admin accounts, and server-granted
+        // unlimited comps (isUnlimited = isAdmin ||
+        // users.is_unlimited) plus iOS RevenueCat premium, and
+        // the client carries NO field distinguishing a store
+        // subscriber from a comp — so the row renders for every
+        // effectiveUnlimited user on their platform's store. For
+        // an admin/comp with no store subscription the store page
+        // simply has nothing to cancel (no charge is possible);
+        // gating on a provenance the client does not have would
+        // re-hide the row from real subscribers.
+        const SizedBox(height: 12),
+        if (_isIos) _iosManageRow() else _playManageRow(),
       ],
       const SizedBox(height: 12),
       Text(
@@ -2371,6 +2446,68 @@ class _SettingsScreenState extends State<SettingsScreen>
         style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
       ),
     ]);
+  }
+
+  /// The Play manage/cancel row — ONE construction shared by the
+  /// non-subscriber and subscribed branches of [_membershipPage]
+  /// (Wave E1), so both render the same copy, the same 48dp hit
+  /// area, and the same deep link.
+  Widget _playManageRow() {
+    return Center(
+      child: GestureDetector(
+        key: const ValueKey('manage_subscription_play'),
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _openUrl(
+            // Takeover Phase 2 fix: this link named the LAB
+            // package (com.notel.notel.playground.flutter),
+            // whose Play subscriptions page does not exist.
+            // Subscriptions live under the production package.
+            //
+            // Audit 1c fix: the sku must be the ONE Play
+            // product ID (jot_membership_monthly) for both
+            // base plans — the old ternary sent the
+            // non-existent product jot_membership_yearly when
+            // the yearly plan was selected. See
+            // BillingProducts.subscriptionManagementUrl.
+            BillingProducts.subscriptionManagementUrl),
+        // R49 SE4: 48dp hit area (was ≈15dp of bare text);
+        // the 11sp label itself is unchanged.
+        child: Container(
+          height: 48,
+          alignment: Alignment.center,
+          child: const Text(
+              'Manage or cancel anytime in Google Play Subscriptions',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: NotelColors.primary, fontSize: 11)),
+        ),
+      ),
+    );
+  }
+
+  /// The iOS manage/cancel row (Wave E1, SCORECARD-12 item 8) —
+  /// the [_playManageRow] construction with the store corrected
+  /// for iOS. The label is the RevenueCat panel's existing copy
+  /// ('Cancel anytime in the App Store', now reachable as an
+  /// action instead of text only); the destination is Apple's
+  /// subscriptions page, opened through [_openUrl], because the
+  /// pinned RevenueCat SDK (purchases_flutter 11.0.4) exposes no
+  /// `Purchases.showManageSubscriptions()` API — see
+  /// [appStoreSubscriptionManagementUrl].
+  Widget _iosManageRow() {
+    return Center(
+      child: GestureDetector(
+        key: const ValueKey('manage_subscription_ios'),
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _openUrl(appStoreSubscriptionManagementUrl),
+        child: Container(
+          height: 48,
+          alignment: Alignment.center,
+          child: const Text('Cancel anytime in the App Store',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: NotelColors.primary, fontSize: 11)),
+        ),
+      ),
+    );
   }
 
   /// iOS defensive fallback (no RC service threaded): the Lab

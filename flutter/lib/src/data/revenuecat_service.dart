@@ -67,6 +67,21 @@ abstract final class RevenueCatConfig {
   static bool get isConfigured => apiKey.isNotEmpty;
 }
 
+/// The App Store subscription-management destination (Wave E1,
+/// SCORECARD-12 item 8). `purchases_flutter` is pinned at 11.0.4
+/// (pubspec.lock) and that version exposes NO
+/// `Purchases.showManageSubscriptions()` API — verified against
+/// the resolved 11.0.4 package sources (the `Purchases` class's
+/// full static surface has no such method; only a passive
+/// `CustomerInfo.managementURL` data field exists, which the
+/// store seam deliberately does not surface). iOS manage/cancel
+/// therefore opens Apple's subscriptions page through the app's
+/// established `_openUrl` / url_launcher pattern — the same
+/// mechanism as the Play deep link
+/// (`BillingProducts.subscriptionManagementUrl`) on Android.
+const String appStoreSubscriptionManagementUrl =
+    'https://apps.apple.com/account/subscriptions';
+
 /// One package from the current RevenueCat offering, plugin-free.
 /// Prices and trial facts come from the store product the SDK
 /// returned — never hardcoded (the `BillingOffer` rule).

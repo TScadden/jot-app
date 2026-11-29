@@ -25,11 +25,11 @@ enum BillingGateState {
 /// .needsVerification] is checked FIRST, before the
 /// active-subscriber branch. Inverting this would show a
 /// signed-in email-unverified user (every fresh Register
-/// signup) the active-subscriber panel ("You're Premium" +
-/// Manage Subscription), and they could never reach the
-/// purchase panel or start the trial from onboarding. The
-/// branch-pinning tests in `onboarding_flow3_test.dart` reach
-/// this real selection for every state; do not reorder.
+/// signup) the active-subscriber panel ("You're Premium"),
+/// and they could never reach the purchase panel or start
+/// the trial from onboarding. The branch-pinning tests in
+/// `onboarding_flow3_test.dart` reach this real selection
+/// for every state; do not reorder.
 class BillingPanel extends StatelessWidget {
   final BillingGateState state;
 
@@ -40,7 +40,6 @@ class BillingPanel extends StatelessWidget {
   final Widget purchasableChild;
 
   final VoidCallback? onVerifyEmail;
-  final VoidCallback? onManageSubscription;
   final VoidCallback? onSignIn;
 
   const BillingPanel({
@@ -48,7 +47,6 @@ class BillingPanel extends StatelessWidget {
     required this.state,
     required this.purchasableChild,
     this.onVerifyEmail,
-    this.onManageSubscription,
     this.onSignIn,
   });
 
@@ -59,7 +57,7 @@ class BillingPanel extends StatelessWidget {
       return VerifyEmailGate(onVerifyEmail: onVerifyEmail);
     }
     if (state == BillingGateState.activeSubscriber) {
-      return _ActiveSubscriberPanel(onManage: onManageSubscription);
+      return const _ActiveSubscriberPanel();
     }
     if (state == BillingGateState.signedOut) {
       return _SignedOutPanel(onSignIn: onSignIn);
@@ -137,10 +135,24 @@ class VerifyEmailGate extends StatelessWidget {
   }
 }
 
+/// Active-subscriber status panel.
+///
+/// Wave E1 (SCORECARD-12 item 8) — the former 'Manage
+/// Subscription' button and its `onManageSubscription` callback
+/// were REMOVED, not wired. The panel's only production host is
+/// onboarding (`membership_onboarding_screen.dart`), whose gate
+/// can never reach [BillingGateState.activeSubscriber]:
+/// unverified users hit the VerifyEmailGate first, and a
+/// verified unlimited account auto-advances out of the step
+/// before the panel matters — so the button was unreachable UI
+/// whose callback was permanently null. Wiring it would have
+/// threaded a launcher through onboarding for a button that
+/// still could never render. The ONE reachable manage/cancel
+/// surface is Settings → Membership, which renders its store
+/// manage row in BOTH branches (Wave E1); no dead path remains
+/// here.
 class _ActiveSubscriberPanel extends StatelessWidget {
-  final VoidCallback? onManage;
-
-  const _ActiveSubscriberPanel({this.onManage});
+  const _ActiveSubscriberPanel();
 
   @override
   Widget build(BuildContext context) {
@@ -153,30 +165,14 @@ class _ActiveSubscriberPanel extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: NotelColors.cardBorder),
       ),
-      child: Column(
-        children: [
-          Text(
-            "You're Premium",
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-              color: NotelColors.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 12),
-          TextButton(
-            onPressed: onManage,
-            child: const Text(
-              'Manage Subscription',
-              style: TextStyle(
-                color: NotelColors.primary,
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-        ],
+      child: Text(
+        "You're Premium",
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          fontSize: 18,
+          fontWeight: FontWeight.bold,
+          color: NotelColors.textPrimary,
+        ),
       ),
     );
   }
