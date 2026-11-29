@@ -40,6 +40,11 @@ dependencies:
   # the lock as a transitive dep; promoted to direct, no version
   # change.
   crypto: ^3.0.3
+  # Runs tool (Nov 29, 2026) — GPX/TCX parsing in
+  # lib/src/data/run_file_parser.dart. Already resolved in the
+  # lock as a transitive dep; promoted to direct, no version
+  # change (same move as crypto above).
+  xml: ^6.6.1
   # Round 24 — Google sign-in (7.x, Credential Manager-based; see
   # lib/src/data/google_sign_in_service.dart).
   google_sign_in: ^7.2.0

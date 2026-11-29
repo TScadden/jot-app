@@ -16,6 +16,7 @@ import 'package:tabs_lab/src/features/tools/notes_screen.dart';
 import 'package:tabs_lab/src/features/tools/project_focus_screen.dart';
 import 'package:tabs_lab/src/features/tools/reminders_screen.dart';
 import 'package:tabs_lab/src/features/tools/research_screen.dart';
+import 'package:tabs_lab/src/features/tools/runs_tool_screen.dart';
 import 'package:tabs_lab/src/features/tools/tips_tricks_screen.dart';
 import 'package:tabs_lab/src/features/tools/tool_placeholder_screen.dart';
 import 'package:tabs_lab/src/features/tools/trends_screen.dart';
@@ -101,6 +102,8 @@ const List<ToolTile> defaultToolTiles = [
   ),
   ToolTile('food', 'Food', Icons.restaurant, 'Sensitivity Checker'),
   ToolTile('research', 'Research', Icons.menu_book, 'Health research library'),
+  // Runs tool (Nov 29, 2026) — Juno §E tile copy, verbatim.
+  ToolTile('runs', 'Runs', Icons.directions_run, 'Imported runs & heart rate'),
 ];
 
 /// Pure reorder helper: moves [draggedId] to [targetId]'s position.
@@ -278,6 +281,7 @@ class _ToolsScreenState extends State<ToolsScreen>
         billingService: widget.billingService,
         revenueCatService: widget.revenueCatService,
       ),
+      'runs' => const RunsToolScreen(),
       _ => ToolPlaceholderScreen(tile: tile),
     };
     Navigator.of(context).push(

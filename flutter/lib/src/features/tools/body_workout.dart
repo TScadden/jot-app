@@ -26,6 +26,35 @@ bool isWorkoutEntry(QuickLogEntry entry) => entry.chips
 /// record; this token is the rendering marker.
 const String kSyncedWorkoutChip = 'Health Connect';
 
+/// Chip token marking a log entry as imported from a run file
+/// via the Runs tool (Nov 29, 2026; Juno JUNO-PRIVACY.md §B —
+/// chips exactly `Workout, Run Import`). Provenance must be
+/// truthful: an imported run never carries the `Health Connect`
+/// chip, which drives "Synced from Health Connect" UI.
+const String kImportedRunChip = 'Run Import';
+
+/// Tolerant imported-run marker reader, mirroring
+/// [isSyncedWorkoutEntry]: plain comma form OR JSON-array form,
+/// case-insensitive either way.
+bool isImportedRunEntry(QuickLogEntry entry) {
+  final raw = entry.chips.trim();
+  if (raw.isEmpty) return false;
+  const token = kImportedRunChip;
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is List) {
+      return decoded
+          .any((c) => '$c'.trim().toLowerCase() == token.toLowerCase());
+    }
+  } catch (_) {
+    // Not JSON — fall through to the plain comma-token match.
+  }
+  return raw
+      .split(',')
+      .map((c) => c.trim().toLowerCase())
+      .contains(token.toLowerCase());
+}
+
 /// History card marker for a synced workout entry (Juno-ruled
 /// final string, JUNO-STRINGS.md §1.1 — ships byte-for-byte).
 const String kSyncedWorkoutCardMarker = 'Synced from Health Connect';
