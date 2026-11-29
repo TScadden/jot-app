@@ -20,7 +20,6 @@ import 'package:tabs_lab/src/features/home/bandit_reading_slot.dart';
 import 'package:tabs_lab/src/features/home/daily_score_circle.dart';
 import 'package:tabs_lab/src/features/home/event_counter_rotator.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
-import 'package:tabs_lab/src/features/home/today_summary_card.dart';
 import 'package:tabs_lab/src/features/home/vitals_strip.dart';
 
 import 'test_helpers.dart';
@@ -483,14 +482,7 @@ void main() {
       expect(gem.width, closeTo(66.40, 1.0));
       expect(gem.left, 0);
       expect(flame.width, closeTo(51.27, 1.0));
-      // UXPeak fix (Nov 29, 2026): the Daily Score face moved
-      // from the band's right slot into the Today Summary card —
-      // it is no longer a band neighbor on the width-31 axis.
-      expect(
-          find.descendant(
-              of: find.byType(TodaySummaryCard),
-              matching: find.byType(DailyScoreFace)),
-          findsOneWidget);
+      expect(face.center.dx, closeTo(360 - 31, 1.0));
       expect(rotator.left, closeTo(74, 0.6));
       expect(
         flame.right,
@@ -524,11 +516,7 @@ void main() {
       expect(gem.width, closeTo(80.67, 1.0));
       expect(gem.left, 0);
       expect(flame.width, closeTo(58.40, 1.0));
-      expect(
-          find.descendant(
-              of: find.byType(TodaySummaryCard),
-              matching: find.byType(DailyScoreFace)),
-          findsOneWidget);
+      expect(face.center.dx, closeTo(360 - 31, 1.0));
       expect(rotator.left, closeTo(74, 0.6));
       expect(
         bandit.top,
@@ -542,7 +530,7 @@ void main() {
     });
 
     testWidgets('at 390dp: 415 gems render at intrinsic width and '
-        'the Daily Score sits in the Today Summary card', (tester) async {
+        'the Daily Score axis holds', (tester) async {
       await pumpHome(
         tester,
         physicalSize: const Size(1170, 2532),
@@ -550,13 +538,10 @@ void main() {
       );
       expect(tester.takeException(), isNull);
       final gem = tester.getRect(find.byKey(const Key('homeGemPill')));
+      final face = tester.getRect(find.byType(DailyScoreFace));
       expect(gem.width, closeTo(66.40, 1.0));
       expect(gem.left, 0);
-      expect(
-          find.descendant(
-              of: find.byType(TodaySummaryCard),
-              matching: find.byType(DailyScoreFace)),
-          findsOneWidget);
+      expect(face.center.dx, closeTo(390 - 31, 1.0));
     });
   });
 }

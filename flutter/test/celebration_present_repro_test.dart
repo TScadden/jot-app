@@ -60,6 +60,7 @@ import 'package:tabs_lab/src/features/home/checkin_sheets.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/home/streak_celebration_presenter.dart';
 import 'package:tabs_lab/src/features/home/streak_celebration_screen.dart';
+import 'package:tabs_lab/src/features/home/today_summary_card.dart';
 import 'package:tabs_lab/src/features/home/vitals_strip.dart';
 
 import 'test_helpers.dart';
@@ -424,11 +425,7 @@ void main() {
               'sheet opens (presentation-first timing)');
       navKey.currentState!.pop();
       await _pumpReal(tester, rounds: 4);
-      // UXPeak fix (Nov 29, 2026): the card's center is the
-      // promoted Daily Score element now (its own tap opens the
-      // score screen), so open the sheet through the card's
-      // header, the sheet's standing tap target.
-      await tester.tap(find.text('Today Summary'));
+      await tester.tap(find.byType(TodaySummaryCard));
       await _pumpReal(tester, rounds: 4);
       expect(find.text("Today's Plan"), findsOneWidget,
           reason: 'the Today Summary sheet is open');
