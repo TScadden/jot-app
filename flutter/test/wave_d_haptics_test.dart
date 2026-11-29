@@ -23,7 +23,9 @@ import 'test_helpers.dart';
 /// Wave D — D2 (SCORECARD-11 §4 item 2): bounded haptics, closed
 /// list. `HapticFeedback.lightImpact()` fires ONLY as confirmation
 /// of a deliberate, successful user action at the five signed
-/// sites. These tests count 'HapticFeedback.vibrate' calls on the
+/// list items (the quick-log item has two call sites: _saveEntry
+/// and the _logFromRecent one-tap re-log — Vera's Wave D
+/// condition). These tests count 'HapticFeedback.vibrate' calls on the
 /// platform channel (the streak_bugs_fix_test pattern): each site
 /// must fire exactly once on success and never on failure, on
 /// render, or on open. The Daily Summary completion site lives in
@@ -103,7 +105,9 @@ void main() {
       },
     ];
 
-    TabsBackend backend() {
+    TabsBackend backend({
+      List<Map<String, dynamic>> pullEntries = const [],
+    }) {
       final store = FakeSessionStore()
         ..token = 'test-token'
         ..email = 'founder@example.com';
@@ -111,7 +115,7 @@ void main() {
         if (request.url.path == '/api/sync/pull') {
           return http.Response(
             jsonEncode({
-              'entries': const [],
+              'entries': pullEntries,
               'categories': categories,
               'profile': <String, dynamic>{},
               'isUnlimited': true,
@@ -156,6 +160,34 @@ void main() {
       expect(find.text('Symptoms'), findsOneWidget);
     }
 
+    // One pulled entry in the Symptoms category becomes the sole
+    // recent suggestion; tapping its chip runs _logFromRecent.
+    Future<void> pumpQuickLogWithRecent(
+        WidgetTester tester, LogEntryOutbox box) async {
+      await tester.pumpWidget(MaterialApp(
+        home: QuickLogScreen(
+          backend: backend(pullEntries: [
+            {
+              'id': 42,
+              'categoryId': 3,
+              'body': 'Headache',
+              'chips': '',
+              'manualText': '',
+              'timestamp':
+                  DateTime(2026, 11, 12, 9, 30).millisecondsSinceEpoch,
+            },
+          ]),
+          outbox: box,
+        ),
+      ));
+      for (var i = 0; i < 300; i++) {
+        if (find.text('Headache').evaluate().isNotEmpty) break;
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.text('Headache'), findsOneWidget);
+      expect(find.text('Recent suggestions'), findsOneWidget);
+    }
+
     testWidgets('successful submit fires exactly one haptic',
         (tester) async {
       await pumpQuickLog(tester, outbox(failing: false));
@@ -193,6 +225,55 @@ void main() {
       }
       expect(
         find.textContaining("Couldn't save that entry"),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Entry logged'), findsNothing);
+      expect(haptics.count, 0);
+      await tester.pump(const Duration(seconds: 25));
+      await tester.pump();
+    });
+
+    // Vera's Wave D condition: _logFromRecent is the second half
+    // of the "quick-log submit" list item (Juno's list is
+    // action-defined) — same staged-success discipline as
+    // _saveEntry above.
+    testWidgets('successful re-log from recent fires exactly one '
+        'haptic', (tester) async {
+      await pumpQuickLogWithRecent(tester, outbox(failing: false));
+      expect(haptics.count, 0, reason: 'no haptic on open');
+      await tester.ensureVisible(find.text('Headache'));
+      await tester.pump();
+      await tester.tap(find.text('Headache'));
+      for (var i = 0; i < 300; i++) {
+        if (find.textContaining('Entry logged').evaluate().isNotEmpty) {
+          break;
+        }
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.textContaining('Entry logged'), findsOneWidget);
+      expect(haptics.count, 1);
+      // Drain the snackbar timers.
+      await tester.pump(const Duration(seconds: 25));
+      await tester.pump();
+    });
+
+    testWidgets('failed re-log from recent (outbox write fails) '
+        'fires NO haptic and surfaces the error', (tester) async {
+      await pumpQuickLogWithRecent(tester, outbox(failing: true));
+      await tester.ensureVisible(find.text('Headache'));
+      await tester.pump();
+      await tester.tap(find.text('Headache'));
+      for (var i = 0; i < 300; i++) {
+        if (find
+            .textContaining("Couldn't log that entry")
+            .evaluate()
+            .isNotEmpty) {
+          break;
+        }
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(
+        find.textContaining("Couldn't log that entry"),
         findsOneWidget,
       );
       expect(find.textContaining('Entry logged'), findsNothing);
