@@ -61,6 +61,9 @@ class MainActivity : FlutterFragmentActivity() {
         private const val MAX_CSV_FILE_BYTES = 5 * 1024 * 1024
         // Round 65: knowledge-document pick cap (see doc picker).
         private const val MAX_DOC_FILE_BYTES = 15 * 1024 * 1024
+        // Runs tool (Nov 29, 2026): run-file pick cap (GPX/TCX/FIT
+        // exports; the parser re-checks the same cap in Dart).
+        private const val MAX_RUN_FILE_BYTES = 25 * 1024 * 1024
         // TAKEOVER Phase 4: migration-bundle pick cap. A bundle can
         // carry the extracted-knowledge store, so it gets more room
         // than a CSV; past this the export almost certainly is not
@@ -106,6 +109,15 @@ class MainActivity : FlutterFragmentActivity() {
     // destroy PDFs/images before extraction.
     private lateinit var docPickerLauncher: ActivityResultLauncher<String>
     private var pendingDocResult: MethodChannel.Result? = null
+
+    // Runs tool (Nov 29, 2026): run-file picker for GPX/TCX
+    // import. A GetContent launcher on the file_picker channel,
+    // cloned from the doc picker: its callback returns the
+    // picked file's display name, MIME type, and base64 bytes —
+    // the CSV launcher's text-only return would destroy FIT
+    // binary, and the parser is bytes-in from day one.
+    private lateinit var runPickerLauncher: ActivityResultLauncher<String>
+    private var pendingRunResult: MethodChannel.Result? = null
 
     // TAKEOVER Phase 4: migration-bundle picker for "Import from
     // Tabs Lab". A third GetContent launcher on the file_picker
@@ -359,6 +371,91 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }.start()
         }
+        runPickerLauncher = activityResultRegistry.register(
+            "run_picker_launcher",
+            ActivityResultContracts.GetContent()
+        ) { uri ->
+            val r = pendingRunResult
+            pendingRunResult = null
+            if (r == null) return@register // stale (superseded)
+            if (uri == null) {
+                // User cancelled — a null success, not an error.
+                try { r.success(null) } catch (_: Exception) { }
+                return@register
+            }
+            // Display name + MIME exactly like the doc picker.
+            val mimeType = contentResolver.getType(uri) ?: "application/octet-stream"
+            var displayName = "unknown_file"
+            try {
+                contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                    val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0 && cursor.moveToFirst()) {
+                        displayName = cursor.getString(idx) ?: displayName
+                    }
+                }
+            } catch (_: Exception) { }
+            // Read off the main thread with the 25 MB run-file cap.
+            Thread {
+                var failureCode: String? = null
+                var failureMessage: String? = null
+                var base64: String? = null
+                try {
+                    val stream = contentResolver.openInputStream(uri)
+                    if (stream == null) {
+                        failureCode = "READ_FAILED"
+                        failureMessage = "Couldn't read this file. Please try a different file."
+                    } else {
+                        stream.use { input ->
+                            val buf = ByteArray(8192)
+                            var total = 0
+                            val out = java.io.ByteArrayOutputStream()
+                            var tooLarge = false
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n == -1) break
+                                total += n
+                                if (total > MAX_RUN_FILE_BYTES) {
+                                    tooLarge = true
+                                    break
+                                }
+                                out.write(buf, 0, n)
+                            }
+                            if (tooLarge) {
+                                failureCode = "TOO_LARGE"
+                                failureMessage = "This file is too large to import. The limit is 25 MB."
+                            } else {
+                                base64 = android.util.Base64.encodeToString(
+                                    out.toByteArray(), android.util.Base64.NO_WRAP)
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    failureCode = "READ_FAILED"
+                    failureMessage = "Couldn't read this file. Please try a different file."
+                }
+                val nameSnapshot = displayName
+                runOnUiThread {
+                    val code = failureCode
+                    val b64 = base64
+                    try {
+                        if (code != null) {
+                            r.error(code, failureMessage, null)
+                        } else if (b64 == null) {
+                            r.error("READ_FAILED",
+                                "Couldn't read this file. Please try a different file.", null)
+                        } else {
+                            r.success(mapOf(
+                                "name" to nameSnapshot,
+                                "mimeType" to mimeType,
+                                "base64Data" to b64
+                            ))
+                        }
+                    } catch (_: Exception) {
+                        // Result already consumed — nothing to do.
+                    }
+                }
+            }.start()
+        }
         migrationPickerLauncher = activityResultRegistry.register(
             "migration_picker_launcher",
             ActivityResultContracts.GetContent()
@@ -488,6 +585,9 @@ class MainActivity : FlutterFragmentActivity() {
                     // Round 65: knowledge-document pick (name/MIME/
                     // base64) for Digital Knowledge Extraction.
                     "pickDocumentFile" -> pickDocumentFile(result)
+                    // Runs tool (Nov 29, 2026): run-file pick
+                    // (name/MIME/base64) for GPX/TCX import.
+                    "pickRunFile" -> pickRunFile(result)
                     // TAKEOVER Phase 4: migration-bundle pick + share
                     // (Lab export → production import).
                     "pickMigrationText" -> pickMigrationText(result)
@@ -573,6 +673,27 @@ class MainActivity : FlutterFragmentActivity() {
             docPickerLauncher.launch("*/*")
         } catch (e: Exception) {
             pendingDocResult = null
+            result.error("LAUNCH_FAILED", "Couldn't open the file picker.", null)
+        }
+    }
+
+    /// Runs tool (Nov 29, 2026): launches the system run-file
+    /// picker for GPX/TCX import. Every failure path returns a
+    /// visible error code — never a silent no-op.
+    private fun pickRunFile(result: MethodChannel.Result) {
+        if (pendingRunResult != null) {
+            result.error("IN_FLIGHT", "A file pick is already in progress", null)
+            return
+        }
+        if (!::runPickerLauncher.isInitialized) {
+            result.error("UNAVAILABLE", "Couldn't open the file picker.", null)
+            return
+        }
+        pendingRunResult = result
+        try {
+            runPickerLauncher.launch("*/*")
+        } catch (e: Exception) {
+            pendingRunResult = null
             result.error("LAUNCH_FAILED", "Couldn't open the file picker.", null)
         }
     }

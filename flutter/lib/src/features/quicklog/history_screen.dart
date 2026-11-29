@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/text_caps.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/data/workout_sync_store.dart';
 import 'package:tabs_lab/src/features/tools/body_workout.dart';
 import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
@@ -639,6 +640,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     int index, {
     LogEntryOutboxRecord? cancelledRecord,
     ({String key, WorkoutLink link})? priorWorkoutLink,
+    RunRecord? priorRunRecord,
   }) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -651,6 +653,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
               index,
               cancelledRecord,
               priorWorkoutLink: priorWorkoutLink,
+              priorRunRecord: priorRunRecord,
             ),
           ),
         ),
@@ -663,6 +666,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     int index,
     LogEntryOutboxRecord? cancelledRecord, {
     ({String key, WorkoutLink link})? priorWorkoutLink,
+    RunRecord? priorRunRecord,
   }) async {
     // Vera Wave A Condition 1 (BLOCKING, data loss): the outbox
     // stage/restore bool is the contract — false means the local
@@ -701,6 +705,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final prior = priorWorkoutLink;
     if (prior != null) {
       await WorkoutSyncStore.instance.restoreLink(prior.key, prior.link);
+      if (!mounted) return;
+    }
+    // Runs tool (Nov 29, 2026): the run's tombstone is lifted
+    // with the entry, exactly like the workout link above.
+    final priorRun = priorRunRecord;
+    if (priorRun != null) {
+      await RunStore.instance.restoreRecord(priorRun);
       if (!mounted) return;
     }
     setState(() {
@@ -776,6 +787,23 @@ class _HistoryScreenState extends State<HistoryScreen> {
         if (prior == null) return;
         await WorkoutSyncStore.instance.restoreLink(prior.key, prior.link);
       }
+      // Runs tool tombstone (Nov 29, 2026, SPEC decision 3):
+      // same discipline as the workout tombstone above — when
+      // the deleted entry is an imported run's linked entry,
+      // tombstone the run's link LOCALLY first (the record stays
+      // in Runs, marked tombstoned, so neither a re-upload nor a
+      // later first HC sync recreates the entry; the workout
+      // sync consult reads these windows). Same warmed-store
+      // gate, same restore symmetry on every failure exit.
+      final priorRunRecord = RunStore.instance.isWarmed
+          ? await RunStore.instance.tombstoneForEntry(entry.id)
+          : null;
+      if (!mounted) return;
+      Future<void> restoreRunRecord() async {
+        final prior = priorRunRecord;
+        if (prior == null) return;
+        await RunStore.instance.restoreRecord(prior);
+      }
       // Pending-outbox interplay: a queued upsert for this row must be
       // cancelled BEFORE any server delete, or a later flush would
       // resurrect the row. A local-only creation never reached the
@@ -792,6 +820,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
           // The delete did not happen — the entry stays, so its
           // workout link is restored too.
           await restoreWorkoutLink();
+          await restoreRunRecord();
           if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
@@ -808,6 +837,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
             index,
             cancelledRecord: cancelledRecord,
             priorWorkoutLink: priorWorkoutLink,
+            priorRunRecord: priorRunRecord,
           );
           return;
         }
@@ -827,6 +857,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
           index,
           cancelledRecord: cancelledRecord,
           priorWorkoutLink: priorWorkoutLink,
+          priorRunRecord: priorRunRecord,
         );
         // Quiet background reconcile — never blanks the screen.
         unawaited(_revalidate());
@@ -838,6 +869,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         // The row is being restored, so the workout link is
         // restored with it — the entry was never deleted.
         await restoreWorkoutLink();
+        await restoreRunRecord();
         if (!mounted) return;
         setState(() {
           final restored = [..._entries];

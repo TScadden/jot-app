@@ -1,0 +1,193 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/data/run_file_parser.dart';
+import 'package:tabs_lab/src/data/run_import_service.dart';
+import 'package:tabs_lab/src/data/run_store.dart';
+import 'package:tabs_lab/src/features/tools/run_hr_chart.dart';
+import 'package:tabs_lab/src/theme/notel_colors.dart';
+
+/// Runs tool (Nov 29, 2026) — run detail: Juno-labelled stats +
+/// the HR chart (SPEC.md; Juno §E labels verbatim, §F truthful
+/// labelling). NO map, no placeholder, no "Route" anything
+/// (Juno §F.1). `Duration` is always wall-clock; `Moving time`
+/// appears only when the parser derived one, labelled
+/// separately (§F.2). Calories are file-only (§F.3).
+
+/// Juno §D5 — delete confirmation copy (verbatim).
+const String kRunDeleteTitle = 'Delete this run?';
+const String kRunDeleteBody =
+    'This removes this run from Runs and deletes its linked History entry.';
+
+/// Juno §E — HR chart empty state (verbatim).
+const String kRunNoHeartRate = 'No heart rate in this file.';
+
+class RunDetailScreen extends StatelessWidget {
+  final RunRecord run;
+  final RunStore? store;
+  final RunImportService? service;
+
+  const RunDetailScreen({
+    super.key,
+    required this.run,
+    this.store,
+    this.service,
+  });
+
+  Future<void> _onDelete(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: NotelColors.surface,
+        title: Text(
+          kRunDeleteTitle,
+          style: TextStyle(color: NotelColors.textPrimary),
+        ),
+        content: Text(
+          kRunDeleteBody,
+          style: TextStyle(color: NotelColors.textSecondary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    final svc = service ?? RunImportService.instance;
+    final snapshot = await svc.deleteRun(run.id);
+    if (!context.mounted) return;
+    if (snapshot == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Couldn't delete that run — try again.")),
+      );
+      return;
+    }
+    // The list screen owns the post-delete snackbar (Juno §D5):
+    // it survives the pop and its Undo restores both surfaces.
+    Navigator.of(context).pop(snapshot);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final stats = <(String, String)>[
+      ('Distance', formatRunDistance(run.distanceMeters)),
+      ('Duration', formatRunDuration(run.elapsedSec)),
+      if (run.movingSec != null)
+        ('Moving time', formatRunDuration(run.movingSec!)),
+      if (run.paceSecPerMile != null)
+        ('Avg pace', formatRunPace(run.paceSecPerMile!)),
+      if (run.avgHrBpm != null) ('Avg HR', '${run.avgHrBpm} bpm'),
+      if (run.maxHrBpm != null) ('Max HR', '${run.maxHrBpm} bpm'),
+      if (run.elevationGainM != null)
+        ('Elevation gain', '${(run.elevationGainM! * 3.28084).round()} ft'),
+      if (run.calories != null) ('Calories', '${run.calories} kcal'),
+    ];
+    return Scaffold(
+      backgroundColor: NotelColors.background,
+      appBar: AppBar(
+        backgroundColor: NotelColors.background,
+        elevation: 0,
+        title: Text(
+          'Run details',
+          style: TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.bold,
+            color: NotelColors.textPrimary,
+          ),
+        ),
+        actions: [
+          IconButton(
+            onPressed: () => unawaited(_onDelete(context)),
+            icon: Icon(Icons.delete, color: NotelColors.textSecondary),
+            tooltip: 'Delete run',
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+        children: [
+          Text(
+            formatRunDate(run.startMs),
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+              color: NotelColors.textPrimary,
+            ),
+          ),
+          if (run.title != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              run.title!,
+              style: TextStyle(
+                fontSize: 14,
+                color: NotelColors.textSecondary,
+              ),
+            ),
+          ],
+          const SizedBox(height: 16),
+          Container(
+            decoration: BoxDecoration(
+              color: NotelColors.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: NotelColors.cardBorder),
+            ),
+            child: Column(
+              children: [
+                for (var i = 0; i < stats.length; i++) ...[
+                  if (i > 0)
+                    Divider(height: 1, color: NotelColors.divider),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 12),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          stats[i].$1,
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: NotelColors.textSecondary,
+                          ),
+                        ),
+                        Text(
+                          stats[i].$2,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                            color: NotelColors.textPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 24),
+          if (run.hrSeries.isEmpty)
+            Text(
+              kRunNoHeartRate,
+              style: TextStyle(
+                fontSize: 14,
+                color: NotelColors.textSecondary,
+              ),
+            )
+          else
+            RunHrChart(
+              samples: run.hrSeries,
+              startMs: run.startMs,
+              endMs: run.endMs,
+            ),
+        ],
+      ),
+    );
+  }
+}

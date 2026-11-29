@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="RunsFixture" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk>
+    <type>running</type>
+    <trkseg>
+      <trkpt lat="40.000" lon="-111.000"><time>2026-11-20T16:00:00Z</time></trkpt>
+      <trkpt lat="40.001" lon="-111.000"><time>2026-11-20T16:01:00Z</time></trkpt>
+      <trkpt lat="40.002" lon="-111.000"><time>2026-11-20T16:02:00Z</time></trkpt>
+    </trkseg>
+  </trk>
+</gpx>

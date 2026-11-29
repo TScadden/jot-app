@@ -1,0 +1,597 @@
+/// Runs tool (Nov 29, 2026) — the local-only, owner-bound store
+/// for imported runs (SPEC.md; Juno JUNO-PRIVACY.md §A).
+///
+/// Shape cloned from [WorkoutSyncStore]: one encrypted JSON blob
+/// in Flutter Secure Storage under `runs_v1`, injectable IO for
+/// tests, warmed owner-bound at bootstrap, wiped on owner
+/// mismatch / logout. LOCAL-ONLY by decision: there is no server
+/// copy, so run records and HR series enter no sharing category,
+/// no MCP tool, and no report — by construction.
+///
+/// The record holds summaries + the HR series ONLY (≤512 points,
+/// bpm > 0, `{timeMs, bpm}` — enforced again here at write time).
+/// No latitude/longitude, no trackpoints, no raw file, ever
+/// (Juno §A). The only retained hashes are the file SHA-256 and
+/// the hashed run fingerprint (dedupe tiers 1–2).
+library;
+
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import 'package:tabs_lab/src/data/health_data.dart';
+import 'package:tabs_lab/src/data/heart_data.dart';
+import 'package:tabs_lab/src/data/run_file_parser.dart';
+
+/// The History-entry link state of a run record. All three
+/// non-null states mean an entry exists (or existed) for the run;
+/// [tombstoned] means its entry was deleted in History and must
+/// never be recreated (the workout-sync consult reads these
+/// windows — SPEC decision 3).
+enum RunEntryLinkState { linked, adopted, tombstoned }
+
+/// One imported run, as stored. All distances metres, all times
+/// epoch ms; imperial formatting happens at render only.
+class RunRecord {
+  final String id;
+  final String sourceFormat; // 'gpx' | 'tcx'
+  final String sourceFileName; // basename only
+  final String fileSha256;
+  final String fingerprint;
+  final String? title;
+  final String? sportLabel;
+  final int startMs;
+  final int endMs;
+  final int elapsedSec;
+  final int? movingSec;
+  final double distanceMeters;
+  final double? paceSecPerMile;
+  final int? avgHrBpm;
+  final int? maxHrBpm;
+  final int? calories;
+  final double? elevationGainM;
+  final List<HrSample> hrSeries;
+  final String? entryId;
+  final RunEntryLinkState? entryLinkState;
+  final int importedAtMs;
+
+  const RunRecord({
+    required this.id,
+    required this.sourceFormat,
+    required this.sourceFileName,
+    required this.fileSha256,
+    required this.fingerprint,
+    required this.title,
+    required this.sportLabel,
+    required this.startMs,
+    required this.endMs,
+    required this.elapsedSec,
+    required this.movingSec,
+    required this.distanceMeters,
+    required this.paceSecPerMile,
+    required this.avgHrBpm,
+    required this.maxHrBpm,
+    required this.calories,
+    required this.elevationGainM,
+    required this.hrSeries,
+    required this.entryId,
+    required this.entryLinkState,
+    required this.importedAtMs,
+  });
+
+  factory RunRecord.fromParsed(
+    ParsedRun run, {
+    required String id,
+    required int importedAtMs,
+    String? entryId,
+    RunEntryLinkState? entryLinkState,
+  }) =>
+      RunRecord(
+        id: id,
+        sourceFormat: run.format.name,
+        sourceFileName: run.fileName,
+        fileSha256: run.fileSha256,
+        fingerprint: run.fingerprint,
+        title: run.title,
+        sportLabel: run.sportLabel,
+        startMs: run.startMs,
+        endMs: run.endMs,
+        elapsedSec: run.elapsedSec,
+        movingSec: run.movingSec,
+        distanceMeters: run.distanceMeters,
+        paceSecPerMile: run.paceSecPerMile,
+        avgHrBpm: run.avgHrBpm,
+        maxHrBpm: run.maxHrBpm,
+        calories: run.calories,
+        elevationGainM: run.elevationGainM,
+        hrSeries: run.hrSeries,
+        entryId: entryId,
+        entryLinkState: entryLinkState,
+        importedAtMs: importedAtMs,
+      );
+
+  String get typeLabel => sportLabel ?? 'Running';
+  int get durationMinutes => (elapsedSec / 60).round();
+  bool get isTombstoned => entryLinkState == RunEntryLinkState.tombstoned;
+
+  RunRecord copyWith({
+    String? entryId,
+    RunEntryLinkState? entryLinkState,
+    bool clearEntry = false,
+  }) =>
+      RunRecord(
+        id: id,
+        sourceFormat: sourceFormat,
+        sourceFileName: sourceFileName,
+        fileSha256: fileSha256,
+        fingerprint: fingerprint,
+        title: title,
+        sportLabel: sportLabel,
+        startMs: startMs,
+        endMs: endMs,
+        elapsedSec: elapsedSec,
+        movingSec: movingSec,
+        distanceMeters: distanceMeters,
+        paceSecPerMile: paceSecPerMile,
+        avgHrBpm: avgHrBpm,
+        maxHrBpm: maxHrBpm,
+        calories: calories,
+        elevationGainM: elevationGainM,
+        hrSeries: hrSeries,
+        entryId: clearEntry ? null : (entryId ?? this.entryId),
+        entryLinkState:
+            clearEntry ? entryLinkState : (entryLinkState ?? this.entryLinkState),
+        importedAtMs: importedAtMs,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'sourceFormat': sourceFormat,
+        'sourceFileName': sourceFileName,
+        'fileSha256': fileSha256,
+        'fingerprint': fingerprint,
+        if (title != null) 'title': title,
+        if (sportLabel != null) 'sportLabel': sportLabel,
+        'startMs': startMs,
+        'endMs': endMs,
+        'elapsedSec': elapsedSec,
+        if (movingSec != null) 'movingSec': movingSec,
+        'distanceMeters': distanceMeters,
+        if (paceSecPerMile != null) 'paceSecPerMile': paceSecPerMile,
+        if (avgHrBpm != null) 'avgHrBpm': avgHrBpm,
+        if (maxHrBpm != null) 'maxHrBpm': maxHrBpm,
+        if (calories != null) 'calories': calories,
+        if (elevationGainM != null) 'elevationGainM': elevationGainM,
+        // {timeMs, bpm} only — nothing else rides along (Juno §A).
+        'hrSeries': [
+          for (final s in hrSeries) {'timeMs': s.timeMs, 'bpm': s.bpm},
+        ],
+        if (entryId != null) 'entryId': entryId,
+        if (entryLinkState != null) 'entryLinkState': entryLinkState!.name,
+        'importedAtMs': importedAtMs,
+      };
+
+  /// Lenient parse: a bad shape yields null, never a throw.
+  static RunRecord? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    int? asInt(dynamic v) => v is num ? v.toInt() : int.tryParse('$v');
+    double? asDouble(dynamic v) =>
+        v is num ? v.toDouble() : double.tryParse('$v');
+    final id = raw['id'];
+    final startMs = asInt(raw['startMs']);
+    final endMs = asInt(raw['endMs']);
+    final elapsedSec = asInt(raw['elapsedSec']);
+    final distance = asDouble(raw['distanceMeters']);
+    if (id is! String ||
+        id.isEmpty ||
+        startMs == null ||
+        endMs == null ||
+        elapsedSec == null ||
+        distance == null) {
+      return null;
+    }
+    final seriesRaw = raw['hrSeries'];
+    final series = <HrSample>[];
+    if (seriesRaw is List) {
+      for (final p in seriesRaw) {
+        if (p is Map) {
+          final t = asInt(p['timeMs']);
+          final b = asInt(p['bpm']);
+          // Zero rule on read too: a stored 0 is a failed read.
+          if (t != null && b != null && b > 0) {
+            series.add(HrSample(timeMs: t, bpm: b));
+          }
+        }
+      }
+    }
+    final stateName = '${raw['entryLinkState'] ?? ''}';
+    final entryIdRaw = raw['entryId'];
+    return RunRecord(
+      id: id,
+      sourceFormat: '${raw['sourceFormat'] ?? 'gpx'}',
+      sourceFileName: '${raw['sourceFileName'] ?? ''}',
+      fileSha256: '${raw['fileSha256'] ?? ''}',
+      fingerprint: '${raw['fingerprint'] ?? ''}',
+      title: raw['title'] is String ? raw['title'] as String : null,
+      sportLabel:
+          raw['sportLabel'] is String ? raw['sportLabel'] as String : null,
+      startMs: startMs,
+      endMs: endMs,
+      elapsedSec: elapsedSec,
+      movingSec: asInt(raw['movingSec']),
+      distanceMeters: distance,
+      paceSecPerMile: asDouble(raw['paceSecPerMile']),
+      avgHrBpm: asInt(raw['avgHrBpm']),
+      maxHrBpm: asInt(raw['maxHrBpm']),
+      calories: asInt(raw['calories']),
+      elevationGainM: asDouble(raw['elevationGainM']),
+      hrSeries: series,
+      entryId: entryIdRaw is String && entryIdRaw.isNotEmpty
+          ? entryIdRaw
+          : null,
+      entryLinkState: RunEntryLinkState.values
+          .where((s) => s.name == stateName)
+          .firstOrNull,
+      importedAtMs: asInt(raw['importedAtMs']) ?? 0,
+    );
+  }
+}
+
+class RunStore {
+  static const String storageKey = 'runs_v1';
+
+  static final RunStore instance = RunStore._internal();
+  RunStore._internal();
+
+  /// A fresh, non-singleton instance (the WorkoutSyncStore
+  /// .testInstance pattern).
+  factory RunStore.testInstance() => RunStore._internal();
+
+  Future<String?> Function(String key) _read =
+      (key) => const FlutterSecureStorage().read(key: key);
+  Future<void> Function(String key, String value) _write = (key, value) =>
+      const FlutterSecureStorage().write(key: key, value: value);
+  Future<void> Function(String key) _delete =
+      (key) => const FlutterSecureStorage().delete(key: key);
+
+  @visibleForTesting
+  void debugSetStore({
+    required Future<String?> Function(String key) read,
+    required Future<void> Function(String key, String value) write,
+    Future<void> Function(String key)? delete,
+  }) {
+    _read = read;
+    _write = write;
+    if (delete != null) _delete = delete;
+  }
+
+  @visibleForTesting
+  void debugReset() => _resetMemory();
+
+  void _resetMemory() {
+    _runs.clear();
+    _reverse.clear();
+    _ownerEmail = null;
+    _warmed = false;
+    _warmLoadedUnownedData = false;
+  }
+
+  final Map<String, RunRecord> _runs = {};
+
+  /// Reverse index entryId → run id, for the History delete hook.
+  final Map<String, String> _reverse = {};
+
+  String? _ownerEmail;
+  String? get ownerEmail => _ownerEmail;
+
+  bool _warmed = false;
+  bool get isWarmed => _warmed;
+
+  bool _warmLoadedUnownedData = false;
+
+  /// True when the disk warm adopted populated data with no
+  /// verified owner (the H1-04 state): callers that cannot prove
+  /// the owner must treat the store as read-only.
+  bool get warmLoadedUnownedData =>
+      _warmLoadedUnownedData && _ownerEmail == null && _runs.isNotEmpty;
+
+  /// All runs, newest first.
+  List<RunRecord> get runs {
+    final list = _runs.values.toList()
+      ..sort((a, b) => b.startMs.compareTo(a.startMs));
+    return List.unmodifiable(list);
+  }
+
+  RunRecord? runById(String id) => _runs[id];
+
+  RunRecord? recordForEntry(String entryId) {
+    final id = _reverse[entryId];
+    return id == null ? null : _runs[id];
+  }
+
+  RunRecord? findByFileSha(String fileSha256) {
+    for (final r in _runs.values) {
+      if (r.fileSha256 == fileSha256) return r;
+    }
+    return null;
+  }
+
+  RunRecord? findByFingerprint(String fingerprint) {
+    for (final r in _runs.values) {
+      if (r.fingerprint == fingerprint) return r;
+    }
+    return null;
+  }
+
+  /// Windows of runs whose History entry was deleted (link
+  /// tombstoned): the workout-sync consult skips HC sessions
+  /// whose window matches one of these (SPEC decision 3).
+  List<({int startMs, int endMs})> tombstonedWindows() => [
+        for (final r in _runs.values)
+          if (r.isTombstoned) (startMs: r.startMs, endMs: r.endMs),
+      ];
+
+  static String? _normalizeEmail(String? email) {
+    final e = email?.trim().toLowerCase();
+    return (e == null || e.isEmpty) ? null : e;
+  }
+
+  // ── Warm / owner binding (WorkoutSyncStore contract) ─────────
+
+  Future<void> warmFromDisk({String? currentEmail}) async {
+    final expected = _normalizeEmail(currentEmail);
+    if (_warmed) {
+      if (currentEmail != null) await clearIfOwnerMismatch(currentEmail);
+      return;
+    }
+    String? raw;
+    try {
+      raw = await _read(storageKey);
+    } catch (_) {
+      return; // stay unwarmed; persist stays gated (H1-04)
+    }
+    if (raw == null || raw.isEmpty) {
+      if (expected != null) _ownerEmail = expected;
+      _warmed = true;
+      return;
+    }
+    Map<String, dynamic>? map;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) map = decoded;
+    } catch (_) {
+      map = null;
+    }
+    if (map == null) {
+      if (expected != null) _ownerEmail = expected;
+      _warmed = true;
+      return;
+    }
+    final blobOwner = _normalizeEmail(map['ownerEmail']?.toString());
+    final runsRaw = map['runs'];
+    final hasData = runsRaw is Map && runsRaw.isNotEmpty;
+    if (expected != null &&
+        blobOwner != expected &&
+        (blobOwner != null || hasData)) {
+      _resetMemory();
+      _warmed = true;
+      _ownerEmail = expected;
+      try {
+        await _delete(storageKey);
+      } catch (_) {}
+      return;
+    }
+    if (runsRaw is Map) {
+      for (final entry in runsRaw.entries) {
+        final record = RunRecord.fromJson(entry.value);
+        if (record == null) continue;
+        _runs[record.id] = record;
+        final entryId = record.entryId;
+        if (entryId != null && !record.isTombstoned) {
+          _reverse[entryId] = record.id;
+        }
+      }
+    }
+    _ownerEmail = blobOwner;
+    if (expected != null) _ownerEmail = expected;
+    _warmLoadedUnownedData = _runs.isNotEmpty && _ownerEmail == null;
+    _warmed = true;
+  }
+
+  Future<void> _ensureWarmed() async {
+    if (!_warmed) await warmFromDisk();
+  }
+
+  /// Ownership enforcement — the sibling-store contract. Never
+  /// throws. Returns true when a populated foreign/unowned store
+  /// was dropped.
+  Future<bool> clearIfOwnerMismatch(String? email) async {
+    final expected = _normalizeEmail(email);
+    if (expected == null) return false;
+    await _ensureWarmed();
+    final hasData = _runs.isNotEmpty;
+    if (_ownerEmail == expected) return false;
+    if (_ownerEmail == null && !hasData) {
+      _ownerEmail = expected;
+      return false;
+    }
+    await clear();
+    _ownerEmail = expected;
+    return true;
+  }
+
+  /// Wipes memory + disk (owner-mismatch drop). Never throws.
+  Future<void> clear() async {
+    _resetMemory();
+    _warmed = true;
+    try {
+      await _delete(storageKey);
+    } catch (_) {}
+  }
+
+  /// Persists the current memory state. Returns false when the
+  /// write failed (or the store never warmed) — callers that
+  /// promised the user a stored run MUST surface that honestly
+  /// (Juno §A: never a phantom import). Never throws.
+  Future<bool> persist() async {
+    if (!_warmed) return false;
+    try {
+      await _write(
+        storageKey,
+        jsonEncode({
+          'ownerEmail': _ownerEmail,
+          'runs': {
+            for (final e in _runs.entries) e.key: e.value.toJson(),
+          },
+        }),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // ── Mutations ────────────────────────────────────────────────
+
+  /// Adds [record] and persists. The HR series is re-capped here
+  /// (Juno §A hard cap): bpm > 0 only, downsampled to ≤512.
+  /// Returns false — with memory rolled back — when the persist
+  /// fails, so an import can never claim a run it did not store.
+  Future<bool> addRun(RunRecord record) async {
+    await _ensureWarmed();
+    final capped = record.hrSeries.length > kRunHrSeriesCap ||
+            record.hrSeries.any((s) => s.bpm <= 0)
+        ? record.copyWithSeries(
+            downsampleHrForChart(
+              validHrSamples(record.hrSeries),
+              kRunHrSeriesCap,
+            ),
+          )
+        : record;
+    final prior = _runs[capped.id];
+    _runs[capped.id] = capped;
+    final entryId = capped.entryId;
+    if (entryId != null && !capped.isTombstoned) {
+      _reverse[entryId] = capped.id;
+    }
+    if (await persist()) return true;
+    // Roll back: the run is NOT stored.
+    if (prior == null) {
+      _runs.remove(capped.id);
+    } else {
+      _runs[capped.id] = prior;
+    }
+    if (entryId != null) _reverse.remove(entryId);
+    if (prior?.entryId != null) _reverse[prior!.entryId!] = capped.id;
+    return false;
+  }
+
+  /// Removes the record for [id] and persists; returns the
+  /// removed record (the Undo snapshot), or null when absent or
+  /// the persist failed (record restored in that case).
+  Future<RunRecord?> removeRun(String id) async {
+    await _ensureWarmed();
+    final prior = _runs[id];
+    if (prior == null) return null;
+    _runs.remove(id);
+    final entryId = prior.entryId;
+    if (entryId != null) _reverse.remove(entryId);
+    if (await persist()) return prior;
+    _runs[id] = prior;
+    if (entryId != null) _reverse[entryId] = id;
+    return null;
+  }
+
+  /// Restores a record captured by [removeRun] / a delete
+  /// snapshot (Undo). Returns the persist result.
+  Future<bool> restoreRun(RunRecord record) async {
+    await _ensureWarmed();
+    _runs[record.id] = record;
+    final entryId = record.entryId;
+    if (entryId != null && !record.isTombstoned) {
+      _reverse[entryId] = record.id;
+    }
+    return persist();
+  }
+
+  /// Sets (or replaces) the History-entry link on a record and
+  /// persists. Returns the persist result.
+  Future<bool> setEntryLink(
+    String runId, {
+    required String entryId,
+    required RunEntryLinkState state,
+  }) async {
+    await _ensureWarmed();
+    final prior = _runs[runId];
+    if (prior == null) return false;
+    final oldEntryId = prior.entryId;
+    if (oldEntryId != null) _reverse.remove(oldEntryId);
+    _runs[runId] = prior.copyWith(entryId: entryId, entryLinkState: state);
+    _reverse[entryId] = runId;
+    if (await persist()) return true;
+    _runs[runId] = prior;
+    _reverse.remove(entryId);
+    if (oldEntryId != null) _reverse[oldEntryId] = runId;
+    return false;
+  }
+
+  /// Tombstones the entry link for [entryId] (the History delete
+  /// hook): the record stays (Runs is the detail's home), marked
+  /// tombstoned with its entry link dropped, so neither a
+  /// re-upload nor a later HC sync recreates the entry. Returns
+  /// the PRIOR record so Undo/failure paths restore it exactly,
+  /// or null when the entry was never linked to a run.
+  Future<RunRecord?> tombstoneForEntry(String entryId) async {
+    await _ensureWarmed();
+    final runId = _reverse[entryId];
+    if (runId == null) return null;
+    final prior = _runs[runId];
+    if (prior == null) return null;
+    if (!prior.isTombstoned) {
+      _runs[runId] = prior.copyWith(
+        clearEntry: true,
+        entryLinkState: RunEntryLinkState.tombstoned,
+      );
+      _reverse.remove(entryId);
+      await persist();
+    }
+    return prior;
+  }
+
+  /// Restores a record captured by [tombstoneForEntry] or
+  /// [removeRun] exactly (delete-failure / Undo symmetry).
+  Future<void> restoreRecord(RunRecord prior) async {
+    await restoreRun(prior);
+  }
+}
+
+extension on RunRecord {
+  RunRecord copyWithSeries(List<HrSample> series) => RunRecord(
+        id: id,
+        sourceFormat: sourceFormat,
+        sourceFileName: sourceFileName,
+        fileSha256: fileSha256,
+        fingerprint: fingerprint,
+        title: title,
+        sportLabel: sportLabel,
+        startMs: startMs,
+        endMs: endMs,
+        elapsedSec: elapsedSec,
+        movingSec: movingSec,
+        distanceMeters: distanceMeters,
+        paceSecPerMile: paceSecPerMile,
+        avgHrBpm: avgHrBpm,
+        maxHrBpm: maxHrBpm,
+        calories: calories,
+        elevationGainM: elevationGainM,
+        hrSeries: series,
+        entryId: entryId,
+        entryLinkState: entryLinkState,
+        importedAtMs: importedAtMs,
+      );
+}
+
+extension<T> on Iterable<T> {
+  T? get firstOrNull => isEmpty ? null : first;
+}

@@ -44,6 +44,7 @@ import 'dart:async';
 
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/workout_sync_store.dart';
@@ -77,10 +78,22 @@ const int kWorkoutOverlapGraceMs = 10 * 60 * 1000;
 /// from any aggregate is missing data (the parse in
 /// [WorkoutSession.tryParse] already nulled it; the guards here
 /// keep directly-constructed sessions honest too).
-String workoutMetricsLine(WorkoutSession session) {
+String workoutMetricsLine(
+  WorkoutSession session, {
+  String? distanceText,
+  String? paceText,
+}) {
   final parts = <String>[];
   final title = session.title?.trim() ?? '';
   if (title.isNotEmpty) parts.add(title);
+  // Runs tool (Nov 29, 2026): additive distance/pace parts for
+  // imported-run entries (Juno §B fixed order: title, distance,
+  // pace, calories, HR). HC sessions never pass them, so the
+  // line for every existing synced entry is byte-identical.
+  final distance = distanceText?.trim() ?? '';
+  if (distance.isNotEmpty) parts.add(distance);
+  final pace = paceText?.trim() ?? '';
+  if (pace.isNotEmpty) parts.add(pace);
   final kcalActive = session.kcalActive;
   final kcalTotal = session.kcalTotal;
   if (kcalActive != null && kcalActive > 0) {
@@ -157,6 +170,13 @@ class WorkoutSyncService {
       flushOutbox: () async {
         await outbox.flush(backend);
       },
+      // Runs tool tombstone consult (SPEC decision 3): windows
+      // of imported runs whose History entry was deleted. The
+      // store is warmed at bootstrap beside this one; an
+      // unwarmed store knows no windows and answers empty.
+      runTombstoneWindows: () => RunStore.instance.isWarmed
+          ? RunStore.instance.tombstonedWindows()
+          : const [],
     );
   }
 
@@ -175,8 +195,10 @@ class WorkoutSyncService {
     required this._allocateId,
     required this._stageEntry,
     required this._flushOutbox,
+    List<({int startMs, int endMs})> Function()? runTombstoneWindows,
     int Function()? nowMs,
-  }) : _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
+  })  : _runTombstoneWindows = runTombstoneWindows ?? (() => const []),
+        _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
   final WorkoutSyncStore store;
   final LogEntryOutbox outbox;
@@ -189,6 +211,12 @@ class WorkoutSyncService {
   final Future<String> Function() _allocateId;
   final Future<bool> Function(QuickLogEntry entry) _stageEntry;
   final Future<void> Function() _flushOutbox;
+
+  /// Tombstoned imported-run windows (Runs tool, SPEC decision
+  /// 3): a session whose window matches one was already imported
+  /// as a run and its History entry deliberately deleted — sync
+  /// must not resurrect it. Empty by default in tests.
+  final List<({int startMs, int endMs})> Function() _runTombstoneWindows;
   final int Function() _nowMs;
 
   /// The read window: always the native cap, the exact depth
@@ -412,6 +440,14 @@ class WorkoutSyncService {
             continue;
           }
 
+          // 1b. Runs-tool tombstone consult (SPEC decision 3):
+          //    this session was imported as a run file and its
+          //    History entry was deleted (the run's link is
+          //    tombstoned in RunStore). Never resurrect it —
+          //    skip creation exactly like a tombstoned link
+          //    above: not a failure, never counted as skipped.
+          if (_matchesRunTombstone(session)) continue;
+
           // 2. Manual-overlap match → link, don't create.
           final match = _overlapMatch(session, merged);
           if (match != null) {
@@ -487,6 +523,26 @@ class WorkoutSyncService {
       abortCode ??= e.runtimeType.toString();
       return await finish(false);
     }
+  }
+
+  /// True when [session]'s window overlaps a tombstoned
+  /// imported run's window, expanded by the same ±10-minute
+  /// grace as the overlap rule. A throwing consult answers
+  /// false (fail-open toward the normal sync path — the consult
+  /// is a suppression, never a creation gate).
+  bool _matchesRunTombstone(WorkoutSession session) {
+    final List<({int startMs, int endMs})> windows;
+    try {
+      windows = _runTombstoneWindows();
+    } catch (_) {
+      return false;
+    }
+    for (final w in windows) {
+      if (session.endMs < w.startMs - kWorkoutOverlapGraceMs) continue;
+      if (session.startMs > w.endMs + kWorkoutOverlapGraceMs) continue;
+      return true;
+    }
+    return false;
   }
 
   /// The §4 overlap candidate for [session] among [merged]
