@@ -11,6 +11,7 @@ import 'package:tabs_lab/src/data/billing_play_store.dart';
 import 'package:tabs_lab/src/data/revenuecat_purchases_store.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
 import 'package:tabs_lab/src/data/coach_memory_store.dart';
+import 'package:tabs_lab/src/data/cosmetics_service.dart';
 import 'package:tabs_lab/src/data/crash_reporting.dart';
 import 'package:tabs_lab/src/data/first_run_sync.dart';
 import 'package:tabs_lab/src/data/knowledge_documents.dart';
@@ -157,6 +158,14 @@ Future<void> _bootstrap() async {
     // TodaySummaryCache.load — a foreign blob is wiped, never
     // seeded.
     TodaySummaryCache.instance.warmFromDisk(currentEmail: sessionEmail),
+    // Bandit cosmetics cold-start fix (Nov 29, 2026) — same
+    // account-bound warm for the cosmetics hydration blob: the
+    // equipped Bandit/chair/book look from the last adopted
+    // profile payload is seeded into CosmeticsService BEFORE the
+    // first frame, so a cold start paints the real look instead
+    // of the defaults while the profile pull is still in flight.
+    // Local read only, zero network; never throws.
+    CosmeticsService.instance.hydrateFromDisk(currentEmail: sessionEmail),
   ]);
   LaunchTrace.instance.mark(LaunchTrace.cachesWarmed);
   // Dev-only app background override (Nov 19, 2026): load the
@@ -1055,6 +1064,7 @@ class _AppFlowState extends State<AppFlow>
       // fake-async-driven flows; the harness deadlock lesson).
       unawaited(StreakStore.instance.clearIfOwnerMismatch(email));
       unawaited(GemService.instance.clearIfOwnerMismatch(email));
+      unawaited(CosmeticsService.instance.clearIfOwnerMismatch(email));
       unawaited(BadgeService.instance.clearIfOwnerMismatch(email));
       unawaited(MedicationChangeEventOutbox.instance.clearIfOwnerMismatch(email));
       // C-08: same restore-claim enforcement for the pending
@@ -1325,6 +1335,7 @@ class _AppFlowState extends State<AppFlow>
     // for the local streak record.
     unawaited(StreakStore.instance.clearIfOwnerMismatch(email));
     unawaited(GemService.instance.clearIfOwnerMismatch(email));
+    unawaited(CosmeticsService.instance.clearIfOwnerMismatch(email));
       unawaited(BadgeService.instance.clearIfOwnerMismatch(email));
     // Optimistic logging: a previous account's unconfirmed entries
     // must never render under, or push into, the new account.
@@ -1770,6 +1781,7 @@ class _AppFlowState extends State<AppFlow>
     // for the local streak record.
     unawaited(StreakStore.instance.clearIfOwnerMismatch(email));
     unawaited(GemService.instance.clearIfOwnerMismatch(email));
+    unawaited(CosmeticsService.instance.clearIfOwnerMismatch(email));
       unawaited(BadgeService.instance.clearIfOwnerMismatch(email));
     unawaited(LogEntryOutbox.instance.clearIfOwnerMismatch(email));
     // R70 fix pass (Vera F1 / Juno C1) — same owner-mismatch
