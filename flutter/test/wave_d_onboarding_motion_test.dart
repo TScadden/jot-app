@@ -151,7 +151,11 @@ void main() {
 
       setHost(() => segment = 3);
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 125));
+      // 175 ms into the 250 ms tween the fill position is 2.4:
+      // segment 3 is 40% filled — strictly between the two colors
+      // (at exactly 125 ms the position is 2.0 and segment 3 is
+      // still untouched, so the probe must sit past halfway).
+      await tester.pump(const Duration(milliseconds: 175));
       final mid = _segmentColor(tester, 3);
       expect(mid, isNot(NotelColors.primary));
       expect(mid, isNot(NotelColors.surfaceHigh));
