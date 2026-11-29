@@ -47,8 +47,6 @@ import 'package:tabs_lab/src/features/badges/badge_widget.dart';
 import 'package:tabs_lab/src/features/badges/badges_screen.dart';
 import 'package:tabs_lab/src/features/connections/connections_screen.dart';
 import 'package:tabs_lab/src/features/home/bandit_reading_slot.dart';
-import 'package:tabs_lab/src/features/home/daily_score_circle.dart';
-import 'package:tabs_lab/src/features/home/daily_score_vocabulary.dart';
 import 'package:tabs_lab/src/features/home/event_counter_rotator.dart';
 import 'package:tabs_lab/src/features/home/daily_score_screen.dart';
 import 'package:tabs_lab/src/features/home/checkin_sheets.dart';
@@ -3984,34 +3982,16 @@ class _HomeScreenState extends State<HomeScreen>
                         ],
                       ),
                     ),
-                    SizedBox(
-                      width: 62,
-                      child: Semantics(
-                        button: true,
-                        label: _todayScore == null
-                            ? (_todayScorePending
-                                ? 'Daily Score, waiting for today\'s health data'
-                                : 'Daily Score, building baseline')
-                            : 'Daily Score $_todayScore, '
-                                '${bandForScore(_todayScore!).label}',
-                        child: InkWell(
-                          onTap: () => unawaited(_openDailyScore()),
-                          borderRadius: BorderRadius.circular(12),
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(
-                                minWidth: 48, minHeight: 48),
-                            child: Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 4),
-                              child: DailyScoreFace(
-                                score: _todayScore,
-                                size: 54,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
+                    // UXPeak fix (Nov 29, 2026; Juno item 2): the
+                    // Daily Score left the corner band — it now
+                    // sits on the Today Summary card face as its
+                    // weighted key metric (see TodaySummaryCard).
+                    // The band keeps streak/gems only. This slot
+                    // stays as an empty 62×54 placeholder so the
+                    // band's geometry — the center slot's position
+                    // and the header axes — is byte-for-byte the
+                    // layout it was: nothing else on Home moves.
+                    const SizedBox(width: 62, height: 54),
                       ],
                     ),
                     // The streak stack overlay (gem pill fit
@@ -4143,6 +4123,13 @@ class _HomeScreenState extends State<HomeScreen>
                         // instead of waiting for an incidental
                         // trigger.
                         backend: _backend,
+                        // UXPeak fix (Nov 29, 2026): the Daily
+                        // Score promoted into the card face (see
+                        // TodaySummaryCard.dailyScore).
+                        dailyScore: _todayScore,
+                        dailyScorePending: _todayScorePending,
+                        onDailyScoreTap: () =>
+                            unawaited(_openDailyScore()),
                         onPlanActionLanded: _onTodayPlanActionLanded,
                         notificationService: _checkInNotifs,
                         migraineController: widget.migraineController,

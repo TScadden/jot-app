@@ -170,16 +170,30 @@ void main() {
     );
   });
 
-  testWidgets('list row renders date, distance, duration, pace, avg HR',
-      (tester) async {
+  testWidgets(
+      'list row renders date, distance, duration, pace, avg HR — '
+      'distance on the primary line, date on the secondary '
+      '(UXPeak fix, Nov 29 2026)', (tester) async {
     final h = _Harness();
     await h.init();
     await h.service().importParsed(_parsed());
     await h.pumpScreen(tester);
-    expect(find.text('Nov 20, 2026'), findsOneWidget);
+    // Primary line: distance alone, stepped up (15sp bold).
+    final primary = tester.widget<Text>(find.text('5.00 mi'));
+    expect(primary.style?.fontSize, 15);
+    expect(primary.style?.fontWeight, FontWeight.bold);
+    // Secondary line: date first, then duration, pace, avg HR.
     // Pace derives from moving time when derived (2700 s / 5 mi).
-    expect(find.text('5.00 mi · 47:00 · 9:00/mi · avg HR 152'),
-        findsOneWidget);
+    final secondary = tester.widget<Text>(
+        find.text('Nov 20, 2026 · 47:00 · 9:00/mi · avg HR 152'));
+    expect(secondary.style?.fontSize, 12);
+    expect(secondary.style?.fontWeight, isNot(FontWeight.bold));
+    // The primary line sits above the secondary line.
+    expect(
+      tester.getTopLeft(find.text('5.00 mi')).dy,
+      lessThan(
+          tester.getTopLeft(find.text('Nov 20, 2026 · 47:00 · 9:00/mi · avg HR 152')).dy),
+    );
   });
 
   testWidgets('detail shows Juno labels, Moving time only when derived, '
@@ -188,7 +202,7 @@ void main() {
     await h.init();
     await h.service().importParsed(_parsed());
     await h.pumpScreen(tester);
-    await tester.tap(find.text('Nov 20, 2026'));
+    await tester.tap(find.text('5.00 mi'));
     await tester.pumpAndSettle();
     expect(find.byType(RunDetailScreen), findsOneWidget);
     expect(find.text('Run details'), findsOneWidget);
@@ -218,7 +232,7 @@ void main() {
         _parsed(movingSec: null, calories: null, elevation: null,
             withHr: false));
     await h.pumpScreen(tester);
-    await tester.tap(find.text('Nov 20, 2026'));
+    await tester.tap(find.text('5.00 mi'));
     await tester.pumpAndSettle();
     expect(find.text('Moving time'), findsNothing);
     expect(find.text('Calories'), findsNothing);
@@ -251,8 +265,10 @@ void main() {
     await tester.tap(find.text('Import run'));
     await tester.pumpAndSettle();
     expect(find.text('Import this run?'), findsNothing);
-    // The imported run is listed, read back from the store.
-    expect(find.text('Nov 20, 2026'), findsOneWidget);
+    // The imported run is listed, read back from the store
+    // (primary line = its distance; the date rides the
+    // secondary line since the Nov 29, 2026 UXPeak fix).
+    expect(find.text('0.62 mi'), findsOneWidget);
     expect((await h.freshStore()).runs, hasLength(1));
     expect(h.outbox.entries.single.chips, 'Workout, Run Import');
   });
@@ -338,7 +354,7 @@ void main() {
     await h.init();
     await h.service().importParsed(_parsed());
     await h.pumpScreen(tester);
-    await tester.tap(find.text('Nov 20, 2026'));
+    await tester.tap(find.text('5.00 mi'));
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.delete));
     await tester.pumpAndSettle();
@@ -366,11 +382,11 @@ void main() {
 
     await tester.tap(find.text('Undo'));
     for (var i = 0;
-        i < 20 && find.text('Nov 20, 2026').evaluate().isEmpty;
+        i < 20 && find.text('5.00 mi').evaluate().isEmpty;
         i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
-    expect(find.text('Nov 20, 2026'), findsOneWidget);
+    expect(find.text('5.00 mi'), findsOneWidget);
     expect((await h.freshStore()).runs, hasLength(1));
     expect(h.outbox.entries, hasLength(1));
   });

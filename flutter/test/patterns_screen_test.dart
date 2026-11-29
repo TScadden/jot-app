@@ -111,21 +111,28 @@ List<String> allRenderedTexts(WidgetTester tester) => [
     ];
 
 void main() {
-  testWidgets('S2 sentence is byte-exact for F1a; S3 + S8 + lag line render',
+  testWidgets(
+      'S2 sentence is byte-exact for F1a (median inline, Juno Nov 29 '
+      '2026); S8 + lag line render; no per-card S3 caption',
       (tester) async {
     await pumpPatterns(tester, [f1aNumbers()]);
     expect(
       find.text(
-          'On nights under 6 hours of sleep (7 days), your Daily Score averaged 71. On nights with 6 or more hours of sleep (9 days), it averaged 80.'),
+          'On nights under 6 hours of sleep (7 days), your Daily Score averaged 71 · middle score 70. On nights with 6 or more hours of sleep (9 days), it averaged 80 · middle score 81.'),
       findsOneWidget,
     );
     expect(find.text(correlationLagHeader), findsOneWidget);
     expect(find.text('Your score the next day'), findsOneWidget);
-    expect(find.text(correlationCaption), findsOneWidget);
+    // Juno, Nov 29, 2026: the not-a-cause caution prints once per
+    // screen, in the intro — never as a per-card caption widget.
+    expect(find.text(correlationCaption), findsNothing);
+    expect(find.text(correlationIntro), findsOneWidget);
     expect(find.text('Last 90 days · through 2026-10-20'), findsOneWidget);
   });
 
-  testWidgets('S3 present on every numbers card', (tester) async {
+  testWidgets(
+      'S3 caption on NO numbers card (Juno Nov 29 2026: intro only)',
+      (tester) async {
     await pumpPatterns(tester, [
       f1aNumbers(),
       rec(
@@ -138,7 +145,8 @@ void main() {
         ],
       ),
     ]);
-    expect(find.text(correlationCaption), findsNWidgets(2));
+    expect(find.text(correlationCaption), findsNothing);
+    expect(find.text(correlationIntro), findsOneWidget);
   });
 
   testWidgets('detail expansion shows median lines per group',
@@ -179,7 +187,7 @@ void main() {
       ),
     ]);
     const primarySentence =
-        'On nights under 6 hours of sleep (7 days), your Daily Score averaged 71. On nights with 6 or more hours of sleep (9 days), it averaged 80.';
+        'On nights under 6 hours of sleep (7 days), your Daily Score averaged 71 · middle score 70. On nights with 6 or more hours of sleep (9 days), it averaged 80 · middle score 81.';
     expect(find.text(primarySentence), findsOneWidget);
     // Expand the detail section: the primary S2 sentence must still
     // appear exactly once, and no component average or median may
@@ -203,8 +211,9 @@ void main() {
   });
 
   testWidgets(
-      'Vera condition 2: S3 caption renders on every card — numbers, '
-      'progress, and unavailable', (tester) async {
+      'Vera condition 2 (revised, Juno Nov 29 2026): S3 caption '
+      'renders on NO card — numbers, progress, and unavailable',
+      (tester) async {
     await pumpPatterns(tester, [
       f1aNumbers(),
       rec(
@@ -218,7 +227,8 @@ void main() {
       ),
       rec(familyId: 'F2', splitId: '', state: InsightState.unavailable),
     ]);
-    expect(find.text(correlationCaption), findsNWidgets(3));
+    expect(find.text(correlationCaption), findsNothing);
+    expect(find.text(correlationIntro), findsOneWidget);
   });
 
   testWidgets('S6 progress card contains NO average text', (tester) async {
@@ -302,14 +312,15 @@ void main() {
       ),
     ]);
     // The S7 sentence renders exactly once for the whole family,
-    // and exactly three cards render in total (one S3 caption per
-    // card): F1 progress, the collapsed F2 card, F3 progress.
+    // and exactly three cards render in total: F1 progress, the
+    // collapsed F2 card, F3 progress. (No per-card S3 captions
+    // since Juno's Nov 29, 2026 ruling — the intro carries it.)
     expect(
       find.text(
           'This pattern needs salt and fluid logging. There is no recorded salt and fluid intake in Tabs yet.'),
       findsOneWidget,
     );
-    expect(find.text(correlationCaption), findsNWidgets(3));
+    expect(find.text(correlationCaption), findsNothing);
     // The collapsed card carries NO split header (Juno (b) point 3:
     // neither header alone heads a card standing for the family).
     expect(find.text('Fluid target'), findsNothing);
@@ -476,7 +487,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.textContaining('Last 90 days'), findsNothing);
-    expect(find.text(correlationCaption), findsOneWidget);
+    expect(find.text(correlationCaption), findsNothing);
   });
 
   testWidgets('F5 header falls back to subjectName', (tester) async {
@@ -510,7 +521,7 @@ void main() {
           'A flare was logged on 3 of the 8 days after days your logged intake reached your target, and on 5 of the 9 days after days your logged intake was below your target.'),
       findsOneWidget,
     );
-    expect(find.text(correlationCaption), findsOneWidget);
+    expect(find.text(correlationCaption), findsNothing);
     expect(find.text('Last 90 days · through 2026-10-20'), findsOneWidget);
     for (final text in allRenderedTexts(tester)) {
       expect(text.contains('%'), isFalse, reason: '% in rendered: $text');
@@ -656,7 +667,7 @@ void main() {
       expect(find.text(correlationMembershipPendingLabel), findsNothing);
       expect(
         find.text(
-            'On nights under 6 hours of sleep (7 days), your Daily Score averaged 71. On nights with 6 or more hours of sleep (9 days), it averaged 80.'),
+            'On nights under 6 hours of sleep (7 days), your Daily Score averaged 71 · middle score 70. On nights with 6 or more hours of sleep (9 days), it averaged 80 · middle score 81.'),
         findsOneWidget,
       );
     });
@@ -674,7 +685,7 @@ void main() {
       await pumpPatterns(tester, [f1aNumbers()], isUnlimited: null);
       expect(
         find.text(
-            'On nights under 6 hours of sleep (7 days), your Daily Score averaged 71. On nights with 6 or more hours of sleep (9 days), it averaged 80.'),
+            'On nights under 6 hours of sleep (7 days), your Daily Score averaged 71 · middle score 70. On nights with 6 or more hours of sleep (9 days), it averaged 80 · middle score 81.'),
         findsOneWidget,
       );
       expect(find.text(correlationMembershipPendingLabel), findsNothing);

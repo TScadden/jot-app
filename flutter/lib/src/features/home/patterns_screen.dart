@@ -664,9 +664,11 @@ class _InsightCardState extends State<_InsightCard> {
             groupALabel: a.label,
             groupAN: a.n,
             groupAMean: a.mean!,
+            groupAMedian: a.median,
             groupBLabel: b.label,
             groupBN: b.n,
             groupBMean: b.mean!,
+            groupBMedian: b.median,
           ),
         ),
       );
@@ -695,9 +697,10 @@ class _InsightCardState extends State<_InsightCard> {
       out.add(const SizedBox(height: 8));
       out.add(s8);
     }
-    out.add(const SizedBox(height: 8));
-    out.add(_captionText(correlationCaption));
+    // No per-card S3 caption (Juno, Nov 29, 2026): the caution
+    // prints once per screen, in the intro.
     if (!_isIncidence) {
+      out.add(const SizedBox(height: 8));
       out.add(_detailExpansion());
     }
     return out;
@@ -739,9 +742,8 @@ class _InsightCardState extends State<_InsightCard> {
       ],
       const SizedBox(height: 8),
       _captionText(medWindowRuleNote),
-      const SizedBox(height: 8),
-      _captionText(correlationCaption),
-      // No S8 on F5: the family is event-anchored, not windowed.
+      // No per-card S3 caption (Juno, Nov 29, 2026) and no S8 on
+      // F5: the family is event-anchored, not windowed.
     ];
   }
 
@@ -814,18 +816,15 @@ class _InsightCardState extends State<_InsightCard> {
       out.add(const SizedBox(height: 8));
       out.add(s8);
     }
-    // S3 caption: Juno's ruling is "every card, every time".
-    out.add(const SizedBox(height: 8));
-    out.add(_captionText(correlationCaption));
+    // No per-card S3 caption (Juno, Nov 29, 2026): the caution
+    // prints once per screen, in the intro.
     return out;
   }
 
   List<Widget> _unavailableChildren() {
     return [
       _bodyText(_isF5 ? correlationUnavailableF5 : correlationUnavailableF2),
-      const SizedBox(height: 8),
-      // S3 caption: Juno's ruling is "every card, every time".
-      _captionText(correlationCaption),
+      // No per-card S3 caption (Juno, Nov 29, 2026).
     ];
   }
 }

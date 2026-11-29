@@ -274,8 +274,12 @@ class _RunsToolScreenState extends State<RunsToolScreen> {
   }
 }
 
-/// One list row: date, distance, duration, pace, avg HR when
-/// present — factual fields only, in Juno §E order.
+/// One list row: distance steps up to the primary line (15sp
+/// bold); the date drops to the secondary line with duration,
+/// pace, avg HR when present — factual fields only, in Juno §E
+/// order. (UXPeak fix, Nov 29, 2026: the row promotes what the
+/// run was over when it happened. Rows only — the detail screen
+/// is unchanged.)
 class _RunRow extends StatelessWidget {
   final RunRecord record;
   final void Function(RunRecord record) onTap;
@@ -285,7 +289,7 @@ class _RunRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final parts = <String>[
-      formatRunDistance(record.distanceMeters),
+      formatRunDate(record.startMs),
       formatRunDuration(record.elapsedSec),
       if (record.paceSecPerMile != null)
         formatRunPace(record.paceSecPerMile!),
@@ -313,7 +317,7 @@ class _RunRow extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      formatRunDate(record.startMs),
+                      formatRunDistance(record.distanceMeters),
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.bold,
