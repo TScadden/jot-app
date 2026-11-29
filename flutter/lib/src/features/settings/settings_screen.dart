@@ -2352,12 +2352,21 @@ class _SettingsScreenState extends State<SettingsScreen>
               ctaKey: const ValueKey('membership_cta'),
               onUnlimited: () => unawaited(_reloadFromServer()),
             )
-          else
+          else ...[
             // No RC service threaded (defensive; AppFlow always
             // threads one on iOS): honest iOS unavailable block —
             // plan cards with the App Store fallback line and NO
             // purchase CTA. Never the Google Play dialog.
             ..._iosUnavailablePlans(),
+            // Wave D closing item C1 (Vera, Train 2 review
+            // follow-up): the iOS manage row also renders below
+            // the unavailable plans, for Android parity — the Play
+            // branch's fallback has always carried its manage row.
+            // Same row, same copy, same spacing discipline as the
+            // subscribed branch's rendering; no new copy.
+            const SizedBox(height: 12),
+            _iosManageRow(),
+          ],
         ] else if (_billing != null) ...[
           // Takeover Phase 2 — the REAL flow (production build):
           // live Play catalog, user-picked offer, server-verified

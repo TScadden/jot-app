@@ -17,6 +17,7 @@ import 'package:tabs_lab/src/features/onboarding/membership_onboarding_screen.da
 import 'package:tabs_lab/src/features/onboarding/onboarding_connections_screen.dart';
 import 'package:tabs_lab/src/features/onboarding/profile_setup_screen.dart';
 import 'package:tabs_lab/src/features/onboarding/setup_loading_screen.dart';
+import 'package:tabs_lab/src/theme/animations.dart';
 
 /// The flow3 onboarding steps (founder, Nov 19, 2026):
 /// consent → profileSetup → conditions → connections → gems →
@@ -265,7 +266,35 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
         if (didPop) return;
         _stepBack();
       },
-      child: switch (_step) {
+      child: AnimatedSwitcher(
+        // Wave D (D1, SCORECARD-11 §4 item 1): fade/slide step
+        // transition in the app's own motion vocabulary (fade on
+        // Curves.easeOut + a slight slide on Curves.easeOutCubic,
+        // cf. StaggeredEntrance in theme/animations.dart). Motion
+        // only — no copy, and the transition never gates a step's
+        // usability or data. Reduced motion renders the incoming
+        // step instantly (zero duration), per the animations.dart
+        // gate every other Tabs animation honors.
+        duration: animationsDisabled(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 250),
+        switchInCurve: Curves.easeOut,
+        switchOutCurve: Curves.easeIn,
+        transitionBuilder: (child, animation) => FadeTransition(
+          opacity: animation,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0.03, 0),
+              end: Offset.zero,
+            ).animate(
+              CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
+            ),
+            child: child,
+          ),
+        ),
+        child: KeyedSubtree(
+          key: ValueKey<OnboardingStep>(_step),
+          child: switch (_step) {
         OnboardingStep.consent => OnboardingConsentScreen(
             onBack: _stepBack,
             onConsent: _onConsent,
@@ -312,7 +341,9 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
             backend: widget.backend,
             onboardingSyncOutbox: widget.onboardingSyncOutbox,
           ),
-      },
+          },
+        ),
+      ),
     );
   }
 }

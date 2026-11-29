@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_day.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
@@ -365,7 +366,16 @@ class _FeelingCheckInCardState extends State<FeelingCheckInCard>
                                 level: level,
                                 onTap: widget.leaving
                                     ? null
-                                    : () => widget.onSelect(level),
+                                    : () {
+                                        // Wave D (D2a): bounded
+                                        // haptic — the streak
+                                        // screen's exact call,
+                                        // confirming the user's
+                                        // deliberate feeling-level
+                                        // selection.
+                                        HapticFeedback.lightImpact();
+                                        widget.onSelect(level);
+                                      },
                               ),
                               const SizedBox(height: 4),
                               // Juno Item 2 — visible word captions

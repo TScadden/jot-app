@@ -678,6 +678,11 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         return;
       }
       _applyLocalEntry(entry);
+      // Wave D (D2b): bounded haptic — the streak screen's exact
+      // call, confirming the user's deliberate quick-log submit.
+      // Fires ONLY here, on the staged-success path: the failed
+      // stage above and the catch below never reach it.
+      HapticFeedback.lightImpact();
       // Analytics (Nov 28, 2026): a log save succeeded (the entry
       // is durable on device). Method only — never the content.
       Analytics.capture(AnalyticsEvent.quickLogCompleted, properties: {
@@ -735,6 +740,12 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     if (!mounted) return;
     if (staged) {
       _applyLocalEntry(dupe);
+      // Wave D (D2b, Vera condition): bounded haptic — the same
+      // confirmation as the _saveEntry submit, because a one-tap
+      // re-log IS a quick-log submit. Fires ONLY here, on the
+      // staged-success path: the failed stage below never reaches
+      // it.
+      HapticFeedback.lightImpact();
       // Analytics (Nov 28, 2026): a recent-suggestion re-log both
       // starts and completes a log, with the template method.
       Analytics.capture(AnalyticsEvent.quickLogStarted, properties: {

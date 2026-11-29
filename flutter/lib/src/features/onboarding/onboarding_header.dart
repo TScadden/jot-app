@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// Round 32 — port of native `TopLogoHeader` (`TopLogoHeader.kt:28-75`),
@@ -153,7 +154,16 @@ class _TabsLogoMark extends StatelessWidget {
 /// Profile 2, Conditions 3, Connections 4, Gems 5, Membership 6.
 /// [currentSegment] is 1-based; segments up to and including it
 /// render filled.
-class OnboardingProgressBar extends StatelessWidget {
+///
+/// Wave D (D1, SCORECARD-11 §4 item 1): the fill ANIMATES between
+/// segments — when [currentSegment] changes, each segment's color
+/// lerps from the previous fill position to the new one over
+/// 250 ms. The bar renders its final state instantly on first
+/// build and whenever the OS reduced-motion setting is on (the
+/// animations.dart gate), so a settled bar's segment colors are
+/// exactly NotelColors.primary / NotelColors.surfaceHigh as
+/// before.
+class OnboardingProgressBar extends StatefulWidget {
   static const int totalSegments = 6;
 
   final int currentSegment;
@@ -161,26 +171,82 @@ class OnboardingProgressBar extends StatelessWidget {
   const OnboardingProgressBar({super.key, required this.currentSegment});
 
   @override
+  State<OnboardingProgressBar> createState() => _OnboardingProgressBarState();
+}
+
+class _OnboardingProgressBarState extends State<OnboardingProgressBar>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  /// Fill position the current tween started from / is heading to,
+  /// in segment units (2.0 = segments 1–2 filled).
+  late double _from;
+  late double _to;
+
+  @override
+  void initState() {
+    super.initState();
+    _from = _to = widget.currentSegment.toDouble();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 250),
+      // Settled at the final state: first build never animates.
+      value: 1,
+    );
+  }
+
+  @override
+  void didUpdateWidget(OnboardingProgressBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final target = widget.currentSegment.toDouble();
+    if (target == _to) return;
+    _from = _position;
+    _to = target;
+    if (animationsDisabled(context)) {
+      // Reduced motion: final state instantly.
+      _controller.value = 1;
+    } else {
+      _controller.forward(from: 0);
+    }
+  }
+
+  double get _position => _from + (_to - _from) * _controller.value;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return Row(
-      key: const ValueKey('onboarding_progress_bar'),
-      children: [
-        for (var i = 1; i <= totalSegments; i++) ...[
-          if (i > 1) const SizedBox(width: 6),
-          Expanded(
-            child: Container(
-              key: ValueKey('onboarding_progress_segment_$i'),
-              height: 6,
-              decoration: BoxDecoration(
-                color: i <= currentSegment
-                    ? NotelColors.primary
-                    : NotelColors.surfaceHigh,
-                borderRadius: BorderRadius.circular(3),
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final position = _position;
+        return Row(
+          key: const ValueKey('onboarding_progress_bar'),
+          children: [
+            for (var i = 1; i <= OnboardingProgressBar.totalSegments; i++) ...[
+              if (i > 1) const SizedBox(width: 6),
+              Expanded(
+                child: Container(
+                  key: ValueKey('onboarding_progress_segment_$i'),
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: Color.lerp(
+                      NotelColors.surfaceHigh,
+                      NotelColors.primary,
+                      (position - (i - 1)).clamp(0.0, 1.0),
+                    ),
+                    borderRadius: BorderRadius.circular(3),
+                  ),
+                ),
               ),
-            ),
-          ),
-        ],
-      ],
+            ],
+          ],
+        );
+      },
     );
   }
 }

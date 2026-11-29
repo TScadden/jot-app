@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
@@ -740,6 +741,11 @@ class _HomeScreenState extends State<HomeScreen>
     StreakCompletionResult result,
     StreakState state,
   ) async {
+    // Wave D (D2c): bounded haptic — the streak screen's exact
+    // call, at the one real Daily Summary completion (the watcher
+    // fires this exactly once per completed day, on the user's
+    // own logged actions). Never on a timer or a reminder.
+    HapticFeedback.lightImpact();
     // A completion IS a settlement: from here the settled
     // state owns the pills (Bug 3 unification).
     _streakSettleLanded = true;
