@@ -386,7 +386,7 @@ void main() {
       final outcome = await h.service().importParsed(_run());
       expect(outcome, isA<RunImportFailure>());
       expect((outcome as RunImportFailure).code, 'STAGE_FAILED');
-      expect((outcome as RunImportFailure).record, isNull);
+      expect(outcome.record, isNull);
       // No residue: the store is empty in memory AND on disk, so
       // the retry cannot hit the duplicate dialog.
       expect(h.store.runs, isEmpty);
@@ -412,7 +412,7 @@ void main() {
       final outcome = await h.service().importParsed(_run());
       expect(outcome, isA<RunImportFailure>());
       expect((outcome as RunImportFailure).code, 'ALLOCATE_FAILED');
-      expect((outcome as RunImportFailure).record, isNull);
+      expect(outcome.record, isNull);
       expect((await h.freshStore()).runs, isEmpty);
       expect(h.staged, isEmpty);
 
