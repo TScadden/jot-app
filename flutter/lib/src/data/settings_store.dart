@@ -44,9 +44,10 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 /// listeners re-read the key, they never receive a pushed value —
 /// and a cold restart re-seeds from storage exactly as before.
 /// Notification is deliberately scoped to the setters whose keys
-/// have a cross-screen live consumer: [setShowNavLabels] and —
+/// have a cross-screen live consumer: [setShowNavLabels], —
 /// since the Nav Bar Style package (Nov 24, 2026) —
-/// [setNavBarStyle]; no other key has one today.
+/// [setNavBarStyle], and — since the theme-mode package
+/// (Nov 27, 2026) — [setThemeMode]; no other key has one today.
 /// Nav Bar Style (Nov 24, 2026): the bottom navigation bar's
 /// style. [solid] is the NEW default for everyone — a fresh
 /// install, an unreadable store, and a stored garbage value all
@@ -86,6 +87,13 @@ class SettingsStore extends ChangeNotifier {
   // migrated installs).
   static const navBarStyleKey = 'settings_nav_bar_style';
   static const themeModeKey = 'settings_theme_mode';
+  // PostHog analytics opt-out (Nov 28, 2026; Juno ruling §5): the
+  // Settings → Privacy "Usage analytics" toggle. Default ON
+  // (disclosed-default). Device-only like every key in this store —
+  // never synced, and the value itself is NEVER sent as an
+  // analytics property. OFF closes the Analytics wrapper gate and
+  // calls the SDK opt-out (see analytics.dart).
+  static const usageAnalyticsKey = 'settings_usage_analytics_enabled';
   static const userContextHiddenKey = 'settings_user_context_hidden';
   static const checkInReminderKey = 'settings_checkin_reminder_enabled';
   static const lastSyncTimeKey = 'settings_last_sync_time';
@@ -239,7 +247,27 @@ class SettingsStore extends ChangeNotifier {
     return 'DARK';
   }
 
-  Future<void> setThemeMode(String v) => _write(themeModeKey, v);
+  /// Writes the mode, then notifies listeners (theme-mode
+  /// package, Nov 27, 2026): the mode now has a cross-screen live
+  /// consumer — the app root resolves the app's theme from it —
+  /// so it joins [setShowNavLabels] / [setNavBarStyle] on the
+  /// notification channel. Storage stays the source of truth;
+  /// listeners re-read the key.
+  Future<void> setThemeMode(String v) async {
+    await _write(themeModeKey, v);
+    notifyListeners();
+  }
+
+  /// Usage analytics opt-out (Juno ruling §5): default ON. The
+  /// setter notifies like [setShowNavLabels] so any live listener
+  /// re-reads the stored value; the Settings toggle additionally
+  /// drives Analytics.setEnabled directly at runtime.
+  Future<bool> getUsageAnalyticsEnabled() =>
+      _readBool(usageAnalyticsKey, true);
+  Future<void> setUsageAnalyticsEnabled(bool v) async {
+    await _writeBool(usageAnalyticsKey, v);
+    notifyListeners();
+  }
 
   /// The dev-only app background override as a '#RRGGBB' string,
   /// or null when unset (the resolved background is then the
@@ -663,6 +691,7 @@ class SettingsStore extends ChangeNotifier {
       liquidGlassKey,
       navBarStyleKey,
       themeModeKey,
+      usageAnalyticsKey,
       userContextHiddenKey,
       checkInReminderKey,
       lastSyncTimeKey,

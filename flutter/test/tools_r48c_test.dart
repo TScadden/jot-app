@@ -171,7 +171,7 @@ void main() {
             }),
             200);
       }));
-      expect(await ok.classifyCoachNote('note', {'3': 'Sleep'}), 3);
+      expect(await ok.classifyCoachNote('note', {'3': 'Sleep'}), '3');
 
       final bad = backendWith(
           MockClient((_) async => http.Response('nope', 500)));
@@ -931,9 +931,15 @@ void main() {
           'items': ['Milk', 'Eggs'],
         },
       ]);
-      expect(find.text('✓ List Created'), findsOneWidget);
+      // skipOffstage: the §3 crisis card leaves a ~70px message
+      // viewport at the default test surface, so an appended
+      // confirmation can be built but scrolled offstage
+      // (probe-verified, coach crisis package).
+      expect(find.text('✓ List Created', skipOffstage: false),
+          findsOneWidget);
       expect(
-          find.text('Awesome! I\'ve created the list "Groceries" with 2 items.'),
+          find.text('Awesome! I\'ve created the list "Groceries" with 2 items.',
+              skipOffstage: false),
           findsOneWidget);
     });
 
@@ -961,8 +967,11 @@ void main() {
       await tester.enterText(find.byType(TextField), 'deny');
       await tester.tap(find.byIcon(Icons.send));
       await tester.pumpAndSettle();
-      expect(find.text('✗ Note Dismissed'), findsOneWidget);
-      expect(find.text("Okay, I won't save that note."), findsOneWidget);
+      // skipOffstage: same crisis-card viewport geometry as above.
+      expect(find.text('✗ Note Dismissed', skipOffstage: false),
+          findsOneWidget);
+      expect(find.text("Okay, I won't save that note.", skipOffstage: false),
+          findsOneWidget);
       // The word "deny" was NOT sent to the coach endpoint.
       expect(log.any((r) => r.url.path == '/api/ai/coach'), isFalse);
     });

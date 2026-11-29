@@ -179,13 +179,13 @@ void main() {
     final table = shippedTable();
     final now = DateTime.now().millisecondsSinceEpoch;
     QuickLogEntry entry({
-      required int id,
+      required String id,
       required String body,
       String chips = '',
       required int ageHours,
     }) => QuickLogEntry(
       id: id,
-      categoryId: 1,
+      categoryId: '1',
       body: body,
       chips: chips,
       manualText: '',
@@ -193,7 +193,7 @@ void main() {
     );
 
     test('only Workout-chip entries light zones', () {
-      final plain = entry(id: 1, body: 'leg workout 3 sets', ageHours: 1);
+      final plain = entry(id: '1', body: 'leg workout 3 sets', ageHours: 1);
       final state = evaluateBodyWorkouts([plain], table, now);
       expect(state.zones, isEmpty);
       expect(state.recentEntries, isEmpty);
@@ -201,7 +201,7 @@ void main() {
 
     test('a fresh 3-set leg workout lights the leg zones strongly', () {
       final e = entry(
-        id: 1,
+        id: '1',
         body: 'leg workout 3 sets',
         chips: 'Workout',
         ageHours: 1,
@@ -215,7 +215,7 @@ void main() {
 
     test('secondary zones light weaker than primary zones', () {
       final e = entry(
-        id: 1,
+        id: '1',
         body: 'bench press',
         chips: 'Workout',
         ageHours: 0,
@@ -229,14 +229,14 @@ void main() {
 
     test('fade: default session is gone by 49h; 5 sets lasts past 60h', () {
       final standard = entry(
-        id: 1,
+        id: '1',
         body: 'leg workout 3 sets',
         chips: 'Workout',
         ageHours: 49,
       );
       expect(evaluateBodyWorkouts([standard], table, now).zones, isEmpty);
       final big = entry(
-        id: 2,
+        id: '2',
         body: 'leg workout 5 sets',
         chips: 'Workout',
         ageHours: 60,
@@ -247,7 +247,7 @@ void main() {
 
     test('a Workout-chip entry with unmatched text lights nothing', () {
       final e = entry(
-        id: 1,
+        id: '1',
         body: 'felt great today',
         chips: 'Workout',
         ageHours: 1,
@@ -258,7 +258,7 @@ void main() {
     });
 
     test('symptom text on a non-workout entry never lights workout zones', () {
-      final e = entry(id: 1, body: 'my leg is sore', ageHours: 1);
+      final e = entry(id: '1', body: 'my leg is sore', ageHours: 1);
       expect(evaluateBodyWorkouts([e], table, now).zones, isEmpty);
     });
   });
@@ -522,8 +522,8 @@ void main() {
     final table = shippedTable();
 
     QuickLogEntry entryWith(String body, String chips) => QuickLogEntry(
-          id: 1,
-          categoryId: 7,
+          id: '1',
+          categoryId: '7',
           body: body,
           chips: chips,
           manualText: '',
@@ -602,7 +602,7 @@ void main() {
 
     test('workoutCategoryId chain: Exercise → Workout → default → '
         'first → 7', () {
-      QuickLogCategory cat(int id, String name, {bool isDefault = false}) =>
+      QuickLogCategory cat(String id, String name, {bool isDefault = false}) =>
           QuickLogCategory(
             id: id,
             name: name,
@@ -612,22 +612,22 @@ void main() {
             sortOrder: 0,
           );
       expect(
-        workoutCategoryId([cat(7, 'General', isDefault: true), cat(5, 'Exercise')]),
-        5,
+        workoutCategoryId([cat('7', 'General', isDefault: true), cat('5', 'Exercise')]),
+        '5',
       );
       expect(
-        workoutCategoryId([cat(7, 'General', isDefault: true), cat(9, 'Workout')]),
-        9,
+        workoutCategoryId([cat('7', 'General', isDefault: true), cat('9', 'Workout')]),
+        '9',
       );
       // Name match is trimmed + case-insensitive (Body precedent).
-      expect(workoutCategoryId([cat(5, ' exercise ')]), 5);
+      expect(workoutCategoryId([cat('5', ' exercise ')]), '5');
       expect(
         workoutCategoryId(
-            [cat(3, 'Symptoms'), cat(7, 'General', isDefault: true)]),
-        7,
+            [cat('3', 'Symptoms'), cat('7', 'General', isDefault: true)]),
+        '7',
       );
-      expect(workoutCategoryId([cat(3, 'Symptoms'), cat(4, 'Mood')]), 3);
-      expect(workoutCategoryId(const []), 7);
+      expect(workoutCategoryId([cat('3', 'Symptoms'), cat('4', 'Mood')]), '3');
+      expect(workoutCategoryId(const []), '7');
     });
   });
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
@@ -85,6 +86,21 @@ class OnboardingFlow extends StatefulWidget {
   /// "Log Out" (AppFlow clears the session and returns to welcome).
   final VoidCallback onDeclineConsent;
 
+  /// Onboarding reorder (Nov 27, 2026) — pre-account mode: the
+  /// flow runs consent → … → gems BEFORE an account exists.
+  /// Registration is a gate between gems and membership, NOT a
+  /// new enum step (indices byte-identical): gems' Continue fires
+  /// [onPreAccountComplete] instead of advancing to membership,
+  /// profile/conditions run local-only (defer flag), and the
+  /// consent decline uses the pre-account dialog variant.
+  /// Membership / setupLoading are unreachable in this mode.
+  final bool preAccount;
+
+  /// The gems-boundary handoff out of the pre-account phase
+  /// (AppFlow shows the register gate). Required in pre-account
+  /// mode; ignored otherwise.
+  final VoidCallback? onPreAccountComplete;
+
   const OnboardingFlow({
     super.key,
     this.initialStep = OnboardingStep.consent,
@@ -99,6 +115,8 @@ class OnboardingFlow extends StatefulWidget {
     this.onVerifyEmail,
     required this.onComplete,
     required this.onDeclineConsent,
+    this.preAccount = false,
+    this.onPreAccountComplete,
   });
 
   @override
@@ -113,7 +131,21 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   void initState() {
     super.initState();
     _store = widget.onboardingStore ?? OnboardingStore();
-    _step = widget.initialStep;
+    var step = widget.initialStep;
+    // Pre-account guard (Juno condition 6): membership and
+    // setupLoading are unreachable before an account exists, on
+    // any entry path — a stale marker/entry clamps to gems, the
+    // last pre-account step.
+    if (widget.preAccount &&
+        step.index >= OnboardingStep.membership.index) {
+      step = OnboardingStep.gems;
+    }
+    _step = step;
+    // Analytics (Nov 28, 2026): the onboarding screen becomes
+    // visible (fresh entry or resume alike).
+    Analytics.capture(AnalyticsEvent.screenViewed, properties: {
+      'screen': AnalyticsScreen.onboarding.wireName,
+    });
     // Entering the flow (fresh or resumed) records where the user
     // currently is, so leaving now still resumes here.
     unawaited(_writeMarker(_step));
@@ -122,10 +154,60 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   Future<void> _writeMarker(OnboardingStep step) async {
     try {
       await _store.setStepMarker(step.index);
+      if (widget.preAccount) {
+        // Stamp the live pre-account run + its abandonment clock
+        // (30-day expiry, Juno ruling 3).
+        await _store.setPreAccountInProgress(true);
+        await _store.touchPreAccountActivity();
+      }
     } catch (_) {}
   }
 
+  /// The analytics step enum value for a flow step (the populated
+  /// `step` enum in ANALYTICS_EVENTS.md §1.2).
+  static AnalyticsOnboardingStep _analyticsStep(OnboardingStep step) =>
+      switch (step) {
+        OnboardingStep.consent => AnalyticsOnboardingStep.consent,
+        OnboardingStep.profileSetup => AnalyticsOnboardingStep.profileSetup,
+        OnboardingStep.conditions => AnalyticsOnboardingStep.conditions,
+        OnboardingStep.connections => AnalyticsOnboardingStep.connections,
+        OnboardingStep.gems => AnalyticsOnboardingStep.gems,
+        OnboardingStep.membership => AnalyticsOnboardingStep.membership,
+        OnboardingStep.setupLoading => AnalyticsOnboardingStep.setupLoading,
+      };
+
+  /// Gems boundary: post-account the flow advances to membership
+  /// as always; pre-account the Continue hands off to the
+  /// register gate (AppFlow) — membership is never entered here.
+  void _onGemsContinue() {
+    if (widget.preAccount) {
+      // Analytics (Nov 28, 2026): the handoff IS the forward move
+      // that completes the gems step in pre-account mode — the
+      // post-account path fires it through _go, which this branch
+      // never reaches, so it fires here at the handoff.
+      if (widget.onPreAccountComplete != null) {
+        Analytics.capture(AnalyticsEvent.onboardingStepCompleted,
+            properties: {
+              'step': AnalyticsOnboardingStep.gems.wireName,
+            });
+        widget.onPreAccountComplete!();
+      }
+      // Hard guard: pre-account mode NEVER advances to membership
+      // — with no handoff callback it stays on gems rather than
+      // falling through to the post-account step.
+      return;
+    }
+    _go(OnboardingStep.membership);
+  }
+
   void _go(OnboardingStep step) {
+    // Analytics (Nov 28, 2026): a FORWARD move completes the step
+    // being left; back navigation (which also routes through _go)
+    // completes nothing.
+    if (step.index > _step.index) {
+      Analytics.capture(AnalyticsEvent.onboardingStepCompleted,
+          properties: {'step': _analyticsStep(_step).wireName});
+    }
     unawaited(_writeMarker(step));
     if (mounted) setState(() => _step = step);
   }
@@ -162,9 +244,14 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   /// (gates the one-time notification card on Home) and clear the
   /// resume marker before handing off to AppFlow's completion.
   Future<void> _onSetupComplete() async {
+    // Analytics (Nov 28, 2026): the final funnel step completes.
+    Analytics.capture(AnalyticsEvent.onboardingStepCompleted, properties: {
+      'step': AnalyticsOnboardingStep.setupLoading.wireName,
+    });
     try {
       await _store.setFlow3Completed(true);
       await _store.clearStepMarker();
+      await _store.setPreAccountInProgress(false);
     } catch (_) {}
     widget.onComplete();
   }
@@ -183,12 +270,14 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
             onBack: _stepBack,
             onConsent: _onConsent,
             onDecline: widget.onDeclineConsent,
+            preAccount: widget.preAccount,
           ),
         OnboardingStep.profileSetup => ProfileSetupScreen(
             onBack: _stepBack,
             onNavigateNext: () => _go(OnboardingStep.conditions),
             onboardingStore: _store,
             backend: widget.backend,
+            deferServerSync: widget.preAccount,
           ),
         OnboardingStep.conditions => OnboardingConditionsScreen(
             onBack: _stepBack,
@@ -196,15 +285,17 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
             onSkip: () => _go(OnboardingStep.connections),
             onboardingStore: _store,
             backend: widget.backend,
+            deferServerSync: widget.preAccount,
           ),
         OnboardingStep.connections => OnboardingConnectionsScreen(
             onBack: _stepBack,
             onNavigateNext: () => _go(OnboardingStep.gems),
             healthConnectService: widget.healthConnectService,
+            preAccount: widget.preAccount,
           ),
         OnboardingStep.gems => GemsOnboardingScreen(
             onBack: _stepBack,
-            onContinue: () => _go(OnboardingStep.membership),
+            onContinue: _onGemsContinue,
           ),
         OnboardingStep.membership => MembershipOnboardingScreen(
             onBack: _stepBack,

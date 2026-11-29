@@ -32,9 +32,9 @@ final _weekStart = DateTime(2026, 11, 9);
 final _weekEnd = DateTime(2026, 11, 15);
 final _now = DateTime(2026, 11, 18, 12);
 
-QuickLogEntry _entry(int id, DateTime day) => QuickLogEntry(
+QuickLogEntry _entry(String id, DateTime day) => QuickLogEntry(
       id: id,
-      categoryId: 1,
+      categoryId: '1',
       body: 'entry $id',
       chips: '',
       manualText: '',
@@ -51,10 +51,10 @@ class _Backend extends TabsBackend {
 
   @override
   Future<List<QuickLogEntry>> fetchLogEntryDtos() async => [
-        _entry(1, DateTime(2026, 11, 8)), // Sunday BEFORE the week
-        _entry(2, DateTime(2026, 11, 9)), // Monday of the week
-        _entry(3, DateTime(2026, 11, 15)), // Sunday of the week
-        _entry(4, DateTime(2026, 11, 16)), // Monday AFTER the week
+        _entry('1', DateTime(2026, 11, 8)), // Sunday BEFORE the week
+        _entry('2', DateTime(2026, 11, 9)), // Monday of the week
+        _entry('3', DateTime(2026, 11, 15)), // Sunday of the week
+        _entry('4', DateTime(2026, 11, 16)), // Monday AFTER the week
       ];
 
   @override
@@ -70,9 +70,9 @@ class _Backend extends TabsBackend {
       ];
 }
 
-QuickLogEntry _entryAt(int id, DateTime at) => QuickLogEntry(
+QuickLogEntry _entryAt(String id, DateTime at) => QuickLogEntry(
       id: id,
-      categoryId: 1,
+      categoryId: '1',
       body: 'entry $id',
       chips: '',
       manualText: '',
@@ -90,10 +90,10 @@ class _DstBackend extends TabsBackend {
 
   @override
   Future<List<QuickLogEntry>> fetchLogEntryDtos() async => [
-        _entryAt(10, DateTime(2026, 10, 25, 23, 30)), // before — out
-        _entryAt(11, DateTime(2026, 10, 26, 0, 30)), // Mon 00:30 — in
-        _entryAt(12, DateTime(2026, 11, 1, 23, 30)), // Sun last hr — in
-        _entryAt(13, DateTime(2026, 11, 2, 0, 30)), // next Mon — out
+        _entryAt('10', DateTime(2026, 10, 25, 23, 30)), // before — out
+        _entryAt('11', DateTime(2026, 10, 26, 0, 30)), // Mon 00:30 — in
+        _entryAt('12', DateTime(2026, 11, 1, 23, 30)), // Sun last hr — in
+        _entryAt('13', DateTime(2026, 11, 2, 0, 30)), // next Mon — out
       ];
 
   @override
@@ -164,13 +164,13 @@ class _FakeHc extends HealthConnectService {
       ];
 }
 
-QuickLogCategory _cat(int id, String name) => QuickLogCategory(
+QuickLogCategory _cat(String id, String name) => QuickLogCategory(
     id: id,
     name: name,
     icon: 'x',
     colorHex: '#FF0000',
     isDefault: true,
-    sortOrder: id);
+    sortOrder: int.tryParse(id) ?? 0);
 
 void main() {
   late Map<String, String> disk;
@@ -204,7 +204,7 @@ void main() {
           '2026-11-16': 98, // next Monday — outside
         },
       ).collect(
-        selectedCategories: [_cat(1, 'Symptoms')],
+        selectedCategories: [_cat('1', 'Symptoms')],
         last30Days: false,
         profile: const ReportProfileInput(),
         now: _now,
@@ -222,7 +222,7 @@ void main() {
       expect(snap.weekEnd, _weekEnd);
 
       // Entries: only the week's Monday and Sunday survive.
-      expect(snap.logEntries.map((e) => e.id), [2, 3]);
+      expect(snap.logEntries.map((e) => e.id), ['2', '3']); // GAP-18: entry ids are Strings
 
       // Stored scores: exactly the week's days that hold scores.
       expect(snap.dailyScoreSeries, [
@@ -261,14 +261,14 @@ void main() {
           '2026-11-02': 99, // next Monday — outside, must not appear
         },
       ).collect(
-        selectedCategories: [_cat(1, 'Symptoms')],
+        selectedCategories: [_cat('1', 'Symptoms')],
         last30Days: false,
         profile: const ReportProfileInput(),
         now: DateTime(2026, 11, 4, 12),
         weekStart: DateTime(2026, 10, 26),
         weekEnd: DateTime(2026, 11, 1),
       );
-      expect(snap.logEntries.map((e) => e.id), [11, 12]);
+      expect(snap.logEntries.map((e) => e.id), ['11', '12']); // GAP-18: entry ids are Strings
       expect(snap.dailyScoreSeries, [
         ('2026-10-26', 61),
         ('2026-11-01', 63),
@@ -283,7 +283,7 @@ void main() {
         insightsLoader: () async => const [],
         scoreLoader: () async => {'2026-11-16': 70},
       ).collect(
-        selectedCategories: [_cat(1, 'Symptoms')],
+        selectedCategories: [_cat('1', 'Symptoms')],
         last30Days: false,
         profile: const ReportProfileInput(),
         now: _now,

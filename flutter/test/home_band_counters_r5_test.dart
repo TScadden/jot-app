@@ -330,7 +330,9 @@ void main() {
         (tester) async {
       final now = DateTime.now();
       final server = _BandServer(
-        entries: [_entry(id: 41, categoryId: 1, body: 'headache')],
+        entries: [_entry(
+      id: 41,
+      categoryId: 1, body: 'headache')],
         counters: [
           _counter(id: 'a', name: 'Alpha', target: _midnightPlus(now, 7)),
           _counter(
@@ -356,7 +358,9 @@ void main() {
         (tester) async {
       final now = DateTime.now();
       final server = _BandServer(
-        entries: [_entry(id: 41, categoryId: 1, body: 'headache')],
+        entries: [_entry(
+      id: 41,
+      categoryId: 1, body: 'headache')],
         counters: [
           _counter(id: 'a', name: 'Alpha', target: _midnightPlus(now, 7)),
         ],
@@ -441,7 +445,9 @@ void main() {
         (tester) async {
       final now = DateTime.now();
       final server = _BandServer(
-        entries: [_entry(id: 41, categoryId: 1, body: 'headache')],
+        entries: [_entry(
+      id: 41,
+      categoryId: 1, body: 'headache')],
         counters: [
           _counter(
               id: 'x',

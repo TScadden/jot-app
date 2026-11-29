@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
 import 'package:tabs_lab/src/data/daily_summary_open_signal.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
@@ -239,6 +240,9 @@ class _MainShellState extends State<MainShell>
     _heartSleepModeStore =
         widget.heartSleepModeStore ?? HeartSleepModeStore();
     _loadHeartSleepMode();
+    // Analytics (Nov 28, 2026): the shell mounts on Home — the
+    // first allowlisted screen visibility of the session.
+    _trackTabScreen(DockTab.home);
     // Dev-only app background (Nov 19, 2026): when the background
     // controller notifies, repaint the shell so the ACTIVE tab
     // body re-reads the resolved NotelColors.background token on
@@ -370,8 +374,26 @@ class _MainShellState extends State<MainShell>
   /// Round 40 — a dock tap. Same-tab is a no-op; reduced motion swaps
   /// instantly; otherwise the paired directional slide starts (or
   /// retargets, if one is already in flight — nothing ever queues).
+  /// Analytics (Nov 28, 2026): an allowlisted tab screen becomes
+  /// visible. The heart slot (Heart / Sleep screens) is NOT in the
+  /// screen enum — its name would disclose health content — so it
+  /// gets no screen_viewed event, per the allowlist's own rule.
+  void _trackTabScreen(DockTab tab) {
+    final screen = switch (tab) {
+      DockTab.home => AnalyticsScreen.home,
+      DockTab.quickLog => AnalyticsScreen.log,
+      DockTab.tools => AnalyticsScreen.tools,
+      DockTab.heart => null,
+    };
+    if (screen == null) return;
+    Analytics.capture(AnalyticsEvent.screenViewed, properties: {
+      'screen': screen.wireName,
+    });
+  }
+
   void _selectTab(DockTab tab) {
     if (tab == _tab) return; // Tapping the active tab: no transition.
+    _trackTabScreen(tab);
     // Drawer nav fade: leaving Home always restores the dock. The
     // modal drawer makes this unreachable in practice (its scrim
     // blocks dock taps), but a stale true here would strand the

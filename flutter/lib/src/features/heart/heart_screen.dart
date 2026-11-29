@@ -20,7 +20,7 @@ import 'package:tabs_lab/src/theme/slide_page_route.dart';
 /// Dark ink on a primary fill (native LegacyDarkChipInk) — the in-app
 /// passing precedent for text on Tabs purple: 5.21:1 vs white's 3.80:1
 /// (R49 audit S1/HE5).
-const _chipInk = Color(0xFF0A0A0E);
+final _chipInk = NotelColors.onPrimary;
 
 // ── Juno copy ruling (JUNO-COPY.md, BINDING, Nov 24, 2026) ──────
 // Every new user-facing string in this package is a named constant
@@ -115,14 +115,15 @@ class HeartScreen extends StatefulWidget {
   /// the AppBar calls it to switch the slot to the Sleep screen.
   final VoidCallback? onShowSleep;
 
-  const HeartScreen(
-      {super.key,
-      this.email,
-      this.healthConnectService,
-      this.cache,
-      this.historyStore,
-      this.initialDate,
-      this.onShowSleep});
+  const HeartScreen({
+    super.key,
+    this.email,
+    this.healthConnectService,
+    this.cache,
+    this.historyStore,
+    this.initialDate,
+    this.onShowSleep,
+  });
 
   @override
   State<HeartScreen> createState() => _HeartScreenState();
@@ -208,8 +209,9 @@ class _HeartScreenState extends State<HeartScreen> {
   bool get _hrWedged {
     final snapshot = _lastSnapshot;
     if (snapshot == null || !snapshot.grantKnown) return false;
-    if (snapshot.missingPermissions
-        .contains('android.permission.health.READ_HEART_RATE')) {
+    if (snapshot.missingPermissions.contains(
+      'android.permission.health.READ_HEART_RATE',
+    )) {
       return false;
     }
     final blocked = _hrReadBlocked;
@@ -334,16 +336,18 @@ class _HeartScreenState extends State<HeartScreen> {
     // disk blob may hold the selected date's summary even when
     // memory started empty); live samples on screen are never
     // replaced by a seed.
-    unawaited(_store.warmFromDisk(currentEmail: widget.email).then((_) {
-      if (!mounted) return;
-      final d = _data;
-      if (d == null || d.storedSummaryOnly || d.samples.isEmpty) {
-        setState(() {
-          _seedFromLocalSources();
-          _lastSyncAt = _effectiveLastSyncAt() ?? _lastSyncAt;
-        });
-      }
-    }));
+    unawaited(
+      _store.warmFromDisk(currentEmail: widget.email).then((_) {
+        if (!mounted) return;
+        final d = _data;
+        if (d == null || d.storedSummaryOnly || d.samples.isEmpty) {
+          setState(() {
+            _seedFromLocalSources();
+            _lastSyncAt = _effectiveLastSyncAt() ?? _lastSyncAt;
+          });
+        }
+      }),
+    );
     await _checkConnectionAndLoad();
   }
 
@@ -391,9 +395,9 @@ class _HeartScreenState extends State<HeartScreen> {
     // fallback exactly like any other failure.
     HcAvailability snapshot;
     try {
-      snapshot = await _service
-          .probeAvailability()
-          .timeout(HealthConnectService.readTimeout);
+      snapshot = await _service.probeAvailability().timeout(
+        HealthConnectService.readTimeout,
+      );
     } catch (_) {
       // Timeout or throw: an unknown snapshot, which falls
       // through to the persisted fallback exactly like the old
@@ -415,7 +419,7 @@ class _HeartScreenState extends State<HeartScreen> {
       // Verified-missing HR → the Link layout; granted HR → body.
       connected =
           hcGrantStateFor(heartPermissions, snapshot.missingIfKnown) !=
-              HcGrantState.none;
+          HcGrantState.none;
     } else {
       // Grant layer unknown (bridge error): fall back to persisted
       // state, like the connections screen. The fallback only
@@ -522,14 +526,17 @@ class _HeartScreenState extends State<HeartScreen> {
       // futures are theirs alone.)
       final outcome = await _service
           .readHeartRateSamplesWithOutcome(dateStr)
-          .timeout(HealthConnectService.readTimeout, onTimeout: () {
-        return const HcReadOutcome<List<HrSample>>(
-          value: <HrSample>[],
-          errorCode: 'READ_TIMEOUT',
-          errorDetails:
-              'Health Connect did not respond in time. Please try again.',
-        );
-      });
+          .timeout(
+            HealthConnectService.readTimeout,
+            onTimeout: () {
+              return const HcReadOutcome<List<HrSample>>(
+                value: <HrSample>[],
+                errorCode: 'READ_TIMEOUT',
+                errorDetails:
+                    'Health Connect did not respond in time. Please try again.',
+              );
+            },
+          );
       raw = outcome.value;
       errCode = outcome.errorCode;
       partialCode = outcome.partialCode;
@@ -564,12 +571,17 @@ class _HeartScreenState extends State<HeartScreen> {
     if (threw) {
       // Keep whatever local data the date already has — the cache's
       // series or the store seed — instead of swapping in empties.
-      data = _cache.snapshot(dateStr) ??
+      data =
+          _cache.snapshot(dateStr) ??
           _storeSeedFor(dateStr, _store.peekDay(dateStr)) ??
           HeartDayData.empty;
     } else {
-      data = _cache.apply(dateStr, raw,
-          ownerEmail: widget.email, succeeded: countsAsSync);
+      data = _cache.apply(
+        dateStr,
+        raw,
+        ownerEmail: widget.email,
+        succeeded: countsAsSync,
+      );
       if (countsAsSync) unawaited(_cache.persist());
       // A failed (or honestly empty) apply with nothing cached
       // falls back to the store seed for THIS date, so stored data
@@ -585,11 +597,13 @@ class _HeartScreenState extends State<HeartScreen> {
     // failure only, from THIS load's outcome object (Condition 2):
     // a partial read — even a partial-empty one — is not a failed
     // read diagnostically, exactly as before.
-    unawaited(_recordHeartRead(
-      failed: hardFailed,
-      errorCode: threw ? 'HEART_READ_FAILED' : errCode,
-      sampleCount: raw.length,
-    ));
+    unawaited(
+      _recordHeartRead(
+        failed: hardFailed,
+        errorCode: threw ? 'HEART_READ_FAILED' : errCode,
+        sampleCount: raw.length,
+      ),
+    );
     _inFlightDates.remove(dateStr);
     if (!mounted) return;
     setState(() {
@@ -627,8 +641,8 @@ class _HeartScreenState extends State<HeartScreen> {
         // is a SecurityException is the granted-but-blocked
         // signature for THIS screen's type; any completed read
         // (data, honest empty, or partial) clears it.
-        _hrReadBlocked = hardFailed &&
-            (errDetails?.contains('SecurityException') ?? false);
+        _hrReadBlocked =
+            hardFailed && (errDetails?.contains('SecurityException') ?? false);
         if (!_hrWedged) _repairSecondStep = false;
         if (hardFailed) {
           _error = 'Could not read heart rate data.';
@@ -646,8 +660,11 @@ class _HeartScreenState extends State<HeartScreen> {
 
   Future<void> _pickDate() async {
     final today = DateTime.now();
-    final firstDate = DateTime(today.year, today.month, today.day)
-        .subtract(const Duration(days: 180));
+    final firstDate = DateTime(
+      today.year,
+      today.month,
+      today.day,
+    ).subtract(const Duration(days: 180));
     final lastDate = DateTime(today.year, today.month, today.day);
     final initialDate = _selectedDate.isBefore(firstDate)
         ? firstDate
@@ -660,8 +677,11 @@ class _HeartScreenState extends State<HeartScreen> {
     );
     if (picked == null || !mounted) return;
     final pickedDay = DateTime(picked.year, picked.month, picked.day);
-    final currentDay =
-        DateTime(_selectedDate.year, _selectedDate.month, _selectedDate.day);
+    final currentDay = DateTime(
+      _selectedDate.year,
+      _selectedDate.month,
+      _selectedDate.day,
+    );
     if (pickedDay == currentDay) return;
     setState(() {
       _selectedDate = pickedDay;
@@ -740,8 +760,11 @@ class _HeartScreenState extends State<HeartScreen> {
         // the post-grant capture, in addition to this screen's
         // own reload.
         if (!wasConnected) {
-          unawaited(HealthHistorySync.instance.captureAfterGrant(
-              relevantPermissions: heartPermissions));
+          unawaited(
+            HealthHistorySync.instance.captureAfterGrant(
+              relevantPermissions: heartPermissions,
+            ),
+          );
         }
         await _load(force: true);
       }
@@ -782,9 +805,11 @@ class _HeartScreenState extends State<HeartScreen> {
         // Sync-settings package — the shared repair flow's
         // cleared path runs the post-grant capture too (see
         // Home's repair handler).
-        unawaited(HealthHistorySync.instance.captureAfterGrant(
-            relevantPermissions:
-                HealthConnectService.requiredPermissions));
+        unawaited(
+          HealthHistorySync.instance.captureAfterGrant(
+            relevantPermissions: HealthConnectService.requiredPermissions,
+          ),
+        );
         await _checkConnectionAndLoad(forceLoad: true);
         if (mounted && _hrWedged) {
           setState(() => _repairSecondStep = true);
@@ -798,14 +823,14 @@ class _HeartScreenState extends State<HeartScreen> {
       builder: (context) => AlertDialog(
         backgroundColor: NotelColors.surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text(
+        title: Text(
           'Heart Rate Insights',
           style: TextStyle(
             fontWeight: FontWeight.bold,
             color: NotelColors.textPrimary,
           ),
         ),
-        content: const Column(
+        content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -826,7 +851,10 @@ class _HeartScreenState extends State<HeartScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Got it', style: TextStyle(color: NotelColors.primary)),
+            child: const Text(
+              'Got it',
+              style: TextStyle(color: NotelColors.primary),
+            ),
           ),
         ],
       ),
@@ -841,8 +869,7 @@ class _HeartScreenState extends State<HeartScreen> {
     // stored count, and the review renders Juno §4's
     // detail-unavailable state instead of wording the empty list
     // as an all-clear.
-    final storedCount =
-        data?.storedSpikeCount ?? _storeRow?.spikeCount;
+    final storedCount = data?.storedSpikeCount ?? _storeRow?.spikeCount;
     await Navigator.of(context).push(
       SlidePageRoute(
         reducedMotion: animationsDisabled(context),
@@ -878,7 +905,7 @@ class _HeartScreenState extends State<HeartScreen> {
       appBar: AppBar(
         backgroundColor: NotelColors.background,
         elevation: 0,
-        title: const Text(
+        title: Text(
           'Heart',
           style: TextStyle(
             fontWeight: FontWeight.w900,
@@ -913,20 +940,22 @@ class _HeartScreenState extends State<HeartScreen> {
                     constraints: const BoxConstraints(minHeight: 48),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 6),
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
                             heartDateLabel(_dateStr, _todayStr),
-                            style: const TextStyle(
+                            style: TextStyle(
                               color: NotelColors.textPrimary,
                               fontWeight: FontWeight.w600,
                               fontSize: 13,
                             ),
                           ),
                           const SizedBox(width: 4),
-                          const Icon(
+                          Icon(
                             Icons.keyboard_arrow_down,
                             color: NotelColors.textSecondary,
                             size: 16,
@@ -946,7 +975,7 @@ class _HeartScreenState extends State<HeartScreen> {
           // to Sleep in the not-connected state too.
           IconButton(
             onPressed: widget.onShowSleep,
-            icon: const Icon(Icons.bedtime,
+            icon: Icon(Icons.bedtime,
                 size: 24,
                 color: NotelColors.textSecondary,
                 semanticLabel: 'Sleep'),
@@ -955,7 +984,7 @@ class _HeartScreenState extends State<HeartScreen> {
           if (connected == true)
             IconButton(
               onPressed: _loading ? null : () => unawaited(_load(force: true)),
-              icon: const Icon(Icons.refresh,
+              icon: Icon(Icons.refresh,
                   size: 24, color: NotelColors.textSecondary),
               tooltip: 'Refresh',
             ),
@@ -964,8 +993,8 @@ class _HeartScreenState extends State<HeartScreen> {
       body: _service.isIOS
           ? _iosBody()
           : connected == false
-              ? _notConnectedBody()
-              : _connectedBody(),
+          ? _notConnectedBody()
+          : _connectedBody(),
     );
   }
 
@@ -1016,15 +1045,18 @@ class _HeartScreenState extends State<HeartScreen> {
                     ),
                   ),
                 ),
-                const Icon(Icons.favorite,
-                    size: 64, color: NotelColors.primary),
+                const Icon(
+                  Icons.favorite,
+                  size: 64,
+                  color: NotelColors.primary,
+                ),
               ],
             ),
           ),
           const SizedBox(height: 32),
           Text(
             headline,
-            style: const TextStyle(
+            style: TextStyle(
               color: NotelColors.textPrimary,
               fontSize: 24,
               fontWeight: FontWeight.w900,
@@ -1034,7 +1066,7 @@ class _HeartScreenState extends State<HeartScreen> {
           const SizedBox(height: 12),
           Text(
             body,
-            style: const TextStyle(
+            style: TextStyle(
               color: NotelColors.textSecondary,
               fontSize: 14,
               height: 22 / 14,
@@ -1045,7 +1077,7 @@ class _HeartScreenState extends State<HeartScreen> {
             const SizedBox(height: 12),
             Text(
               secondary,
-              style: const TextStyle(
+              style: TextStyle(
                 color: NotelColors.textSecondary,
                 fontSize: 14,
                 height: 22 / 14,
@@ -1061,7 +1093,7 @@ class _HeartScreenState extends State<HeartScreen> {
                 color: NotelColors.primary,
                 onTap: buttonBusy ? null : onButtonTap,
                 child: buttonBusy
-                    ? const SizedBox(
+                    ? SizedBox(
                         width: 20,
                         height: 20,
                         child: CircularProgressIndicator(
@@ -1073,7 +1105,7 @@ class _HeartScreenState extends State<HeartScreen> {
                         padding: const EdgeInsets.symmetric(vertical: 4),
                         child: Text(
                           buttonLabel,
-                          style: const TextStyle(
+                          style: TextStyle(
                             color: _chipInk,
                             fontWeight: FontWeight.bold,
                           ),
@@ -1086,7 +1118,7 @@ class _HeartScreenState extends State<HeartScreen> {
             const SizedBox(height: 16),
             Text(
               _error!,
-              style: const TextStyle(color: NotelColors.error, fontSize: 13),
+              style: TextStyle(color: NotelColors.error, fontSize: 13),
               textAlign: TextAlign.center,
             ),
           ],
@@ -1114,7 +1146,8 @@ class _HeartScreenState extends State<HeartScreen> {
   Widget _iosState3Body() {
     return _iosStateBody(
       headline: 'No data yet',
-      body: 'Tabs has asked Apple Health for your health data, and '
+      body:
+          'Tabs has asked Apple Health for your health data, and '
           'nothing has come back yet. That is normal if you do not '
           'have an Apple Watch or another app writing to Apple '
           'Health: heart rate, resting heart rate, and heart rate '
@@ -1123,13 +1156,13 @@ class _HeartScreenState extends State<HeartScreen> {
           'energy from your iPhone can take a little while to '
           'appear. Your logging, check-ins, and notes in Tabs work '
           'either way.',
-      secondary: 'If you expected data to be here, check that Tabs '
+      secondary:
+          'If you expected data to be here, check that Tabs '
           'is allowed to read it: open the Health app, tap your '
           'profile, tap Apps, tap Tabs, and make sure the data '
           'types you want are on.',
       buttonLabel: 'Check again',
-      onButtonTap: () =>
-          unawaited(_checkConnectionAndLoad(forceLoad: true)),
+      onButtonTap: () => unawaited(_checkConnectionAndLoad(forceLoad: true)),
     );
   }
 
@@ -1138,7 +1171,8 @@ class _HeartScreenState extends State<HeartScreen> {
   Widget _iosState4Body() {
     return _iosStateBody(
       headline: 'Not available on this device',
-      body: 'Apple Health is not available on this device, so Tabs '
+      body:
+          'Apple Health is not available on this device, so Tabs '
           'cannot read health data from it here. Your logging, '
           'check-ins, and notes in Tabs still work.',
     );
@@ -1168,13 +1202,16 @@ class _HeartScreenState extends State<HeartScreen> {
                     ),
                   ),
                 ),
-                const Icon(Icons.favorite,
-                    size: 64, color: NotelColors.primary),
+                const Icon(
+                  Icons.favorite,
+                  size: 64,
+                  color: NotelColors.primary,
+                ),
               ],
             ),
           ),
           const SizedBox(height: 32),
-          const Text(
+          Text(
             'Connect Vital Signs',
             style: TextStyle(
               color: NotelColors.textPrimary,
@@ -1183,7 +1220,7 @@ class _HeartScreenState extends State<HeartScreen> {
             ),
           ),
           const SizedBox(height: 12),
-          const Text(
+          Text(
             'Link Health Connect to automatically sync your heart rate and sleep data.',
             style: TextStyle(
               color: NotelColors.textSecondary,
@@ -1199,7 +1236,7 @@ class _HeartScreenState extends State<HeartScreen> {
               color: NotelColors.primary,
               onTap: _requesting ? null : _onLinkTap,
               child: _requesting
-                  ? const SizedBox(
+                  ? SizedBox(
                       width: 20,
                       height: 20,
                       child: CircularProgressIndicator(
@@ -1207,7 +1244,7 @@ class _HeartScreenState extends State<HeartScreen> {
                         color: _chipInk,
                       ),
                     )
-                  : const Padding(
+                  : Padding(
                       padding: EdgeInsets.symmetric(vertical: 4),
                       child: Text(
                         'Link Health Connect',
@@ -1223,7 +1260,7 @@ class _HeartScreenState extends State<HeartScreen> {
             const SizedBox(height: 16),
             Text(
               _error!,
-              style: const TextStyle(color: NotelColors.error, fontSize: 13),
+              style: TextStyle(color: NotelColors.error, fontSize: 13),
               textAlign: TextAlign.center,
             ),
           ],
@@ -1241,7 +1278,7 @@ class _HeartScreenState extends State<HeartScreen> {
         borderRadius: BorderRadius.circular(12),
       ),
       padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 12),
-      child: const Row(
+      child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Icon(Icons.info_outline, size: 14, color: NotelColors.error),
@@ -1266,7 +1303,7 @@ class _HeartScreenState extends State<HeartScreen> {
   /// NOT render "-- bpm", an empty chart, or "0 spikes" as if they
   /// were the day's data.
   Widget _noDataFailureState() {
-    return const Padding(
+    return Padding(
       padding: EdgeInsets.symmetric(vertical: 24),
       child: Column(
         children: [
@@ -1282,10 +1319,7 @@ class _HeartScreenState extends State<HeartScreen> {
           SizedBox(height: 4),
           Text(
             heartNoDataBody,
-            style: TextStyle(
-              color: NotelColors.textSecondary,
-              fontSize: 13,
-            ),
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 13),
             textAlign: TextAlign.center,
           ),
         ],
@@ -1316,7 +1350,7 @@ class _HeartScreenState extends State<HeartScreen> {
               ),
               padding:
                   const EdgeInsets.symmetric(vertical: 6, horizontal: 12),
-              child: const Row(
+              child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   SizedBox(
@@ -1366,7 +1400,7 @@ class _HeartScreenState extends State<HeartScreen> {
           if (_error != null) ...[
             Text(
               _error!,
-              style: const TextStyle(color: NotelColors.error, fontSize: 12),
+              style: TextStyle(color: NotelColors.error, fontSize: 12),
             ),
             const SizedBox(height: 12),
           ],
@@ -1374,8 +1408,7 @@ class _HeartScreenState extends State<HeartScreen> {
             HcRepairCard(
               secondStep: _repairSecondStep,
               requesting: _repairing,
-              onRepairTap:
-                  _repairing ? null : () => unawaited(_onRepairTap()),
+              onRepairTap: _repairing ? null : () => unawaited(_onRepairTap()),
             ),
             const SizedBox(height: 16),
           ],
@@ -1390,8 +1423,9 @@ class _HeartScreenState extends State<HeartScreen> {
               HcRepairCard(
                 secondStep: _repairSecondStep,
                 requesting: _repairing,
-                onRepairTap:
-                    _repairing ? null : () => unawaited(_onRepairTap()),
+                onRepairTap: _repairing
+                    ? null
+                    : () => unawaited(_onRepairTap()),
               ),
             ],
             const SizedBox(height: 16),
@@ -1418,45 +1452,57 @@ class _HeartScreenState extends State<HeartScreen> {
         children: [
           Row(
             children: [
-              const Icon(Icons.favorite,
-                  color: NotelColors.primary, size: 48),
+              const Icon(Icons.favorite, color: NotelColors.primary, size: 48),
               const SizedBox(width: 16),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Awake average',
-                    style: TextStyle(
-                      color: NotelColors.textSecondary,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
+              // GAP-13: at 3.0 text scale the label + big number
+              // outgrow the card next to the 48dp icon (+35px) —
+              // the column flexes and both lines shrink to fit.
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'Awake average',
+                        style: TextStyle(
+                          color: NotelColors.textSecondary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
                     ),
-                  ),
-                  Text.rich(
-                    TextSpan(
-                      children: [
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text.rich(
                         TextSpan(
-                          text: data.awakeAvg != null
-                              ? '${data.awakeAvg}'
-                              : '--',
-                          style: const TextStyle(
-                            color: NotelColors.textPrimary,
-                            fontSize: 40,
-                            fontWeight: FontWeight.w900,
-                          ),
+                          children: [
+                            TextSpan(
+                              text: data.awakeAvg != null
+                                  ? '${data.awakeAvg}'
+                                  : '--',
+                              style: TextStyle(
+                                color: NotelColors.textPrimary,
+                                fontSize: 40,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                            TextSpan(
+                              text: ' bpm',
+                              style: TextStyle(
+                                color: NotelColors.textSecondary,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
                         ),
-                        const TextSpan(
-                          text: ' bpm',
-                          style: TextStyle(
-                            color: NotelColors.textSecondary,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ],
           ),
@@ -1541,12 +1587,21 @@ class _HeartScreenState extends State<HeartScreen> {
         children: [
           Row(
             children: [
-              const Text(
-                'Today’s pattern',
-                style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
+              // GAP-13: title shrinks to fit beside the 48dp
+              // info target at large text scales (scaleDown is
+              // a no-op until the text actually needs the room).
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    'Today’s pattern',
+                    style: TextStyle(
+                      color: NotelColors.textPrimary,
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
                 ),
               ),
               const SizedBox(width: 6),
@@ -1555,23 +1610,23 @@ class _HeartScreenState extends State<HeartScreen> {
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: _showHrInfo,
-                child: const SizedBox(
+                child: SizedBox(
                   width: 48,
                   height: 48,
                   child: Center(
-                    child: Icon(Icons.info,
-                        size: 16, color: NotelColors.textSecondary),
+                    child: Icon(
+                      Icons.info,
+                      size: 16,
+                      color: NotelColors.textSecondary,
+                    ),
                   ),
                 ),
               ),
             ],
           ),
-          const Text(
+          Text(
             'Heart rate from 12 AM to 11:59 PM',
-            style: TextStyle(
-              color: NotelColors.textSecondary,
-              fontSize: 12,
-            ),
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
           ),
           const SizedBox(height: 16),
           SizedBox(
@@ -1596,12 +1651,9 @@ class _HeartScreenState extends State<HeartScreen> {
           // day. Never shown when a series is present.
           if (data.storedSummaryOnly) ...[
             const SizedBox(height: 8),
-            const Text(
+            Text(
               heartChartSummaryOnlyMessage,
-              style: TextStyle(
-                color: NotelColors.textSecondary,
-                fontSize: 12,
-              ),
+              style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
             ),
           ],
           const SizedBox(height: 16),
@@ -1623,9 +1675,17 @@ class _HeartScreenState extends State<HeartScreen> {
                     ),
                   ),
                   const SizedBox(width: 6),
-                  const Text('Heart rate',
+                  // GAP-13: legend labels wrap within the item
+                  // instead of overflowing the card at scale.
+                  Flexible(
+                    child: Text(
+                      'Heart rate',
                       style: TextStyle(
-                          color: NotelColors.textSecondary, fontSize: 11)),
+                        color: NotelColors.textSecondary,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ),
                 ],
               ),
               Row(
@@ -1640,9 +1700,15 @@ class _HeartScreenState extends State<HeartScreen> {
                     ),
                   ),
                   const SizedBox(width: 6),
-                  const Text('Resting range (45 to 70 bpm)',
+                  Flexible(
+                    child: Text(
+                      'Resting range (45 to 70 bpm)',
                       style: TextStyle(
-                          color: NotelColors.textSecondary, fontSize: 11)),
+                        color: NotelColors.textSecondary,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ),
                 ],
               ),
               Row(
@@ -1651,18 +1717,22 @@ class _HeartScreenState extends State<HeartScreen> {
                   Container(
                     width: 8,
                     height: 8,
-                    decoration: const BoxDecoration(
+                    decoration: BoxDecoration(
                       color: NotelColors.error,
                       shape: BoxShape.circle,
                     ),
                   ),
                   const SizedBox(width: 6),
-                  Text(
-                    data.peakBpm != null
-                        ? 'Peak ${data.peakBpm} bpm'
-                        : 'Peak --',
-                    style: const TextStyle(
-                        color: NotelColors.textSecondary, fontSize: 11),
+                  Flexible(
+                    child: Text(
+                      data.peakBpm != null
+                          ? 'Peak ${data.peakBpm} bpm'
+                          : 'Peak --',
+                      style: TextStyle(
+                        color: NotelColors.textSecondary,
+                        fontSize: 11,
+                      ),
+                    ),
                   ),
                 ],
               ),
@@ -1693,7 +1763,8 @@ class _HeartScreenState extends State<HeartScreen> {
     //   §1b.3): no spike claims at all — the header shows only the
     //   loading spinner until the load resolves.
     final examined = data.hasExaminedSpikeData;
-    final noReadings = !examined &&
+    final noReadings =
+        !examined &&
         !data.storedSummaryOnly &&
         !_loading &&
         _failedDateStr != _dateStr &&
@@ -1719,12 +1790,12 @@ class _HeartScreenState extends State<HeartScreen> {
               Container(
                 width: 36,
                 height: 36,
-                decoration: const BoxDecoration(
+                decoration: BoxDecoration(
                   color: NotelColors.errorTintStrong,
                   shape: BoxShape.circle,
                 ),
                 alignment: Alignment.center,
-                child: const Icon(Icons.whatshot,
+                child: Icon(Icons.whatshot,
                     color: NotelColors.error, size: 20),
               ),
               const SizedBox(width: 12),
@@ -1735,7 +1806,7 @@ class _HeartScreenState extends State<HeartScreen> {
                     if (noReadings) ...[
                       // Juno §1b.2 — ONLY these two lines, in place
                       // of the count and the load level.
-                      const Text(
+                      Text(
                         heartNoReadingsTitle,
                         style: TextStyle(
                           color: NotelColors.textPrimary,
@@ -1743,7 +1814,7 @@ class _HeartScreenState extends State<HeartScreen> {
                           fontWeight: FontWeight.bold,
                         ),
                       ),
-                      const Text(
+                      Text(
                         heartNoReadingsBody,
                         style: TextStyle(
                           color: NotelColors.textSecondary,
@@ -1754,7 +1825,7 @@ class _HeartScreenState extends State<HeartScreen> {
                     ] else if (examined) ...[
                       Text(
                         '${card.spikeCount} significant spikes',
-                        style: const TextStyle(
+                        style: TextStyle(
                           color: NotelColors.textPrimary,
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
@@ -1762,7 +1833,7 @@ class _HeartScreenState extends State<HeartScreen> {
                       ),
                       Text(
                         loadLevel,
-                        style: const TextStyle(
+                        style: TextStyle(
                           color: NotelColors.error,
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
@@ -1774,12 +1845,20 @@ class _HeartScreenState extends State<HeartScreen> {
                       // only — no count, no load level, no claim.
                       Row(
                         children: [
-                          const Text(
-                            'Significant spikes',
-                            style: TextStyle(
-                              color: NotelColors.textPrimary,
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
+                          // GAP-13: label shrinks to fit the
+                          // header column at large text scales.
+                          Flexible(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                'Significant spikes',
+                                style: TextStyle(
+                                  color: NotelColors.textPrimary,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
                             ),
                           ),
                           if (_loading) ...[
@@ -1804,11 +1883,13 @@ class _HeartScreenState extends State<HeartScreen> {
                     color: NotelColors.errorTintStrong,
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
                   child: Text(
                     loadLevel,
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: NotelColors.error,
                       fontSize: 11,
                       fontWeight: FontWeight.bold,
@@ -1822,13 +1903,17 @@ class _HeartScreenState extends State<HeartScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
-                _spikeMetric('Peak',
-                    card.maxBpm > 0 ? '${card.maxBpm}' : '--', 'bpm',
-                    color: NotelColors.error),
                 _spikeMetric(
-                    'Largest jump',
-                    card.maxDelta > 0 ? '+${card.maxDelta}' : '--',
-                    'bpm'),
+                  'Peak',
+                  card.maxBpm > 0 ? '${card.maxBpm}' : '--',
+                  'bpm',
+                  color: NotelColors.error,
+                ),
+                _spikeMetric(
+                  'Largest jump',
+                  card.maxDelta > 0 ? '+${card.maxDelta}' : '--',
+                  'bpm',
+                ),
                 _spikeMetric('Total', '${card.spikeCount}', 'events'),
               ],
             ),
@@ -1841,13 +1926,17 @@ class _HeartScreenState extends State<HeartScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
-                _spikeMetric('Peak',
-                    card.maxBpm > 0 ? '${card.maxBpm}' : '--', 'bpm',
-                    color: NotelColors.error),
                 _spikeMetric(
-                    'Largest jump',
-                    card.maxDelta > 0 ? '+${card.maxDelta}' : '--',
-                    'bpm'),
+                  'Peak',
+                  card.maxBpm > 0 ? '${card.maxBpm}' : '--',
+                  'bpm',
+                  color: NotelColors.error,
+                ),
+                _spikeMetric(
+                  'Largest jump',
+                  card.maxDelta > 0 ? '+${card.maxDelta}' : '--',
+                  'bpm',
+                ),
               ],
             ),
           ],
@@ -1865,10 +1954,16 @@ class _HeartScreenState extends State<HeartScreen> {
               children: [
                 if (data.storedMinutesOver100 != null)
                   _spikeMetric(
-                      'Over 100', '${data.storedMinutesOver100}', 'min'),
+                    'Over 100',
+                    '${data.storedMinutesOver100}',
+                    'min',
+                  ),
                 if (data.storedMinutesOver120 != null)
                   _spikeMetric(
-                      'Over 120', '${data.storedMinutesOver120}', 'min'),
+                    'Over 120',
+                    '${data.storedMinutesOver120}',
+                    'min',
+                  ),
                 if (data.storedRestingHrBpm != null)
                   _spikeMetric('Resting', '${data.storedRestingHrBpm}', 'bpm'),
               ],
@@ -1878,18 +1973,30 @@ class _HeartScreenState extends State<HeartScreen> {
           _GlassyButton(
             color: NotelColors.legacyDarkReviewButton,
             onTap: _openSpikeReview,
-            child: const Row(
+            child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  'Review spikes',
-                  style: TextStyle(
-                    color: NotelColors.textPrimary,
-                    fontWeight: FontWeight.w600,
+                // GAP-13: label shrinks to fit beside the arrow
+                // at large text scales instead of overflowing
+                // the button row.
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'Review spikes',
+                      style: TextStyle(
+                        color: NotelColors.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
                 ),
-                Icon(Icons.arrow_forward,
-                    size: 18, color: NotelColors.textSecondary),
+                Icon(
+                  Icons.arrow_forward,
+                  size: 18,
+                  color: NotelColors.textSecondary,
+                ),
               ],
             ),
           ),
@@ -1899,12 +2006,12 @@ class _HeartScreenState extends State<HeartScreen> {
   }
 
   Widget _spikeMetric(String label, String value, String unit,
-      {Color color = NotelColors.textPrimary}) {
+      {Color? color}) {
     return Column(
       children: [
         Text(
           label.toUpperCase(),
-          style: const TextStyle(
+          style: TextStyle(
             color: NotelColors.textSecondary,
             fontSize: 10,
             fontWeight: FontWeight.bold,
@@ -1915,14 +2022,14 @@ class _HeartScreenState extends State<HeartScreen> {
         Text(
           value,
           style: TextStyle(
-            color: color,
+            color: color ?? NotelColors.textPrimary,
             fontSize: 24,
             fontWeight: FontWeight.w900,
           ),
         ),
         Text(
           unit,
-          style: const TextStyle(
+          style: TextStyle(
             color: NotelColors.textSecondary,
             fontSize: 10,
           ),
@@ -1941,7 +2048,7 @@ class _HeartScreenState extends State<HeartScreen> {
           Container(
             width: 40,
             height: 40,
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               color: NotelColors.legacyDarkConnectCircle,
               shape: BoxShape.circle,
             ),
@@ -1953,14 +2060,20 @@ class _HeartScreenState extends State<HeartScreen> {
             // glyph the errorBuilder below uses, so the layout is
             // unchanged in shape); Android keeps the asset exactly.
             child: _service.isIOS
-                ? const Icon(Icons.favorite,
-                    color: NotelColors.primary, size: 20)
+                ? const Icon(
+                    Icons.favorite,
+                    color: NotelColors.primary,
+                    size: 20,
+                  )
                 : Image.asset(
                     'assets/images/ic_health_connect.png',
                     width: 24,
                     height: 24,
-                    errorBuilder: (_, _, _) => const Icon(Icons.favorite,
-                        color: NotelColors.primary, size: 20),
+                    errorBuilder: (_, _, _) => const Icon(
+                      Icons.favorite,
+                      color: NotelColors.primary,
+                      size: 20,
+                    ),
                   ),
           ),
           const SizedBox(width: 12),
@@ -1973,7 +2086,7 @@ class _HeartScreenState extends State<HeartScreen> {
                 // logo above forks on the same signal (Gate 10).
                 Text(
                   _service.isIOS ? 'Apple Health' : 'Health Connect',
-                  style: const TextStyle(
+                  style: TextStyle(
                     color: NotelColors.textPrimary,
                     fontWeight: FontWeight.bold,
                     fontSize: 15,
@@ -1984,7 +2097,7 @@ class _HeartScreenState extends State<HeartScreen> {
                   // _effectiveLastSyncAt): the row can no longer
                   // say "Not synced yet" over a synced store.
                   formatSyncedAgo(_effectiveLastSyncAt(), DateTime.now()),
-                  style: const TextStyle(
+                  style: TextStyle(
                     color: NotelColors.textSecondary,
                     fontSize: 12,
                   ),
@@ -1992,7 +2105,7 @@ class _HeartScreenState extends State<HeartScreen> {
               ],
             ),
           ),
-          const Icon(Icons.arrow_forward,
+          Icon(Icons.arrow_forward,
               color: NotelColors.textSecondary, size: 18),
         ],
       ),
@@ -2110,9 +2223,9 @@ class _HeartPatternPainter extends CustomPainter {
 
     final dayStart = DateTime(date.year, date.month, date.day);
     final startMs = dayStart.millisecondsSinceEpoch;
-    final endMs =
-        dayStart.add(const Duration(hours: 23, minutes: 59, seconds: 59))
-            .millisecondsSinceEpoch;
+    final endMs = dayStart
+        .add(const Duration(hours: 23, minutes: 59, seconds: 59))
+        .millisecondsSinceEpoch;
 
     double yToPx(double bpm) {
       final clamped = bpm.clamp(minY, maxY);
@@ -2129,20 +2242,25 @@ class _HeartPatternPainter extends CustomPainter {
     void drawLabel(String text, Offset topLeft,
         {double fontSize = 10,
         FontWeight weight = FontWeight.normal,
-        Color color = NotelColors.textSecondary}) {
+        Color? color}) {
       final painter = TextPainter(
         text: TextSpan(
           text: text,
           style: TextStyle(
-              color: color, fontSize: fontSize, fontWeight: weight),
+              color: color ?? NotelColors.textSecondary,
+              fontSize: fontSize,
+              fontWeight: weight),
         ),
         textDirection: TextDirection.ltr,
       )..layout();
       painter.paint(canvas, topLeft);
     }
 
-    Size measureLabel(String text,
-        {double fontSize = 10, FontWeight weight = FontWeight.normal}) {
+    Size measureLabel(
+      String text, {
+      double fontSize = 10,
+      FontWeight weight = FontWeight.normal,
+    }) {
       final painter = TextPainter(
         text: TextSpan(
           text: text,
@@ -2184,8 +2302,10 @@ class _HeartPatternPainter extends CustomPainter {
       final y = yToPx(tick.toDouble());
       dashedHLine(y, NotelColors.heartChartGridY, 6, 6);
       final labelSize = measureLabel('$tick');
-      drawLabel('$tick',
-          Offset(leftPad - labelSize.width - 8, y - labelSize.height / 2));
+      drawLabel(
+        '$tick',
+        Offset(leftPad - labelSize.width - 8, y - labelSize.height / 2),
+      );
     }
 
     // 2. Resting band 45–70.
@@ -2203,9 +2323,7 @@ class _HeartPatternPainter extends CustomPainter {
       dashedVLine(x, NotelColors.heartChartGridX, 4, 4);
       final String label;
       if (use24Hour) {
-        label = hr == 24
-            ? '00:00'
-            : '${hr.toString().padLeft(2, '0')}:00';
+        label = hr == 24 ? '00:00' : '${hr.toString().padLeft(2, '0')}:00';
       } else {
         label = switch (hr) {
           0 || 24 => '12 AM',
@@ -2215,10 +2333,15 @@ class _HeartPatternPainter extends CustomPainter {
         };
       }
       final labelSize = measureLabel(label, weight: FontWeight.w500);
-      final clampedX = (x - labelSize.width / 2)
-          .clamp(leftPad, size.width - rightPad - labelSize.width);
-      drawLabel(label, Offset(clampedX, size.height - bottomPad + 6),
-          weight: FontWeight.w500);
+      final clampedX = (x - labelSize.width / 2).clamp(
+        leftPad,
+        size.width - rightPad - labelSize.width,
+      );
+      drawLabel(
+        label,
+        Offset(clampedX, size.height - bottomPad + 6),
+        weight: FontWeight.w500,
+      );
     }
 
     // 4. HR polyline (≥ 2 samples, native rule). Samples are already
@@ -2256,12 +2379,22 @@ class _HeartPatternPainter extends CustomPainter {
       canvas.drawCircle(Offset(px, py), 5, Paint()..color = NotelColors.error);
       canvas.drawCircle(Offset(px, py), 2, Paint()..color = Colors.white);
       final label = '${peak.bpm}';
-      final labelSize =
-          measureLabel(label, fontSize: 12, weight: FontWeight.bold);
-      final clampedX = (px - labelSize.width / 2)
-          .clamp(leftPad, size.width - rightPad - labelSize.width);
-      drawLabel(label, Offset(clampedX, py - labelSize.height - 6),
-          fontSize: 12, weight: FontWeight.bold, color: NotelColors.error);
+      final labelSize = measureLabel(
+        label,
+        fontSize: 12,
+        weight: FontWeight.bold,
+      );
+      final clampedX = (px - labelSize.width / 2).clamp(
+        leftPad,
+        size.width - rightPad - labelSize.width,
+      );
+      drawLabel(
+        label,
+        Offset(clampedX, py - labelSize.height - 6),
+        fontSize: 12,
+        weight: FontWeight.bold,
+        color: NotelColors.error,
+      );
     }
   }
 

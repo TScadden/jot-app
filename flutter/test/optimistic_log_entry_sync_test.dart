@@ -14,6 +14,7 @@ import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/migraine_attack_store.dart';
 import 'package:tabs_lab/src/data/quick_log_cache.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
@@ -74,8 +75,8 @@ const _categories = <Map<String, dynamic>>[
 const _owner = 'founder@example.com';
 
 QuickLogEntry _entry({
-  int id = 42,
-  int categoryId = 3,
+  String id = '42',
+  String categoryId = '3',
   String body = 'Brain fog all morning',
   int? ts,
 }) {
@@ -232,7 +233,7 @@ void main() {
         'process reloads it and flushes exactly once', () async {
       final outbox = LogEntryOutbox.instance;
       final staged = await outbox.stage(
-        _entry(id: 99),
+        _entry(id: '99'),
         serverKnown: false,
         ownerEmail: _owner,
       );
@@ -244,15 +245,15 @@ void main() {
       expect(blob['ownerEmail'], _owner);
       final records = blob['records'] as List;
       expect(records, hasLength(1));
-      expect((records.single as Map)['entry']['id'], 99);
+      expect((records.single as Map)['entry']['id'], '99');
 
       // Simulate the OS killing the app before the push: all
       // in-memory state is gone, the disk blob survives.
       outbox.debugReset();
       expect(outbox.records, isEmpty);
       await outbox.load(ownerEmail: _owner);
-      expect(outbox.records.single.entry.id, 99);
-      expect(outbox.statusFor(99), LogEntrySyncStatus.pending);
+      expect(outbox.records.single.entry.id, '99');
+      expect(outbox.statusFor('99'), LogEntrySyncStatus.pending);
 
       final server = _Server([]);
       final ok = await outbox.flush(server.backend());
@@ -267,18 +268,18 @@ void main() {
         'the retry lands when the server recovers', () async {
       final outbox = LogEntryOutbox.instance;
       await outbox.stage(
-        _entry(id: 7),
+        _entry(id: '7'),
         serverKnown: true,
         ownerEmail: _owner,
       );
       final server = _Server([], failPosts: true);
       expect(await outbox.flush(server.backend()), isFalse);
-      expect(outbox.statusFor(7), LogEntrySyncStatus.failed);
+      expect(outbox.statusFor('7'), LogEntrySyncStatus.failed);
 
       // The failed state itself is durable across a kill.
       outbox.debugReset();
       await outbox.load(ownerEmail: _owner);
-      expect(outbox.statusFor(7), LogEntrySyncStatus.failed);
+      expect(outbox.statusFor('7'), LogEntrySyncStatus.failed);
       expect(outbox.records.single.entry.body, 'Brain fog all morning');
 
       server.failPosts = false;
@@ -292,7 +293,7 @@ void main() {
         'instead of leaking it', () async {
       final outbox = LogEntryOutbox.instance;
       await outbox.stage(
-        _entry(id: 5),
+        _entry(id: '5'),
         serverKnown: false,
         ownerEmail: 'a@example.com',
       );
@@ -303,7 +304,7 @@ void main() {
 
     test('an edit staged mid-flight survives the older push landing', () async {
       final outbox = LogEntryOutbox.instance;
-      final v1 = _entry(id: 42, categoryId: 3);
+      final v1 = _entry(id: '42', categoryId: '3');
       await outbox.stage(v1, serverKnown: true, ownerEmail: _owner);
       final server = _Server([v1.toSyncJson()]);
       server.postGate = Completer<void>();
@@ -311,7 +312,7 @@ void main() {
       await server.firstPostStarted.future;
       // The user edits the same entry again while v1 is in flight.
       await outbox.stage(
-        _entry(id: 42, categoryId: 7),
+        _entry(id: '42', categoryId: '7'),
         serverKnown: true,
         ownerEmail: _owner,
       );
@@ -327,25 +328,25 @@ void main() {
     test('merge overlays pending versions over a stale pull', () async {
       final outbox = LogEntryOutbox.instance;
       await outbox.stage(
-        _entry(id: 42, categoryId: 7),
+        _entry(id: '42', categoryId: '7'),
         serverKnown: true,
         ownerEmail: _owner,
       );
       await outbox.stage(
         _entry(
-          id: 100,
-          categoryId: 7,
+          id: '100',
+          categoryId: '7',
           body: 'New local entry',
           ts: DateTime(2026, 10, 12, 10, 0).millisecondsSinceEpoch,
         ),
         serverKnown: false,
         ownerEmail: _owner,
       );
-      final merged = outbox.merge([_entry(id: 42, categoryId: 3)]);
+      final merged = outbox.merge([_entry(id: '42', categoryId: '3')]);
       expect(merged, hasLength(2));
-      expect(merged.firstWhere((e) => e.id == 42).categoryId, 7);
+      expect(merged.firstWhere((e) => e.id == '42').categoryId, '7');
       expect(
-        merged.firstWhere((e) => e.id == 100).body,
+        merged.firstWhere((e) => e.id == '100').body,
         'New local entry',
       );
     });
@@ -355,17 +356,17 @@ void main() {
         'then the row is server-known', () async {
       final outbox = LogEntryOutbox.instance;
       await outbox.stage(
-        _entry(id: 55),
+        _entry(id: '55'),
         serverKnown: false,
         ownerEmail: _owner,
       );
       final server = _Server([]);
       server.postGate = Completer<void>();
       final flushFuture = outbox.flush(server.backend());
-      for (var i = 0; i < 50 && !outbox.inFlightIds.contains(55); i++) {
+      for (var i = 0; i < 50 && !outbox.inFlightIds.contains('55'); i++) {
         await Future<void>.delayed(Duration.zero);
       }
-      expect(outbox.inFlightIds, contains(55));
+      expect(outbox.inFlightIds, contains('55'));
       var settled = false;
       final settleFuture =
           outbox.settleInFlightPush().then((_) => settled = true);
@@ -379,7 +380,7 @@ void main() {
       // The confirmation outlives the queue record: classification
       // (delete staging, later edits) still knows the server holds
       // the row before any revalidating pull lands.
-      expect(outbox.isServerKnown(55), isTrue);
+      expect(outbox.isServerKnown('55'), isTrue);
     });
 
     test(
@@ -395,7 +396,7 @@ void main() {
         },
         delete: (key) async => disk.remove(key),
       );
-      final seenAtNotify = <List<int>>[];
+      final seenAtNotify = <List<String>>[];
       void listener() => seenAtNotify.add(
             [for (final r in outbox.records) r.entry.id],
           );
@@ -403,7 +404,7 @@ void main() {
       addTearDown(() => outbox.removeListener(listener));
 
       final stageFuture = outbox.stage(
-        _entry(id: 56),
+        _entry(id: '56'),
         serverKnown: false,
         ownerEmail: _owner,
       );
@@ -413,13 +414,13 @@ void main() {
       // The write is still gated: no notification may have observed
       // the staged record yet.
       expect(
-        seenAtNotify.every((ids) => !ids.contains(56)),
+        seenAtNotify.every((ids) => !ids.contains('56')),
         isTrue,
         reason: 'notifications before durability: $seenAtNotify',
       );
       gate.complete();
       expect(await stageFuture, isTrue);
-      expect(seenAtNotify.last, contains(56));
+      expect(seenAtNotify.last, contains('56'));
     });
 
     test(
@@ -431,7 +432,7 @@ void main() {
         write: (key, value) async => throw StateError('disk full'),
         delete: (key) async => disk.remove(key),
       );
-      final seenAtNotify = <List<int>>[];
+      final seenAtNotify = <List<String>>[];
       void listener() => seenAtNotify.add(
             [for (final r in outbox.records) r.entry.id],
           );
@@ -439,13 +440,13 @@ void main() {
       addTearDown(() => outbox.removeListener(listener));
 
       final ok = await outbox.stage(
-        _entry(id: 57),
+        _entry(id: '57'),
         serverKnown: false,
         ownerEmail: _owner,
       );
       expect(ok, isFalse);
       expect(outbox.records, isEmpty);
-      expect(seenAtNotify.every((ids) => !ids.contains(57)), isTrue);
+      expect(seenAtNotify.every((ids) => !ids.contains('57')), isTrue);
     });
   });
 
@@ -454,7 +455,7 @@ void main() {
         '(a) Quick Log submit completes on screen while the '
         'server push is still gated', (tester) async {
       final now = DateTime.now().millisecondsSinceEpoch;
-      final server = _Server([_entry(id: 1, ts: now).toSyncJson()]);
+      final server = _Server([_entry(id: '1', ts: now).toSyncJson()]);
       server.postGate = Completer<void>();
       await tester.pumpWidget(MaterialApp(
         home: QuickLogScreen(
@@ -487,8 +488,12 @@ void main() {
       final field = tester.widget<TextField>(find.byType(TextField).first);
       expect(field.controller!.text, isEmpty);
       // And the entry sits in the outbox as pending, not "synced".
+      // GAP-18: its id is a client-generated v4 UUID (was the
+      // allocated integer 2 under max+1).
+      final stagedA = LogEntryOutbox.instance.records.single;
+      expect(isUuidV4(stagedA.entry.id), isTrue);
       expect(
-        LogEntryOutbox.instance.statusFor(2),
+        LogEntryOutbox.instance.statusFor(stagedA.entry.id),
         LogEntrySyncStatus.pending,
       );
 
@@ -579,7 +584,7 @@ void main() {
       final edited = editedEntryCategory(
         _entry(),
         const QuickLogCategory(
-          id: 7,
+          id: '7',
           name: 'General',
           icon: 'circle',
           colorHex: '#CCCCCC',
@@ -642,7 +647,7 @@ void main() {
       await tester.tap(find.text('GENERAL'));
       await _pumpUntil(
         tester,
-        () => LogEntryOutbox.instance.failedIds.contains(42),
+        () => LogEntryOutbox.instance.failedIds.contains('42'),
       );
 
       // The edit stands (no revert, no inline save error)…
@@ -665,10 +670,10 @@ void main() {
       // …the server still holds the old category…
       expect(server.entries.single['categoryId'], 3);
       // …and the edit remains queued, marked failed, for retry.
-      expect(LogEntryOutbox.instance.failedIds, contains(42));
+      expect(LogEntryOutbox.instance.failedIds, contains('42'));
       expect(
-        LogEntryOutbox.instance.recordFor(42)!.entry.categoryId,
-        7,
+        LogEntryOutbox.instance.recordFor('42')!.entry.categoryId,
+        '7',
       );
     });
 
@@ -682,7 +687,7 @@ void main() {
       // runAsync — see (c) for why bare body awaits are avoided).
       await tester.runAsync(
         () => outbox.stage(
-          _entry(id: 77, body: 'Local only note'),
+          _entry(id: '77', body: 'Local only note'),
           serverKnown: false,
           ownerEmail: _owner,
         ),
@@ -698,7 +703,7 @@ void main() {
         tester,
         () => find.text('Local only note').evaluate().isNotEmpty,
       );
-      expect(outbox.inFlightIds, contains(77));
+      expect(outbox.inFlightIds, contains('77'));
 
       // Ask to delete it. Juno ruling (PR #190): no confirm
       // dialog — the delete starts directly (and here joins the
@@ -736,17 +741,17 @@ void main() {
         'row reads Syncing — never Synced', (tester) async {
       // Put a FAILED record for entry 42 on disk, then wipe memory:
       // the next History open must load it from the blob.
-      final server = _Server([_entry(id: 42).toSyncJson()])..failPosts = true;
+      final server = _Server([_entry(id: '42').toSyncJson()])..failPosts = true;
       final outbox = LogEntryOutbox.instance;
       await tester.runAsync(() async {
         await outbox.stage(
-          _entry(id: 42),
+          _entry(id: '42'),
           serverKnown: true,
           ownerEmail: _owner,
         );
         await outbox.flush(server.backend());
       });
-      expect(outbox.failedIds, contains(42));
+      expect(outbox.failedIds, contains('42'));
       outbox.debugReset();
       expect(outbox.isLoaded, isFalse);
 
@@ -796,7 +801,7 @@ void main() {
       final outbox = LogEntryOutbox.instance;
       await tester.runAsync(
         () => outbox.stage(
-          _entry(id: 88),
+          _entry(id: '88'),
           serverKnown: false,
           ownerEmail: _owner,
         ),
@@ -810,19 +815,19 @@ void main() {
       // Edit the row again while its create is on the wire (v2).
       await tester.runAsync(
         () => outbox.stage(
-          _entry(id: 88, categoryId: 7),
+          _entry(id: '88', categoryId: '7'),
           serverKnown: false,
           ownerEmail: _owner,
         ),
       );
       gate.complete();
       // v1 lands on the server; v2's push fails and stays queued.
-      await _pumpUntil(tester, () => outbox.failedIds.contains(88));
+      await _pumpUntil(tester, () => outbox.failedIds.contains('88'));
       expect(server.entries.single['categoryId'], 3);
       // The superseded push's confirmation is NOT forgotten: the
       // surviving record is classified server-known.
-      expect(outbox.recordFor(88)!.serverKnown, isTrue);
-      expect(outbox.isServerKnown(88), isTrue);
+      expect(outbox.recordFor('88')!.serverKnown, isTrue);
+      expect(outbox.isServerKnown('88'), isTrue);
 
       // Deleting now must cancel the queued edit AND issue the
       // server DELETE — a local-only classification would skip it
@@ -886,7 +891,7 @@ void main() {
       // Session 1: an entry staged offline; the app is killed
       // before its push. Its id (101) exists ONLY on disk.
       await outbox.stage(
-        _entry(id: 101, body: 'Killed session entry'),
+        _entry(id: '101', body: 'Killed session entry'),
         serverKnown: false,
         ownerEmail: _owner,
       );
@@ -908,7 +913,7 @@ void main() {
       );
       var allocationDone = false;
       final allocFuture = outbox
-          .allocateEntryId(serverMaxId: 100, ownerEmail: _owner)
+          .allocateEntryId(ownerEmail: _owner)
           .then((id) {
         allocationDone = true;
         return id;
@@ -921,13 +926,16 @@ void main() {
               'the F1 collision window is open');
       readGate.complete();
       final newId = await allocFuture;
-      expect(newId, 102);
-      // The raised high-water mark is itself durable, so even an
-      // allocation that is never staged cannot be reused after
-      // another kill.
+      // GAP-18: the allocated id is a random v4 UUID — it cannot
+      // reuse the killed session's pending id (101) or any other
+      // entry's id, on this device or any other.
+      expect(isUuidV4(newId), isTrue);
+      expect(newId, isNot('101'));
+      // The legacy high-water blob field now only tracks staged
+      // numeric ids; allocation no longer raises it.
       final blob =
           jsonDecode(disk[LogEntryOutbox.storageKey]!) as Map<String, dynamic>;
-      expect(blob['nextIdHighWater'], 102);
+      expect(blob['nextIdHighWater'], 101);
 
       await outbox.stage(
         _entry(
@@ -939,11 +947,14 @@ void main() {
         ownerEmail: _owner,
       );
       // BOTH entries survive in the outbox…
-      expect(outbox.records.map((r) => r.entry.id), containsAll([101, 102]));
-      // …and both push.
+      expect(
+          outbox.records.map((r) => r.entry.id), containsAll(['101', newId]));
+      // …and both push (the legacy entry in wire-int form, the
+      // relaunch entry under its UUID string).
       final server = _Server([]);
       expect(await outbox.flush(server.backend()), isTrue);
-      expect(server.capturedPosts.map((r) => r['id']), containsAll([101, 102]));
+      expect(server.capturedPosts.map((r) => r['id']),
+          containsAll([101, newId]));
       expect(
         server.capturedPosts.map((r) => r['body']),
         containsAll(['Killed session entry', 'Relaunch entry']),
@@ -955,13 +966,13 @@ void main() {
         'gets a fresh id — the killed session\'s pending entry '
         'survives and both push', (tester) async {
       final now = DateTime.now().millisecondsSinceEpoch;
-      final server = _Server([_entry(id: 1, ts: now).toSyncJson()]);
+      final server = _Server([_entry(id: '1', ts: now).toSyncJson()]);
       final outbox = LogEntryOutbox.instance;
       // A pending entry from a session the OS killed before its
       // push: id 2 exists only in the disk blob.
       await tester.runAsync(
         () => outbox.stage(
-          _entry(id: 2, body: 'Killed session entry', ts: now),
+          _entry(id: '2', body: 'Killed session entry', ts: now),
           serverKnown: false,
           ownerEmail: _owner,
         ),
@@ -1011,7 +1022,12 @@ void main() {
       // pending record was NOT overwritten by the relaunch entry.
       final byId = {for (final r in server.capturedPosts) r['id']: r['body']};
       expect(byId[2], 'Killed session entry');
-      expect(byId[3], 'Fresh entry');
+      // GAP-18: the relaunch entry's id is a fresh v4 UUID (was 3
+      // under max+1) — its own id, never the pending record's.
+      final freshIds = byId.keys.where((k) => k != 2).toList();
+      expect(freshIds, hasLength(1));
+      expect(isUuidV4('${freshIds.single}'), isTrue);
+      expect(byId[freshIds.single], 'Fresh entry');
       expect(outbox.records, isEmpty);
       // Drain the snackbar + request timers (see test (a)).
       await tester.pump(const Duration(seconds: 25));
@@ -1025,7 +1041,7 @@ void main() {
       wireFunnelCaches();
       final outbox = LogEntryOutbox.instance;
       await outbox.stage(
-        _entry(id: 201, body: 'Offline logout entry'),
+        _entry(id: '201', body: 'Offline logout entry'),
         serverKnown: false,
         ownerEmail: _owner,
       );
@@ -1045,7 +1061,7 @@ void main() {
       expect(disk.containsKey(LogEntryOutbox.storageKey), isTrue);
       outbox.debugReset();
       await outbox.load(ownerEmail: _owner);
-      expect(outbox.records.single.entry.id, 201);
+      expect(outbox.records.single.entry.id, '201');
       expect(outbox.records.single.entry.body, 'Offline logout entry');
       // The same account returns and the entry finally pushes.
       server.failPosts = false;
@@ -1061,7 +1077,7 @@ void main() {
       wireFunnelCaches();
       final outbox = LogEntryOutbox.instance;
       await outbox.stage(
-        _entry(id: 202, body: 'Retained entry'),
+        _entry(id: '202', body: 'Retained entry'),
         serverKnown: false,
         ownerEmail: _owner,
       );
@@ -1071,7 +1087,7 @@ void main() {
         ..refreshToken = 'ref'
         ..email = _owner;
       await actionsFor(server, session).logout();
-      expect(outbox.records.single.entry.id, 202);
+      expect(outbox.records.single.entry.id, '202');
 
       // A DIFFERENT account signs in: main.dart's login wiring
       // runs the owner-mismatch enforcement before the shell
@@ -1094,13 +1110,13 @@ void main() {
         'return, and only the owner\'s', () async {
       final outbox = LogEntryOutbox.instance;
       await outbox.stage(
-        _entry(id: 203, body: 'Expiry entry'),
+        _entry(id: '203', body: 'Expiry entry'),
         serverKnown: false,
         ownerEmail: _owner,
       );
       final server = _Server([], failPosts: true);
       expect(await outbox.flush(server.backend()), isFalse);
-      expect(outbox.statusFor(203), LogEntrySyncStatus.failed);
+      expect(outbox.statusFor('203'), LogEntrySyncStatus.failed);
 
       // Session expiry: the session is dead, so no flush attempt
       // is possible — retention replaces the old unconditional wipe.
@@ -1108,7 +1124,7 @@ void main() {
       expect(disk.containsKey(LogEntryOutbox.storageKey), isTrue);
       outbox.debugReset();
       await outbox.load(ownerEmail: _owner);
-      expect(outbox.statusFor(203), LogEntrySyncStatus.failed);
+      expect(outbox.statusFor('203'), LogEntrySyncStatus.failed);
       // The same account's next session flushes its own entry.
       server.failPosts = false;
       expect(await outbox.flush(server.backend()), isTrue);
@@ -1122,7 +1138,7 @@ void main() {
       // And retained entries are the owner's alone: a different
       // account's sign-in drops them before they can be seen.
       await outbox.stage(
-        _entry(id: 204, body: 'Owner-bound entry'),
+        _entry(id: '204', body: 'Owner-bound entry'),
         serverKnown: false,
         ownerEmail: _owner,
       );
@@ -1142,7 +1158,7 @@ void main() {
       disk[LogEntryOutbox.storageKey] = jsonEncode({
         'ownerEmail': null,
         'records': [
-          LogEntryOutboxRecord(entry: _entry(id: 301), serverKnown: false)
+          LogEntryOutboxRecord(entry: _entry(id: '301'), serverKnown: false)
               .toJson(),
           {'serverKnown': true}, // no entry: fromJson rejects it
         ],
@@ -1158,7 +1174,7 @@ void main() {
       // re-embeds the quarantined raw records — the data is not
       // lost as a side effect of the next write.
       await outbox.stage(
-        _entry(id: 302),
+        _entry(id: '302'),
         serverKnown: false,
         ownerEmail: _owner,
       );
@@ -1171,14 +1187,14 @@ void main() {
       outbox.debugReset();
       await outbox.load(ownerEmail: _owner);
       expect(outbox.quarantinedRecordCount, 2);
-      expect(outbox.records.single.entry.id, 302);
+      expect(outbox.records.single.entry.id, '302');
     });
 
     testWidgets(
         '(i) F5: a Quick Log entry whose push fails shows Not '
         'synced in Quick Log itself', (tester) async {
       final now = DateTime.now().millisecondsSinceEpoch;
-      final server = _Server([_entry(id: 1, ts: now).toSyncJson()],
+      final server = _Server([_entry(id: '1', ts: now).toSyncJson()],
           failPosts: true);
       await tester.pumpWidget(MaterialApp(
         home: QuickLogScreen(
@@ -1196,7 +1212,7 @@ void main() {
       // The entry stages and its push fails…
       await _pumpUntil(
         tester,
-        () => LogEntryOutbox.instance.failedIds.contains(2),
+        () => LogEntryOutbox.instance.failedIds.isNotEmpty,
       );
       await _pumpUntil(
         tester,
@@ -1206,7 +1222,9 @@ void main() {
       // per-entry Not synced signal, with the History badge's copy.
       expect(find.text('Not synced'), findsOneWidget);
       expect(find.text('Synced'), findsNothing);
-      expect(LogEntryOutbox.instance.statusFor(2),
+      expect(
+          LogEntryOutbox.instance
+              .statusFor(LogEntryOutbox.instance.failedIds.single),
           LogEntrySyncStatus.failed);
       // Drain the snackbar + request timers (see test (a)).
       await tester.pump(const Duration(seconds: 25));

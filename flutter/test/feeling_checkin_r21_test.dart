@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart';
@@ -16,8 +17,8 @@ import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'test_helpers.dart';
 
 QuickLogEntry _entry({
-  int id = 1,
-  int categoryId = 6,
+  String id = '1',
+  String categoryId = '6',
   String body = 'x',
   String chips = '[]',
   int timestamp = 0,
@@ -38,7 +39,7 @@ Finder energyButton(int level) => find.byWidgetPredicate(
       w.properties.label == 'Energy $level of 5, ${_energyWords[level - 1]}',
 );
 
-QuickLogCategory _cat(int id, String name) => QuickLogCategory(
+QuickLogCategory _cat(String id, String name) => QuickLogCategory(
   id: id,
   name: name,
   icon: 'circle',
@@ -93,7 +94,7 @@ void main() {
           timestamp: ms(DateTime(2026, 10, 12, 9, 15)),
         ),
       ];
-      expect(hasFeelingCheckIn(entries, moodCategoryId: 6, now: now), isTrue);
+      expect(hasFeelingCheckIn(entries, moodCategoryId: '6', now: now), isTrue);
     });
 
     test('entry from the previous energy day does not count', () {
@@ -108,23 +109,23 @@ void main() {
       expect(
         hasFeelingCheckIn(
           entries,
-          moodCategoryId: 6,
+          moodCategoryId: '6',
           now: DateTime(2026, 10, 12, 2, 30),
         ),
         isTrue,
       );
-      expect(hasFeelingCheckIn(entries, moodCategoryId: 6, now: now), isFalse);
+      expect(hasFeelingCheckIn(entries, moodCategoryId: '6', now: now), isFalse);
     });
 
     test('tag in another category does not count', () {
       final entries = [
         _entry(
-          categoryId: 7,
+          categoryId: '7',
           chips: '["Daily Ranking"]',
           timestamp: ms(DateTime(2026, 10, 12, 9, 15)),
         ),
       ];
-      expect(hasFeelingCheckIn(entries, moodCategoryId: 6, now: now), isFalse);
+      expect(hasFeelingCheckIn(entries, moodCategoryId: '6', now: now), isFalse);
     });
 
     test('mood entry without the tag does not count', () {
@@ -134,7 +135,7 @@ void main() {
           timestamp: ms(DateTime(2026, 10, 12, 9, 15)),
         ),
       ];
-      expect(hasFeelingCheckIn(entries, moodCategoryId: 6, now: now), isFalse);
+      expect(hasFeelingCheckIn(entries, moodCategoryId: '6', now: now), isFalse);
     });
 
     test('chips parsing tolerates bare-list rendering', () {
@@ -148,17 +149,17 @@ void main() {
   group('resolveFeelingCategoryId', () {
     test('by name wins (the pulled set carries no slug)', () {
       expect(
-        resolveFeelingCategoryId([_cat(9, 'Mood & Energy'), _cat(6, 'Other')]),
-        9,
+        resolveFeelingCategoryId([_cat('9', 'Mood & Energy'), _cat('6', 'Other')]),
+        '9',
       );
     });
 
     test('falls back to native fallback id 6', () {
-      expect(resolveFeelingCategoryId([_cat(6, 'Renamed')]), 6);
+      expect(resolveFeelingCategoryId([_cat('6', 'Renamed')]), '6');
     });
 
     test('null when neither resolves — caller hides the card', () {
-      expect(resolveFeelingCategoryId([_cat(3, 'Sleep')]), isNull);
+      expect(resolveFeelingCategoryId([_cat('3', 'Sleep')]), isNull);
       expect(resolveFeelingCategoryId(const []), isNull);
     });
   });
@@ -167,12 +168,12 @@ void main() {
     test('exact body/chips/category and the caller-supplied id', () {
       final entry = buildFeelingEntry(
         level: 4,
-        categoryId: 6,
-        id: 42,
+        categoryId: '6',
+        id: '42',
         now: DateTime(2026, 10, 12, 11, 0),
       );
-      expect(entry.id, 42);
-      expect(entry.categoryId, 6);
+      expect(entry.id, '42');
+      expect(entry.categoryId, '6');
       expect(entry.body, 'Feeling: 4/5 Today');
       expect(entry.chips, '["Daily Ranking"]');
       expect(entry.manualText, '');
@@ -186,20 +187,20 @@ void main() {
         'fallback form (Vera M3)', () {
       final entry = buildFeelingEntry(
         level: 1,
-        categoryId: 6,
-        id: 1,
+        categoryId: '6',
+        id: '1',
       );
-      expect(entry.id, 1);
+      expect(entry.id, '1');
     });
 
     test('an explicit id (the outbox allocation) is carried exactly',
         () {
       final entry = buildFeelingEntry(
         level: 2,
-        categoryId: 6,
-        id: 99,
+        categoryId: '6',
+        id: '99',
       );
-      expect(entry.id, 99);
+      expect(entry.id, '99');
     });
 
     test("feelingRankingOf parses the body; feeling words are Juno's", () {
@@ -218,7 +219,7 @@ void main() {
         timestamp: DateTime(2026, 10, 12, 9, 0).millisecondsSinceEpoch,
       );
       expect(
-        findFeelingCheckInEntry([e], moodCategoryId: 6, now: now)?.id,
+        findFeelingCheckInEntry([e], moodCategoryId: '6', now: now)?.id,
         e.id,
       );
     });
@@ -429,8 +430,9 @@ void main() {
         final rows = posted!['entries'] as List<dynamic>;
         expect(rows, hasLength(1));
         final row = rows.single as Map<String, dynamic>;
-        // The outbox allocation also lands on max(41) + 1 here.
-        expect(row['id'], 42);
+        // GAP-18: the outbox allocation is a fresh random v4
+        // UUID (was max(41) + 1 = 42 under the integer scheme).
+        expect(isUuidV4(row['id'] as String), isTrue);
         expect(row['categoryId'], 6);
         expect(row['body'], 'Feeling: 3/5 Today');
         expect(row['chips'], '["Daily Ranking"]');

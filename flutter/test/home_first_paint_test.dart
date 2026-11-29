@@ -499,7 +499,7 @@ void main() {
       final first = await backend.fetchLogEntryDtos();
       final second = await backend.fetchLogEntryDtos();
       expect(pullCount, 1, reason: 'one pull serves both calls');
-      expect(first.map((e) => e.id).toList(), [1, 2]);
+      expect(first.map((e) => e.id).toList(), ['1', '2']);
       expect(second.map((e) => e.id).toList(),
           first.map((e) => e.id).toList());
       expect(second.map((e) => e.body).toList(), ['one', 'two']);
@@ -509,7 +509,7 @@ void main() {
       first.removeAt(0);
       first.add(first.first);
       final third = await backend.fetchLogEntryDtos();
-      expect(third.map((e) => e.id).toList(), [1, 2],
+      expect(third.map((e) => e.id).toList(), ['1', '2'],
           reason: 'consumer mutation cannot corrupt the memo');
       expect(pullCount, 1,
           reason: 'still the same pull — no refetch needed');
@@ -530,7 +530,7 @@ void main() {
       expect(ok, isTrue);
       final fourth = await backend.fetchLogEntryDtos();
       expect(pullCount, 2, reason: 'epoch change re-issues the pull');
-      expect(fourth.map((e) => e.id).toList(), [7],
+      expect(fourth.map((e) => e.id).toList(), ['7'],
           reason: 'new pull body is re-parsed');
     });
   });

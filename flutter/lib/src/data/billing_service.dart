@@ -60,6 +60,7 @@ library;
 
 import 'dart:async';
 
+import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/billing_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 
@@ -400,7 +401,24 @@ class BillingService {
   /// Launch the Play flow for the offer THE USER PICKED. Refuses —
   /// visibly — when the offer is not part of the loaded catalog, so
   /// a stale UI can never buy an offer Play didn't return.
+  /// Analytics (Nov 28, 2026): the plan of the purchase THIS
+  /// session's buy() launched, derived from the picked offer's
+  /// recurring period ('month' / 'year' via [billingPeriodNoun]).
+  /// Set in [buy], consumed in [_verifyThenComplete]. A purchase
+  /// update that arrives without a buy() in this session (a
+  /// restore / re-emission) leaves this null and fires NO
+  /// subscription_started event — restores are excluded.
+  AnalyticsPlan? _pendingPurchasePlan;
+
   Future<void> buy(BillingProduct product, BillingOffer offer) async {
+    final noun = offer.recurringPhase == null
+        ? null
+        : billingPeriodNoun(offer.recurringPhase!.billingPeriod);
+    _pendingPurchasePlan = switch (noun) {
+      'month' => AnalyticsPlan.monthly,
+      'year' => AnalyticsPlan.yearly,
+      _ => null,
+    };
     if (!_isProductionBuild) {
       _emit(_state.copyWith(
         phase: BillingPhase.unavailableInBuild,
@@ -552,6 +570,21 @@ class BillingService {
           : _state.isUnlimited,
       clearError: true,
     ));
+    // Analytics (Nov 28, 2026): Premium activates on a NEW purchase
+    // verified by the server in this session. Excluded, per the
+    // allowlist's scope limits: already-processed replays (a
+    // restore-class outcome) and any activation whose plan this
+    // session's buy() did not establish.
+    if (outcome.success &&
+        !outcome.isAlreadyProcessed &&
+        outcome.isUnlimited &&
+        _pendingPurchasePlan != null) {
+      Analytics.capture(AnalyticsEvent.subscriptionStarted, properties: {
+        'plan': _pendingPurchasePlan!.wireName,
+      });
+      Analytics.premiumProvider = () => true;
+    }
+    _pendingPurchasePlan = null;
     // Post-purchase reconcile (fix 3): a SUCCESSFUL verify that
     // still reports not-unlimited may simply have raced the
     // server's settled state — run ONE status sync so the server

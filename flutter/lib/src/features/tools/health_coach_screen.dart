@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
+import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/calendar_service.dart';
 import 'package:tabs_lab/src/data/coach_memory_store.dart';
 import 'package:tabs_lab/src/data/knowledge_documents.dart';
@@ -16,6 +18,7 @@ import 'package:tabs_lab/src/data/medications.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/reminder_alarm_sync.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart';
@@ -102,6 +105,18 @@ const String coachDisclaimer =
     'Tabs is not a medical device. It does not diagnose, treat, cure, '
     'or prevent any condition. AI insights are informational only. '
     'Consult a healthcare professional.';
+
+/// Coach crisis resources card (JUNO-COPY §3) — the URIs its actions
+/// open. Call actions dial the number shown; text actions open the
+/// messaging app to the number shown. Only the Crisis Text Line
+/// action prefills text, and only the word HOME its label promises.
+Uri coachCrisisCallUri(String number) => Uri(scheme: 'tel', path: number);
+
+Uri coachCrisisTextUri(String number, {String? body}) => Uri(
+      scheme: 'sms',
+      path: number,
+      queryParameters: body == null ? null : {'body': body},
+    );
 
 /// Round 48 fix round (Juno F1) — the limitation stated ON pending
 /// calendar proposal cards: calendar changes require the native
@@ -896,10 +911,13 @@ List<String> coachLogDigestLines(
   required DateTime now,
   int cap = 20,
 }) {
-  final catNames = <int, String>{
+  final catNames = <String, String>{
     for (final c in categories)
-      if (_asIntOr(c['id'], -1) >= 0)
-        _asIntOr(c['id'], 0): coachPlainText('${c['name'] ?? ''}'),
+      // GAP-18: key by the string sync id (UUID categories carry
+      // it in `clientId` with `id` null).
+      if (idStringFromJson(c['clientId'] ?? c['id']).isNotEmpty)
+        idStringFromJson(c['clientId'] ?? c['id']):
+            coachPlainText('${c['name'] ?? ''}'),
   };
   final cutoff = DateTime(now.year, now.month, now.day)
       .subtract(const Duration(days: 14))
@@ -912,7 +930,7 @@ List<String> coachLogDigestLines(
     if (body.isEmpty) body = coachPlainText('${e['manualText'] ?? ''}');
     if (body.isEmpty) continue;
     if (body.length > 160) body = '${body.substring(0, 157)}...';
-    final catId = _asIntOr(e['categoryId'], 0);
+    final catId = idStringFromJson(e['categoryId']);
     final cat = catNames[catId] ?? 'General';
     final date = _coachDateStr(DateTime.fromMillisecondsSinceEpoch(ts));
     rows.add((
@@ -949,7 +967,7 @@ String buildCoachBodyLoadHistory(
   final cutoffDay = DateTime(now.year, now.month, now.day)
       .subtract(const Duration(days: 14));
   for (final e in entries) {
-    if (_asIntOr(e['categoryId'], -1) != moodId) continue;
+    if (idStringFromJson(e['categoryId']) != moodId) continue;
     if (!chipsContainFeelingTag('${e['chips'] ?? ''}')) continue;
     final m = RegExp(r'Feeling:\s*([1-5])\s*/\s*5')
         .firstMatch('${e['body'] ?? ''}');
@@ -1614,6 +1632,13 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
   @override
   void initState() {
     super.initState();
+    // Analytics (Nov 28, 2026): the Coach surface opened — the
+    // event carries no content, ever (allowlist: coach_opened is
+    // never content).
+    Analytics.capture(AnalyticsEvent.coachOpened);
+    Analytics.capture(AnalyticsEvent.screenViewed, properties: {
+      'screen': AnalyticsScreen.coach.wireName,
+    });
     _loadCalendarFlag();
     _load();
   }
@@ -1772,7 +1797,7 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Coach memory',
+                    Text('Coach memory',
                         style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.bold,
@@ -1782,13 +1807,13 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
                         _memoryFacts.isEmpty
                             ? 'Stored on this device'
                             : '${_memoryFacts.length} ${_memoryFacts.length == 1 ? 'fact' : 'facts'} stored on this device',
-                        style: const TextStyle(
+                        style: TextStyle(
                             fontSize: 12,
                             color: NotelColors.textSecondary)),
                   ],
                 ),
               ),
-              const Icon(Icons.chevron_right,
+              Icon(Icons.chevron_right,
                   size: 20, color: NotelColors.textSecondary),
             ],
           ),
@@ -1826,19 +1851,19 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: NotelColors.surface,
-        title: const Text('Delete Chat',
+        title: Text('Delete Chat',
             style: TextStyle(color: NotelColors.textPrimary)),
         content: Text('Delete "${session.title}"? This cannot be undone.',
-            style: const TextStyle(color: NotelColors.textSecondary)),
+            style: TextStyle(color: NotelColors.textSecondary)),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel',
+            child: Text('Cancel',
                 style: TextStyle(color: NotelColors.textSecondary)),
           ),
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Delete',
+            child: Text('Delete',
                 style: TextStyle(
                     color: NotelColors.error, fontWeight: FontWeight.bold)),
           ),
@@ -1873,11 +1898,11 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
         backgroundColor: NotelColors.background,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back,
+          icon: Icon(Icons.arrow_back,
               color: NotelColors.textPrimary, semanticLabel: 'Back'),
           onPressed: () => Navigator.of(context).pop(),
         ),
-        title: const Text(
+        title: Text(
           'Tabs Coach History',
           style: TextStyle(
               fontSize: 22,
@@ -1931,7 +1956,7 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
       return Column(
         children: [
           _coachMemoryTile(),
-          const Expanded(
+          Expanded(
             child: Center(
               child: Padding(
                 padding: EdgeInsets.symmetric(horizontal: 32),
@@ -1977,13 +2002,13 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
                 children: [
                   Expanded(
                     child: Text(_actionError!,
-                        style: const TextStyle(
+                        style: TextStyle(
                             fontSize: 13, color: NotelColors.textPrimary)),
                   ),
                   IconButton(
                     // Audit 6d (Oct 27, 2026) — house label.
                     tooltip: 'Dismiss',
-                    icon: const Icon(Icons.close,
+                    icon: Icon(Icons.close,
                         size: 18, color: NotelColors.textSecondary),
                     onPressed: () => setState(() => _actionError = null),
                   ),
@@ -2016,25 +2041,25 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
                             Text(session.title,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
+                                style: TextStyle(
                                     fontSize: 16,
                                     fontWeight: FontWeight.bold,
                                     color: NotelColors.textPrimary)),
                             const SizedBox(height: 4),
                             Text(formatCoachDate(session.updatedAt),
-                                style: const TextStyle(
+                                style: TextStyle(
                                     fontSize: 12,
                                     color: NotelColors.textSecondary)),
                           ],
                         ),
                       ),
                       IconButton(
-                        icon: const Icon(Icons.delete_outline,
+                        icon: Icon(Icons.delete_outline,
                             color: NotelColors.error,
                             semanticLabel: 'Delete Chat'),
                         onPressed: () => _deleteSession(session),
                       ),
-                      const Icon(Icons.chevron_right,
+                      Icon(Icons.chevron_right,
                           size: 20, color: NotelColors.textSecondary),
                     ],
                   ),
@@ -2092,20 +2117,20 @@ class _CoachMemoryScreenState extends State<CoachMemoryScreen> {
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: NotelColors.surface,
-        title: const Text('Clear coach memory',
+        title: Text('Clear coach memory',
             style: TextStyle(color: NotelColors.textPrimary)),
-        content: const Text(
+        content: Text(
             'Delete every fact the coach has remembered on this device? This cannot be undone.',
             style: TextStyle(color: NotelColors.textSecondary)),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel',
+            child: Text('Cancel',
                 style: TextStyle(color: NotelColors.textSecondary)),
           ),
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Clear all',
+            child: Text('Clear all',
                 style: TextStyle(
                     color: NotelColors.error, fontWeight: FontWeight.bold)),
           ),
@@ -2125,11 +2150,11 @@ class _CoachMemoryScreenState extends State<CoachMemoryScreen> {
         backgroundColor: NotelColors.background,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back,
+          icon: Icon(Icons.arrow_back,
               color: NotelColors.textPrimary, semanticLabel: 'Back'),
           onPressed: () => Navigator.of(context).pop(),
         ),
-        title: const Text(
+        title: Text(
           'Coach memory',
           style: TextStyle(
               fontSize: 22,
@@ -2140,7 +2165,7 @@ class _CoachMemoryScreenState extends State<CoachMemoryScreen> {
           if (_facts.isNotEmpty)
             TextButton(
               onPressed: _clearAll,
-              child: const Text('Clear all',
+              child: Text('Clear all',
                   style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
@@ -2151,7 +2176,7 @@ class _CoachMemoryScreenState extends State<CoachMemoryScreen> {
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Padding(
+          Padding(
             padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
             child: Text(
               'Coach memory is stored on this device. It is not synced to your other devices.',
@@ -2163,7 +2188,7 @@ class _CoachMemoryScreenState extends State<CoachMemoryScreen> {
           ),
           Expanded(
             child: _facts.isEmpty
-                ? const Center(
+                ? Center(
                     child: Padding(
                       padding: EdgeInsets.symmetric(horizontal: 32),
                       child: Column(
@@ -2222,7 +2247,7 @@ class _CoachMemoryScreenState extends State<CoachMemoryScreen> {
                                     CrossAxisAlignment.start,
                                 children: [
                                   Text(displayText,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                           fontSize: 14,
                                           fontWeight: FontWeight.normal,
                                           height: 1.4,
@@ -2231,7 +2256,7 @@ class _CoachMemoryScreenState extends State<CoachMemoryScreen> {
                                   if (dateLabel.isNotEmpty) ...[
                                     const SizedBox(height: 4),
                                     Text(dateLabel,
-                                        style: const TextStyle(
+                                        style: TextStyle(
                                             fontSize: 11,
                                             color: NotelColors
                                                 .textSecondary)),
@@ -2240,7 +2265,7 @@ class _CoachMemoryScreenState extends State<CoachMemoryScreen> {
                               ),
                             ),
                             IconButton(
-                              icon: const Icon(Icons.delete_outline,
+                              icon: Icon(Icons.delete_outline,
                                   size: 18,
                                   color: NotelColors.error,
                                   semanticLabel: 'Delete memory'),
@@ -2279,11 +2304,11 @@ class _LockedCoachView extends StatelessWidget {
                 borderRadius: BorderRadius.circular(28),
                 border: Border.all(color: NotelColors.cardBorder),
               ),
-              child: const Icon(Icons.lock_outline,
+              child: Icon(Icons.lock_outline,
                   size: 44, color: NotelColors.textSecondary),
             ),
             const SizedBox(height: 24),
-            const Text(
+            Text(
               'Health Coach is locked',
               style: TextStyle(
                   fontSize: 20,
@@ -2294,7 +2319,7 @@ class _LockedCoachView extends StatelessWidget {
             const SizedBox(height: 12),
             Text(
               message,
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 14, height: 1.5, color: NotelColors.textSecondary),
               textAlign: TextAlign.center,
             ),
@@ -2344,6 +2369,11 @@ class CoachChatScreen extends StatefulWidget {
   /// Injectable calendar bridge (Round 54). Null in production.
   final CalendarService? calendarService;
 
+  /// Injectable URL launcher for the crisis resources card's call
+  /// and text actions (the Settings `urlLauncher` seam pattern).
+  /// Null in production (url_launcher, external application).
+  final Future<bool> Function(Uri uri)? urlLauncher;
+
   /// Injectable counter-tombstone resolver (correction round,
   /// Vera F4): returns the account's locally persisted
   /// deleted-counter ids (SettingsStore, owned by the parent
@@ -2383,6 +2413,7 @@ class CoachChatScreen extends StatefulWidget {
     this.knowledgeStore,
     this.accountEmail,
     this.calendarService,
+    this.urlLauncher,
     this.counterTombstoneIds,
     this.calendarConnected = false,
     this.calendarEmail = '',
@@ -2545,6 +2576,23 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message)),
     );
+  }
+
+  /// Crisis resources card action (JUNO-COPY §3): opens the dialer
+  /// or messaging app for the number shown. A failed launch surfaces
+  /// a visible error — never silence (team silent-failure rule).
+  Future<void> _launchCrisisResource(Uri uri) async {
+    final launch = widget.urlLauncher ??
+        (Uri u) => launchUrl(u, mode: LaunchMode.externalApplication);
+    var ok = false;
+    try {
+      ok = await launch(uri);
+    } catch (_) {
+      ok = false;
+    }
+    if (!ok) {
+      _snack('Could not open that app. Please use the number shown.');
+    }
   }
 
   Future<bool> _persistSession(int updatedAt) {
@@ -3238,14 +3286,14 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: NotelColors.surface,
-        title: const Text('Calendar access needed',
+        title: Text('Calendar access needed',
             style: TextStyle(color: NotelColors.textPrimary)),
-        content: const Text(coachCalendarPermissionDisclosure,
+        content: Text(coachCalendarPermissionDisclosure,
             style: TextStyle(color: NotelColors.textSecondary)),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Not now',
+            child: Text('Not now',
                 style: TextStyle(color: NotelColors.textSecondary)),
           ),
           TextButton(
@@ -3327,38 +3375,33 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
   /// Round 48 fix round (Vera F2, coach half): the re-pull is
   /// NULL-CHECKED before any id math. On a failed pull the old
   /// code fell through with maxId 0 and posted
-  /// `QuickLogEntry(id: 1, …)` — an id-keyed upsert that would
+  /// `QuickLogEntry(id: '1', …)` — an id-keyed upsert that would
   /// overwrite the user's real entry 1. A failed pull now aborts
   /// honestly: visible specific error, zero posts.
   Future<CoachApprovalOutcome> _approveNote(String noteText) async {
     try {
       final categories = <String, String>{
         for (final c in widget.pullCategories)
-          if (_asIntOr(c['id'], 0) != 0 || '${c['id']}' == '0')
-            '${c['id']}': '${c['name'] ?? ''}',
+          // GAP-18: key by the string sync id (UUID categories
+          // carry it in `clientId` with `id` null — keying on
+          // '${c['id']}' would file them all under "null").
+          if (idStringFromJson(c['clientId'] ?? c['id']).isNotEmpty)
+            idStringFromJson(c['clientId'] ?? c['id']):
+                '${c['name'] ?? ''}',
       };
       final categoryId =
-          await _backend.classifyCoachNote(noteText, categories) ?? 7;
+          await _backend.classifyCoachNote(noteText, categories) ?? '7';
       _backend.invalidateSyncPull();
       final pull = await _backend.fetchSyncPull();
       if (pull == null) {
         return const CoachApprovalOutcome.failure(
             coachNotePullFailedMessage);
       }
-      final entries = pull['entries'];
-      var maxId = 0;
-      if (entries is List) {
-        for (final e in entries) {
-          if (e is Map) {
-            final id = _asIntOr(e['id'], 0);
-            if (id > maxId) maxId = id;
-          }
-        }
-      }
       final now = DateTime.now().millisecondsSinceEpoch;
       final saved = await _backend.postLogEntries([
         QuickLogEntry(
-          id: maxId + 1,
+          // GAP-18: fresh id is a random v4 UUID (was maxId + 1).
+          id: generateUuidV4(),
           categoryId: categoryId,
           body: noteText,
           chips: '',
@@ -3403,14 +3446,16 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       // navigation-time widget.pullCategories.
       final wanted =
           (parsed.logEntryCategory ?? '').trim().toLowerCase();
-      int? categoryId;
+      String? categoryId;
       final pulledCategories = pull['categories'];
       if (wanted.isNotEmpty && pulledCategories is List) {
         for (final c in pulledCategories) {
           if (c is Map &&
               '${c['name'] ?? ''}'.trim().toLowerCase() == wanted) {
-            final id = _asIntOr(c['id'], -999);
-            if (id != -999) categoryId = id;
+            // GAP-18: UUID categories carry their id in
+            // `clientId` with `id` null.
+            final rawId = c['clientId'] ?? c['id'];
+            if (rawId != null) categoryId = idStringFromJson(rawId);
             break;
           }
         }
@@ -3419,16 +3464,10 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
         return const CoachApprovalOutcome.failure(
             coachLogEntryUnknownCategoryMessage);
       }
-      var maxId = 0;
-      for (final e in entries) {
-        if (e is Map) {
-          final id = _asIntOr(e['id'], 0);
-          if (id > maxId) maxId = id;
-        }
-      }
       final saved = await _backend.postLogEntries([
         QuickLogEntry(
-          id: maxId + 1,
+          // GAP-18: fresh id is a random v4 UUID (was maxId + 1).
+          id: generateUuidV4(),
           categoryId: categoryId,
           body: parsed.logEntryText ?? '',
           chips: '',
@@ -3835,7 +3874,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
         backgroundColor: NotelColors.background,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back,
+          icon: Icon(Icons.arrow_back,
               color: NotelColors.textPrimary, semanticLabel: 'Back'),
           onPressed: () => Navigator.of(context).pop(),
         ),
@@ -3846,7 +3885,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
             Expanded(
               child: Text(
                 _title,
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 22,
                     fontWeight: FontWeight.bold,
                     color: NotelColors.textPrimary),
@@ -3859,7 +3898,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
         actions: [
           if (_sessionPersisted && realMessages > 1)
             IconButton(
-              icon: const Icon(Icons.delete_outline,
+              icon: Icon(Icons.delete_outline,
                   color: NotelColors.error, semanticLabel: 'Delete Chat'),
               onPressed: _deleteCurrentSession,
             ),
@@ -3868,6 +3907,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       body: Column(
         children: [
           const _DisclaimerBanner(),
+          _CrisisResourcesCard(onLaunch: _launchCrisisResource),
           Expanded(
             child: ListView.separated(
               controller: _scroll,
@@ -3910,11 +3950,153 @@ class _DisclaimerBanner extends StatelessWidget {
         color: NotelColors.primary.withValues(alpha: 0.06),
         borderRadius: BorderRadius.circular(10),
       ),
-      child: const Text(
+      child: Text(
         coachDisclaimer,
         style: TextStyle(
             fontSize: 11, color: NotelColors.textSecondary),
         textAlign: TextAlign.center,
+      ),
+    );
+  }
+}
+
+/// Static crisis resources card (JUNO-COPY §3, exact copy). Always
+/// visible directly under the disclaimer banner and above the
+/// message list: not dismissible, no close control, never gated on
+/// detection or on any message being sent. It carries no state and
+/// records nothing — no analytics and no logging on render or tap
+/// beyond what the app already does globally. Styling follows the
+/// disclaimer banner's calm treatment: this card is furniture, not
+/// an alarm (no red, no warning iconography).
+class _CrisisResourcesCard extends StatelessWidget {
+  final Future<void> Function(Uri uri) onLaunch;
+
+  const _CrisisResourcesCard({required this.onLaunch});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+      decoration: BoxDecoration(
+        color: NotelColors.primary.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Support, any time',
+            style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: NotelColors.textPrimary),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'If things ever feel like too much, real people are there '
+            'to listen and help, day or night. You do not need to be '
+            'in crisis to use these lines.',
+            style: TextStyle(
+                fontSize: 11,
+                height: 1.4,
+                color: NotelColors.textSecondary),
+          ),
+          const SizedBox(height: 6),
+          _CrisisResourceRow(
+            name: '988 Suicide and Crisis Lifeline',
+            detail: 'Free support across the US, day or night',
+            actions: [
+              ('Call 988', coachCrisisCallUri('988')),
+              ('Text 988', coachCrisisTextUri('988')),
+            ],
+            onLaunch: onLaunch,
+          ),
+          Divider(color: NotelColors.divider, height: 1),
+          _CrisisResourceRow(
+            name: 'Crisis Text Line',
+            detail: 'Support by text, day or night',
+            actions: [
+              (
+                'Text HOME to 741741',
+                coachCrisisTextUri('741741', body: 'HOME')
+              ),
+            ],
+            onLaunch: onLaunch,
+          ),
+          Divider(color: NotelColors.divider, height: 1),
+          _CrisisResourceRow(
+            name: 'Emergency services',
+            detail: 'If anyone is in danger right now',
+            actions: [
+              ('Call 911', coachCrisisCallUri('911')),
+            ],
+            onLaunch: onLaunch,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CrisisResourceRow extends StatelessWidget {
+  final String name;
+  final String detail;
+  final List<(String, Uri)> actions;
+  final Future<void> Function(Uri uri) onLaunch;
+
+  const _CrisisResourceRow({
+    required this.name,
+    required this.detail,
+    required this.actions,
+    required this.onLaunch,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            name,
+            style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: NotelColors.textPrimary),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            detail,
+            style: TextStyle(
+                fontSize: 11, color: NotelColors.textSecondary),
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final (label, uri) in actions)
+                TextButton(
+                  onPressed: () => onLaunch(uri),
+                  style: TextButton.styleFrom(
+                    foregroundColor: NotelColors.primaryText,
+                    backgroundColor:
+                        NotelColors.primary.withValues(alpha: 0.10),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 6),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8)),
+                  ),
+                  child: Text(label,
+                      style: const TextStyle(
+                          fontSize: 12, fontWeight: FontWeight.w600)),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -4070,7 +4252,7 @@ class _ChatBubble extends StatelessWidget {
             onDeny: () => onProposal('note', false),
             children: [
               Text('“${parsed.noteText}”',
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 14,
                       fontStyle: FontStyle.italic,
                       height: 1.4,
@@ -4078,10 +4260,10 @@ class _ChatBubble extends StatelessWidget {
             ],
           ));
         case CoachProposalStatus.approved:
-          addCard(const _ProposalBadge(
+          addCard(_ProposalBadge(
               text: '✓ Note Saved', color: NotelColors.success));
         case CoachProposalStatus.denied:
-          addCard(const _ProposalBadge(
+          addCard(_ProposalBadge(
               text: '✗ Note Dismissed',
               color: NotelColors.textSecondary));
         case CoachProposalStatus.none:
@@ -4112,18 +4294,18 @@ class _ChatBubble extends StatelessWidget {
             children: [
               Text(
                   'Would you like to save "${parsed.fileName}" to your permanent Tabs database?',
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 14,
                       height: 1.4,
                       color: NotelColors.textPrimary)),
             ],
           ));
         case CoachProposalStatus.approved:
-          addCard(const _ProposalBadge(
+          addCard(_ProposalBadge(
               text: '✓ Document Saved to Tabs DB',
               color: NotelColors.success));
         case CoachProposalStatus.denied:
-          addCard(const _ProposalBadge(
+          addCard(_ProposalBadge(
               text: '✗ Document Dismissed',
               color: NotelColors.textSecondary));
         case CoachProposalStatus.none:
@@ -4145,7 +4327,7 @@ class _ChatBubble extends StatelessWidget {
             onDeny: () => onProposal('list', false),
             children: [
               Text('Create list "${parsed.listName}" with items:',
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.bold,
                       color: NotelColors.textPrimary)),
@@ -4154,17 +4336,17 @@ class _ChatBubble extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 2),
                   child: Text('•  $item',
-                      style: const TextStyle(
+                      style: TextStyle(
                           fontSize: 13,
                           color: NotelColors.textPrimary)),
                 ),
             ],
           ));
         case CoachProposalStatus.approved:
-          addCard(const _ProposalBadge(
+          addCard(_ProposalBadge(
               text: '✓ List Created', color: NotelColors.success));
         case CoachProposalStatus.denied:
-          addCard(const _ProposalBadge(
+          addCard(_ProposalBadge(
               text: '✗ List Dismissed',
               color: NotelColors.textSecondary));
         case CoachProposalStatus.none:
@@ -4186,24 +4368,24 @@ class _ChatBubble extends StatelessWidget {
             onDeny: () => onProposal('reminder', false),
             children: [
               Text(parsed.reminderTitle!,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.bold,
                       color: NotelColors.textPrimary)),
               if (parsed.reminderTime != null) ...[
                 const SizedBox(height: 4),
                 Text('🕐 ${_formatReminderTime(parsed.reminderTime!)}',
-                    style: const TextStyle(
+                    style: TextStyle(
                         fontSize: 13,
                         color: NotelColors.textSecondary)),
               ],
             ],
           ));
         case CoachProposalStatus.approved:
-          addCard(const _ProposalBadge(
+          addCard(_ProposalBadge(
               text: '✓ Reminder Set', color: NotelColors.success));
         case CoachProposalStatus.denied:
-          addCard(const _ProposalBadge(
+          addCard(_ProposalBadge(
               text: '✗ Reminder Dismissed',
               color: NotelColors.textSecondary));
         case CoachProposalStatus.none:
@@ -4233,39 +4415,39 @@ class _ChatBubble extends StatelessWidget {
             onDeny: () => onProposal('calendar', false),
             children: [
               Text(parsed.calendarTitle!,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.bold,
                       color: NotelColors.textPrimary)),
               if ((parsed.calendarDate ?? '').isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text('📅 ${_formatCoachDatePremium(parsed.calendarDate!)}',
-                    style: const TextStyle(
+                    style: TextStyle(
                         fontSize: 13,
                         color: NotelColors.textSecondary)),
               ],
               if ((parsed.calendarTime ?? '').isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text('🕐 ${_formatReminderTime(parsed.calendarTime!)}',
-                    style: const TextStyle(
+                    style: TextStyle(
                         fontSize: 13,
                         color: NotelColors.textSecondary)),
               ],
               if ((parsed.calendarDesc ?? '').isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text(parsed.calendarDesc!,
-                    style: const TextStyle(
+                    style: TextStyle(
                         fontSize: 12,
                         color: NotelColors.textSecondary)),
               ],
             ],
           ));
         case CoachProposalStatus.approved:
-          addCard(const _ProposalBadge(
+          addCard(_ProposalBadge(
               text: '✓ Event Scheduled & Added to Calendar',
               color: NotelColors.success));
         case CoachProposalStatus.denied:
-          addCard(const _ProposalBadge(
+          addCard(_ProposalBadge(
               text: '✗ Event Dismissed',
               color: NotelColors.textSecondary));
         case CoachProposalStatus.none:
@@ -4301,7 +4483,7 @@ class _ChatBubble extends StatelessWidget {
             onDeny: () => onProposal('calendarDelete', false),
             children: [
               Text(parsed.calendarDeleteTitle!,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.bold,
                       color: NotelColors.textPrimary)),
@@ -4309,18 +4491,18 @@ class _ChatBubble extends StatelessWidget {
                 const SizedBox(height: 4),
                 Text(
                     'Scheduled for: ${_formatCoachDatePremium(parsed.calendarDeleteDate!)}',
-                    style: const TextStyle(
+                    style: TextStyle(
                         fontSize: 13,
                         color: NotelColors.textSecondary)),
               ],
             ],
           ));
         case CoachProposalStatus.approved:
-          addCard(const _ProposalBadge(
+          addCard(_ProposalBadge(
               text: '✓ Event Deleted from Calendar',
               color: NotelColors.success));
         case CoachProposalStatus.denied:
-          addCard(const _ProposalBadge(
+          addCard(_ProposalBadge(
               text: '✗ Deletion Dismissed',
               color: NotelColors.textSecondary));
         case CoachProposalStatus.none:
@@ -4342,7 +4524,7 @@ class _ChatBubble extends StatelessWidget {
             onDeny: () => onProposal('logEntry', false),
             children: [
               Text('“${parsed.logEntryText}”',
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 14,
                       fontStyle: FontStyle.italic,
                       height: 1.4,
@@ -4351,7 +4533,7 @@ class _ChatBubble extends StatelessWidget {
                   parsed.logEntryCategory!.isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text(parsed.logEntryCategory!,
-                    style: const TextStyle(
+                    style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w500,
                         color: NotelColors.textSecondary)),
@@ -4359,10 +4541,10 @@ class _ChatBubble extends StatelessWidget {
             ],
           ));
         case CoachProposalStatus.approved:
-          addCard(const _ProposalBadge(
+          addCard(_ProposalBadge(
               text: '✓ Entry Logged', color: NotelColors.success));
         case CoachProposalStatus.denied:
-          addCard(const _ProposalBadge(
+          addCard(_ProposalBadge(
               text: '✗ Log Entry Dismissed',
               color: NotelColors.textSecondary));
         case CoachProposalStatus.none:
@@ -4398,7 +4580,7 @@ class _ChatBubble extends StatelessWidget {
             onDeny: () => onProposal('counter', false),
             children: [
               Text(parsed.counterName!,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.bold,
                       color: NotelColors.textPrimary)),
@@ -4408,17 +4590,17 @@ class _ChatBubble extends StatelessWidget {
                     target == null
                         ? parsed.counterDate!
                         : '${_monthNames[target.month - 1]} ${target.day}, ${target.year} — $daysLabel',
-                    style: const TextStyle(
+                    style: TextStyle(
                         fontSize: 13,
                         color: NotelColors.textSecondary)),
               ],
             ],
           ));
         case CoachProposalStatus.approved:
-          addCard(const _ProposalBadge(
+          addCard(_ProposalBadge(
               text: '✓ Counter Created', color: NotelColors.success));
         case CoachProposalStatus.denied:
-          addCard(const _ProposalBadge(
+          addCard(_ProposalBadge(
               text: '✗ Counter Dismissed',
               color: NotelColors.textSecondary));
         case CoachProposalStatus.none:
@@ -4443,7 +4625,7 @@ class _ChatBubble extends StatelessWidget {
             children: [
               for (var i = 0; i < parsed.medications.length; i++) ...[
                 Text(parsed.medications[i].name,
-                    style: const TextStyle(
+                    style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.bold,
                         color: NotelColors.textPrimary)),
@@ -4452,7 +4634,7 @@ class _ChatBubble extends StatelessWidget {
                   parsed.medications[i].isPresent
                       ? 'Started: ${parsed.medications[i].startDate} • Present'
                       : 'Started: ${parsed.medications[i].startDate} • Ended: ${parsed.medications[i].endDate}',
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 12,
                       color: NotelColors.textSecondary),
                 ),
@@ -4470,7 +4652,7 @@ class _ChatBubble extends StatelessWidget {
                           .isNotEmpty)
                         parsed.medications[i].frequency.trim(),
                     ].join(' • '),
-                    style: const TextStyle(
+                    style: TextStyle(
                         fontSize: 12,
                         color: NotelColors.textSecondary),
                   ),
@@ -4546,7 +4728,7 @@ class _ProposalCard extends StatelessWidget {
   /// Title color. Defaults to the Round 55 design's title color
   /// (textSecondary) so every existing card renders unchanged;
   /// Round 54's calendar-DELETION card passes NotelColors.error.
-  final Color titleColor;
+  final Color? titleColor;
   final List<Widget> children;
   final String approveLabel;
   final String denyLabel;
@@ -4567,7 +4749,7 @@ class _ProposalCard extends StatelessWidget {
   const _ProposalCard({
     required this.emoji,
     required this.title,
-    this.titleColor = NotelColors.textSecondary,
+    this.titleColor,
     required this.children,
     required this.approveLabel,
     required this.denyLabel,
@@ -4600,7 +4782,7 @@ class _ProposalCard extends StatelessWidget {
                     style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
-                        color: titleColor)),
+                        color: titleColor ?? NotelColors.textSecondary)),
               ),
             ],
           ),
@@ -4610,7 +4792,7 @@ class _ProposalCard extends StatelessWidget {
             const SizedBox(height: 10),
             Text(
               notice!,
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 12,
                   height: 1.35,
                   fontWeight: FontWeight.w600,
@@ -4625,7 +4807,7 @@ class _ProposalCard extends StatelessWidget {
                   onPressed: busy ? null : onDeny,
                   style: OutlinedButton.styleFrom(
                     foregroundColor: NotelColors.textSecondary,
-                    side: const BorderSide(color: NotelColors.divider),
+                    side: BorderSide(color: NotelColors.divider),
                     shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12)),
                   ),
@@ -4681,11 +4863,11 @@ class _InputBar extends StatelessWidget {
                 maxLines: 4,
                 minLines: 1,
                 textCapitalization: TextCapitalization.sentences,
-                style: const TextStyle(
+                style: TextStyle(
                     color: NotelColors.textPrimary, fontSize: 15),
                 decoration: InputDecoration(
                   hintText: 'Ask $kCoachName anything...',
-                  hintStyle: const TextStyle(
+                  hintStyle: TextStyle(
                       color: NotelColors.textSecondary),
                   filled: true,
                   fillColor:

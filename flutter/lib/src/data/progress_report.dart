@@ -93,15 +93,15 @@ const trainingSlugs = {'personal', 'heart_rate', 'calories'};
 
 /// Native `DefaultCategories.slugById` — the canonical slug for each
 /// default category id, native's own fallback for pre-slug rows.
-const slugByIdFallback = <int, String>{
-  1: 'symptoms',
-  2: 'calories',
-  3: 'heart_rate',
-  8: 'medication',
-  4: 'personal',
-  5: 'sleep',
-  6: 'mood',
-  7: 'general',
+const slugByIdFallback = <String, String>{
+  '1': 'symptoms',
+  '2': 'calories',
+  '3': 'heart_rate',
+  '8': 'medication',
+  '4': 'personal',
+  '5': 'sleep',
+  '6': 'mood',
+  '7': 'general',
 };
 
 /// Effective slug for preset matching: the Flutter DTO has no slug,
@@ -114,7 +114,7 @@ String effectiveSlug(QuickLogCategory category) =>
 List<QuickLogCategory> resolveReportCategories(
   List<QuickLogCategory> all,
   ReportFocus focus,
-  Set<int> customIds,
+  Set<String> customIds,
 ) =>
     switch (focus) {
       ReportFocus.health =>
@@ -130,7 +130,7 @@ List<QuickLogCategory> resolveReportCategories(
 /// All Time) whose category is selected.
 List<QuickLogEntry> logsInRange(
   List<QuickLogEntry> all,
-  Set<int> selectedIds, {
+  Set<String> selectedIds, {
   required bool last30Days,
   required int nowMs,
 }) {
@@ -421,7 +421,7 @@ class ReportSnapshot {
 
   final int generationTimestampMs;
   final List<QuickLogEntry> logEntries;
-  final Map<int, String> categoriesMap;
+  final Map<String, String> categoriesMap;
   final String userContext;
   final int userAge;
 
@@ -842,8 +842,11 @@ String buildDataAvailability(ReportSnapshot s) {
 /// `QuickLogEntry.toSyncJson()` stamps `DateTime.now()` per entry
 /// and must NOT be reused here.
 Map<String, dynamic> reportEntryJson(QuickLogEntry e) => {
-      'id': e.id,
-      'categoryId': e.categoryId,
+      // GAP-18: the report DTO keeps its legacy byte shape —
+      // numeric ids travel as JSON ints (the server's insight
+      // linking keys on them), UUID ids as strings.
+      'id': syncIdWireValue(e.id),
+      'categoryId': syncIdWireValue(e.categoryId),
       'body': e.body,
       'chips': e.chips,
       'manualText': e.manualText,
@@ -1006,7 +1009,7 @@ Map<String, dynamic> buildAiReportRequest(ReportSnapshot s,
   return {
     'entries': s.logEntries.map(reportEntryJson).toList(),
     'categories': {
-      for (final e in s.categoriesMap.entries) '${e.key}': e.value,
+      for (final e in s.categoriesMap.entries) e.key: e.value,
     },
     'userContext': buildReportUserContext(s),
     // Weekly Format C2 follow-up (server PR #68): the report

@@ -149,7 +149,7 @@ Future<({WorkoutSyncStore store, Map<String, String> disk})>
   if (withLink) {
     await store.recordLink(
       key: 'hc:uuid-581',
-      entryId: 581,
+      entryId: '581',
       state: WorkoutLinkState.linked,
       origin: WorkoutLinkOrigin.synced,
       hcId: 'uuid-581',
@@ -276,8 +276,8 @@ void main() {
       // …and the link restored with it (not left tombstoned).
       final link = ws.store.linkForKey('hc:uuid-581');
       expect(link!.state, WorkoutLinkState.linked);
-      expect(link.entryId, 581);
-      expect(ws.store.keyForEntry(581), 'hc:uuid-581');
+      expect(link.entryId, '581');
+      expect(ws.store.keyForEntry('581'), 'hc:uuid-581');
     });
 
     testWidgets('local-only synced delete tombstones via the cancel path',
@@ -293,8 +293,8 @@ void main() {
       final outbox = _freshOutbox();
       await outbox.stage(
         QuickLogEntry(
-          id: 581,
-          categoryId: 7,
+          id: '581',
+          categoryId: '7',
           body: 'Walking · 34 min',
           chips: 'Workout, Health Connect',
           manualText: '',
@@ -336,6 +336,112 @@ void main() {
     });
   });
 
+  group('Workout display identity (ROUND 4, F1)', () {
+    Map<String, dynamic> linkOnlyEntry() => {
+          'id': 581,
+          'categoryId': 3, // Symptoms — the founder's fall-through
+          'body': 'Walking · 34 min',
+          // A History category edit replaced the chips wholesale
+          // (DESIGN R2): the synced markers are GONE from the
+          // entry; only the link store still knows what it is.
+          'chips': '["Symptoms"]',
+          'manualText': 'avg HR 85 · max HR 119',
+          'timestamp': _now - 3600000,
+        };
+
+    testWidgets('synced (chip form) card chip reads Workout, '
+        'not the category name', (tester) async {
+      await _freshWorkoutStore();
+      final server = _FakeServer([_syncedEntry(), _manualEntry()]);
+      await _pumpHistory(tester, server);
+
+      // The card chip is Workout (primary override); 'General'
+      // survives only as the category FILTER chip and the manual
+      // entry's own card chip — the synced card no longer reads
+      // it (pre-fix this count was 3).
+      expect(find.text('Workout'), findsOneWidget);
+      expect(find.text('General'), findsNWidgets(2));
+      // The provenance marker row is unchanged.
+      expect(find.text('Synced from Health Connect'), findsOneWidget);
+    });
+
+    testWidgets('link-only synced entry: card chip, detail title '
+        'and banner all read Workout via the link', (tester) async {
+      await _freshWorkoutStore(); // seeds the synced link for 581
+      final server = _FakeServer([linkOnlyEntry()]);
+      await _pumpHistory(tester, server);
+
+      // Card: chip is Workout even though the chips were stripped
+      // and the filing category is Symptoms ('Symptoms' remains
+      // only as the filter chip).
+      expect(find.text('Workout'), findsOneWidget);
+      expect(find.text('Symptoms'), findsOneWidget);
+
+      await tester.tap(find.text('Walking · 34 min'));
+      await tester.pumpAndSettle();
+
+      // Detail: title row reads Workout, banner renders — both
+      // via the link, since the entry itself carries no marker.
+      expect(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.text('Workout'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('SYNCED FROM HEALTH CONNECT'), findsOneWidget);
+      // The category picker keeps the REAL category: Symptoms is
+      // listed (and selected) in the picker.
+      expect(find.text('SYMPTOMS'), findsOneWidget);
+      expect(find.text('GENERAL'), findsOneWidget);
+      expect(find.text('EXERCISE'), findsOneWidget);
+    });
+
+    testWidgets('synced detail: picker lists the real category '
+        'while the title reads Workout', (tester) async {
+      await _freshWorkoutStore();
+      final server = _FakeServer([_syncedEntry()]);
+      await _pumpHistory(tester, server);
+
+      await tester.tap(find.text('Walking · 34 min'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.text('Workout'),
+        ),
+        findsOneWidget,
+      );
+      // Real category (General, id 7) is the picker's selection.
+      expect(find.text('GENERAL'), findsOneWidget);
+      expect(find.text('SYMPTOMS'), findsOneWidget);
+    });
+
+    testWidgets('manual entry unchanged: category label on the '
+        'card and in the detail title', (tester) async {
+      await _freshWorkoutStore(withLink: false);
+      final server = _FakeServer([_manualEntry()]);
+      await _pumpHistory(tester, server);
+
+      // Card chip + filter chip both read the category name; no
+      // Workout label anywhere.
+      expect(find.text('General'), findsNWidgets(2));
+      expect(find.text('Workout'), findsNothing);
+
+      await tester.tap(find.text('Felt tired after lunch'));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.text('General'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('SYNCED FROM HEALTH CONNECT'), findsNothing);
+    });
+  });
+
   group('category edit of a synced entry (R2, pinned as known)', () {
     testWidgets('entry survives, link intact', (tester) async {
       final ws = await _freshWorkoutStore();
@@ -361,7 +467,7 @@ void main() {
       final link = ws.store.linkForKey('hc:uuid-581');
       expect(link, isNotNull);
       expect(link!.state, WorkoutLinkState.linked);
-      expect(link.entryId, 581);
+      expect(link.entryId, '581');
     });
   });
 }

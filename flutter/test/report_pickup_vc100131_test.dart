@@ -122,15 +122,15 @@ class FakeHc extends HealthConnectService {
       const [];
 }
 
-QuickLogCategory cat(int id, String name) => QuickLogCategory(
+QuickLogCategory cat(String id, String name) => QuickLogCategory(
     id: id,
     name: name,
     icon: 'x',
     colorHex: '#FF0000',
     isDefault: true,
-    sortOrder: id);
+    sortOrder: int.tryParse(id) ?? 0);
 
-QuickLogEntry entry(int id, int catId, int ts) => QuickLogEntry(
+QuickLogEntry entry(String id, String catId, int ts) => QuickLogEntry(
     id: id,
     categoryId: catId,
     body: 'b$id',
@@ -139,8 +139,8 @@ QuickLogEntry entry(int id, int catId, int ts) => QuickLogEntry(
     timestamp: ts);
 
 FakeBackend backendWithData() => FakeBackend()
-  ..categories = [cat(1, 'Symptoms')]
-  ..entries = [entry(1, 1, DateTime.now().millisecondsSinceEpoch)];
+  ..categories = [cat('1', 'Symptoms')]
+  ..entries = [entry('1', '1', DateTime.now().millisecondsSinceEpoch)];
 
 /// A scripted pipeline + its call recorders.
 class Script {
@@ -186,7 +186,7 @@ Future<ReportOutcome> generate(
   void Function(String? summary)? onRender,
 }) {
   return pipeline.generate(
-    selectedCategories: [cat(1, 'Symptoms')],
+    selectedCategories: [cat('1', 'Symptoms')],
     last30Days: true,
     profile: const ReportProfileInput(),
     reportGenerationId: reportGenerationId,
@@ -236,7 +236,7 @@ void main() {
           kind: 'standard',
           focusKey: 'health',
           last30Days: true,
-          categoryIds: [1],
+          categoryIds: ['1'],
         ),
         outcomeKind: JournalOutcomeKind.expired,
         reportGenerationId: testId,
@@ -280,8 +280,8 @@ void main() {
     ReportSnapshot snap() => ReportSnapshot(
           last30Days: true,
           generationTimestampMs: 1000,
-          logEntries: [entry(1, 1, 1000)],
-          categoriesMap: const {1: 'Symptoms'},
+          logEntries: [entry('1', '1', 1000)],
+          categoriesMap: const {'1': 'Symptoms'},
         );
 
     test('carries reportGenerationId when present; byte-legacy '
@@ -642,7 +642,7 @@ void main() {
           kind: kind,
           focusKey: 'health',
           last30Days: true,
-          categoryIds: const [1],
+          categoryIds: const ['1'],
         ),
       );
     }
@@ -691,7 +691,7 @@ void main() {
           kind: 'standard',
           focusKey: 'health',
           last30Days: true,
-          categoryIds: [1],
+          categoryIds: ['1'],
         ),
         stage: 'collecting',
         outcomeKind: JournalOutcomeKind.running,
@@ -742,7 +742,7 @@ void main() {
       );
       await svc.start(
         ({required onStage, required isCancelled}) => pipeline.generate(
-          selectedCategories: [cat(1, 'Symptoms')],
+          selectedCategories: [cat('1', 'Symptoms')],
           last30Days: true,
           profile: const ReportProfileInput(),
           onStage: onStage,
@@ -757,7 +757,7 @@ void main() {
           kind: 'standard',
           focusKey: 'health',
           last30Days: true,
-          categoryIds: [1],
+          categoryIds: ['1'],
         ),
       );
       expect(svc.pendingFailure, isA<ReportAiDecision>());
@@ -786,7 +786,7 @@ void main() {
           kind: 'standard',
           focusKey: 'health',
           last30Days: true,
-          categoryIds: [1],
+          categoryIds: ['1'],
         ),
       );
       expect(svc.expiredEntry, isNotNull);
@@ -810,8 +810,8 @@ void main() {
           snapshot: ReportSnapshot(
             last30Days: true,
             generationTimestampMs: 1000,
-            logEntries: [entry(1, 1, 1000)],
-            categoriesMap: const {1: 'Symptoms'},
+            logEntries: [entry('1', '1', 1000)],
+            categoriesMap: const {'1': 'Symptoms'},
           ),
           pdfBytes: const [1],
           fileName: 'f.pdf',
@@ -823,7 +823,7 @@ void main() {
           kind: 'standard',
           focusKey: 'health',
           last30Days: true,
-          categoryIds: [1],
+          categoryIds: ['1'],
         ),
       );
       expect(svc.journalEntry?.heldCompletedAtMs, 777000);
@@ -841,7 +841,7 @@ void main() {
           kind: 'standard',
           focusKey: 'health',
           last30Days: true,
-          categoryIds: [1],
+          categoryIds: ['1'],
         ),
       );
       await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -871,7 +871,7 @@ void main() {
           kind: 'standard',
           focusKey: 'health',
           last30Days: true,
-          categoryIds: [1],
+          categoryIds: ['1'],
         ),
         stage: 'buildingSummary',
         outcomeKind: JournalOutcomeKind.running,
@@ -901,7 +901,7 @@ void main() {
           kind: 'standard',
           focusKey: 'health',
           last30Days: true,
-          categoryIds: [1],
+          categoryIds: ['1'],
         ),
         outcomeKind: JournalOutcomeKind.expired,
         reportGenerationId: testId,
