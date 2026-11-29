@@ -182,6 +182,12 @@ class HomeScreen extends StatefulWidget {
   /// is persisted, so any instance sees the same connection.
   final HealthConnectService? healthConnectService;
 
+  /// Injectable for tests; defaults to [CosmeticsService.instance].
+  /// Home fires this service's app-open profile refresh from
+  /// initState, independently of the gems settle chain (Bandit
+  /// cosmetics cold-start fix, Nov 29, 2026).
+  final CosmeticsService? cosmeticsService;
+
   /// Injectable for tests; defaults to a real repository built from
   /// [healthConnectService]. Lets tests control (or stall) the
   /// background health-data load.
@@ -273,6 +279,7 @@ class HomeScreen extends StatefulWidget {
       this.weatherApi,
       this.locationService,
       this.healthConnectService,
+      this.cosmeticsService,
       this.healthRepository,
       this.tabsBackend,
       this.settingsStore,
@@ -1275,6 +1282,18 @@ class _HomeScreenState extends State<HomeScreen>
       LaunchTrace.instance.mark(LaunchTrace.homeSeededFromCache);
     }
     _resolveCountUpGate();
+    // Bandit cosmetics cold-start fix (Nov 29, 2026): the app-open
+    // cosmetics refresh fires HERE, at Home init, independently of
+    // the gems settle chain — parallel and fail-soft, with its own
+    // try/catch (see _refreshCosmeticsOnOpen). It used to run as
+    // the tail of _syncGemsOnOpen, after three awaited network
+    // steps inside one shared try/catch, so a throw or stall
+    // upstream skipped it for the whole session and Home sat on
+    // the default Bandit/chair/book until a Gem Store visit landed
+    // the store's own pull. The cold-start look itself is seeded
+    // even earlier, from the locally persisted profile blob at
+    // app init (CosmeticsService.hydrateFromDisk in main.dart).
+    unawaited(_refreshCosmeticsOnOpen());
     _loadHealthData();
     _loadCheckInState();
     _outbox.addListener(_onCheckInOutboxChanged);
@@ -2897,6 +2916,31 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
+  /// The cosmetics service this Home refreshes (the injected one
+  /// in tests, the app singleton otherwise).
+  CosmeticsService get _cosmetics =>
+      widget.cosmeticsService ?? CosmeticsService.instance;
+
+  /// Gem Store cosmetics app-open refresh (Bandit cosmetics
+  /// cold-start fix, Nov 29, 2026): fired from initState in
+  /// parallel with everything else Home loads — NEVER sequenced
+  /// behind the gems settle chain. The equipped look the Bandit
+  /// slot renders comes from the profile payload (the shared TTL
+  /// pull — no extra fetch). Fail-soft with its OWN try/catch:
+  /// a failure here touches nothing else, and nothing else's
+  /// failure can skip this refresh.
+  Future<void> _refreshCosmeticsOnOpen() async {
+    try {
+      await _cosmetics.refreshFromProfile();
+    } catch (e, st) {
+      CrashReporting.captureError(
+        e,
+        stackTrace: st,
+        staticMessage: 'cosmetics app-open refresh failed',
+      );
+    }
+  }
+
   /// Gems app-open sync (see the settle call site): pull balance
   /// in, queued grants retried, perfect week settle-checked. The
   /// GemService listener mirrors any new balance into the pill.
@@ -2924,11 +2968,10 @@ class _HomeScreenState extends State<HomeScreen>
       // Plain sync (no drop detection): a backlog discovered here
       // never prompts — prompts belong to live settlements only.
       unawaited(ChestService.instance.syncInventory());
-      // Gem Store cosmetics app-open sync: the equipped look the
-      // Bandit slot renders comes from the profile payload (the
-      // shared TTL pull — no extra fetch). Fail-soft: the last
-      // adopted look stands.
-      unawaited(CosmeticsService.instance.refreshFromProfile());
+      // NOTE (Nov 29, 2026): the Gem Store cosmetics app-open
+      // refresh no longer runs here — it fires independently at
+      // Home init (see _refreshCosmeticsOnOpen) so this settle
+      // chain can never block or skip it.
     } catch (e, st) {
       // The last server balance stands; the next open retries.
       // The failure is recorded in the service's diagnostics
