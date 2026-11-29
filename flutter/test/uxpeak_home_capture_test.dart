@@ -18,6 +18,7 @@ import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
+import 'package:tabs_lab/src/features/badges/badges_screen.dart';
 import 'package:tabs_lab/src/features/home/daily_score_circle.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/home/today_summary_card.dart';
@@ -303,6 +304,18 @@ void main() {
       ('home_top_360_light', Brightness.light),
     ]) {
       await pumpHome(brightness: brightness);
+      // The badge settlement hook may raise the one-time unlock
+      // dialog over Home (the seeded history crosses badge
+      // rungs — the production backfill case). Dismiss it before
+      // capturing, as a user would (redesign harness precedent).
+      if (find.byType(BadgeUnlockDialog).evaluate().isNotEmpty) {
+        await tester.tap(find.descendant(
+            of: find.byType(BadgeUnlockDialog),
+            matching: find.text('Done')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pump();
+      }
       expect(tester.takeException(), isNull,
           reason: 'no render errors in $name');
       // The score face is on the card; the band holds the streak
@@ -323,11 +336,19 @@ void main() {
       await capture(name);
     }
 
-    // Dispose Home outright so no surface timer outlives the
-    // test (the harness invariant rejects pending timers).
+    // Flush the last mount's background sync before teardown:
+    // its reads are chained 30s bounded reads (health_history_
+    // sync), each leaving a fake-async timer the harness
+    // invariant rejects if still pending at dispose. Advance
+    // fake time in bounded-read steps until the chain drains,
+    // then dispose.
+    for (var i = 0; i < 15; i++) {
+      await tester.pump(const Duration(seconds: 31));
+      await tester.pump();
+    }
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
-    await tester.pump(const Duration(seconds: 10));
+    await tester.pump(const Duration(seconds: 31));
     await tester.pump();
   });
 }
