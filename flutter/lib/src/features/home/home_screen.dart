@@ -3527,7 +3527,18 @@ class _HomeScreenState extends State<HomeScreen>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      // Light-mode background fix (Nov 29, 2026): Home's page
+      // background reads the ACTIVE PALETTE's background, not
+      // NotelColors.background. That getter resolves through the
+      // dev-only background override, whose every preset is a
+      // dark color — with one persisted on the founder's device
+      // it pinned Home black in Light mode while the cards
+      // (surface tokens, which never follow the override) went
+      // light. The palette value follows the active brightness
+      // exactly like the rest of the screen; in Dark it is the
+      // same 0xFF0A0A0B the resolved getter returns with no
+      // override in effect, so Dark rendering is unchanged.
+      backgroundColor: NotelColors.palette.background,
       // Drawer nav fade (founder, Nov 20, 2026): forward the
       // drawer's open/close state to the shell so its nav dock can
       // fade (see [HomeScreen.onDrawerOpenChanged]).
@@ -3722,7 +3733,10 @@ class _HomeScreenState extends State<HomeScreen>
         ),
       ),
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        // Same palette background as the Scaffold above (Light-
+        // mode background fix, Nov 29, 2026) — the header strip
+        // and the body behind Bandit are one page background.
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         automaticallyImplyLeading: false,
         // Header alignment package (Nov 10, 2026, founder
