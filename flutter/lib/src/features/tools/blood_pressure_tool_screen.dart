@@ -26,7 +26,16 @@ class BpUiRecord {
   /// no id (or the record did not come from a stored row).
   final String? storedId;
 
-  const BpUiRecord({required this.record, required this.source, this.storedId});
+  /// Body position the reading was taken in, as stored on the
+  /// manual blob row (`standing` / `sitting` / `lying`). Optional:
+  /// every log written before the position pills existed — and any
+  /// log saved with no pill selected — carries no position at all,
+  /// and renders exactly as before. Null for Health Connect
+  /// records, which never carry one.
+  final String? position;
+
+  const BpUiRecord(
+      {required this.record, required this.source, this.storedId, this.position});
 
   /// The id that identifies this record in the manual blob for
   /// delete: the stored id when there is one, else the deterministic
@@ -156,6 +165,30 @@ int? _bpTimeMs(dynamic v) {
   return (systolic: sys, diastolic: dia, timeEpochMs: t);
 }
 
+/// The body positions a manual BP log can carry, as stored in the
+/// blob row's `position` key. The dialog's third pill is labelled
+/// "Lying down" but stores `lying`.
+const List<String> bpPositions = ['standing', 'sitting', 'lying'];
+
+/// Display label for a stored [bpPositions] value.
+String bpPositionLabel(String position) => switch (position) {
+      'standing' => 'Standing',
+      'sitting' => 'Sitting',
+      'lying' => 'Lying down',
+      _ => position,
+    };
+
+/// The position stored on one raw manual-BP row, or null when the
+/// row carries none (or an unrecognised value — old rows have no
+/// key at all, and unknown values render as no position rather
+/// than leaking raw data into the UI).
+String? bpRowPosition(dynamic row) {
+  if (row is! Map) return null;
+  final p = row['position'];
+  if (p is String && bpPositions.contains(p)) return p;
+  return null;
+}
+
 /// Native's deterministic manual-record id.
 String bpManualId(int timeEpochMs, int systolic, int diastolic) =>
     'manual_${timeEpochMs}_${systolic}_$diastolic';
@@ -201,18 +234,25 @@ List<BpUiRecord> bpUiRecordsFromRaw(List<dynamic> rows) {
           timeEpochMs: v.timeEpochMs),
       source: BpSource.manual,
       storedId: storedId,
+      position: bpRowPosition(row),
     ));
   }
   return out;
 }
 
-Map<String, dynamic> _bpRowMap(int systolic, int diastolic, int timeEpochMs) =>
+Map<String, dynamic> _bpRowMap(int systolic, int diastolic, int timeEpochMs,
+        {String? position}) =>
     <String, dynamic>{
       'systolic': systolic,
       'diastolic': diastolic,
       'timeEpochMs': timeEpochMs,
       'id': bpManualId(timeEpochMs, systolic, diastolic),
       'source': 'MANUAL',
+      // Back-compat: the key exists ONLY when a position was
+      // selected — a positionless save writes exactly the row
+      // shape every existing log already has.
+      if (position != null && bpPositions.contains(position))
+        'position': position,
     };
 
 /// Splice: prepend a manual reading (native `addManualRecord`
@@ -221,11 +261,15 @@ Map<String, dynamic> _bpRowMap(int systolic, int diastolic, int timeEpochMs) =>
 /// rows unchanged in that case is WRONG for honesty, so this
 /// returns null and the caller reports the duplicate.
 List<dynamic>? bpLogsWithAdded(
-    List<dynamic> rows, int systolic, int diastolic, int timeEpochMs) {
+    List<dynamic> rows, int systolic, int diastolic, int timeEpochMs,
+    {String? position}) {
   if (systolic <= 0 || diastolic <= 0) return null;
   final id = bpManualId(timeEpochMs, systolic, diastolic);
   if (rows.any((r) => bpRowId(r) == id)) return null;
-  return [_bpRowMap(systolic, diastolic, timeEpochMs), ...rows];
+  return [
+    _bpRowMap(systolic, diastolic, timeEpochMs, position: position),
+    ...rows
+  ];
 }
 
 /// Splice: remove every row carrying [id] (native `deleteManualRecord`
@@ -952,9 +996,10 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
     await showDialog<bool>(
       context: context,
       builder: (_) => _AddBpDialog(
-        onSave: (sys, dia, timeMs) async {
-          final ok = await _mutateManual(
-              (fresh) => bpLogsWithAdded(fresh, sys, dia, timeMs));
+        onSave: (sys, dia, timeMs, position) async {
+          final ok = await _mutateManual((fresh) => bpLogsWithAdded(
+              fresh, sys, dia, timeMs,
+              position: position));
           if (ok) return null;
           // Distinguish the duplicate case for an honest message.
           return 'Could not save this reading. It may already exist, '
@@ -1283,6 +1328,10 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
                             NotelColors.textSecondary)),
                 const SizedBox(width: 6),
                 _sourceChip(latest.source),
+                if (latest.position != null) ...[
+                  const SizedBox(width: 6),
+                  _positionChip(latest.position!),
+                ],
               ],
             ),
           ],
@@ -1343,6 +1392,10 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _sourceChip(item.source),
+                  if (item.position != null) ...[
+                    const SizedBox(width: 6),
+                    _positionChip(item.position!),
+                  ],
                   if (isManual) ...[
                     const SizedBox(width: 8),
                     IconButton(
@@ -1388,15 +1441,39 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
       ),
     );
   }
+
+  /// Small chip for a stored body position, shown beside the
+  /// source chip only when the log carries one.
+  Widget _positionChip(String position) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: NotelColors.surfaceHigh,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        bpPositionLabel(position),
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.w600,
+          color: NotelColors.textSecondary,
+        ),
+      ),
+    );
+  }
 }
 
 /// Native "Log Blood Pressure" dialog: systolic + diastolic +
-/// tappable date & time row, native validation, save spinner.
+/// tappable date & time row, optional body-position pills
+/// (Standing / Sitting / Lying down, single-select, tap again to
+/// clear), native validation, save spinner.
 class _AddBpDialog extends StatefulWidget {
   /// Returns null on success (dialog pops true), or an error
-  /// message to show inside the dialog.
-  final Future<String?> Function(int systolic, int diastolic, int timeMs)
-      onSave;
+  /// message to show inside the dialog. The position is one of
+  /// [bpPositions], or null when no pill is selected — the saved
+  /// record then carries no `position` key at all.
+  final Future<String?> Function(
+      int systolic, int diastolic, int timeMs, String? position) onSave;
 
   const _AddBpDialog({required this.onSave});
 
@@ -1408,6 +1485,11 @@ class _AddBpDialogState extends State<_AddBpDialog> {
   final TextEditingController _sysController = TextEditingController();
   final TextEditingController _diaController = TextEditingController();
   int _timeMs = DateTime.now().millisecondsSinceEpoch;
+
+  /// Selected body position ([bpPositions] value), or null when
+  /// no pill is selected. Optional — saving without one behaves
+  /// exactly as before the pills existed.
+  String? _position;
   String? _error;
   bool _saving = false;
 
@@ -1451,7 +1533,7 @@ class _AddBpDialogState extends State<_AddBpDialog> {
       _saving = true;
       _error = null;
     });
-    final error = await widget.onSave(sys, dia, _timeMs);
+    final error = await widget.onSave(sys, dia, _timeMs, _position);
     if (!mounted) return;
     if (error == null) {
       Navigator.of(context).pop(true);
@@ -1461,6 +1543,34 @@ class _AddBpDialogState extends State<_AddBpDialog> {
         _error = error;
       });
     }
+  }
+
+  Widget _positionPill(String value) {
+    final selected = _position == value;
+    return InkWell(
+      onTap: _saving
+          ? null
+          : () => setState(() => _position = selected ? null : value),
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        decoration: BoxDecoration(
+          color: selected ? NotelColors.primary : NotelColors.surfaceHigh,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+              color: selected ? NotelColors.primary : NotelColors.cardBorder),
+        ),
+        child: Text(
+          bpPositionLabel(value),
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: selected ? Colors.white : NotelColors.textSecondary,
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -1543,6 +1653,18 @@ class _AddBpDialogState extends State<_AddBpDialog> {
                 ],
               ),
             ),
+          ),
+          const SizedBox(height: 16),
+          // Body-position pills: single-select, optional. The
+          // selected pill takes the Save button's accent fill;
+          // tapping it again clears the selection.
+          Row(
+            children: [
+              for (var i = 0; i < bpPositions.length; i++) ...[
+                if (i > 0) const SizedBox(width: 8),
+                Expanded(child: _positionPill(bpPositions[i])),
+              ],
+            ],
           ),
         ],
       ),
