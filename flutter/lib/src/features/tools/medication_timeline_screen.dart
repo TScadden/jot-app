@@ -477,9 +477,9 @@ class _MedicationTimelineScreenState extends State<MedicationTimelineScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         leading: IconButton(
           icon: Icon(
@@ -1150,9 +1150,9 @@ class MedicationLaneScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         leading: IconButton(
           icon: Icon(

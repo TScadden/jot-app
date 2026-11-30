@@ -298,7 +298,7 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
     final count = _wordCount;
     final denominator = count > 100 ? count : 100;
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),

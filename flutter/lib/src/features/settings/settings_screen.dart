@@ -1392,9 +1392,9 @@ class _SettingsScreenState extends State<SettingsScreen>
         _back();
       },
       child: Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         leading: _page == _Page.main
             ? null

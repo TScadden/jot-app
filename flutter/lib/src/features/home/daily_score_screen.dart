@@ -273,9 +273,9 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         title: Text(
           'Daily Score',
@@ -1094,9 +1094,9 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
     // no-score state with the outcome surfaced.
     final showRefresh = _loaded;
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         title: Text(
           formatScoreDate(widget.date),

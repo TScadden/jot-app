@@ -1893,9 +1893,9 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         leading: IconButton(
           icon: Icon(Icons.arrow_back,
@@ -2145,9 +2145,9 @@ class _CoachMemoryScreenState extends State<CoachMemoryScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         leading: IconButton(
           icon: Icon(Icons.arrow_back,
@@ -3869,9 +3869,9 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     final realMessages =
         _messages.where((m) => m.role != 'error').length;
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         leading: IconButton(
           icon: Icon(Icons.arrow_back,

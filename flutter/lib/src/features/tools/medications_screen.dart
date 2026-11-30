@@ -527,9 +527,9 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
     final archived = _doc.archivedIndices;
 
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         leading: IconButton(
           icon: Icon(
@@ -993,9 +993,21 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
                     )
                   else
                     Text(
+                      // Render-truth (Nov 30, 2026): the subtitle
+                      // shows the STORED frequency verbatim
+                      // (rawFrequency); an empty stored frequency
+                      // renders NO frequency segment at all —
+                      // never the display getter's synthesized
+                      // 'Once daily', which painted a regimen the
+                      // record does not carry over the founder's
+                      // blank-frequency ivabradine.
                       valid
-                          ? '${med.dose}  •  ${med.frequency}'
-                          : 'Dose not set  •  ${med.frequency}',
+                          ? (med.rawFrequency.isEmpty
+                              ? med.dose
+                              : '${med.dose}  •  ${med.rawFrequency}')
+                          : (med.rawFrequency.isEmpty
+                              ? 'Dose not set'
+                              : 'Dose not set  •  ${med.rawFrequency}'),
                       style: TextStyle(
                         fontSize: 13,
                         color: valid
@@ -1324,11 +1336,14 @@ class _MedicationEditDialogState extends State<_MedicationEditDialog> {
         text: _med == null
             ? (widget.initialDose ?? '')
             : (_med!.dose == 'As prescribed' ? '' : _med!.dose));
-    // Edit seeds from the stored frequency (display view: an
-    // empty raw frequency shows as "Once daily"); add seeds
-    // with native's "Once daily" default.
+    // Edit seeds from the STORED frequency, verbatim
+    // (render-truth, Nov 30, 2026): an empty stored frequency
+    // opens as an empty field — the dose field's "As
+    // prescribed" precedent — never the display getter's
+    // synthesized "Once daily". Add seeds with native's
+    // "Once daily" default.
     _frequency =
-        TextEditingController(text: _med?.frequency ?? 'Once daily');
+        TextEditingController(text: _med?.rawFrequency ?? 'Once daily');
     _start = TextEditingController(text: _med?.startDate ?? '');
     _end = TextEditingController(
         text: (_med?.isArchived ?? false) ? (_med!.endedDate ?? '') : '');
@@ -1374,8 +1389,16 @@ class _MedicationEditDialogState extends State<_MedicationEditDialog> {
     Navigator.of(context).pop(_MedicationEditResult(
       name: _name.text.trim(),
       dose: _dose.text.trim(),
-      // Native: a blank frequency saves as "Once daily".
-      frequency: frequency.isEmpty ? 'Once daily' : frequency,
+      // F-B (Vera ruling, Nov 30, 2026): the blank→"Once daily"
+      // fallback is an ADD-only creation default — no stored
+      // record exists yet and the field was visibly prefilled
+      // with it. An EDIT stores the field exactly as entered,
+      // trimmed (blank ⇒ ""), so a save can never convert an
+      // empty stored frequency into invented data that reports
+      // would then print as truth.
+      frequency: _isAdd
+          ? (frequency.isEmpty ? 'Once daily' : frequency)
+          : frequency,
       startDate: _start.text.trim(),
       // Native: an active med's end date is passed through
       // untouched (and serializes as "Present" regardless); only

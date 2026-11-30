@@ -1161,9 +1161,9 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
     final averageLine =
         bpAverageLine(_records, DateTime.now().millisecondsSinceEpoch);
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         leading: IconButton(
           icon: Icon(Icons.arrow_back,

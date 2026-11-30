@@ -90,9 +90,9 @@ class RunDetailScreen extends StatelessWidget {
       if (run.calories != null) ('Calories', '${run.calories} kcal'),
     ];
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         title: Text(
           'Run details',

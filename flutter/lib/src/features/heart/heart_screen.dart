@@ -901,9 +901,9 @@ class _HeartScreenState extends State<HeartScreen> {
   Widget build(BuildContext context) {
     final connected = _connected;
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         title: Text(
           'Heart',

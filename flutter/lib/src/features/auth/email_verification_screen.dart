@@ -444,7 +444,7 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
         onEscape?.call();
       },
       child: Scaffold(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         body: SafeArea(
           child: LayoutBuilder(
             builder: (context, constraints) {

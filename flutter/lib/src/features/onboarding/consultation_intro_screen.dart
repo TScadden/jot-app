@@ -22,7 +22,7 @@ class ConsultationIntroScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       body: SafeArea(
         // SCORECARD-5 #1: the fixed content (300dp orb stage + copy +
         // Continue) totals ~560dp and overflowed any viewport shorter

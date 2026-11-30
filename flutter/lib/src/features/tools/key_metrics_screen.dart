@@ -690,7 +690,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,

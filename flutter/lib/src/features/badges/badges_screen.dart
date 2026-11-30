@@ -87,7 +87,7 @@ class _BadgesScreenState extends State<BadgesScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       body: SafeArea(
         child: AnimatedBuilder(
           animation: _svc,
@@ -622,9 +622,9 @@ class BadgeDetailScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final name = BadgeStrings.badgeName(metric.id);
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         title: Text(
           name,

@@ -171,7 +171,7 @@ class _OnboardingConditionsScreenState
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       body: SafeArea(
         child: _searching ? _buildSearch() : _buildMain(),
       ),
