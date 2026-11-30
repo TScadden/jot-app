@@ -383,6 +383,88 @@ void main() {
       expect(m, isNotNull);
       expect(m!.headline, 'Harder week than his usual.');
     });
+
+    test('combined serve (compat result + computedMetrics) '
+        'parses as a unified PickupReady WITH the object — the '
+        'pickup parser prefers the unified object', () async {
+      // Deploy-B serves held unified generations on every serve
+      // path with BOTH a compat `result` string (v2 markup, for
+      // the old VC 100212 parser) AND top-level computedMetrics.
+      // The parser must not let the non-empty compat string
+      // shadow the object: pickup-collected unified generations
+      // (the long ones — all-time, patterns) populate the object
+      // or they never mirror / update the featured card.
+      final obj = unifiedObject(patterns: {
+        'status': 'completed',
+        'findings': [
+          {
+            'label': 'Headache days rose',
+            'evidence': 'Headache days rose from 1 to 2.',
+            'avenue': 'Ask about headache triggers.',
+          },
+        ],
+      });
+      final backend = backendWith(MockClient((req) async {
+        if (req.url.path.contains('/api/ai/report/result/')) {
+          return json200({
+            'status': 'ready',
+            'result': '[SECTION] USER SUMMARY\nCompat markup.',
+            'v': 2,
+            'computedMetrics': obj,
+            'completedAt': 1764000000000,
+          });
+        }
+        return http.Response('{}', 404);
+      }));
+      final outcome = await backend.fetchReportPickup('gen-3');
+      expect(outcome, isA<PickupReady>());
+      final ready = outcome as PickupReady;
+      // The compat narrative is carried byte-for-byte…
+      expect(ready.result, '[SECTION] USER SUMMARY\nCompat markup.');
+      // …AND the object is populated (this is the regression:
+      // the result-first branch used to return without it).
+      expect(ready.isUnified, isTrue);
+      expect(ready.computedMetrics, isNotNull);
+      final m = ComputedMetrics.tryParse(ready.computedMetrics);
+      expect(m, isNotNull);
+      // The object's own headline and labels survive.
+      expect(m!.headline, 'Harder week than his usual.');
+      expect(m.labels['rangeLabel'], 'Nov 16–22, 2026 · 7 days');
+      expect(m.labels['snapshotTitle'],
+          'Tyson · Snapshot, this week (2026-11-16–2026-11-22)');
+      expect(m.patterns, isNotNull);
+      expect(ready.completedAt,
+          DateTime.fromMillisecondsSinceEpoch(1764000000000));
+    });
+
+    test('combined serve with a non-String-keyed metrics map '
+        'still populates the object (Map-cast branch)', () async {
+      final backend = backendWith(MockClient((req) async {
+        if (req.url.path.contains('/api/ai/report/result/')) {
+          return json200({
+            'status': 'ready',
+            'result': 'Compat markup.',
+            'computedMetrics': <dynamic, dynamic>{
+              'range': <dynamic, dynamic>{
+                'start': '2026-11-16',
+                'end': '2026-11-22',
+                'days': 7,
+              },
+              'headlineKey': 2,
+            },
+            'completedAt': 1764000000000,
+          });
+        }
+        return http.Response('{}', 404);
+      }));
+      final outcome = await backend.fetchReportPickup('gen-4');
+      expect(outcome, isA<PickupReady>());
+      final ready = outcome as PickupReady;
+      expect(ready.result, 'Compat markup.');
+      expect(ready.isUnified, isTrue);
+      expect(ready.computedMetrics, isA<Map<String, dynamic>>());
+      expect(ready.computedMetrics?['headlineKey'], 2);
+    });
   });
 
   group('consumption: mirror rendering at any range', () {
