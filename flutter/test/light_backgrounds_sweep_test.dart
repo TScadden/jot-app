@@ -5,13 +5,20 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/health_data.dart';
+import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/report_ready_notification.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
+import 'package:tabs_lab/src/data/weekly_notification.dart';
+import 'package:tabs_lab/src/data/weekly_report.dart';
 import 'package:tabs_lab/src/features/badges/badges_screen.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/home/patterns_screen.dart';
 import 'package:tabs_lab/src/features/settings/progress_reports_page.dart';
+import 'package:tabs_lab/src/features/settings/settings_profile.dart';
 import 'package:tabs_lab/src/features/settings/settings_screen.dart';
 import 'package:tabs_lab/src/features/shell/nav_dock.dart';
 import 'package:tabs_lab/src/features/shell/nav_dock_solid.dart';
@@ -54,6 +61,19 @@ import 'test_helpers.dart';
 /// build; on the founder's Admin + Unlimited account the entry
 /// rendered dimmed while his Membership screen showed Admin /
 /// Unlimited (founder screenshots Nov 30, 2026).
+///
+/// Fix F-A (Vera ruling on Fix 3): the Progress Reports page's
+/// OWN weekly entitlement resolver must read that same pull
+/// parse — pre-fix it still used `fetchMembership().isUnlimited`,
+/// so an admin-only account tapped through the fixed drawer
+/// into a page whose generation flow stayed gated.
+///
+/// Fix F-B (Vera ruling on Fix 4): the medication edit dialog's
+/// save must store the frequency field exactly as entered on
+/// the EDIT flow (blank ⇒ "") — pre-fix a blank edit-save stored
+/// "Once daily", converting the render-truth fix into stored
+/// invented data. The ADD flow keeps its visible creation
+/// default (blank ⇒ "Once daily"; no stored record exists yet).
 
 const _lightBg = Color(0xFFF4F4F8);
 const _darkBg = Color(0xFF0A0A0B);
@@ -74,6 +94,54 @@ class _PullBackend extends TabsBackend {
   @override
   Future<({bool isUnlimited, bool isAdmin})> fetchMembership() async =>
       membership ?? (isUnlimited: pull['isUnlimited'] == true, isAdmin: pull['isAdmin'] == true);
+}
+
+/// F-A: a pull backend whose page-level loads resolve empty, so
+/// the Progress Reports page can pump standalone with ONLY its
+/// production weekly-entitlement path exercised.
+class _ReportsBackend extends _PullBackend {
+  _ReportsBackend({required super.pull, super.membership})
+      : super(sessionStore: FakeSessionStore());
+
+  @override
+  Future<List<QuickLogCategory>> fetchLogCategories() async => const [];
+
+  @override
+  Future<List<QuickLogEntry>> fetchLogEntryDtos() async => const [];
+
+  @override
+  Future<List<BpRecord>> fetchManualBpLogs() async => const [];
+}
+
+/// F-B: a pull backend that captures the `POST /api/sync/profile`
+/// payloads the medication save path pushes.
+class _MedSaveBackend extends _PullBackend {
+  _MedSaveBackend({required super.pull})
+      : super(sessionStore: FakeSessionStore());
+
+  final List<Map<String, dynamic>> profilePosts = [];
+
+  @override
+  Future<bool> postSyncProfile(Map<String, dynamic> fields) async {
+    profilePosts.add(fields);
+    return true;
+  }
+}
+
+class _NoopWeeklyNotifier implements WeeklyNotifier {
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<bool> showWeeklyReady() async => true;
+}
+
+class _NoopReportReadyNotifier implements ReportReadyNotifier {
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<bool> showReportReady() async => true;
 }
 
 SettingsStore _fakeStore() => SettingsStore.withStorage(
@@ -420,6 +488,233 @@ void main() {
       final field = tester.widget<TextField>(
           find.byKey(const ValueKey('med_edit_frequency')));
       expect(field.controller!.text, 'Twice daily');
+    });
+  });
+
+  group('Fix F-A — Progress Reports page weekly entitlement', () {
+    // Fixture week Mon Nov 9 – Sun Nov 15, 2026; the page clock
+    // is Sunday night (the due week's trigger), exactly the
+    // weekly_bg_ask_page_test harness shape: the due week is
+    // seeded into the archive so the first-open automation
+    // check is a pure no-op. The entitlement probe is the Juno
+    // background-access ask — it renders ONLY when the page's
+    // resolved weekly entitlement is Premium (and the grant is
+    // verified absent, via the seam below). NO
+    // weeklyEntitlementCheck override is passed: the page's
+    // PRODUCTION resolver runs.
+    final week =
+        WeeklyWeekWindow(DateTime(2026, 11, 9), DateTime(2026, 11, 15));
+    final clock = DateTime(2026, 11, 15, 21, 30);
+
+    Future<void> pumpReportsPage(
+        WidgetTester tester, TabsBackend backend) async {
+      tester.view.physicalSize = const Size(900, 3000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final weeklyStore = WeeklyReportStore.inMemory(<String, String>{});
+      await weeklyStore.upsert(WeeklyArchiveRecord(
+        weekStartKey: week.startKey,
+        weekEndKey: week.endKey,
+        generatedAtMs: clock.millisecondsSinceEpoch,
+        fileName: 'weekly.pdf',
+        savedPath: '/tmp/weekly.pdf',
+        label: WeeklyCompleteness.complete,
+        blockedSections: const [],
+        dailyScoreDays: 7,
+        sleepNights: 7,
+        loggedDays: 5,
+        completeDays: 6,
+        avgScoreCompleteDays: 60.0,
+      ));
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: ProgressReportsPage(
+            profileData: const SettingsProfileData(),
+            backend: backend,
+            store: _fakeStore(),
+            healthConnectService: HealthConnectService(),
+            reportReadyNotifier: _NoopReportReadyNotifier(),
+            savePdf: (bytes, name) async => '/tmp/$name',
+            saveToDownloads: (bytes, name) async => true,
+            sharePdf: (bytes, name) async {},
+            weeklyStore: weeklyStore,
+            weeklyNotifier: WeeklySilentNotifier(),
+            weeklyAutoNotifier: _NoopWeeklyNotifier(),
+            weeklyBackgroundAccessCheck: () async => false,
+            weeklyClock: () => clock,
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets(
+        'admin-only pull (isAdmin true, membership endpoint '
+        'disagreeing false/false): the page resolves Premium — '
+        'the generation flow is NOT gated', (tester) async {
+      final backend = _ReportsBackend(
+        pull: _pull(admin: true, unlimited: false),
+        // The old page gate's source, disagreeing with the pull
+        // — the founder's on-device state.
+        membership: (isUnlimited: false, isAdmin: false),
+      );
+      await pumpReportsPage(tester, backend);
+      // The Premium-only background-access ask renders ⇒ the
+      // page's own entitlement resolution landed Premium.
+      expect(find.text(weeklyBgTitle), findsOneWidget);
+    });
+
+    testWidgets(
+        'unlimited pull: the page resolves Premium', (tester) async {
+      final backend = _ReportsBackend(
+        pull: _pull(admin: false, unlimited: true),
+      );
+      await pumpReportsPage(tester, backend);
+      expect(find.text(weeklyBgTitle), findsOneWidget);
+    });
+
+    testWidgets(
+        'genuinely free pull: the page stays gated (no Premium '
+        'surface renders)', (tester) async {
+      final backend = _ReportsBackend(
+        pull: _pull(admin: false, unlimited: false),
+      );
+      await pumpReportsPage(tester, backend);
+      expect(find.text(weeklyBgTitle), findsNothing);
+    });
+  });
+
+  group('Fix F-B — medication save stores frequency as entered (Edit)',
+      () {
+    Map<String, dynamic> medRow({
+      required String id,
+      required String name,
+      required String dose,
+      required String frequency,
+    }) =>
+        {
+          'id': id,
+          'name': name,
+          'startDate': 'Sep 1, 2026',
+          'endDate': 'Present',
+          'isPresent': true,
+          'dose': dose,
+          'frequency': frequency,
+          'updatedAt': 1000,
+          'isDeleted': false,
+        };
+
+    Future<_MedSaveBackend> pumpMedsSaving(WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final rows = [
+        // The founder's ivabradine shape: frequency stored EMPTY.
+        medRow(id: 'a', name: 'Ivabradine', dose: '7.5mg', frequency: ''),
+        medRow(
+            id: 'b',
+            name: 'Carvedilol',
+            dose: '25mg',
+            frequency: 'Twice daily'),
+      ];
+      final pull = <String, dynamic>{
+        'isUnlimited': true,
+        'isAdmin': false,
+        'nickname': 'Tyson',
+        'tag': '1234',
+        'profile': <String, dynamic>{'medications': jsonEncode(rows)},
+        'insights': const [],
+      };
+      final backend = _MedSaveBackend(pull: pull);
+      await tester.pumpWidget(MaterialApp(
+        home: MedicationsScreen(backend: backend),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('Ivabradine'), findsOneWidget);
+      return backend;
+    }
+
+    List<Map<String, dynamic>> pushedRows(_MedSaveBackend backend) {
+      final posts = backend.profilePosts
+          .where((p) => p.containsKey('medications'))
+          .toList();
+      expect(posts, hasLength(1));
+      return (jsonDecode(posts.single['medications'] as String) as List)
+          .cast<Map<String, dynamic>>();
+    }
+
+    Future<void> saveDialog(WidgetTester tester) async {
+      await tester.tap(find.text('Save Medication'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets(
+        'edit-save with the frequency field left blank on an '
+        'existing med stores "" — and the card renders dose only',
+        (tester) async {
+      final backend = await pumpMedsSaving(tester);
+      await tester.tap(find.byKey(const ValueKey('edit_med_at_0')));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit Medication'), findsOneWidget);
+      // The field opens empty (stored ""); save WITHOUT touching
+      // it — the pre-fix save stored 'Once daily' here.
+      final field = tester.widget<TextField>(
+          find.byKey(const ValueKey('med_edit_frequency')));
+      expect(field.controller!.text, '');
+      await saveDialog(tester);
+
+      final row = pushedRows(backend)
+          .singleWhere((r) => r['name'] == 'Ivabradine');
+      expect(row['frequency'], '');
+      // The card renders dose only — no invented frequency.
+      expect(find.text('7.5mg'), findsOneWidget);
+      expect(find.textContaining('Once daily'), findsNothing);
+    });
+
+    testWidgets(
+        'edit-save CLEARING a stored frequency stores ""',
+        (tester) async {
+      final backend = await pumpMedsSaving(tester);
+      await tester.tap(find.byKey(const ValueKey('edit_med_at_1')));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit Medication'), findsOneWidget);
+      await tester.enterText(
+          find.byKey(const ValueKey('med_edit_frequency')), '');
+      await tester.pumpAndSettle();
+      await saveDialog(tester);
+
+      final row = pushedRows(backend)
+          .singleWhere((r) => r['name'] == 'Carvedilol');
+      expect(row['frequency'], '');
+      expect(find.text('25mg'), findsOneWidget);
+      expect(find.textContaining('Twice daily'), findsNothing);
+    });
+
+    testWidgets(
+        'add-save with a blank frequency field still lands the '
+        'Add creation default', (tester) async {
+      final backend = await pumpMedsSaving(tester);
+      await tester.tap(find.byKey(const ValueKey('add_medication')));
+      await tester.pumpAndSettle();
+      expect(find.text('Add New Medication'), findsOneWidget);
+      // The Add flow's visible prefill is the creation default.
+      final field = tester.widget<TextField>(
+          find.byKey(const ValueKey('med_edit_frequency')));
+      expect(field.controller!.text, 'Once daily');
+      await tester.enterText(
+          find.byKey(const ValueKey('med_edit_name')), 'NewMed');
+      await tester.enterText(
+          find.byKey(const ValueKey('med_edit_dose')), '10mg');
+      // Blank the field: the Add fallback still applies (no
+      // stored record exists to falsify).
+      await tester.enterText(
+          find.byKey(const ValueKey('med_edit_frequency')), '');
+      await tester.pumpAndSettle();
+      await saveDialog(tester);
+
+      final row =
+          pushedRows(backend).singleWhere((r) => r['name'] == 'NewMed');
+      expect(row['frequency'], 'Once daily');
     });
   });
 }

@@ -1389,8 +1389,16 @@ class _MedicationEditDialogState extends State<_MedicationEditDialog> {
     Navigator.of(context).pop(_MedicationEditResult(
       name: _name.text.trim(),
       dose: _dose.text.trim(),
-      // Native: a blank frequency saves as "Once daily".
-      frequency: frequency.isEmpty ? 'Once daily' : frequency,
+      // F-B (Vera ruling, Nov 30, 2026): the blank→"Once daily"
+      // fallback is an ADD-only creation default — no stored
+      // record exists yet and the field was visibly prefilled
+      // with it. An EDIT stores the field exactly as entered,
+      // trimmed (blank ⇒ ""), so a save can never convert an
+      // empty stored frequency into invented data that reports
+      // would then print as truth.
+      frequency: _isAdd
+          ? (frequency.isEmpty ? 'Once daily' : frequency)
+          : frequency,
       startDate: _start.text.trim(),
       // Native: an active med's end date is passed through
       // untouched (and serializes as "Present" regardless); only

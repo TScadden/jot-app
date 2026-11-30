@@ -110,9 +110,10 @@ class ProgressReportsPage extends StatefulWidget {
   // ── Weekly Report Package 1 seams ─────────────────────────────
 
   /// Test seam for the weekly entitlement check (production
-  /// defaults to the SAME source as the clinician gate —
-  /// [TabsBackend.fetchMembership]'s `isUnlimited` — fail-closed,
-  /// with the lapsed state derived from a non-empty archive).
+  /// defaults to the Membership screen's own parse —
+  /// [SettingsProfileData.fromPull] over the sync pull, the
+  /// drawer gate's source of truth — fail-closed, with the
+  /// lapsed state derived from a non-empty archive).
   final Future<WeeklyEntitlement> Function()? weeklyEntitlementCheck;
 
   /// Test seam for the weekly archive store.
@@ -746,8 +747,17 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
   Future<WeeklyEntitlement> _resolveWeeklyEntitlement() =>
       resolveWeeklyEntitlement(
         overrideCheck: widget.weeklyEntitlementCheck,
-        isUnlimitedCheck: () async =>
-            (await _backend.fetchMembership()).isUnlimited,
+        // F-A (Vera ruling, Nov 30, 2026): the SAME source of
+        // truth as the drawer gate and the Membership screen —
+        // [SettingsProfileData.fromPull] over the sync pull
+        // (`isUnlimited || isAdmin`). The old one-signal
+        // fetchMembership check re-gated admin-only accounts
+        // here, one level past the fixed drawer. A null pull
+        // parses to the honest defaults (isUnlimited false) —
+        // fail-closed, as before.
+        isUnlimitedCheck: () async => SettingsProfileData.fromPull(
+              await _backend.fetchSyncPull(),
+            ).isUnlimited,
         hasArchiveRecords: () async => _weeklyRecords.isNotEmpty,
       );
 
