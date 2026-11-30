@@ -140,6 +140,52 @@ void main() {
       expect(find.byType(NavDock), findsNothing);
     });
 
+    testWidgets(
+        'solid dock receives showLabels from the store: OFF '
+        'renders icon-only, live flip follows', (tester) async {
+      final map = <String, String>{
+        SettingsStore.showNavLabelsKey: 'false',
+      };
+      final store = storeOver(map);
+      await pumpShell(tester, store);
+      expect(find.byType(NavDockSolid), findsOneWidget);
+      expect(
+          tester.widget<NavDockSolid>(find.byType(NavDockSolid)).showLabels,
+          isFalse);
+      // No visible label Text inside the solid dock.
+      expect(
+        find.descendant(
+            of: find.byType(NavDockSolid), matching: find.byType(Text)),
+        findsNothing,
+      );
+
+      // Live flip ON through the store (the Customize toggle path).
+      await store.setShowNavLabels(true);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(
+          tester.widget<NavDockSolid>(find.byType(NavDockSolid)).showLabels,
+          isTrue);
+      expect(
+        find.descendant(
+            of: find.byType(NavDockSolid), matching: find.text('Home')),
+        findsOneWidget,
+      );
+
+      // And back OFF live.
+      await store.setShowNavLabels(false);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(
+          tester.widget<NavDockSolid>(find.byType(NavDockSolid)).showLabels,
+          isFalse);
+      expect(
+        find.descendant(
+            of: find.byType(NavDockSolid), matching: find.byType(Text)),
+        findsNothing,
+      );
+    });
+
     testWidgets('renders the glass NavDock when style is liquidGlass',
         (tester) async {
       final map = <String, String>{
