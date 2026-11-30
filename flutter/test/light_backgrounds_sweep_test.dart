@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +17,7 @@ import 'package:tabs_lab/src/features/shell/nav_dock.dart';
 import 'package:tabs_lab/src/features/shell/nav_dock_solid.dart';
 import 'package:tabs_lab/src/features/onboarding/welcome_screen.dart';
 import 'package:tabs_lab/src/features/splash/splash_screen.dart';
+import 'package:tabs_lab/src/features/tools/medications_screen.dart';
 import 'package:tabs_lab/src/features/tools/tool_placeholder_screen.dart';
 import 'package:tabs_lab/src/features/tools/tools_screen.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -330,6 +333,93 @@ void main() {
       await pumpHome(tester, backend);
       await openDrawer(tester);
       expect(entryOpacity(tester), 1.0);
+    });
+  });
+
+  group('Fix 4 — medication frequency render-truth', () {
+    Map<String, dynamic> medRow({
+      required String id,
+      required String name,
+      required String dose,
+      required String frequency,
+    }) =>
+        {
+          'id': id,
+          'name': name,
+          'startDate': 'Sep 1, 2026',
+          'endDate': 'Present',
+          'isPresent': true,
+          'dose': dose,
+          'frequency': frequency,
+          'updatedAt': 1000,
+          'isDeleted': false,
+        };
+
+    Future<void> pumpMeds(WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final rows = [
+        // The founder's ivabradine shape: frequency stored EMPTY.
+        medRow(id: 'a', name: 'Ivabradine', dose: '7.5mg', frequency: ''),
+        medRow(
+            id: 'b',
+            name: 'Carvedilol',
+            dose: '25mg',
+            frequency: 'Twice daily'),
+      ];
+      final pull = <String, dynamic>{
+        'isUnlimited': true,
+        'isAdmin': false,
+        'nickname': 'Tyson',
+        'tag': '1234',
+        'profile': <String, dynamic>{'medications': jsonEncode(rows)},
+        'insights': const [],
+      };
+      await tester.pumpWidget(MaterialApp(
+        home: MedicationsScreen(
+          backend:
+              _PullBackend(sessionStore: FakeSessionStore(), pull: pull),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('Ivabradine'), findsOneWidget);
+      expect(find.text('Carvedilol'), findsOneWidget);
+    }
+
+    testWidgets(
+        'empty stored frequency: subtitle shows dose only, no invented '
+        'frequency anywhere; stored frequency renders verbatim',
+        (tester) async {
+      await pumpMeds(tester);
+      // Dose only — no bullet, no frequency segment.
+      expect(find.text('7.5mg'), findsOneWidget);
+      // The invented default appears nowhere on the screen.
+      expect(find.textContaining('Once daily'), findsNothing);
+      // A stored frequency survives verbatim.
+      expect(find.text('25mg  •  Twice daily'), findsOneWidget);
+    });
+
+    testWidgets(
+        'empty stored frequency: the edit dialog opens with an empty '
+        'frequency field, not the synthesized default', (tester) async {
+      await pumpMeds(tester);
+      await tester.tap(find.text('Ivabradine'));
+      await tester.pumpAndSettle();
+      final field = tester.widget<TextField>(
+          find.byKey(const ValueKey('med_edit_frequency')));
+      expect(field.controller!.text, '');
+    });
+
+    testWidgets(
+        'stored frequency: the edit dialog prefills it verbatim',
+        (tester) async {
+      await pumpMeds(tester);
+      await tester.tap(find.text('Carvedilol'));
+      await tester.pumpAndSettle();
+      final field = tester.widget<TextField>(
+          find.byKey(const ValueKey('med_edit_frequency')));
+      expect(field.controller!.text, 'Twice daily');
     });
   });
 }

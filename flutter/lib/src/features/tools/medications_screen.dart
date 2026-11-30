@@ -993,9 +993,21 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
                     )
                   else
                     Text(
+                      // Render-truth (Nov 30, 2026): the subtitle
+                      // shows the STORED frequency verbatim
+                      // (rawFrequency); an empty stored frequency
+                      // renders NO frequency segment at all —
+                      // never the display getter's synthesized
+                      // 'Once daily', which painted a regimen the
+                      // record does not carry over the founder's
+                      // blank-frequency ivabradine.
                       valid
-                          ? '${med.dose}  •  ${med.frequency}'
-                          : 'Dose not set  •  ${med.frequency}',
+                          ? (med.rawFrequency.isEmpty
+                              ? med.dose
+                              : '${med.dose}  •  ${med.rawFrequency}')
+                          : (med.rawFrequency.isEmpty
+                              ? 'Dose not set'
+                              : 'Dose not set  •  ${med.rawFrequency}'),
                       style: TextStyle(
                         fontSize: 13,
                         color: valid
@@ -1324,11 +1336,14 @@ class _MedicationEditDialogState extends State<_MedicationEditDialog> {
         text: _med == null
             ? (widget.initialDose ?? '')
             : (_med!.dose == 'As prescribed' ? '' : _med!.dose));
-    // Edit seeds from the stored frequency (display view: an
-    // empty raw frequency shows as "Once daily"); add seeds
-    // with native's "Once daily" default.
+    // Edit seeds from the STORED frequency, verbatim
+    // (render-truth, Nov 30, 2026): an empty stored frequency
+    // opens as an empty field — the dose field's "As
+    // prescribed" precedent — never the display getter's
+    // synthesized "Once daily". Add seeds with native's
+    // "Once daily" default.
     _frequency =
-        TextEditingController(text: _med?.frequency ?? 'Once daily');
+        TextEditingController(text: _med?.rawFrequency ?? 'Once daily');
     _start = TextEditingController(text: _med?.startDate ?? '');
     _end = TextEditingController(
         text: (_med?.isArchived ?? false) ? (_med!.endedDate ?? '') : '');
