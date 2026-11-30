@@ -200,8 +200,7 @@ class Harness {
             onStage: onStage,
             isCancelled: isCancelled,
             renderPdf: (snapshot, aiSummary,
-                {required bool isRawFallback,
-                RawReportBanner? rawBanner}) async {
+                {required bool isRawFallback}) async {
               renderedSummary = aiSummary;
               return [1, 2, 3];
             },
@@ -576,6 +575,7 @@ void main() {
               ? (
                   result: 'PREFETCHED',
                   completedAt: DateTime.fromMillisecondsSinceEpoch(31337),
+                  computedMetrics: null,
                 )
               : null;
         },
@@ -588,8 +588,7 @@ void main() {
         reportGenerationId: testId,
         checkPickupFirst: true,
         renderPdf: (snapshot, aiSummary,
-            {required bool isRawFallback,
-            RawReportBanner? rawBanner}) async {
+            {required bool isRawFallback}) async {
           rendered = aiSummary;
           return [1, 2, 3];
         },

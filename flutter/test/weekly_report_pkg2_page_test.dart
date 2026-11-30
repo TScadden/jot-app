@@ -99,8 +99,6 @@ class _FakePipeline extends ReportGenerationPipeline {
     required List<QuickLogCategory> selectedCategories,
     required bool last30Days,
     required ReportProfileInput profile,
-    bool forceRawFallback = false,
-    RawReportBanner forceRawBanner = RawReportBanner.explicitChoice,
     required ReportRenderPdf renderPdf,
     required Future<String> Function(List<int> bytes, String fileName)
         savePdf,
@@ -113,11 +111,13 @@ class _FakePipeline extends ReportGenerationPipeline {
     String? pickupCheckGenerationId,
     DateTime? weekStart,
     DateTime? weekEnd,
+    bool explicitRange = false,
+    bool rangeAllTime = false,
   }) async {
     generateCalls++;
     onStage?.call(ReportStage.collecting);
-    final bytes = await renderPdf(snapshot, null,
-        isRawFallback: true, rawBanner: RawReportBanner.explicitChoice);
+    final bytes = await renderPdf(snapshot, '',
+        isRawFallback: false);
     final fileName = reportFileName(
         DateTime.fromMillisecondsSinceEpoch(snapshot.generationTimestampMs));
     final savedPath = await savePdf(bytes, fileName);
@@ -126,8 +126,7 @@ class _FakePipeline extends ReportGenerationPipeline {
       pdfBytes: bytes,
       fileName: fileName,
       savedPath: savedPath,
-      isRawFallback: true,
-      rawBanner: RawReportBanner.explicitChoice,
+      isRawFallback: false,
     );
   }
 }
@@ -252,11 +251,11 @@ void main() {
     expect(standardNotifier.shows, 0,
         reason: 'the weekly send never rides the report-ready path');
     expect(find.text('Nov 9 – Nov 15, 2026'), findsOneWidget);
-    expect(find.text('Complete'), findsOneWidget);
+    expect(find.text('Weekly report · Complete'), findsOneWidget);
   });
 
   testWidgets('free user at the trigger: nothing generates, '
-      'nothing sends, only the locked row shows', (tester) async {
+      'nothing sends, nothing weekly shows', (tester) async {
     final pipeline = fakePipeline();
     await pumpPage(tester,
         entitlement: () async => WeeklyEntitlement.free,
@@ -265,11 +264,13 @@ void main() {
     expect(pipeline.generateCalls, 0);
     expect(autoNotifier.sends, 0);
     expect(await weeklyStore.readAll(), isEmpty);
-    expect(find.text('Weekly report'), findsOneWidget);
+    // Unified Report: the locked row is retired — a free user
+    // simply sees the unified screen with no reports yet.
     expect(
         find.text(
             'Available with Premium. A weekly summary of your logs and Daily Score.'),
-        findsOneWidget);
+        findsNothing);
+    expect(find.text('No reports yet'), findsOneWidget);
   });
 
   testWidgets('the due week already in the archive: opening the '

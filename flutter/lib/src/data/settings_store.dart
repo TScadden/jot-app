@@ -122,6 +122,15 @@ class SettingsStore extends ChangeNotifier {
   static const reportLastTypeKey = 'progress_report_last_type';
   static const reportLastRange30dKey = 'progress_report_last_range_30d';
   static const reportLastExportKey = 'progress_report_last_export_ms';
+  // Unified Report: the most recent completed report's
+  // computedMetrics object (JSON), persisted so the Progress
+  // Reports screen's "Latest report" featured card survives
+  // across opens. Display data only — the server object is the
+  // fact source at generation time.
+  static const reportLastMetricsKey = 'progress_report_last_metrics_json';
+  static const reportLastPdfPathKey = 'progress_report_last_pdf_path';
+  static const reportLastPdfNameKey = 'progress_report_last_pdf_name';
+  static const reportLastMetricsMsKey = 'progress_report_last_metrics_ms';
   static const reportAppointmentDateKey =
       'progress_report_appointment_date';
   static const reportAppointmentTypeKey =
@@ -390,6 +399,53 @@ class SettingsStore extends ChangeNotifier {
 
   Future<void> setReportLastExportMs(int ms) =>
       _write(reportLastExportKey, '$ms');
+
+  Future<String?> getReportLastMetricsJson() async {
+    try {
+      final v = await _read(reportLastMetricsKey);
+      return (v == null || v.isEmpty) ? null : v;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> setReportLastMetricsJson(String? v) =>
+      _write(reportLastMetricsKey, v ?? '');
+
+  Future<String?> getReportLastPdfPath() async {
+    try {
+      final v = await _read(reportLastPdfPathKey);
+      return (v == null || v.isEmpty) ? null : v;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> setReportLastPdfPath(String? v) =>
+      _write(reportLastPdfPathKey, v ?? '');
+
+  Future<String?> getReportLastPdfName() async {
+    try {
+      final v = await _read(reportLastPdfNameKey);
+      return (v == null || v.isEmpty) ? null : v;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> setReportLastPdfName(String? v) =>
+      _write(reportLastPdfNameKey, v ?? '');
+
+  Future<int> getReportLastMetricsMs() async {
+    try {
+      return int.tryParse(await _read(reportLastMetricsMsKey) ?? '') ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  Future<void> setReportLastMetricsMs(int ms) =>
+      _write(reportLastMetricsMsKey, '$ms');
 
   /// Saved appointment date as ISO `yyyy-MM-dd`, or null when none.
   Future<String?> getReportAppointmentDate() async {

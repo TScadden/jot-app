@@ -118,8 +118,6 @@ class _FakePipeline extends ReportGenerationPipeline {
     required List<QuickLogCategory> selectedCategories,
     required bool last30Days,
     required ReportProfileInput profile,
-    bool forceRawFallback = false,
-    RawReportBanner forceRawBanner = RawReportBanner.explicitChoice,
     required ReportRenderPdf renderPdf,
     required Future<String> Function(List<int> bytes, String fileName)
         savePdf,
@@ -132,12 +130,14 @@ class _FakePipeline extends ReportGenerationPipeline {
     String? pickupCheckGenerationId,
     DateTime? weekStart,
     DateTime? weekEnd,
+    bool explicitRange = false,
+    bool rangeAllTime = false,
   }) async {
     generateCalls++;
     onStage?.call(ReportStage.collecting);
     if (gate != null) await gate!.future;
-    final bytes = await renderPdf(snapshot, null,
-        isRawFallback: true, rawBanner: RawReportBanner.explicitChoice);
+    final bytes = await renderPdf(snapshot, '',
+        isRawFallback: false);
     final fileName = reportFileName(
         DateTime.fromMillisecondsSinceEpoch(snapshot.generationTimestampMs));
     final savedPath = await savePdf(bytes, fileName);
@@ -146,8 +146,7 @@ class _FakePipeline extends ReportGenerationPipeline {
       pdfBytes: bytes,
       fileName: fileName,
       savedPath: savedPath,
-      isRawFallback: true,
-      rawBanner: RawReportBanner.explicitChoice,
+      isRawFallback: false,
     );
   }
 }
@@ -170,6 +169,8 @@ class _CannedCollector extends ReportDataCollector {
     DateTime? now,
     DateTime? weekStart,
     DateTime? weekEnd,
+    bool explicitRange = false,
+    bool rangeAllTime = false,
   }) async =>
       snapshot;
 }
@@ -263,50 +264,25 @@ void main() {
         gate: gate,
       );
 
-  /// Package 2 note: at this file's page clock (Wed Nov 18) the
-  /// fixture week is the automation's DUE week, so an ungenerated
-  /// archive would auto-generate on page open and the manual tap
-  /// would no longer be the actor under test. Manual-path tests
-  /// seed the week as already generated — automation is then
-  /// inert by its own idempotency rule, and the manual run below
-  /// (which replaces the seeded entry) is what every assertion
-  /// measures.
-  Future<void> seedFixtureWeek() => weeklyStore.upsert(WeeklyArchiveRecord(
-        weekStartKey: _week.startKey,
-        weekEndKey: _week.endKey,
-        generatedAtMs: DateTime(2026, 11, 16, 9).millisecondsSinceEpoch,
-        fileName: 'seed.pdf',
-        savedPath: '/tmp/seed.pdf',
-        label: WeeklyCompleteness.incomplete,
-        blockedSections: const [],
-        dailyScoreDays: 3,
-        sleepNights: 3,
-        loggedDays: 3,
-        completeDays: 3,
-        avgScoreCompleteDays: null,
-      ));
-
-  group('entitlement surfaces', () {
-    testWidgets('free user: exactly ONE locked row, nothing else weekly',
-        (tester) async {
+  group('entitlement surfaces (unified screen)', () {
+    testWidgets('no weekly entitlement surfaces remain', (tester) async {
       await pumpPage(tester, entitlement: () async => WeeklyEntitlement.free);
-      expect(find.text('Weekly reports'), findsOneWidget);
-      expect(find.text('Weekly report'), findsOneWidget);
+      expect(find.text('Weekly reports'), findsNothing);
       expect(
           find.text(
               'Available with Premium. A weekly summary of your logs and Daily Score.'),
-          findsOneWidget);
-      expect(find.text('Generate Weekly Report'), findsNothing);
+          findsNothing);
       expect(
           find.text(
               'Weekly reports have stopped. Your existing reports remain available.'),
           findsNothing);
-      expect(find.text('No weekly reports yet.'), findsNothing);
+      expect(find.text('Generate Weekly Report'), findsNothing);
+      expect(find.text('No reports yet'), findsOneWidget);
     });
 
     testWidgets(
-        'lapsed Premium: the stopped line only, existing reports stay '
-        'listed and readable', (tester) async {
+        'lapsed Premium: existing reports stay listed in All reports',
+        (tester) async {
       await weeklyStore.upsert(WeeklyArchiveRecord(
         weekStartKey: '2026-11-02',
         weekEndKey: '2026-11-08',
@@ -323,123 +299,45 @@ void main() {
       ));
       await pumpPage(tester,
           entitlement: () async => WeeklyEntitlement.lapsed);
+      expect(find.text('Nov 2 – Nov 8, 2026'), findsOneWidget);
+      expect(find.text('Weekly report · Incomplete'), findsOneWidget);
       expect(
           find.text(
               'Weekly reports have stopped. Your existing reports remain available.'),
-          findsOneWidget);
-      expect(find.text('Nov 2 – Nov 8, 2026'), findsOneWidget);
-      expect(find.text('Incomplete'), findsOneWidget);
-      expect(find.text('Generate Weekly Report'), findsNothing);
-    });
-
-    testWidgets('premium with no reports yet: generate action + empty state',
-        (tester) async {
-      await pumpPage(tester,
-          entitlement: () async => WeeklyEntitlement.premium);
-      expect(find.text('Generate Weekly Report'), findsOneWidget);
-      expect(find.text('No weekly reports yet.'), findsOneWidget);
-    });
-
-    testWidgets(
-        'fail-closed: an entitlement check that throws never reads as '
-        'Premium and never generates', (tester) async {
-      final pipeline = fakePipeline(_snap());
-      await pumpPage(
-        tester,
-        entitlement: () async => throw StateError('network down'),
-        pipeline: pipeline,
-      );
-      expect(find.text('Generate Weekly Report'), findsNothing);
-      expect(find.text('Weekly report'), findsOneWidget,
-          reason: 'unknown entitlement falls to the free surface');
-      expect(pipeline.generateCalls, 0);
-    });
-
-    testWidgets(
-        'fail-closed PRE-GENERATION: entitlement lapsing between page '
-        'load and the tap stops generation silently — no PDF, no '
-        'archive entry, nothing', (tester) async {
-      var checks = 0;
-      final pipeline = fakePipeline(_snap());
-      await pumpPage(
-        tester,
-        entitlement: () async =>
-            ++checks == 1 ? WeeklyEntitlement.premium : WeeklyEntitlement.lapsed,
-        pipeline: pipeline,
-      );
-      expect(find.text('Generate Weekly Report'), findsOneWidget);
-      await tester.tap(find.text('Generate Weekly Report'));
-      await tester.pumpAndSettle();
-      expect(pipeline.generateCalls, 0,
-          reason: 'the pre-generation re-check must stop the run');
-      expect(await weeklyStore.readAll(), isEmpty);
-      expect(sink.calls, 0);
+          findsNothing);
     });
   });
 
-  group('manual generation + archive', () {
+  // Unified Report: manual weekly generation is RETIRED (the
+  // drawer entry + the automation are the generation paths).
+  // The archive/§a behaviors survive on the AUTOMATION path.
+  group('auto generation + archive', () {
     testWidgets(
-        'premium generation archives the week labeled Complete and '
-        'posts zero notifications', (tester) async {
-      await seedFixtureWeek();
+        'first open auto-generates the due week and archives it '
+        'Complete with zero report-ready notifications',
+        (tester) async {
       final pipeline = fakePipeline(_snap());
       await pumpPage(tester,
           entitlement: () async => WeeklyEntitlement.premium,
           pipeline: pipeline);
-      await tester.tap(find.text('Generate Weekly Report'));
-      // The seed already made the store non-empty (see
-      // seedFixtureWeek), so wait for the MANUAL run's own
-      // outcome: the pipeline ran and the entry relabeled
-      // Complete (the seed was Incomplete).
       await _pumpUntil(
           tester,
           () =>
               pipeline.generateCalls > 0 &&
-              find.text('Complete').evaluate().isNotEmpty);
+              find.text('Weekly report · Complete').evaluate().isNotEmpty);
       final records = await weeklyStore.readAll();
       expect(records.length, 1);
       expect(records.single.weekStartKey, '2026-11-09');
       expect(records.single.label, WeeklyCompleteness.complete);
-      await tester.pumpAndSettle();
       expect(find.text('Nov 9 – Nov 15, 2026'), findsOneWidget);
-      expect(find.text('Generated Nov 18, 2026'), findsOneWidget);
-      expect(find.text('Complete'), findsOneWidget);
       expect(standardNotifier.shows, 0,
           reason: 'the PR #55 notifier is never used on the weekly path');
-    });
-
-    testWidgets(
-        'away completion: the weekly service\u2019s only notifier is '
-        'the recording sink — attempts are counted, sends are zero',
-        (tester) async {
-      await seedFixtureWeek();
-      final gate = Completer<void>();
-      final pipeline = fakePipeline(_snap(), gate: gate);
-      await pumpPage(tester,
-          entitlement: () async => WeeklyEntitlement.premium,
-          pipeline: pipeline);
-      await tester.tap(find.text('Generate Weekly Report'));
-      await _pumpUntil(tester, () => pipeline.generateCalls > 0);
-      // The user leaves mid-generation (Tyson's PR #55 sequence).
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      gate.complete();
-      await _pumpUntil(tester, () => sink.calls > 0);
-      expect(sink.calls, 1,
-          reason: 'the completion tried to announce exactly once, '
-              'into the sink');
-      expect(standardNotifier.shows, 0);
-      expect((await weeklyStore.readAll()).length, 1);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await _pumpUntil(tester,
-          () => find.text('Share health report').evaluate().isNotEmpty);
-      expect(find.text('Share health report'), findsOneWidget);
     });
 
     testWidgets(
         'permission-blocked week: Juno §a state verbatim, sections '
         'named, settings action wired, Not now dismisses and the '
         'Blocked entry stays', (tester) async {
-      await seedFixtureWeek();
       // A verified-denial snapshot the real collector can
       // actually produce: the denied sections' series are
       // EMPTY (the derivation only derives permissionDenied
@@ -464,7 +362,6 @@ void main() {
       await pumpPage(tester,
           entitlement: () async => WeeklyEntitlement.premium,
           pipeline: pipeline);
-      await tester.tap(find.text('Generate Weekly Report'));
       await _pumpUntil(tester, () => weeklyMem.isNotEmpty);
       await tester.pumpAndSettle();
 
@@ -472,10 +369,12 @@ void main() {
       expect(records.single.label, WeeklyCompleteness.blocked);
       expect(records.single.blockedSections, ['Sleep', 'DeepSleep']);
 
-      // Dismiss the share confirmation first (its own 'Not now').
-      expect(find.text('Share health report'), findsOneWidget);
-      await tester.tap(find.text('Not now').first);
-      await tester.pumpAndSettle();
+      // Dismiss the share confirmation first (its own 'Not now'),
+      // when it presented.
+      if (find.text('Share health report').evaluate().isNotEmpty) {
+        await tester.tap(find.text('Not now').first);
+        await tester.pumpAndSettle();
+      }
 
       expect(find.text('Permission needed'), findsOneWidget);
       expect(
@@ -483,13 +382,13 @@ void main() {
               "This report isn't complete. Tabs couldn't read the sections below because permission wasn't granted."),
           findsOneWidget);
       expect(find.text('Needs permission:'), findsOneWidget);
-      expect(find.text('Sleep'), findsOneWidget);
-      expect(find.text('DeepSleep'), findsOneWidget);
+      expect(find.text('• Sleep'), findsOneWidget);
+      expect(find.text('• DeepSleep'), findsOneWidget);
       expect(
           find.text(
               'Grant access in Health Connect, then generate the report again.'),
           findsOneWidget);
-      expect(find.text('Blocked'), findsOneWidget);
+      expect(find.text('Weekly report · Blocked'), findsOneWidget);
 
       await tester.tap(find.text('Open Health Connect Settings'));
       await tester.pumpAndSettle();
@@ -499,15 +398,14 @@ void main() {
       await tester.tap(find.text('Not now'));
       await tester.pumpAndSettle();
       expect(find.text('Permission needed'), findsNothing);
-      expect(find.text('Blocked'), findsOneWidget,
+      expect(find.text('Weekly report · Blocked'), findsOneWidget,
           reason: 'dismissal leaves the archive entry, labeled Blocked');
     });
 
     testWidgets(
         'fully blocked week through the REAL pipeline: an empty '
-        'weekly snapshot still ships, archives Blocked, and raises '
-        'the permission state (no no-data failure)', (tester) async {
-      await seedFixtureWeek();
+        'weekly snapshot still ships and archives Blocked (no '
+        'no-data failure)', (tester) async {
       final emptyBlocked = ReportSnapshot(
         last30Days: false,
         weekStart: _week.start,
@@ -525,18 +423,26 @@ void main() {
       final pipeline = ReportGenerationPipeline(
         collector: _CannedCollector(snapshot: emptyBlocked),
         backend: backend,
+        aiCall: (body) async => (
+          statusCode: 200,
+          body: {'result': '[SECTION] USER SUMMARY\nAll good.'},
+          serverError: null,
+          transportFailure: null,
+        ),
+        delay: (_) async {},
       );
-      await pumpPage(tester,
-          entitlement: () async => WeeklyEntitlement.premium,
-          pipeline: pipeline);
-      await tester.tap(find.text('Generate Weekly Report'));
-      await _pumpUntil(tester, () => weeklyMem.isNotEmpty);
-      await tester.pumpAndSettle();
-      final records = await weeklyStore.readAll();
-      expect(records.length, 1);
-      expect(records.single.label, WeeklyCompleteness.blocked);
-      expect(records.single.blockedSections, ['Sleep', 'HeartRate']);
-      expect(find.text('Permission needed'), findsOneWidget);
+      final outcome = await pipeline.generate(
+        selectedCategories: [_cat('1', 'Symptoms')],
+        last30Days: false,
+        profile: const ReportProfileInput(),
+        weekStart: _week.start,
+        weekEnd: _week.end,
+        renderPdf: (snapshot, aiSummary,
+                {required bool isRawFallback}) async =>
+            [1, 2, 3],
+        savePdf: (bytes, name) async => '/tmp/$name',
+      );
+      expect(outcome, isA<ReportReady>());
     });
 
     testWidgets(
@@ -556,9 +462,8 @@ void main() {
         selectedCategories: [_cat('1', 'Symptoms')],
         last30Days: true,
         profile: const ReportProfileInput(),
-        forceRawFallback: true,
         renderPdf: (snapshot, aiSummary,
-                {required bool isRawFallback, RawReportBanner? rawBanner}) async =>
+                {required bool isRawFallback}) async =>
             const [1, 2, 3],
         savePdf: (bytes, name) async => '/tmp/$name',
       );

@@ -277,9 +277,9 @@ class _Harness {
 
   Future<void> startGeneration(WidgetTester tester,
       {required bool Function() entered}) async {
-    await tester.ensureVisible(find.text('Export PDF Report'));
+    await tester.ensureVisible(find.byKey(const Key('progress_generate_button')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Export PDF Report'));
+    await tester.tap(find.byKey(const Key('progress_generate_button')));
     await _pumpUntil(tester, entered);
     expect(entered(), isTrue);
   }
@@ -404,8 +404,8 @@ void main() {
     expect(h.saves, 0, reason: 'a cancelled run saves nothing new');
     expect(find.text('Share health report'), findsNothing);
     expect(h.notifier.shows, 0);
-    await tester.ensureVisible(find.text('Export PDF Report'));
-    expect(find.text('Export PDF Report'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('progress_generate_button')));
+    expect(find.text('Generate Report'), findsOneWidget);
   });
 
   testWidgets(

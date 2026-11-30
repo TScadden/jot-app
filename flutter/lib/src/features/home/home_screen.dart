@@ -273,6 +273,14 @@ class HomeScreen extends StatefulWidget {
   /// while a window is live, and renders the band element.
   final MidnightGraceController? graceController;
 
+  /// Unified Report (Lane 2) test seam: the membership check
+  /// behind the drawer's "Generate Weekly Report" entry.
+  /// Production defaults to the server membership check
+  /// ([TabsBackend.fetchMembership]'s `isUnlimited`), fail-closed:
+  /// an unresolved or failed check leaves the entry dimmed and
+  /// routing to Membership.
+  final Future<bool> Function()? reportMembershipCheck;
+
   const HomeScreen(
       {super.key,
       this.email,
@@ -293,6 +301,7 @@ class HomeScreen extends StatefulWidget {
       this.logEntryOutbox,
       this.notificationService,
       this.graceController,
+      this.reportMembershipCheck,
       this.onDrawerOpenChanged});
 
   @override
@@ -1212,10 +1221,16 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
+  /// Unified Report (Lane 2): the drawer's report-entry
+  /// membership state — null while the check runs (renders
+  /// dimmed), true for members.
+  bool? _reportMember;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(_resolveReportMembership());
     // Midnight Grace: register this Home's closing-day evaluator +
     // end handler with the shell's controller. Home is the only
     // surface that can answer "is the closing day incomplete?" —
@@ -1889,7 +1904,11 @@ class _HomeScreenState extends State<HomeScreen>
   /// pull cache is invalidated and the counters re-read — the same
   /// refresh the counter-slot push runs on return — because
   /// Settings can archive / edit counters too.
-  Future<void> _openSettings({bool openAiKnowledge = false}) async {
+  Future<void> _openSettings({
+    bool openAiKnowledge = false,
+    bool openProgressReports = false,
+    bool openMembership = false,
+  }) async {
     await Navigator.of(context).push(
       SlidePageRoute(
         reducedMotion: animationsDisabled(context),
@@ -1902,6 +1921,8 @@ class _HomeScreenState extends State<HomeScreen>
           billingService: widget.billingService,
           revenueCatService: widget.revenueCatService,
           openAiKnowledge: openAiKnowledge,
+          openProgressReports: openProgressReports,
+          openMembership: openMembership,
         ),
       ),
     );
@@ -3348,6 +3369,36 @@ class _HomeScreenState extends State<HomeScreen>
     await _openSettings(openAiKnowledge: true);
   }
 
+  /// Unified Report (Lane 2) — the drawer's bottom entry,
+  /// "Generate Weekly Report" (founder's exact label). Members
+  /// land on the unified generation flow (Progress Reports);
+  /// non-members — and any unresolved check, fail-closed — land
+  /// on Membership. The entry renders dimmed for non-members
+  /// but stays tappable, with NO added copy (Juno §6).
+  Future<void> _openGenerateReportFromDrawer() async {
+    Navigator.of(context).pop(); // close the drawer first
+    if (_reportMember == true) {
+      await _openSettings(openProgressReports: true);
+    } else {
+      await _openSettings(openMembership: true);
+    }
+  }
+
+  /// Resolves the drawer entry's membership state once, at
+  /// first build; failures read as non-member (dimmed).
+  Future<void> _resolveReportMembership() async {
+    try {
+      final check = widget.reportMembershipCheck ??
+          () async => (await _backend.fetchMembership()).isUnlimited;
+      final member = await check();
+      if (!mounted) return;
+      setState(() => _reportMember = member);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _reportMember = false);
+    }
+  }
+
   /// Home polish round 5 — pushes Settings opened directly on
   /// its Event Counters page (the drawer's second entry; the
   /// counters' entry point moved here from the Settings menu).
@@ -3725,6 +3776,42 @@ class _HomeScreenState extends State<HomeScreen>
                       Icon(Icons.chevron_right,
                           size: 20, color: NotelColors.textSecondary),
                     ],
+                  ),
+                ),
+              ),
+              // Unified Report (Lane 2): the BOTTOM entry, below
+              // Medications — "Generate Weekly Report" (founder's
+              // exact label). Non-members see it dimmed but
+              // tappable (tap routes to Membership); NO badge,
+              // lock label, or other added copy (Juno §6).
+              const Spacer(),
+              Opacity(
+                opacity: _reportMember == true ? 1.0 : 0.45,
+                child: InkWell(
+                  key: const ValueKey('home_drawer_generate_weekly_report'),
+                  onTap: () => unawaited(_openGenerateReportFromDrawer()),
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 16),
+                    child: Row(
+                      children: [
+                        Icon(Icons.description_outlined,
+                            color: NotelColors.textSecondary, size: 22),
+                        SizedBox(width: 16),
+                        Expanded(
+                          child: Text(
+                            'Generate Weekly Report',
+                            style: TextStyle(
+                              color: NotelColors.textPrimary,
+                              fontWeight: FontWeight.w500,
+                              fontSize: 16,
+                            ),
+                          ),
+                        ),
+                        Icon(Icons.chevron_right,
+                            size: 20, color: NotelColors.textSecondary),
+                      ],
+                    ),
                   ),
                 ),
               ),

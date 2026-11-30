@@ -325,7 +325,7 @@ void main() {
         profile: founderProfile(),
         now: reproNow,
         renderPdf: (snap, summary,
-                {required isRawFallback, rawBanner}) async =>
+                {required bool isRawFallback}) async =>
             [1, 2, 3],
         savePdf: (bytes, name) async => '/tmp/$name',
       );
@@ -380,7 +380,7 @@ void main() {
         profile: founderProfile(),
         now: reproNow,
         renderPdf: (snap, summary,
-                {required isRawFallback, rawBanner}) async =>
+                {required bool isRawFallback}) async =>
             [1],
         savePdf: (bytes, name) async => '/tmp/$name',
       );
@@ -463,7 +463,7 @@ void main() {
           onStage: onStage,
           isCancelled: isCancelled,
           renderPdf: (snap, summary,
-                  {required isRawFallback, rawBanner}) async =>
+                  {required bool isRawFallback}) async =>
               [1],
           savePdf: (bytes, name) async => '/tmp/$name',
         ),
@@ -522,11 +522,10 @@ void main() {
           last30Days: false,
           profile: founderProfile(),
           now: reproNow,
-          forceRawFallback: true,
           onStage: onStage,
           isCancelled: isCancelled,
           renderPdf: (snap, summary,
-                  {required isRawFallback, rawBanner}) async =>
+                  {required bool isRawFallback}) async =>
               throw StateError('render boom'),
           savePdf: (bytes, name) async => '/tmp/$name',
         ),
@@ -563,9 +562,8 @@ void main() {
         last30Days: false,
         profile: founderProfile(),
         now: reproNow,
-        forceRawFallback: true,
         renderPdf: (snap, summary,
-                {required isRawFallback, rawBanner}) async =>
+                {required bool isRawFallback}) async =>
             [1],
         savePdf: (bytes, name) async => throw StateError('disk full'),
       );

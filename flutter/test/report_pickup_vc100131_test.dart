@@ -193,7 +193,7 @@ Future<ReportOutcome> generate(
     checkPickupFirst: checkPickupFirst,
     pickupCheckGenerationId: pickupCheckGenerationId,
     renderPdf: (snapshot, aiSummary,
-        {required bool isRawFallback, RawReportBanner? rawBanner}) async {
+        {required bool isRawFallback}) async {
       onRender?.call(aiSummary);
       return [1, 2, 3];
     },
@@ -749,7 +749,7 @@ void main() {
           isCancelled: isCancelled,
           renderPdf: (snapshot, aiSummary,
                   {required bool isRawFallback,
-                  RawReportBanner? rawBanner}) async =>
+                  }) async =>
               [1, 2, 3],
           savePdf: (bytes, name) async => '/tmp/$name',
         ),

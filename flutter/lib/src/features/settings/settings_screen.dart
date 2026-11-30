@@ -215,6 +215,17 @@ class SettingsScreen extends StatefulWidget {
   /// [openEventCounters].
   final bool openAiKnowledge;
 
+  /// Unified Report (Lane 2) — open directly on the Progress
+  /// Reports page (the Home drawer's "Generate Weekly Report"
+  /// entry pushes Settings this way for members). Back pops the
+  /// route, exactly like [openAiKnowledge].
+  final bool openProgressReports;
+
+  /// Unified Report (Lane 2) — open directly on the Membership
+  /// page (the drawer's dimmed entry routes non-members here).
+  /// Back pops the route.
+  final bool openMembership;
+
   const SettingsScreen({
     super.key,
     this.email,
@@ -240,6 +251,8 @@ class SettingsScreen extends StatefulWidget {
     this.migrationShare,
     this.openEventCounters = false,
     this.openAiKnowledge = false,
+    this.openProgressReports = false,
+    this.openMembership = false,
   });
 
   @override
@@ -488,7 +501,11 @@ class _SettingsScreenState extends State<SettingsScreen>
         ? _Page.eventCounters
         : widget.openAiKnowledge
             ? _Page.aiKnowledge
-            : _Page.main;
+            : widget.openProgressReports
+                ? _Page.progressReports
+                : widget.openMembership
+                    ? _Page.membership
+                    : _Page.main;
     // Analytics (Nov 28, 2026): the Settings screen becomes visible.
     Analytics.capture(AnalyticsEvent.screenViewed, properties: {
       'screen': AnalyticsScreen.settings.wireName,
@@ -1326,6 +1343,20 @@ class _SettingsScreenState extends State<SettingsScreen>
       Navigator.of(context).pop();
       return;
     }
+    // Unified Report (Lane 2) — same rule for a Settings pushed
+    // directly at Progress Reports or Membership (Home drawer).
+    if (widget.openProgressReports &&
+        _page == _Page.progressReports &&
+        Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+      return;
+    }
+    if (widget.openMembership &&
+        _page == _Page.membership &&
+        Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+      return;
+    }
     setState(() {
       _page = _page == _Page.progressReports ? _Page.aiKnowledge : _Page.main;
       // Round 64 — entering the AI page fresh always starts with
@@ -1351,7 +1382,9 @@ class _SettingsScreenState extends State<SettingsScreen>
     // the app exits from the shell tab) exactly as before.
     final bool interceptBack = _page != _Page.main &&
         !(widget.openEventCounters && _page == _Page.eventCounters) &&
-        !(widget.openAiKnowledge && _page == _Page.aiKnowledge);
+        !(widget.openAiKnowledge && _page == _Page.aiKnowledge) &&
+        !(widget.openProgressReports && _page == _Page.progressReports) &&
+        !(widget.openMembership && _page == _Page.membership);
     return PopScope(
       canPop: !interceptBack,
       onPopInvokedWithResult: (didPop, _) {

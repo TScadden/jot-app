@@ -111,18 +111,51 @@ const weeklyV2ScorecardRows = <WeeklyScorecardRowDef>[
 ];
 
 /// Ruling 13.1 grid rows, in order: (object key, exact label).
+/// Unified Report (Juno §3c): the `HR spikes (count)` row is
+/// RETIRED at every range — the grid has 9 rows; minutes over
+/// threshold and peak HR carry the HR story (minutes-first rule).
 const weeklyV2GridRows = <(String, String)>[
   ('score', 'Daily Score'),
   ('flare', 'Flare'),
   ('headache', 'Headache'),
   ('palpitations', 'Palpitations'),
   ('feeling', 'Feeling (daily check-in, 1–5)'),
-  ('spikeCount', 'HR spikes (count)'),
   ('minutesOver100', 'Minutes over 100 bpm'),
   ('peakHr', 'Peak HR'),
   ('pt', 'PT'),
   ('coldExposure', 'Cold exposure'),
 ];
+
+/// Unified Report (Juno §3a): the weekly-rollup grid rows — the
+/// server's `gridRollup` bucket cell keys mapped to the same row
+/// labels as the daily grid (Daily Score key differs: the rollup
+/// names it `dailyScore`).
+const weeklyRollupGridRows = <(String, String)>[
+  ('dailyScore', 'Daily Score'),
+  ('flare', 'Flare'),
+  ('headache', 'Headache'),
+  ('palpitations', 'Palpitations'),
+  ('feeling', 'Feeling (daily check-in, 1–5)'),
+  ('minutesOver100', 'Minutes over 100 bpm'),
+  ('peakHr', 'Peak HR'),
+  ('pt', 'PT'),
+  ('coldExposure', 'Cold exposure'),
+];
+
+/// Unified Report (Juno §4.2): the Patterns section's ruled
+/// strings — title, intro line (prints in every non-failed
+/// rendering), the empty line (layer ran, nothing stood out),
+/// and the unavailable line (layer failed; the intro line does
+/// NOT print in that rendering).
+const patternsSectionTitle = 'Patterns and avenues';
+const patternsIntroLine =
+    'Each finding lists what changed, what it lines up with, and '
+    'an avenue to discuss with the care team.';
+const patternsEmptyLine =
+    'No patterns stood out in the computed data for this period.';
+const patternsUnavailableLine =
+    'Patterns and avenues are unavailable in this report. '
+    'The computed sections above are complete.';
 
 // ── P3 cell-form helpers (Juno P3 addendum, FINAL) ───────────────
 //
@@ -229,8 +262,14 @@ class ComputedScorecardRow {
       ComputedScorecardRow(
         key: _asString(j['key']),
         serverLabel: j['label'] as String?,
-        thisWeek: ComputedCell.fromJson(_asMap(j['thisWeek']) ?? const {}),
-        lastWeek: ComputedCell.fromJson(_asMap(j['lastWeek']) ?? const {}),
+        // Unified objects name the cells thisPeriod/priorPeriod
+        // (the shipped thisWeek/lastWeek keys ride as aliases to
+        // the same cells); accept either, preferring the unified
+        // names.
+        thisWeek: ComputedCell.fromJson(
+            _asMap(j['thisPeriod']) ?? _asMap(j['thisWeek']) ?? const {}),
+        lastWeek: ComputedCell.fromJson(
+            _asMap(j['priorPeriod']) ?? _asMap(j['lastWeek']) ?? const {}),
         normal: ComputedCell.fromJson(_asMap(j['normal']) ?? const {}),
         displayNormalCell: _asMap(j['displayNormal']) == null
             ? null
@@ -240,6 +279,11 @@ class ComputedScorecardRow {
             : ComputedCell.fromJson(_asMap(j['normalLong'])!),
         trend: _asString(j['trend']),
       );
+
+  /// Unified names for the period / prior-period cells (the
+  /// fields keep their shipped names; these are the same cells).
+  ComputedCell get period => thisWeek;
+  ComputedCell get prior => lastWeek;
 
   WeeklyScorecardRowDef? get def {
     for (final d in weeklyV2ScorecardRows) {
@@ -536,6 +580,26 @@ String gridCellText(String rowKey, ComputedGridCell cell) {
   return _numText(v);
 }
 
+/// `[rangeShort]` for an ISO start/end pair (Juno Slot
+/// Glossary): same month `Nov 16–22, 2026`, same year
+/// `Nov 30–Dec 6, 2026`, cross-year `Dec 28, 2026–Jan 3, 2027`.
+/// En dash, no spaces around it. Non-ISO input renders as the
+/// raw pair.
+String rangeShortLabel(String startIso, String endIso) {
+  final s = DateTime.tryParse(startIso);
+  final e = DateTime.tryParse(endIso);
+  if (s == null || e == null) return '$startIso–$endIso';
+  if (s.year == e.year && s.month == e.month) {
+    return '${_monthShort[s.month - 1]} ${s.day}–${e.day}, ${e.year}';
+  }
+  if (s.year == e.year) {
+    return '${_monthShort[s.month - 1]} ${s.day}–'
+        '${_monthShort[e.month - 1]} ${e.day}, ${e.year}';
+  }
+  return '${_monthShort[s.month - 1]} ${s.day}, ${s.year}–'
+      '${_monthShort[e.month - 1]} ${e.day}, ${e.year}';
+}
+
 /// One question anchor (SPEC §1.3): kind + the exact values its
 /// ruled question shape must cite.
 class ComputedQuestionAnchor {
@@ -544,13 +608,37 @@ class ComputedQuestionAnchor {
   final String? date;
   final Map<String, dynamic> values;
   final String? text; // server-rendered question, when carried
+
+  /// Unified range context for the local fallback templates
+  /// (Juno §1.12): the report's inclusive day count and its
+  /// `[rangeShort]` label. Set by [ComputedMetrics.tryParse];
+  /// the shipped 7-day defaults keep legacy objects byte-exact.
+  final int rangeDays;
+  final String rangeShort;
+  final bool isAllTime;
   const ComputedQuestionAnchor({
     required this.kind,
     this.scorecardKey,
     this.date,
     this.values = const {},
     this.text,
+    this.rangeDays = 7,
+    this.rangeShort = '',
+    this.isAllTime = false,
   });
+
+  ComputedQuestionAnchor withRangeContext(int days, String short,
+          {bool allTime = false}) =>
+      ComputedQuestionAnchor(
+        kind: kind,
+        scorecardKey: scorecardKey,
+        date: date,
+        values: values,
+        text: text,
+        rangeDays: days,
+        rangeShort: short,
+        isAllTime: allTime,
+      );
 
   factory ComputedQuestionAnchor.fromJson(Map<String, dynamic> j) =>
       ComputedQuestionAnchor(
@@ -584,10 +672,15 @@ class ComputedQuestionAnchor {
             'recorded. Do you approve of him taking it, and should '
             'it stay on his list?';
       case 'medChangeDelta':
+        // Juno §1.12 anchor 2: R7 keeps `In the week of …`; every
+        // other range uses `In [rangeShort], …`.
+        final inPhrase = rangeDays == 7
+            ? 'In the week of ${s('rangeLabel')}'
+            : 'In ${rangeShort.isNotEmpty ? rangeShort : s('rangeLabel')}';
         return '${s('drugName')} was ${s('direction')} from '
             '${s('fromDose')} to ${s('toDose')} on '
-            '${fullDateLabel(s('changeDate'))}. In the week of '
-            '${s('rangeLabel')}, his ${s('metricLabel')} averaged '
+            '${fullDateLabel(s('changeDate'))}. $inPhrase, his '
+            '${s('metricLabel')} averaged '
             '${s('value')}, against his normal of ${s('normal')}. '
             'Is any change needed, or should this dose continue?';
       case 'extremeDay':
@@ -613,13 +706,156 @@ class ComputedQuestionAnchor {
             '$peak bpm. Should an ECG or any other check be '
             'done for an event like that?';
       case 'sleepVsNeed':
-        return 'Tyson averaged ${s('duration')} of sleep this week, '
+        // Juno §1.12 anchor 5: R7 `this week`; RF `in this
+        // period`; RA (a range longer than a year can only be
+        // all-time on the unified surfaces) `over all time on
+        // record`.
+        final spanPhrase = rangeDays == 7
+            ? 'this week'
+            : (isAllTime
+                ? 'over all time on record'
+                : 'in this period');
+        final averaged = spanPhrase == 'this week'
+            ? 'Tyson averaged ${s('duration')} of sleep this week'
+            : spanPhrase == 'in this period'
+                ? 'Tyson averaged ${s('duration')} of sleep in this period'
+                : 'Tyson averaged ${s('duration')} of sleep over all time on record';
+        return '$averaged, '
             '${s('pct')}% of his Sleep Need of ${s('need')} — '
             '${s('shortfall')} short per night on average. Is there '
             'anything you would change or check about his sleep?';
       default:
         return s('question');
     }
+  }
+}
+
+/// One pattern finding (Juno §4.3): exactly three rendered
+/// lines — label, `Evidence: …`, `Avenue: …` — assembled from
+/// the model's structured slots by the server.
+class ComputedPatternFinding {
+  final String label;
+  final String evidence;
+  final String avenue;
+  const ComputedPatternFinding(
+      {this.label = '', this.evidence = '', this.avenue = ''});
+
+  factory ComputedPatternFinding.fromJson(Map<String, dynamic> j) =>
+      ComputedPatternFinding(
+        label: _asString(j['label']),
+        evidence: _asString(j['evidence']),
+        avenue: _asString(j['avenue']),
+      );
+
+  List<String> get lines => [
+        label,
+        'Evidence: $evidence',
+        'Avenue: $avenue',
+      ];
+}
+
+/// The pattern layer's outcome on the object (Juno §4): status
+/// `completed` (findings may be empty) or `unavailable` (the
+/// report is complete; the layer failed). A legacy object with
+/// no patterns block parses to null — the mirror then renders
+/// no Patterns section (pre-unification objects only).
+class ComputedPatterns {
+  final String status;
+  final List<ComputedPatternFinding> findings;
+  const ComputedPatterns({required this.status, this.findings = const []});
+
+  bool get isUnavailable => status == 'unavailable';
+
+  factory ComputedPatterns.fromJson(Map<String, dynamic> j) =>
+      ComputedPatterns(
+        status: _asString(j['status']),
+        findings: [
+          for (final r in _asList(j['findings']))
+            if (_asMap(r) != null) ComputedPatternFinding.fromJson(_asMap(r)!),
+        ],
+      );
+
+  /// The section's lines in ruled form (Juno §4.2/§4.6/§4.7):
+  /// unavailable → the single unavailable line (no intro);
+  /// otherwise the intro line, then each finding's three lines,
+  /// or the empty line when no finding survived.
+  List<String> get sectionLines {
+    if (isUnavailable) return const [patternsUnavailableLine];
+    return [
+      patternsIntroLine,
+      if (findings.isEmpty) patternsEmptyLine,
+      for (final f in findings) ...f.lines,
+    ];
+  }
+}
+
+/// One weekly-rollup bucket (Juno §3a): a 7-day block (the final
+/// block may be partial) with its row-keyed cells in the same
+/// {state, value, display} shape as the daily grid.
+class ComputedRollupBucket {
+  final String start;
+  final String end;
+  final int days;
+  final Map<String, ComputedGridCell> cells;
+  final Map<String, String> displays;
+  const ComputedRollupBucket({
+    required this.start,
+    required this.end,
+    required this.days,
+    required this.cells,
+    required this.displays,
+  });
+
+  factory ComputedRollupBucket.fromJson(Map<String, dynamic> j) {
+    final rawCells = _asMap(j['cells']) ?? const {};
+    final cells = <String, ComputedGridCell>{};
+    final displays = <String, String>{};
+    for (final (key, _) in weeklyRollupGridRows) {
+      if (!rawCells.containsKey(key)) continue;
+      cells[key] = ComputedGridCell.fromJson(rawCells[key]);
+      final cm = _asMap(rawCells[key]);
+      final d = cm == null ? '' : _asString(cm['display']);
+      if (d.isNotEmpty) displays[key] = d;
+    }
+    return ComputedRollupBucket(
+      start: _asString(j['start']),
+      end: _asString(j['end']),
+      days: (j['days'] as num?)?.toInt() ?? 0,
+      cells: cells,
+      displays: displays,
+    );
+  }
+
+  /// The bucket's column header: its `[rangeShort]` form
+  /// (Juno §3a — the block's shortRangeLabel, year shown once).
+  String get header {
+    final s = DateTime.tryParse(start);
+    final e = DateTime.tryParse(end);
+    if (s == null || e == null) return '$start–$end';
+    if (s.year == e.year && s.month == e.month) {
+      return '${_monthShort[s.month - 1]} ${s.day}–${e.day}';
+    }
+    if (s.year == e.year) {
+      return '${_monthShort[s.month - 1]} ${s.day}–'
+          '${_monthShort[e.month - 1]} ${e.day}';
+    }
+    return '${_monthShort[s.month - 1]} ${s.day}, ${s.year}–'
+        '${_monthShort[e.month - 1]} ${e.day}, ${e.year}';
+  }
+
+  /// Cell text for the rollup grid: the server's own `display`
+  /// string when carried (counts print `—` at zero, HR rows
+  /// `n/a` with no source days — Juno §3a semantics are already
+  /// encoded in those displays), else the daily vocabulary.
+  String cellText(String rowKey) {
+    final d = displays[rowKey];
+    if (d != null && d.isNotEmpty) return d;
+    final cell = cells[rowKey];
+    if (cell == null) return '—';
+    if (rowKey == 'feeling' && cell.state == 'value' && cell.value is num) {
+      return (cell.value as num).toStringAsFixed(1);
+    }
+    return gridCellText(rowKey, cell);
   }
 }
 
@@ -649,6 +885,21 @@ class ComputedMetrics {
   final Map<String, dynamic> correlations;
   final Map<String, dynamic> raw;
 
+  /// Unified fields (server deploy A+): the resolved `labels`
+  /// block every surface prints verbatim (Juno P-2 — no surface
+  /// paraphrases a ruled string), the object's own normal note
+  /// and all-time note, the pattern layer outcome, and the
+  /// weekly rollup for ranges over 14 days. All null/absent on
+  /// legacy (pre-unification) objects, whose renderers fall back
+  /// to the shipped 7-day forms.
+  final Map<String, dynamic> labels;
+  final String? normalNoteText;
+  final String? allTimeNoteText;
+  final ComputedPatterns? patterns;
+  final List<ComputedRollupBucket> gridRollupBuckets;
+  final String? gridRollupLegend;
+  final String? gridRollupCoverageNote;
+
   const ComputedMetrics({
     required this.rangeStart,
     required this.rangeEnd,
@@ -666,6 +917,13 @@ class ComputedMetrics {
     required this.charts,
     required this.correlations,
     required this.raw,
+    this.labels = const {},
+    this.normalNoteText,
+    this.allTimeNoteText,
+    this.patterns,
+    this.gridRollupBuckets = const [],
+    this.gridRollupLegend,
+    this.gridRollupCoverageNote,
   });
 
   static ComputedMetrics? tryParse(Object? json) {
@@ -705,6 +963,16 @@ class ComputedMetrics {
       return a;
     }
 
+    final rangeDays = (range['days'] as num?)?.toInt() ??
+        (() {
+          final s = DateTime.tryParse(_asString(range['start']));
+          final e = DateTime.tryParse(_asString(range['end']));
+          if (s == null || e == null) return 7;
+          return e.difference(DateTime(s.year, s.month, s.day)).inDays + 1;
+        })();
+    final rangeCls = _asString(j['rangeClass']);
+    final isAllTime = rangeCls == 'RA' || range['preset'] == 'all_time';
+    final rollup = _asMap(j['gridRollup']);
     return ComputedMetrics(
       rangeStart: _asString(range['start']),
       rangeEnd: _asString(range['end']),
@@ -747,11 +1015,35 @@ class ComputedMetrics {
       questionAnchors: [
         for (final r in _asList(j['questionAnchors']))
           if (_asMap(r) != null)
-            enrichAnchor(ComputedQuestionAnchor.fromJson(_asMap(r)!)),
+            enrichAnchor(ComputedQuestionAnchor.fromJson(_asMap(r)!))
+                .withRangeContext(
+                  rangeDays,
+                  rangeShortLabel(
+                      _asString(range['start']), _asString(range['end'])),
+                  allTime: isAllTime,
+                ),
       ],
       charts: _asMap(j['charts']) ?? const {},
       correlations: _asMap(j['correlations']) ?? const {},
       raw: j,
+      labels: _asMap(j['labels']) ?? const {},
+      normalNoteText: j['normalNote'] is String && (j['normalNote'] as String).isNotEmpty
+          ? j['normalNote'] as String
+          : null,
+      allTimeNoteText: j['allTimeNote'] is String && (j['allTimeNote'] as String).isNotEmpty
+          ? j['allTimeNote'] as String
+          : null,
+      patterns: _asMap(j['patterns']) == null
+          ? null
+          : ComputedPatterns.fromJson(_asMap(j['patterns'])!),
+      gridRollupBuckets: [
+        if (rollup != null)
+          for (final r in _asList(rollup['buckets']))
+            if (_asMap(r) != null) ComputedRollupBucket.fromJson(_asMap(r)!),
+      ],
+      gridRollupLegend: rollup == null ? null : rollup['legend'] as String?,
+      gridRollupCoverageNote:
+          rollup == null ? null : rollup['coverageNote'] as String?,
     );
   }
 
@@ -762,18 +1054,70 @@ class ComputedMetrics {
     return null;
   }
 
-  /// Ruling 16.1 title: `Tyson · Weekly snapshot, Nov 16–22, 2026`.
-  String get snapshotTitle {
+  /// The report's inclusive day count (from the object's own
+  /// range block; derived from the endpoints when absent).
+  int get rangeDays {
+    final d = (rawRange['days'] as num?)?.toInt();
+    if (d != null && d > 0) return d;
     final s = DateTime.tryParse(rangeStart);
     final e = DateTime.tryParse(rangeEnd);
-    if (s == null || e == null) {
-      return 'Tyson · Weekly snapshot, $rangeStart–$rangeEnd';
-    }
-    final range = s.year == e.year && s.month == e.month
-        ? '${_monthShort[s.month - 1]} ${s.day}–${e.day}, ${e.year}'
-        : '${_monthShort[s.month - 1]} ${s.day} – '
-            '${_monthShort[e.month - 1]} ${e.day}, ${e.year}';
-    return 'Tyson · Weekly snapshot, $range';
+    if (s == null || e == null) return 7;
+    return e.difference(DateTime(s.year, s.month, s.day)).inDays + 1;
+  }
+
+  Map<String, dynamic> get rawRange =>
+      _asMap(raw['range']) ?? const {};
+
+  /// The object's range class (R7 / RF / RA), '' when absent.
+  String get rangeClass => _asString(raw['rangeClass']);
+
+  /// Whether this object is an all-time report (Juno RA class).
+  bool get isAllTime =>
+      _asString(raw['rangeClass']) == 'RA' ||
+      rawRange['preset'] == 'all_time';
+
+  String? _label(String key) {
+    final v = labels[key];
+    return v is String && v.isNotEmpty ? v : null;
+  }
+
+  /// Juno §1.2 meta label (`Weekly (7 Days)` / `30 Days` / …
+  /// / `All Time`), from the object's labels block; legacy
+  /// objects fall back to the shipped weekly label.
+  String get rangeLabelText => _label('rangeLabel') ?? weeklyV2RangeLabel;
+
+  /// Juno §1.3 scorecard column headers, from the labels block.
+  String get periodColumnHeader =>
+      _label('periodColumnHeader') ?? weeklyV2ScorecardHeaders[1];
+  String get priorColumnHeader =>
+      _label('priorColumnHeader') ?? weeklyV2ScorecardHeaders[2];
+
+  /// Juno §1.6 changed-section title, from the labels block.
+  String get changedSectionTitle =>
+      _label('changedSectionTitle') ?? 'What changed this week';
+
+  /// Juno §1.7 no-changes line, from the labels block.
+  String get noChangesText => _label('noChangesLine') ?? weeklyV2NoChangesText;
+
+  /// Juno §3a grid section title (`Day by day` ≤14 days,
+  /// `Week by week` past it), from the labels block when carried.
+  String get gridSectionTitle =>
+      _label('gridSectionTitle') ??
+      (gridRollupBuckets.isNotEmpty ? 'Week by week' : 'Day by day');
+
+  /// The object's `[rangeShort]` for this report's range.
+  String get rangeShort => rangeShortLabel(rangeStart, rangeEnd);
+
+  /// Ruling 16.1 title: `Tyson · Weekly snapshot, Nov 16–22, 2026`.
+  /// Unified objects carry the resolved title in their labels
+  /// block (Juno §1.1 forms per range class); the local form is
+  /// the legacy fallback and now uses the same `[rangeShort]`.
+  String get snapshotTitle {
+    final fromLabels = _label('snapshotTitle');
+    if (fromLabels != null) return fromLabels;
+    if (isAllTime) return 'Tyson · Snapshot, all time ($rangeShort)';
+    if (rangeDays != 7) return 'Tyson · Snapshot, $rangeShort';
+    return 'Tyson · Weekly snapshot, $rangeShort';
   }
 
   /// The server's pre-rendered verdict block (reportV2.js
@@ -795,18 +1139,33 @@ class ComputedMetrics {
     final s = tally['same'] ?? 0;
     final m = tally['mixed'] ?? 0;
     final n = tally['noData'] ?? 0;
+    // Juno §1.9 headline forms: the 7-day strings stay
+    // byte-identical; other ranges use the period-neutral forms
+    // (key 1 differs at all-time).
+    final r7 = rangeDays == 7 && !isAllTime;
     if (n == (tally['total'] ?? 10)) {
-      return 'Not enough data this week to compare with his usual.';
+      if (r7) return 'Not enough data this week to compare with his usual.';
+      return isAllTime
+          ? 'Not enough data on record to compare with his usual.'
+          : 'Not enough data in this period to compare with his usual.';
     }
     int largest(int a, int bb, int c, int d) =>
         [a, bb, c, d].reduce((x, y) => x > y ? x : y);
     final maxCount = largest(w, b, s, m);
-    if (w == maxCount && w > b) return 'Harder week than his usual.';
-    if (b == maxCount && b > w) return 'Easier week than his usual.';
-    if (s == maxCount && s > w && s > b && s > m) {
-      return 'About the same as his usual week.';
+    if (w == maxCount && w > b) {
+      return r7 ? 'Harder week than his usual.' : 'Harder than his usual.';
     }
-    return 'A mixed week against his usual.';
+    if (b == maxCount && b > w) {
+      return r7 ? 'Easier week than his usual.' : 'Easier than his usual.';
+    }
+    if (s == maxCount && s > w && s > b && s > m) {
+      return r7
+          ? 'About the same as his usual week.'
+          : 'About the same as his usual.';
+    }
+    return r7
+        ? 'A mixed week against his usual.'
+        : 'Mixed against his usual.';
   }
 
   /// Ruling 4.2 tally sentence, as amended by Juno's fix-round
@@ -843,7 +1202,11 @@ class ComputedMetrics {
       final joined = names.length <= 2
           ? names.join(' and ')
           : '${names.sublist(0, names.length - 1).join(', ')} and ${names.last}';
-      final clause = '$n ${n == 1 ? 'has' : 'have'} no data this week ($joined)';
+      // Juno §1.10: only the no-data clause's time phrase varies.
+      final phrase = rangeDays == 7 && !isAllTime
+          ? 'no data this week'
+          : (isAllTime ? 'no data on record' : 'no data in this period');
+      final clause = '$n ${n == 1 ? 'has' : 'have'} $phrase ($joined)';
       sentence += parts.isNotEmpty ? ', and $clause' : clause;
     }
     return '$sentence.';
@@ -874,10 +1237,14 @@ class ComputedMetrics {
     final server = serverVerdict?['supporting'];
     if (server is String && server.isNotEmpty) return server;
     final head = headline;
-    final harder = head == 'Harder week than his usual.';
-    final easier = head == 'Easier week than his usual.';
-    final mixed = head == 'A mixed week against his usual.';
-    final same = head == 'About the same as his usual week.';
+    final harder = head == 'Harder week than his usual.' ||
+        head == 'Harder than his usual.';
+    final easier = head == 'Easier week than his usual.' ||
+        head == 'Easier than his usual.';
+    final mixed = head == 'A mixed week against his usual.' ||
+        head == 'Mixed against his usual.';
+    final same = head == 'About the same as his usual week.' ||
+        head == 'About the same as his usual.';
     final cited = <ComputedScorecardRow>[];
     if (harder || easier) {
       final wanted = harder ? 'Worse' : 'Better';
@@ -926,7 +1293,17 @@ class ComputedMetrics {
     final change = medChangesLatestPriorNamed ??
         selectLatestPriorChange(medChangesLatestPrior);
     if (change == null) return null;
-    return 'Most recent change before this week: '
+    // Juno §1.8: the prefix comes from the labels block; at
+    // all-time the slot is null and the line never prints.
+    if (labels.containsKey('priorChangeLinePrefix') &&
+        labels['priorChangeLinePrefix'] == null) {
+      return null;
+    }
+    final prefix = _label('priorChangeLinePrefix') ??
+        (rangeDays == 7
+            ? 'Most recent change before this week'
+            : 'Most recent change before this period');
+    return '$prefix: '
         '${medChangePhrase(change)}, ${fullDateLabel(change.changeDate)}.';
   }
 
@@ -1047,42 +1424,151 @@ class WeeklyV2Section {
 }
 
 /// Renders the mirror sections in ruled order: Verdict, Scorecard,
-/// What changed this week, Notable days, Questions for Brad,
-/// Day by day. (Charts and Appendix data lines are rendered by
-/// [weeklyV2AppendixSections] for the PDF parity path; SPEC §5.6
-/// keeps those as server-PDF surfaces for the in-app mirror.)
+/// What changed, Notable days, Patterns and avenues, Questions
+/// for Brad, Day by day / Week by week. (Charts and Appendix data
+/// lines are rendered by [weeklyV2AppendixSections] for the PDF
+/// parity path; SPEC §5.6 keeps those as server-PDF surfaces for
+/// the in-app mirror.)
+///
+/// ── Featured-card copy (Juno §6.1/§6.3) ────────────────────────
+///
+/// The eyebrow range forms of the Progress Reports screen's
+/// "Latest report" card: same-month `[Mon] [D]–[D]`, cross-month
+/// `[Mon] [D]–[Mon] [D]`, cross-year the full rangeShort, and
+/// all-time exactly `All time`.
+String eyebrowRangeLabel(ComputedMetrics m) {
+  if (m.isAllTime) return 'All time';
+  final start = DateTime.tryParse(m.rangeStart);
+  final end = DateTime.tryParse(m.rangeEnd);
+  if (start == null || end == null) return m.rangeShort;
+  if (start.year != end.year) return m.rangeShort;
+  if (start.month == end.month) {
+    return '${_monthShort[start.month - 1]} ${start.day}–${end.day}';
+  }
+  return '${_monthShort[start.month - 1]} ${start.day}–'
+      '${_monthShort[end.month - 1]} ${end.day}';
+}
+
+/// Juno §6.1 eyebrow template: `Last report · [eyebrowRange]
+/// averages`.
+String lastReportEyebrow(ComputedMetrics m) =>
+    'Last report · ${eyebrowRangeLabel(m)} averages';
+
+/// Juno §6.1 range chip: WEEKLY (R7), 30 DAYS, 90 DAYS, 180 DAYS,
+/// ALL TIME (RA), CUSTOM (other RF).
+String rangeChipText(ComputedMetrics m) {
+  if (m.rangeClass == 'RA') return 'ALL TIME';
+  if (m.rangeClass == 'R7') return 'WEEKLY';
+  switch (m.rangeDays) {
+    case 30:
+      return '30 DAYS';
+    case 90:
+      return '90 DAYS';
+    case 180:
+      return '180 DAYS';
+  }
+  return 'CUSTOM';
+}
+
+/// Juno §6.3 "All reports" kind sublabels.
+String reportKindSublabel(ComputedMetrics m) {
+  if (m.rangeClass == 'RA') return 'All-time report';
+  if (m.rangeClass == 'R7') return 'Weekly report';
+  switch (m.rangeDays) {
+    case 30:
+      return '30-day report';
+    case 90:
+      return '90-day report';
+    case 180:
+      return '180-day report';
+  }
+  return 'Custom report';
+}
+
+/// The featured card's four stat tiles (Juno §6): (label, value)
+/// pairs read from the report's OWN scorecard display strings —
+/// the spikes tile is relabeled "Over 120 bpm" (minutes, not a
+/// spike count).
+List<(String, String)> featuredStatTiles(ComputedMetrics m) {
+  String cell(String key) {
+    for (final row in m.scorecard) {
+      if (row.key == key) return row.period.display;
+    }
+    return '—';
+  }
+
+  return [
+    ('Daily Score', cell('dailyScore')),
+    ('Sleep', cell('sleepVsNeed')),
+    ('Over 120 bpm', cell('minutesOver120')),
+    ('HRV', cell('hrv')),
+  ];
+}
+
+/// Unified Report: every range-varying label comes from the
+/// object's own labels block / note fields (Juno P-2) — the
+/// shipped 7-day constants are only the fallback for legacy
+/// objects that carry no labels. The Patterns section renders
+/// in PDF order (after Notable days, before Questions) whenever
+/// the object carries a patterns block (Juno §4.2); legacy
+/// objects without one render no Patterns section.
 List<WeeklyV2Section> weeklyV2MirrorSections(ComputedMetrics m) {
   final verdict = WeeklyV2Section('Verdict', [
     m.headline,
     if (m.supportingPassage.isNotEmpty) m.supportingPassage,
     m.tallySentence,
-    weeklyV2Disclaimer,
+    // The object's own disclaimer when carried (unified server
+    // objects carry the ruled DISCLAIMER verbatim).
+    (m.raw['disclaimer'] is String &&
+            (m.raw['disclaimer'] as String).isNotEmpty)
+        ? m.raw['disclaimer'] as String
+        : weeklyV2Disclaimer,
   ]);
 
+  final headers = <String>[
+    weeklyV2ScorecardHeaders[0],
+    m.periodColumnHeader,
+    m.priorColumnHeader,
+    weeklyV2ScorecardHeaders[3],
+    weeklyV2ScorecardHeaders[4],
+  ];
   final scorecardLines = <String>[
-    weeklyV2ScorecardHeaders.join(' | '),
+    headers.join(' | '),
     for (final def in weeklyV2ScorecardRows)
       if (m.rowByKey(def.key) case final row?)
-        '${def.label} (${def.betterWhen}) | ${row.thisWeek.display} | '
-            '${row.lastWeek.display} | ${row.displayNormal.display} | ${row.trend}',
-    weeklyV2NormalNote,
+        '${row.label} (${def.betterWhen}) | ${row.period.display} | '
+            '${row.prior.display} | ${row.displayNormal.display} | ${row.trend}',
+    m.normalNoteText ?? weeklyV2NormalNote,
+    if (m.allTimeNoteText != null) m.allTimeNoteText!,
   ];
   final scorecard = WeeklyV2Section('Scorecard', scorecardLines);
 
   final changedLines = <String>['Date | Change | Status'];
   if (m.medChangesInWindow.isEmpty) {
-    changedLines.add('— | $weeklyV2NoChangesText | —');
+    changedLines.add('— | ${m.noChangesText} | —');
     final recent = m.mostRecentChangeLine;
     if (recent != null) changedLines.add(recent);
   } else {
-    for (final c in m.medChangesInWindow) {
+    // Juno §3f: at most the 12 most recent changes print, with
+    // the ruled overflow line after the table.
+    final shown = m.medChangesInWindow.length > 12
+        ? m.medChangesInWindow.sublist(m.medChangesInWindow.length - 12)
+        : m.medChangesInWindow;
+    for (final c in shown) {
       changedLines.add('${shortDateLabel(c.changeDate)} | '
-          '${medChangePhrase(c)} | Current');
+          '${medChangePhrase(c)} | ${c.kind == 'stop' ? 'Stopped' : 'Current'}');
+    }
+    final unlisted = m.medChangesInWindow.length - shown.length;
+    if (unlisted > 0) {
+      final where = m.isAllTime ? 'on record' : 'in this period';
+      changedLines.add(unlisted == 1
+          ? 'And 1 earlier change $where is not listed here.'
+          : 'And $unlisted earlier changes $where are not listed here.');
     }
   }
   final appt = m.nextAppointmentLine;
   if (appt != null) changedLines.add(appt);
-  final changed = WeeklyV2Section('What changed this week', changedLines);
+  final changed = WeeklyV2Section(m.changedSectionTitle, changedLines);
 
   final notable = WeeklyV2Section('Notable days', [
     for (final d in m.notableDays) d.line,
@@ -1095,21 +1581,54 @@ List<WeeklyV2Section> weeklyV2MirrorSections(ComputedMetrics m) {
     for (final a in m.questionAnchors)
       if (a.question.isNotEmpty) a.question,
   ];
+  // Server objects also carry the rendered question strings
+  // directly (`questions`); they win when anchors are absent.
+  if (renderedQuestions.isEmpty) {
+    renderedQuestions.addAll([
+      for (final q in _asList(m.raw['questions'])) _asString(q),
+    ]..removeWhere((q) => q.isEmpty));
+  }
   final questions = WeeklyV2Section('Questions for Brad', [
     weeklyV2QuestionsForLine,
     for (var i = 0; i < renderedQuestions.length; i++)
       '${i + 1}. ${renderedQuestions[i]}',
   ]);
 
-  final gridLines = <String>[
-    'Day | ${[for (final d in m.grid) shortDateLabel(d.date)].join(' | ')}',
-    for (final (key, label) in weeklyV2GridRows)
-      '$label | ${[for (final d in m.grid) gridCellText(key, d.cells[key] ?? const ComputedGridCell())].join(' | ')}',
-    weeklyV2GridLegend,
-  ];
-  final grid = WeeklyV2Section('Day by day', gridLines);
+  // Grid: the daily grid at ≤14 days; past that the server's
+  // gridRollup "Week by week" data (Juno §3a) — weekly legend,
+  // coverage note, then the feeling gloss (unchanged).
+  final WeeklyV2Section grid;
+  if (m.gridRollupBuckets.isNotEmpty) {
+    grid = WeeklyV2Section(m.gridSectionTitle, [
+      'Week | ${[for (final b in m.gridRollupBuckets) b.header].join(' | ')}',
+      for (final (key, label) in weeklyRollupGridRows)
+        '$label | ${[for (final b in m.gridRollupBuckets) b.cellText(key)].join(' | ')}',
+      m.gridRollupLegend ??
+          '— means nothing was logged for that week. '
+              'n/a means the value is not in the source data for that week.',
+      if (m.gridRollupCoverageNote != null) m.gridRollupCoverageNote!,
+      "Feeling is Tyson's Daily Summary check-in: a 1–5 rating of "
+          'the day as a whole. It is not a rating of sleep.',
+    ]);
+  } else {
+    grid = WeeklyV2Section(m.gridSectionTitle, [
+      'Day | ${[for (final d in m.grid) shortDateLabel(d.date)].join(' | ')}',
+      for (final (key, label) in weeklyV2GridRows)
+        '$label | ${[for (final d in m.grid) gridCellText(key, d.cells[key] ?? const ComputedGridCell())].join(' | ')}',
+      weeklyV2GridLegend,
+    ]);
+  }
 
-  return [verdict, scorecard, changed, notable, questions, grid];
+  return [
+    verdict,
+    scorecard,
+    changed,
+    notable,
+    if (m.patterns != null)
+      WeeklyV2Section(patternsSectionTitle, m.patterns!.sectionLines),
+    questions,
+    grid,
+  ];
 }
 
 /// Charts + Appendix data lines for the PDF parity path: chart
@@ -1180,7 +1699,7 @@ List<WeeklyV2Section> weeklyV2AppendixSections(ComputedMetrics m) {
 String buildWeeklyReportV2Text(ComputedMetrics m) {
   final b = StringBuffer()
     ..writeln(m.snapshotTitle)
-    ..writeln(weeklyV2RangeLabel);
+    ..writeln(m.rangeLabelText);
   for (final s in [...weeklyV2MirrorSections(m), ...weeklyV2AppendixSections(m)]) {
     b
       ..writeln()

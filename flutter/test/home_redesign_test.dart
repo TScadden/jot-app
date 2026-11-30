@@ -341,14 +341,17 @@ void main() {
       expect(find.text('Badges'), findsOneWidget);
       expect(find.text('Medications'), findsOneWidget);
       expect(find.byIcon(Icons.medication), findsOneWidget);
-      // Exactly five rows: five tappables inside the drawer, AI
+      // Exactly six rows: six tappables inside the drawer, AI
       // Advocate above Event Counters above Community above
       // Badges above Medications (BADGES package, Nov 20, 2026;
-      // Medications appended last, Nov 23, 2026).
+      // Medications appended Nov 23, 2026), with the Unified
+      // Report entry "Generate Weekly Report" in the BOTTOM
+      // area below Medications (Lane 2, Nov 29, 2026).
+      expect(find.text('Generate Weekly Report'), findsOneWidget);
       expect(
         find.descendant(
             of: find.byType(Drawer), matching: find.byType(InkWell)),
-        findsNWidgets(5),
+        findsNWidgets(6),
       );
       expect(
         tester

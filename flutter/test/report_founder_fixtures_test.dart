@@ -103,21 +103,8 @@ void main() {
       expect(snap.hrvSeries.length, m['hrv']!.recordCount);
       expect(snap.caloriesSeries.length, m['calories']!.recordCount);
       expect(snap.heartRateSpikes.length, m['hrSpikes']!.recordCount);
-      // And the charts consume the same series:
-      final page1 = chartPage1Series(snap);
-      expect(page1[0].points.length, founderSleepDays, reason: 'sleep chart');
-      expect(page1[1].points.length, founderHrDays, reason: 'HR chart');
-      expect(page1[2].points.length, founderHrvDays, reason: 'HRV chart');
-      expect(page1[3].points.length, m['bloodPressure']!.recordCount,
-          reason: 'systolic chart points == BP availability count');
-      final page2 = chartPage2Series(snap);
-      expect(page2[0].points.length, founderCaloriesDays);
-      expect(
-          page2[1].points.length,
-          [for (var ago = 0; ago < 180; ago++) ago]
-              .where((ago) => founderSpikeValue(ago) > 0)
-              .length,
-          reason: 'spike chart drops only the real zero-count days');
+      // Unified Report (A5): the legacy chart pages are retired
+      // — the series themselves remain the availability record.
     });
 
     test('no "Available (0 records)" anywhere; payload is founder-scale',
@@ -168,7 +155,11 @@ void main() {
     test('standard PDF renders at founder volume', () async {
       final bytes = await buildReportPdfBytes(snap, isRawFallback: true);
       expect(String.fromCharCodes(bytes.take(5)), '%PDF-');
-      expect(_pageCount(bytes), greaterThanOrEqualTo(3));
+      // Unified Report (A5): the two legacy chart pages are
+      // retired, so the founder-volume document is its summary +
+      // availability flow only — it renders, at whatever length
+      // the content makes.
+      expect(_pageCount(bytes), greaterThanOrEqualTo(1));
     });
   });
 
@@ -330,12 +321,8 @@ void main() {
           contains('recorded across $founderSpikeDaysPartial days '
               '(${founderKey(41)} to ${founderKey(0)}).'));
       expect(summary, isNot(contains('across 180 days (${founderKey(179)}')));
-      final page2 = chartPage2Series(snap);
-      expect(
-          page2[1].points.length,
-          [for (var ago = 0; ago < 42; ago++) ago]
-              .where((ago) => founderSpikeValue(ago) > 0)
-              .length);
+      // (The spike chart that consumed this series retired with
+      // the legacy chart pages, Unified A5.)
     });
 
     test('both PDFs render on the partial shape', () async {
@@ -466,7 +453,6 @@ void main() {
           buildDataAvailability(snap),
           contains('BloodPressure: Unavailable. '
               'No manual Blood Pressure readings were recorded for this period.'));
-      expect(chartPage1Series(snap)[3].points, isEmpty);
       expect(buildHealthSummary(snap), isNot(contains('Blood Pressure')));
       final bytes = await buildReportPdfBytes(snap, isRawFallback: true);
       expect(String.fromCharCodes(bytes.take(5)), '%PDF-');

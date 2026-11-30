@@ -336,15 +336,13 @@ void main() {
           'Desvenlafaxine Succinate ER 50mg (Daily)',
         ),
       );
-      final fallback = buildRawFallbackSummary(snap,
-          rawBanner: RawReportBanner.noChoiceFailure);
+      // Unified Report (A1): the raw fallback summary that also
+      // printed this list is retired; the snapshot's own
+      // medication records remain the data-level truth.
       expect(
-        fallback,
-        contains(
-          'Active Medications: Ivabradine 7.5mg, '
-          'SS-31 Peptide 0.05, BPC-157 Peptide 0.5, '
-          'Desvenlafaxine Succinate ER 50mg',
-        ),
+        snap.medications.map((m) => '${m.name} ${m.dose}').join(', '),
+        'Ivabradine 7.5mg, SS-31 Peptide 0.05, BPC-157 Peptide 0.5, '
+        'Desvenlafaxine Succinate ER 50mg',
       );
       expect(
         buildDataAvailability(snap),
@@ -352,7 +350,6 @@ void main() {
       );
       for (final bad in excluded) {
         expect(context, isNot(contains(bad)), reason: 'AI context: $bad');
-        expect(fallback, isNot(contains(bad)), reason: 'fallback: $bad');
         expect(snap.medications.map((m) => m.name), isNot(contains(bad)));
       }
     });
@@ -399,11 +396,6 @@ void main() {
               profile: profile,
             );
         expect(snap.medications, isEmpty);
-        expect(
-          buildRawFallbackSummary(snap,
-              rawBanner: RawReportBanner.noChoiceFailure),
-          contains('Active Medications: None listed'),
-        );
         expect(
           buildReportUserContext(snap),
           isNot(contains('Active Medications:')),
@@ -615,7 +607,6 @@ void main() {
           snapshot,
           aiSummary, {
           required bool isRawFallback,
-          RawReportBanner? rawBanner,
         }) async => [1, 2, 3],
         savePdf: (bytes, name) async => '/tmp/$name',
       );
@@ -814,7 +805,6 @@ void main() {
           snapshot,
           aiSummary, {
           required bool isRawFallback,
-          RawReportBanner? rawBanner,
         }) async => [9, 8, 7, 6],
         savePdf: (bytes, name) async {
           onSave?.call(bytes, name);
@@ -929,9 +919,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Export PDF Report'));
+      await tester.ensureVisible(find.byKey(const Key('progress_generate_button')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Export PDF Report'));
+      await tester.tap(find.byKey(const Key('progress_generate_button')));
       for (
         var i = 0;
         i < 60 && find.text('Share health report').evaluate().isEmpty;
