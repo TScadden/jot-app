@@ -255,6 +255,10 @@ class ReportGenerationService extends ChangeNotifier {
   String? _prefetchedResult;
   DateTime? _prefetchedCompletedAt;
 
+  /// Unified envelope stash (deploy B held shape): the probe's
+  /// computedMetrics object when the held result was an envelope.
+  Map<String, dynamic>? _prefetchedComputedMetrics;
+
   /// The once-per-decision guard: the journal `generationId` of
   /// the held/restored decision record a probe has already been
   /// issued for. Triggers (resume / page registration / backend
@@ -608,23 +612,36 @@ class ReportGenerationService extends ChangeNotifier {
   /// `prefetchedNarrativeProvider` to this method): returns the
   /// narrative a reconciliation probe stashed for [generationId]
   /// exactly once, or null when nothing is stashed for it.
-  ({String result, DateTime? completedAt})? takePrefetchedNarrative(
-      String generationId) {
+  ({
+    String result,
+    DateTime? completedAt,
+    Map<String, dynamic>? computedMetrics
+  })? takePrefetchedNarrative(String generationId) {
     final result = _prefetchedResult;
-    if (result == null || _prefetchedGenerationId != generationId) {
+    final envelope = _prefetchedComputedMetrics;
+    // A stashed envelope carries an EMPTY result string — the
+    // stash is present when either shape was stashed.
+    if ((result == null && envelope == null) ||
+        _prefetchedGenerationId != generationId) {
       return null;
     }
     final completedAt = _prefetchedCompletedAt;
     _prefetchedGenerationId = null;
     _prefetchedResult = null;
     _prefetchedCompletedAt = null;
-    return (result: result, completedAt: completedAt);
+    _prefetchedComputedMetrics = null;
+    return (
+      result: result ?? '',
+      completedAt: completedAt,
+      computedMetrics: envelope
+    );
   }
 
   void _stashPrefetchedNarrative(String generationId, PickupReady ready) {
     _prefetchedGenerationId = generationId;
     _prefetchedResult = ready.result;
     _prefetchedCompletedAt = ready.completedAt;
+    _prefetchedComputedMetrics = ready.computedMetrics;
   }
 
   /// THE post-leg pickup check (the VC 100131 defect: pickup was

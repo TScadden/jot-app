@@ -211,8 +211,7 @@ void main() {
 
   Future<ReportOutcome> generate(
     ReportGenerationPipeline pipeline, {
-    void Function(String? summary, bool raw, RawReportBanner? banner)?
-        onRender,
+    void Function(String? summary, bool raw)? onRender,
     bool realPdf = false,
   }) {
     return pipeline.generate(
@@ -220,13 +219,11 @@ void main() {
       last30Days: true,
       profile: const ReportProfileInput(),
       renderPdf: (snapshot, aiSummary,
-          {required bool isRawFallback, RawReportBanner? rawBanner}) async {
-        onRender?.call(aiSummary, isRawFallback, rawBanner);
+          {required bool isRawFallback}) async {
+        onRender?.call(aiSummary, isRawFallback);
         if (realPdf) {
           return buildReportPdfBytes(snapshot,
-              aiSummary: aiSummary,
-              isRawFallback: isRawFallback,
-              rawBanner: rawBanner ?? RawReportBanner.noChoiceFailure);
+              aiSummary: aiSummary, isRawFallback: isRawFallback);
         }
         return [1, 2, 3];
       },
@@ -446,8 +443,7 @@ void main() {
             last30Days: true,
             profile: const ReportProfileInput(),
             renderPdf: (s, summary,
-                    {required bool isRawFallback,
-                    RawReportBanner? rawBanner}) async =>
+                    {required bool isRawFallback}) async =>
                 [1],
             savePdf: (bytes, name) async => '/tmp/$name',
           );
@@ -659,7 +655,7 @@ void main() {
     Future<({ReportGenerationService service, FakeNotifier notifier})>
         holdExhausted({
       required AiResult Function(int call) script,
-      void Function(String? summary, bool raw, RawReportBanner? banner)?
+      void Function(String? summary, bool raw)?
           onRender,
       bool realPdf = false,
     }) async {
@@ -675,14 +671,11 @@ void main() {
           onStage: onStage,
           isCancelled: isCancelled,
           renderPdf: (snapshot, aiSummary,
-              {required bool isRawFallback,
-              RawReportBanner? rawBanner}) async {
-            onRender?.call(aiSummary, isRawFallback, rawBanner);
+              {required bool isRawFallback}) async {
+            onRender?.call(aiSummary, isRawFallback);
             if (realPdf) {
               return buildReportPdfBytes(snapshot,
-                  aiSummary: aiSummary,
-                  isRawFallback: isRawFallback,
-                  rawBanner: rawBanner ?? RawReportBanner.noChoiceFailure);
+                  aiSummary: aiSummary, isRawFallback: isRawFallback);
             }
             return [1, 2, 3];
           },
@@ -697,7 +690,7 @@ void main() {
       var renders = 0;
       final held = await holdExhausted(
         script: (n) => aiTransport(AiTransportFailure.noResponse),
-        onRender: (s, raw, b) => renders++,
+        onRender: (s, raw) => renders++,
       );
       expect(renders, 0); // nothing rendered, nothing shipped
       expect(held.service.pendingShare, isNull);
@@ -716,42 +709,25 @@ void main() {
       expect(d.snapshot, isNotNull); // the collected data is held
     });
 
-    test('(g) explicit ship-raw choice → raw PDF with the CHOICE '
-        'banner; the failure banner is absent', () async {
+    test('(g) declining the retry is an honest not-generated: '
+        'no PDF ships and no raw document exists (Unified A1)',
+        () async {
+      var renders = 0;
       final held = await holdExhausted(
         script: (n) => aiTransport(AiTransportFailure.noResponse),
+        onRender: (s, raw) => renders++,
         realPdf: true,
       );
       await held.service.resumeAiDecision(retryAi: false);
-      final ready = held.service.pendingShare;
-      expect(ready, isNotNull);
-      expect(ready!.isRawFallback, isTrue);
-      expect(ready.rawBanner, RawReportBanner.explicitChoice);
-      expect(held.service.pendingFailure, isNull);
-      final text = pdfText(ready.pdfBytes);
-      expect(text, contains('RAW DATA REPORT: DATA ONLY, NO AI ANALYSIS'));
-      expect(text,
-          contains('You chose to make this report without AI analysis.'));
-      // Weekly Format Fix E (Juno Ruling 4a): the body Notice is
-      // generated from the SAME ship-time cause as the banner —
-      // the choice Notice, byte-for-byte.
-      expect(
-          text,
-          contains('Notice: This report was made without AI analysis. '
-              'The following report compiles the recorded entries and '
-              'measurements for the report period directly.'));
-      expect(text, isNot(contains('AI ANALYSIS UNAVAILABLE')));
-      expect(text, isNot(contains('AI unavailable')));
-      expect(text, isNot(contains('no connection')));
-      // NO failure wording anywhere in an explicit-choice
-      // document (Ruling 4a retired-string absences).
-      expect(text, isNot(contains('unavailable')));
-      expect(text, isNot(contains('could not be completed')));
-      expect(text, isNot(contains('non-responsive')));
+      expect(renders, 0); // nothing rendered, nothing shipped
+      expect(held.service.pendingShare, isNull);
+      final failure = held.service.pendingFailure;
+      expect(failure, isA<ReportFailed>());
+      expect(failure, isNot(isA<ReportAiDecision>()));
     });
 
-    test('(g2) the no-choice failure banner pair prints for a raw '
-        'ship that was never a decision', () async {
+    test('(g2) a summary-less render carries NO raw template: '
+        'the fixed unavailable line only (Unified A1/A6)', () async {
       final snap = ReportSnapshot(
         last30Days: false,
         generationTimestampMs:
@@ -761,31 +737,18 @@ void main() {
         conditions: const ['POTS'],
       );
       final bytes = await buildReportPdfBytes(snap,
-          aiSummary: null,
-          isRawFallback: true,
-          rawBanner: RawReportBanner.noChoiceFailure);
+          aiSummary: null, isRawFallback: true);
       final text = pdfText(bytes);
-      expect(
-          text,
-          contains(
-              'RAW DATA REPORT: AI ANALYSIS UNAVAILABLE AT GENERATION TIME'));
-      expect(text, contains('AI analysis could not be completed.'));
-      // Weekly Format Fix E (Juno Ruling 4b): the body Notice is
-      // the AMENDED failure Notice, byte-for-byte — "or
-      // non-responsive" is retired from BOTH causes.
-      expect(
-          text,
-          contains('Notice: AI summary generation could not be '
-              'completed. The following report compiles the recorded '
-              'entries and measurements for the report period '
-              'directly.'));
-      expect(text, isNot(contains('non-responsive')));
-      expect(text, isNot(contains('was unavailable')));
-      expect(
-          text, isNot(contains('This report was made without AI analysis')));
-      expect(text, isNot(contains('DATA ONLY')));
-      expect(text, isNot(contains('You chose')));
-      expect(text, isNot(contains('AI unavailable')));
+      expect(text, contains('Clinical summary unavailable'));
+      for (final banned in [
+        'RAW DATA REPORT',
+        'RAW CLINICAL LOG SUMMARY',
+        'You chose to make this report without AI analysis',
+        'DATA ONLY, NO AI ANALYSIS',
+        'AI ANALYSIS UNAVAILABLE',
+      ]) {
+        expect(text, isNot(contains(banned)), reason: banned);
+      }
     });
 
     test('(h) retry-from-hold success → full AI report; history '
@@ -816,8 +779,7 @@ void main() {
           onStage: onStage,
           isCancelled: isCancelled,
           renderPdf: (snapshot, aiSummary,
-              {required bool isRawFallback,
-              RawReportBanner? rawBanner}) async {
+              {required bool isRawFallback}) async {
             renderedSummary = aiSummary;
             return [7, 7, 7];
           },
@@ -855,7 +817,7 @@ void main() {
       var renders = 0;
       final held = await holdExhausted(
         script: (n) => aiStatus(500),
-        onRender: (s, raw, b) => renders++,
+        onRender: (s, raw) => renders++,
       );
       final first = held.service.pendingFailure as ReportAiDecision;
       expect(first.aiAttempts, hasLength(2));
@@ -869,59 +831,23 @@ void main() {
     });
   });
 
-  group('raw Notice follows the ship-time cause (Fix E, Juno Ruling 4)',
-      () {
-    ReportSnapshot snap() => ReportSnapshot(
-          last30Days: false,
-          generationTimestampMs:
-              DateTime(2026, 11, 9, 20, 20).millisecondsSinceEpoch,
-          logEntries: [entry('1', '1', 1000)],
-          categoriesMap: const {'1': 'Symptoms'},
-          conditions: const ['POTS'],
-        );
-
-    test('the ruled Notice constants, pinned literally', () {
-      expect(rawReportChoiceNotice,
-          'This report was made without AI analysis. The following '
-          'report compiles the recorded entries and measurements '
-          'for the report period directly.');
-      expect(rawReportFailureNotice,
-          'AI summary generation could not be completed. The '
-          'following report compiles the recorded entries and '
-          'measurements for the report period directly.');
-    });
-
-    test('explicitChoice summary carries the choice Notice '
-        'byte-for-byte and NO failure wording', () {
-      final text = buildRawFallbackSummary(snap(),
-          rawBanner: RawReportBanner.explicitChoice);
+  group('raw fallback summary (retired, Unified A1)', () {
+    test('a null summary resolves to the fixed unavailable line '
+        '— no data-only template is producible', () {
+      final snap = ReportSnapshot(
+        last30Days: false,
+        generationTimestampMs:
+            DateTime(2026, 11, 9, 20, 20).millisecondsSinceEpoch,
+        logEntries: [entry('1', '1', 1000)],
+        categoriesMap: const {'1': 'Symptoms'},
+        conditions: const ['POTS'],
+      );
       expect(
-          text,
-          contains('[BOLD]Notice:[BOLD] This report was made without '
-              'AI analysis. The following report compiles the '
-              'recorded entries and measurements for the report '
-              'period directly.'));
-      expect(text, isNot(contains('unavailable')));
-      expect(text, isNot(contains('could not be completed')));
-      expect(text, isNot(contains('non-responsive')));
-    });
-
-    test('noChoiceFailure summary carries the amended failure Notice '
-        'byte-for-byte; the retired constant is absent', () {
-      final text = buildRawFallbackSummary(snap(),
-          rawBanner: RawReportBanner.noChoiceFailure);
+          effectiveSummaryText(snap, aiSummary: null, isRawFallback: true),
+          'Clinical summary unavailable. Analysis based on raw snapshot data.');
       expect(
-          text,
-          contains('[BOLD]Notice:[BOLD] AI summary generation could '
-              'not be completed. The following report compiles the '
-              'recorded entries and measurements for the report '
-              'period directly.'));
-      // Retired wording (Ruling 4b): "unavailable or
-      // non-responsive" appears in NEITHER cause's output.
-      expect(text, isNot(contains('non-responsive')));
-      expect(text, isNot(contains('was unavailable')));
-      expect(
-          text, isNot(contains('This report was made without AI analysis')));
+          effectiveSummaryText(snap, aiSummary: null, isRawFallback: false),
+          'Clinical summary unavailable. Analysis based on raw snapshot data.');
     });
   });
 
@@ -939,8 +865,8 @@ void main() {
     });
 
     testWidgets('(f) the Progress Reports page presents the '
-        'decision UI with Juno\'s exact strings on exhaustion',
-        (tester) async {
+        'honest not-generated state on exhaustion — no decision '
+        'block, no raw choice (Unified)', (tester) async {
       final mem = <String, String>{};
       final store = SettingsStore.withStorage(
         read: (k) async => mem[k],
@@ -974,27 +900,20 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Export PDF Report'));
+      await tester.ensureVisible(
+          find.byKey(const Key('progress_generate_button')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Export PDF Report'));
+      await tester.tap(find.byKey(const Key('progress_generate_button')));
       for (var i = 0;
-          i < 60 && find.text(aiDecisionTitle).evaluate().isEmpty;
+          i < 60 && find.text('Your report was not generated.').evaluate().isEmpty;
           i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
-      // Juno's surface, byte-exact (the constants are pinned to
-      // the ruling literals by the test above; the finders here
-      // use the ruling's literal text directly).
-      expect(find.text("AI analysis couldn't be completed"),
-          findsOneWidget);
-      expect(
-          find.text(
-              'Your data is safe, and the report data is ready. The AI analysis could not be completed. You can try the analysis again, or make the report with the data only and no AI analysis.'),
-          findsOneWidget);
-      expect(find.text('Try AI analysis again'), findsOneWidget);
-      expect(
-          find.text('Make report without AI analysis'), findsOneWidget);
-      // No share confirmation, no raw ship: the generation held.
+      expect(find.text('Your report was not generated.'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+      // The retired decision surface is GONE (founder brief).
+      expect(find.text("AI analysis couldn't be completed"), findsNothing);
+      expect(find.text('Make report without AI analysis'), findsNothing);
       expect(find.text('Share health report'), findsNothing);
       expect(service.pendingFailure, isA<ReportAiDecision>());
       expect(service.pendingShare, isNull);

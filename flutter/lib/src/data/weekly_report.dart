@@ -17,8 +17,8 @@ import 'package:tabs_lab/src/data/report_ready_notification.dart';
 /// record + store, and the silent notifier that guarantees the
 /// Package 1 zero-notification rule.
 ///
-/// NO AI narrative is produced on this path (the pipeline runs
-/// with forceRawFallback) and NO notification is ever posted:
+/// The unified generation leg produces the week's v2 document
+/// (Unified Report A2); the service's own notifier never posts:
 /// the weekly generation service is a dedicated
 /// [ReportGenerationService] whose only notifier is
 /// [WeeklySilentNotifier].

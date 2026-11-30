@@ -18,12 +18,9 @@ import 'package:tabs_lab/src/data/weekly_report_v2.dart';
 ///
 /// Clean-wording rule (native): the Data Availability section maps
 /// every status to CLEAN clinical wording only. Raw exception or
-/// transport text NEVER reaches the PDF. The raw-fallback banner
-/// (Phase 3) prints one of Juno's two ruled line pairs, selected
-/// by [RawReportBanner] — the explicit-choice pair or the
-/// no-choice failure pair; the rejected
-/// cause-asserting suffix (which asserted a possibly-false
-/// cause) appears in neither.
+/// transport text NEVER reaches the PDF. Unified Report (A1):
+/// the raw-fallback banner and summary are retired entirely —
+/// no code path in this file renders a data-only template.
 
 // ── Markup parsing (native summary renderer) ──────────────────────
 
@@ -115,21 +112,16 @@ List<InlineRun> parseInlineRuns(String text) {
   return runs;
 }
 
-/// The effective summary text native renders: the AI summary when
-/// present, the raw fallback text when [isRawFallback], else
-/// native's fixed unavailable line. For a raw fallback, [rawBanner]
-/// is the ship-time cause recorded for THIS report: it selects the
-/// raw summary's Notice (Juno Ruling 4) exactly as it selects the
-/// banner pair below, so body and banner can never disagree. It is
-/// required — no caller defaults the cause.
+/// The effective summary text the legacy flow renders: the AI
+/// summary when present, else the fixed unavailable line.
+/// Unified Report (A1): the raw-fallback summary is retired —
+/// no path renders a data-only template.
 String effectiveSummaryText(
   ReportSnapshot s, {
   String? aiSummary,
   required bool isRawFallback,
-  required RawReportBanner rawBanner,
 }) {
   if (aiSummary != null && aiSummary.trim().isNotEmpty) return aiSummary;
-  if (isRawFallback) return buildRawFallbackSummary(s, rawBanner: rawBanner);
   return 'Clinical summary unavailable. Analysis based on raw snapshot data.';
 }
 
@@ -174,159 +166,6 @@ String availabilityPdfLabel(String key) {
   return key.isEmpty ? key : key[0].toUpperCase() + key.substring(1);
 }
 
-// ── Chart series (native chart-data construction) ────────────────
-
-class ChartSeries {
-  final String title;
-  final String colorHex;
-  final String unit;
-
-  /// (x label "MMM d", value) points, date-sorted, zeros excluded.
-  final List<(String, double)> points;
-  const ChartSeries({
-    required this.title,
-    required this.colorHex,
-    required this.unit,
-    required this.points,
-  });
-}
-
-String _chartDateLabel(String yyyyMmDd) {
-  final d = DateTime.tryParse(yyyyMmDd);
-  if (d == null) return yyyyMmDd;
-  const months = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-  ];
-  return '${months[d.month - 1]} ${d.day}';
-}
-
-List<(String, double)> _sortedFilteredI(List<(String, int)> s) {
-  final rows = s.where((e) => e.$2 > 0).toList()
-    ..sort((a, b) => a.$1.compareTo(b.$1));
-  return [for (final e in rows) (_chartDateLabel(e.$1), e.$2.toDouble())];
-}
-
-/// Chart page 1 series, native order: Sleep (hours), Avg HR, HRV,
-/// Systolic BP.
-List<ChartSeries> chartPage1Series(ReportSnapshot s) {
-  final sleepRows = s.sleepSeries.where((e) => e.$2 > 0).toList()
-    ..sort((a, b) => a.$1.compareTo(b.$1));
-  final bpRows = s.bloodPressureSeries.toList()
-    ..sort((a, b) => a.timeEpochMs.compareTo(b.timeEpochMs));
-  return [
-    ChartSeries(
-      title: 'Sleep Duration',
-      colorHex: '#42A5F5',
-      unit: 'h',
-      points: [
-        for (final e in sleepRows) (_chartDateLabel(e.$1), e.$2 / 60.0),
-      ],
-    ),
-    ChartSeries(
-      title: 'Avg Heart Rate',
-      colorHex: '#FF5E62',
-      unit: ' bpm',
-      points: _sortedFilteredI(s.heartRateSeries),
-    ),
-    ChartSeries(
-      title: 'HRV (RMSSD)',
-      colorHex: '#B388FF',
-      unit: ' ms',
-      points: [
-        for (final e in (s.hrvSeries.where((x) => x.$2 > 0).toList()
-              ..sort((a, b) => a.$1.compareTo(b.$1))))
-          (_chartDateLabel(e.$1), e.$2),
-      ],
-    ),
-    ChartSeries(
-      title: 'Systolic Blood Pressure',
-      colorHex: '#E53935',
-      unit: ' mmHg',
-      points: [
-        for (final r in bpRows)
-          (
-            _chartDateLabel(dateStrOf(
-                DateTime.fromMillisecondsSinceEpoch(r.timeEpochMs))),
-            r.systolic.toDouble(),
-          ),
-      ],
-    ),
-  ];
-}
-
-/// Chart page 2 series, native order: Calories, HR Spikes, Notes.
-List<ChartSeries> chartPage2Series(ReportSnapshot s) {
-  final byDate = <String, int>{};
-  for (final e in s.logEntries) {
-    final d = dateStrOf(DateTime.fromMillisecondsSinceEpoch(e.timestamp));
-    byDate[d] = (byDate[d] ?? 0) + 1;
-  }
-  final noteKeys = byDate.keys.toList()..sort();
-  return [
-    ChartSeries(
-      title: 'Calories Burned',
-      colorHex: '#FFA726',
-      unit: ' kcal',
-      points: _sortedFilteredI(s.caloriesSeries),
-    ),
-    ChartSeries(
-      title: 'HR Spikes (>=100 BPM)',
-      colorHex: '#E040FB',
-      unit: '',
-      points: [
-        for (final e in (s.heartRateSpikes.where((x) => x.$2 > 0).toList()
-              ..sort((a, b) => a.$1.compareTo(b.$1))))
-          (_chartDateLabel(e.$1), e.$2.toDouble()),
-      ],
-    ),
-    ChartSeries(
-      title: 'Recorded Patient Notes',
-      colorHex: '#26A69A',
-      unit: '',
-      points: [
-        for (final k in noteKeys) (_chartDateLabel(k), byDate[k]!.toDouble()),
-      ],
-    ),
-  ];
-}
-
-/// Native y-axis padding: HR/HRV titles floor at min−5, BP at
-/// min−10 (both floored at 0), everything else at 0; max = max+5.
-({double minY, double maxY}) chartYRange(ChartSeries series) {
-  final vals = series.points.map((p) => p.$2);
-  final maxVal = vals.reduce((a, b) => a > b ? a : b);
-  final minVal = vals.reduce((a, b) => a < b ? a : b);
-  var minY = 0.0;
-  if (series.title.contains('Heart Rate') || series.title.contains('HRV')) {
-    minY = minVal - 5;
-    if (minY < 0) minY = 0;
-  } else if (series.title.contains('Blood Pressure')) {
-    minY = minVal - 10;
-    if (minY < 0) minY = 0;
-  }
-  var maxY = maxVal + 5;
-  if (maxY < minY + 1) maxY = minY + 1;
-  return (minY: minY, maxY: maxY);
-}
-
-/// X labels native draws: step = size/5 (min 1), a label only when
-/// it does not collide with the previous drawn one (4pt gap), plus
-/// the last point when the step misses it. Collision needs pixel
-/// widths, so this returns the candidate indices; the painter
-/// applies the same no-collision rule with real text widths.
-List<int> chartXLabelCandidates(int count) {
-  if (count == 0) return const [];
-  var step = count ~/ 5;
-  if (step < 1) step = 1;
-  final out = <int>[];
-  for (var i = 0; i < count; i += step) {
-    out.add(i);
-  }
-  if ((count - 1) % step != 0) out.add(count - 1);
-  return out;
-}
-
 // ── Document rendering ────────────────────────────────────────────
 
 const _margin = 45.0;
@@ -366,17 +205,6 @@ final _metaStyle = pw.TextStyle(
   fontSize: 9,
   color: _rgb(128, 128, 128),
 );
-final _alertStyle = pw.TextStyle(
-  font: pw.Font.helveticaBold(),
-  fontSize: 10,
-  color: _rgb(200, 50, 50),
-);
-final _reasonStyle = pw.TextStyle(
-  font: pw.Font.helvetica(),
-  fontSize: 10,
-  color: _rgb(110, 110, 110),
-);
-
 pw.TextSpan _spanFor(InlineRun run) => pw.TextSpan(
       // A mid-line "•" has no glyph in the core font; the Latin-1
       // middot renders instead (leading bullets are drawn dots).
@@ -438,21 +266,12 @@ String reportMetaLine(ReportSnapshot snapshot) {
 /// pages (Canvas-style manual pagination, since native draws with
 /// absolute y and breaks at y > 780), then the Data Availability
 /// section closing the LAST summary page (or a fresh one when
-/// y > 720), then the two fixed charts pages.
+/// y > 720). Unified Report (A5): the legacy chart pages are
+/// retired entirely — charts live in the v2 Charts section.
 Future<List<int>> buildReportPdfBytes(
   ReportSnapshot snapshot, {
   String? aiSummary,
   required bool isRawFallback,
-
-  /// Which banner a raw PDF carries (Phase 3, Juno's ruling
-  /// strings 5/5b) AND which Notice the raw summary body carries
-  /// (Weekly Format package, Juno Ruling 4): one ship-time cause
-  /// drives both, so they can never contradict. Read only when
-  /// [isRawFallback]; defaults to the no-choice failure pair — a
-  /// choice is never claimed that was not recorded at ship time.
-  /// Every production render path passes the banner recorded by
-  /// the pipeline at ship time (see ReportRenderPdf).
-  RawReportBanner rawBanner = RawReportBanner.noChoiceFailure,
 
   /// Weekly Report Package 1: the ONE weekly line the PDF
   /// carries (Juno §c rows 1.18–1.20, chosen by the completeness
@@ -474,13 +293,16 @@ Future<List<int>> buildReportPdfBytes(
   ComputedMetrics? computedMetrics,
 }) async {
   final doc = pw.Document();
-  final v2 = isRawFallback ? null : (computedMetrics ?? snapshot.computedMetrics);
+  // Unified: a computedMetrics object renders the v2 layout at
+  // EVERY range (the v2-markup path generalized); the legacy
+  // narrative flow below serves only pre-unification held
+  // results, and no raw template exists on either path (A1).
+  final v2 = computedMetrics ?? snapshot.computedMetrics;
   final blocks = v2 != null
       ? parseSummaryBlocks(_v2Markup(v2))
       : parseSummaryBlocks(effectiveSummaryText(snapshot,
           aiSummary: aiSummary,
-          isRawFallback: isRawFallback,
-          rawBanner: rawBanner));
+          isRawFallback: isRawFallback));
 
   // Manual flow layout over A4 pages. Native draws text by BASELINE
   // (title baseline at y=50, rule at 62, meta baseline at 82); the
@@ -524,7 +346,15 @@ Future<List<int>> buildReportPdfBytes(
   y += 11;
   place(
     pw.Text(
-      reportMetaLine(snapshot),
+      // Unified v2: the meta line is the object's own range label
+      // + generated stamp (Juno §1.2: `[rangeLabel] · Generated:
+      // [generatedAt]`, complete at every range — no second
+      // day-count parenthetical). Legacy reports keep the native
+      // meta line below.
+      v2 != null
+          ? '${v2.rangeLabelText.replaceAll('—', '-').replaceAll('–', '-')} · '
+              'Generated: ${formatPdfGenerated(snapshot.generationTimestampMs)}'
+          : reportMetaLine(snapshot),
       style: _metaStyle,
     ),
     25,
@@ -532,67 +362,6 @@ Future<List<int>> buildReportPdfBytes(
 
   if (weeklyLine != null) {
     place(pw.Text(weeklyLine, style: _bodyStyle), 22);
-  }
-
-  if (isRawFallback) {
-    // Native's banner leads with ⚠️, which the core font cannot
-    // render; a drawn warning triangle + "!" stands in for it.
-    current.add(pw.Positioned(
-      left: _margin,
-      top: y,
-      child: pw.SizedBox(
-        width: _contentWidth,
-        height: 14,
-        child: pw.Stack(children: [
-          pw.Positioned(
-            left: 0,
-            top: 1,
-            child: pw.CustomPaint(
-              size: const PdfPoint(13, 12),
-              painter: (canvas, size) {
-                canvas
-                  ..setFillColor(PdfColor.fromHex('#FFC107'))
-                  ..moveTo(6.5, 0)
-                  ..lineTo(13, 12)
-                  ..lineTo(0, 12)
-                  ..closePath()
-                  ..fillPath();
-              },
-            ),
-          ),
-          pw.Positioned(
-            left: 4.6,
-            top: 4,
-            child: pw.Text('!',
-                style: pw.TextStyle(
-                    font: pw.Font.helveticaBold(),
-                    fontSize: 8,
-                    color: _rgb(33, 33, 33))),
-          ),
-          pw.Positioned(
-            left: 17,
-            top: 1,
-            child: pw.Text(
-                rawBanner == RawReportBanner.explicitChoice
-                    ? 'RAW DATA REPORT: DATA ONLY, NO AI ANALYSIS'
-                    : 'RAW DATA REPORT: AI ANALYSIS UNAVAILABLE AT GENERATION TIME',
-                style: _alertStyle),
-          ),
-        ]),
-      ),
-    ));
-    y += 18;
-    // The banner's second line (Juno's Phase 3 ruling): the
-    // choice pair records that the omission was the user's
-    // decision; the failure pair states the honest, cause-free
-    // fact. Mutually exclusive, selected by [rawBanner].
-    place(
-        pw.Text(
-            rawBanner == RawReportBanner.explicitChoice
-                ? 'You chose to make this report without AI analysis.'
-                : 'AI analysis could not be completed.',
-            style: _reasonStyle),
-        16);
   }
 
   // Summary blocks with native wrapping heights: pdf's text layout
@@ -703,23 +472,6 @@ Future<List<int>> buildReportPdfBytes(
     ));
   }
 
-  // Charts pages (fixed layout, native positions). Weekly
-  // Report v2 renders its Charts section in the flow above (data
-  // lines from the server object), so the legacy chart pages are
-  // legacy-only.
-  if (v2 == null) {
-    doc.addPage(_chartsPage(
-      title: 'Longitudinal Health Metrics & Charts',
-      series: chartPage1Series(snapshot),
-      withDisclaimer: false,
-    ));
-    doc.addPage(_chartsPage(
-      title: 'Longitudinal Health Metrics & Charts (Cont.)',
-      series: chartPage2Series(snapshot),
-      withDisclaimer: true,
-    ));
-  }
-
   return doc.save();
 }
 
@@ -737,7 +489,11 @@ String _v2Markup(ComputedMetrics m) {
   // server PDF (SPEC §5.3) is the typographic surface.
   String pdfSafe(String s) =>
       s.replaceAll('—', '-').replaceAll('–', '-').replaceAll('→', '->');
-  final b = StringBuffer()..writeln(weeklyV2RangeLabel);
+  // Unified: the range label comes from the object's labels
+  // block at every range (Juno §1.2), never a hardcoded weekly
+  // label. The mirror sections already carry the generalized
+  // labels / rollup grid / Patterns section from the object.
+  final b = StringBuffer()..writeln(pdfSafe(m.rangeLabelText));
   for (final s in [...weeklyV2MirrorSections(m), ...weeklyV2AppendixSections(m)]) {
     b
       ..writeln('[SECTION] ${s.title}')
@@ -822,226 +578,4 @@ int _measureLines(String text, pw.TextStyle style, double width) {
   }
   if (currentLen > 0 || lines == 0) lines++;
   return lines;
-}
-
-pw.Page _chartsPage({
-  required String title,
-  required List<ChartSeries> series,
-  required bool withDisclaimer,
-}) {
-  final chartTops = [85.0, 255.0, 425.0, 595.0];
-  return pw.Page(
-    pageFormat: PdfPageFormat(595, _pageHeight),
-    margin: pw.EdgeInsets.zero,
-    build: (_) => pw.Stack(children: [
-      pw.Positioned(
-        left: _margin,
-        top: 28,
-        child: pw.Text(title, style: _titleStyle),
-      ),
-      pw.Positioned(
-        left: _margin,
-        top: 62,
-        child: pw.Container(
-            width: _contentWidth,
-            decoration: const pw.BoxDecoration(
-                border:
-                    pw.Border(top: pw.BorderSide(color: PdfColors.grey300, width: 1)))),
-      ),
-      for (var i = 0; i < series.length; i++)
-        pw.Positioned(
-          left: _margin,
-          top: chartTops[i],
-          child: _chartWidget(series[i]),
-        ),
-      if (withDisclaimer) ...[
-        pw.Positioned(
-          left: _margin,
-          top: 650,
-          child: pw.Container(
-              width: _contentWidth,
-              decoration: const pw.BoxDecoration(
-                  border: pw.Border(
-                      top: pw.BorderSide(color: PdfColors.grey300, width: 1)))),
-        ),
-        pw.Positioned(
-          left: _margin,
-          top: 666,
-          child: pw.SizedBox(
-            width: _contentWidth,
-            child: pw.Text(
-              'Disclaimer: This report is generated by AI based on personal logs and should be reviewed by a medical professional.',
-              style: _metaStyle,
-            ),
-          ),
-        ),
-      ],
-    ]),
-  );
-}
-
-pw.Widget _chartWidget(ChartSeries series) {
-  final chartTitleStyle = pw.TextStyle(
-    font: pw.Font.helveticaBold(),
-    fontSize: 11,
-    color: _rgb(33, 33, 33),
-  );
-  if (series.points.length < 2) {
-    return pw.SizedBox(
-      width: _contentWidth,
-      height: 140,
-      child: pw.Column(
-        crossAxisAlignment: pw.CrossAxisAlignment.start,
-        children: [
-          pw.SizedBox(height: 6),
-          pw.Text(series.title, style: chartTitleStyle),
-          pw.SizedBox(height: 40),
-          pw.Padding(
-            padding: const pw.EdgeInsets.only(left: 55),
-            child: pw.Text('Not enough data to display chart',
-                style: pw.TextStyle(
-                    font: pw.Font.helveticaOblique(),
-                    fontSize: 9,
-                    color: _rgb(128, 128, 128))),
-          ),
-        ],
-      ),
-    );
-  }
-  final range = chartYRange(series);
-  final color = PdfColor.fromHex(series.colorHex);
-  // Native geometry inside the 140pt slot: title at top, chart plot
-  // from x=35 with width 460, plot height 100 (25..125 in slot
-  // space), x labels under the plot.
-  const plotLeft = 35.0;
-  const plotTop = 25.0;
-  const plotW = _contentWidth - 45;
-  const plotH = 100.0;
-  double px(int i) =>
-      plotLeft +
-      (series.points.length > 1 ? i / (series.points.length - 1) : 0) * plotW;
-  final labelStyle = pw.TextStyle(
-      font: pw.Font.helvetica(), fontSize: 8, color: _rgb(128, 128, 128));
-  final xLabelStyle = pw.TextStyle(
-      font: pw.Font.helvetica(), fontSize: 7, color: _rgb(128, 128, 128));
-
-  // X labels: native's candidate step + no-collision rule (4pt
-  // gap), widths estimated at 7pt Helvetica (≈4pt per glyph).
-  final xLabels = <pw.Widget>[];
-  var lastRight = -double.maxFinite;
-  for (final idx in chartXLabelCandidates(series.points.length)) {
-    final label = series.points[idx].$1;
-    final w = label.length * 4.0;
-    final cx = px(idx);
-    if (cx - w / 2 > lastRight + 4) {
-      xLabels.add(pw.Positioned(
-        left: cx - w / 2,
-        top: plotTop + plotH + 3,
-        child: pw.Text(label, style: xLabelStyle),
-      ));
-      lastRight = cx + w / 2;
-    }
-  }
-
-  return pw.SizedBox(
-    width: _contentWidth,
-    height: 140,
-    child: pw.Stack(children: [
-      pw.Positioned(
-        left: 0,
-        top: 6,
-        child: pw.Text(series.title, style: chartTitleStyle),
-      ),
-      // Y labels (native formats "%.0f" + unit): native draws
-      // them LEFT-aligned at the chart's x (the page margin),
-      // extending right — long values ("2205 kcal", "119 mmHg")
-      // reach into the plot's left edge, exactly as the gold
-      // specimen shows. No width box, so they never wrap or clip.
-      for (var i = 0; i <= 2; i++)
-        pw.Positioned(
-          left: 0,
-          top: plotTop + plotH * (1 - i / 2) - 4,
-          child: pw.Text(
-            '${(range.minY + (i / 2) * (range.maxY - range.minY)).toStringAsFixed(0)}${series.unit}',
-            style: labelStyle,
-          ),
-        ),
-      pw.Positioned(
-        left: 0,
-        top: plotTop,
-        child: pw.SizedBox(
-          width: _contentWidth,
-          height: plotH,
-          child: pw.CustomPaint(
-            size: const PdfPoint(_contentWidth, plotH),
-            painter: (canvas, size) =>
-                _paintChart(canvas, size, series, range, color),
-          ),
-        ),
-      ),
-      ...xLabels,
-    ]),
-  );
-}
-
-/// Paints grid, area fill, line and points. The pdf package calls
-/// CustomPaint painters with the origin at the widget's BOTTOM-left
-/// (standard PDF coordinates, y up); the plot occupies the full
-/// height with x=35..35+460 in local space.
-void _paintChart(
-  PdfGraphics canvas,
-  PdfPoint size,
-  ChartSeries series,
-  ({double minY, double maxY}) range,
-  PdfColor color,
-) {
-  const chartX = 35.0;
-  final chartW = size.x - 45;
-  final chartH = size.y;
-  final minY = range.minY;
-  final yRange = range.maxY - range.minY;
-
-  final gridColor = PdfColor(235 / 255, 235 / 255, 235 / 255);
-  canvas.setStrokeColor(gridColor);
-  canvas.setLineWidth(1);
-  for (var i = 0; i <= 2; i++) {
-    final gy = chartH * (i / 2);
-    canvas.drawLine(chartX, gy, chartX + chartW, gy);
-    canvas.strokePath();
-  }
-
-  double px(int i) =>
-      chartX + (series.points.length > 1 ? i / (series.points.length - 1) : 0) * chartW;
-  double py(double v) => chartH * ((v - minY) / yRange);
-
-  // Area fill (native alpha 25).
-  canvas.setFillColor(PdfColor(color.red, color.green, color.blue, 0.1));
-  canvas.moveTo(px(0), 0);
-  for (var i = 0; i < series.points.length; i++) {
-    canvas.lineTo(px(i), py(series.points[i].$2));
-  }
-  canvas.lineTo(px(series.points.length - 1), 0);
-  canvas.closePath();
-  canvas.fillPath();
-
-  // Line.
-  canvas.setStrokeColor(color);
-  canvas.setLineWidth(1.5);
-  canvas.moveTo(px(0), py(series.points[0].$2));
-  for (var i = 1; i < series.points.length; i++) {
-    canvas.lineTo(px(i), py(series.points[i].$2));
-  }
-  canvas.strokePath();
-
-  // Points (native: only when ≤ 42 points).
-  if (series.points.length <= 42) {
-    for (var i = 0; i < series.points.length; i++) {
-      canvas.setFillColor(PdfColors.white);
-      canvas.drawEllipse(px(i), py(series.points[i].$2), 2.5, 2.5);
-      canvas.fillPath();
-      canvas.setFillColor(color);
-      canvas.drawEllipse(px(i), py(series.points[i].$2), 1.5, 1.5);
-      canvas.fillPath();
-    }
-  }
 }

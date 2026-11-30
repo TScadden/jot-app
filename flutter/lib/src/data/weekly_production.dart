@@ -69,9 +69,11 @@ Future<WeeklyEntitlement> resolveWeeklyEntitlement({
 /// One weekly generation run through the dedicated weekly
 /// service, shared by the manual action (Package 1), the
 /// first-open automation (Package 2, foreground), and the
-/// background automation (this package): forceRawFallback (data
-/// pipeline only — NO AI narrative, zero Gemini cost) over the
-/// fixed Mon–Sun window.
+/// background automation (this package): the UNIFIED generation
+/// flow over the fixed Mon–Sun window (Unified Report A2 — the
+/// week produces the v2 document from the server's
+/// computedMetrics; a failed generation is an honest
+/// not-generated: nothing archives, downloads, or notifies).
 class WeeklyGenerationExecutor {
   WeeklyGenerationExecutor({
     required this.weeklyService,
@@ -182,8 +184,6 @@ class WeeklyGenerationExecutor {
         weekStart: window.start,
         weekEnd: window.end,
         profile: profile,
-        forceRawFallback: true,
-        forceRawBanner: RawReportBanner.explicitChoice,
         onStage: onStage,
         isCancelled: isCancelled,
         now: now,
@@ -192,7 +192,6 @@ class WeeklyGenerationExecutor {
               snapshot,
               aiSummary, {
               required bool isRawFallback,
-              RawReportBanner? rawBanner,
             }) {
               // The PDF's ONE weekly line, from the same evaluator
               // the archive record uses (identical inputs at render
@@ -209,7 +208,6 @@ class WeeklyGenerationExecutor {
                 snapshot,
                 aiSummary: aiSummary,
                 isRawFallback: isRawFallback,
-                rawBanner: rawBanner ?? RawReportBanner.explicitChoice,
                 weeklyLine: evaluation.pdfLine,
               );
             },
@@ -221,7 +219,7 @@ class WeeklyGenerationExecutor {
         focusKey: ReportFocus.health.key,
         last30Days: false,
         categoryIds: selected.map((c) => c.id).toList(),
-        forceRaw: true,
+        forceRaw: false,
       ),
     );
   }

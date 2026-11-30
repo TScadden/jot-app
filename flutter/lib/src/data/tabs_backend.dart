@@ -78,13 +78,25 @@ sealed class ReportPickupOutcome {
 /// same identity answers not-found.
 class PickupReady extends ReportPickupOutcome {
   /// The finished narrative, byte-identical to the POST success
-  /// body's `result`.
+  /// body's `result`. Empty when the held result is a unified
+  /// envelope (below) — envelope reports carry no narrative.
   final String result;
+
+  /// Unified Report held envelope (server deploy B shape
+  /// `{v: 2, computedMetrics}`): the parsed computedMetrics
+  /// object when the held result was an envelope instead of a
+  /// legacy narrative string. Tolerant reading (DESIGN-SERVER
+  /// §5): legacy string results and envelope results both
+  /// complete a generation; the consumer renders from whichever
+  /// the row carried.
+  final Map<String, dynamic>? computedMetrics;
 
   /// Server completion time, when the body carried one
   /// (`completedAt`, ISO-8601 or epoch ms); informational only.
   final DateTime? completedAt;
-  const PickupReady(this.result, {this.completedAt});
+  const PickupReady(this.result, {this.completedAt, this.computedMetrics});
+
+  bool get isUnified => computedMetrics != null;
 }
 
 /// 202 — the detached generation is still running server-side;
@@ -1700,9 +1712,23 @@ class TabsBackend {
           return PickupReady(result,
               completedAt: _parsePickupCompletedAt(decoded?['completedAt']));
         }
-        // A 200 without a usable narrative is an unusable pickup
-        // response, not a generation outcome: fall through to a
-        // POST rather than inventing a failure.
+        // Unified envelope serve (deploy B): the body carries
+        // `computedMetrics` and NO narrative `result` — that is
+        // a complete unified report, not an unusable response.
+        final envelope = decoded?['computedMetrics'];
+        if (envelope is Map<String, dynamic>) {
+          return PickupReady('',
+              completedAt: _parsePickupCompletedAt(decoded?['completedAt']),
+              computedMetrics: envelope);
+        }
+        if (envelope is Map) {
+          return PickupReady('',
+              completedAt: _parsePickupCompletedAt(decoded?['completedAt']),
+              computedMetrics: envelope.cast<String, dynamic>());
+        }
+        // A 200 without a usable narrative or envelope is an
+        // unusable pickup response, not a generation outcome:
+        // fall through to a POST rather than inventing a failure.
         return const PickupUnreachable();
       case 202:
         final hint = decoded?['retryAfterMs'];

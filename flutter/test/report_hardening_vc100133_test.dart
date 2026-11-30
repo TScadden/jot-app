@@ -369,7 +369,7 @@ void main() {
         profile: founderProfile(),
         now: reproNow,
         renderPdf: (snap, summary,
-                {required isRawFallback, rawBanner}) async =>
+                {required bool isRawFallback}) async =>
             [1, 2, 3],
         savePdf: (bytes, name) async => '/tmp/$name',
       );

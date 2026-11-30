@@ -228,12 +228,24 @@ class ReportRequestIdentity {
   final List<String> categoryIds;
   final bool forceRaw;
 
+  /// Unified Report range identity (optional; absent on
+  /// journals written by earlier builds): an explicit fixed
+  /// range's endpoints (`yyyy-MM-dd`) or the all-time flag, so a
+  /// restored generation re-runs at the SAME range it was
+  /// requested at.
+  final String? rangeStart;
+  final String? rangeEnd;
+  final bool rangeAllTime;
+
   const ReportRequestIdentity({
     required this.kind,
     required this.focusKey,
     required this.last30Days,
     required this.categoryIds,
     this.forceRaw = false,
+    this.rangeStart,
+    this.rangeEnd,
+    this.rangeAllTime = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -242,6 +254,9 @@ class ReportRequestIdentity {
         'last30Days': last30Days,
         'categoryIds': categoryIds,
         'forceRaw': forceRaw,
+        if (rangeStart != null) 'rangeStart': rangeStart,
+        if (rangeEnd != null) 'rangeEnd': rangeEnd,
+        if (rangeAllTime) 'rangeAllTime': true,
       };
 
   static ReportRequestIdentity? fromJson(dynamic raw) {
@@ -261,6 +276,9 @@ class ReportRequestIdentity {
               e is num ? '${e.toInt()}' : '$e',
         ],
         forceRaw: raw['forceRaw'] == true,
+        rangeStart: raw['rangeStart'] is String ? raw['rangeStart'] as String : null,
+        rangeEnd: raw['rangeEnd'] is String ? raw['rangeEnd'] as String : null,
+        rangeAllTime: raw['rangeAllTime'] == true,
       );
     } catch (_) {
       return null;

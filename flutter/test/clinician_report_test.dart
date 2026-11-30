@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/clinician_report.dart';
 import 'package:tabs_lab/src/data/clinician_report_pdf.dart';
@@ -15,10 +14,7 @@ import 'package:tabs_lab/src/data/medication_timeline.dart';
 import 'package:tabs_lab/src/data/medications.dart';
 import 'package:tabs_lab/src/data/progress_report.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
-import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
-import 'package:tabs_lab/src/features/settings/progress_reports_page.dart';
-import 'package:tabs_lab/src/features/settings/settings_profile.dart';
 
 import 'test_helpers.dart';
 
@@ -561,134 +557,13 @@ void main() {
       expect(downloadsBytes, same(appBytes));
     });
 
-    testWidgets('16. share flow: clinician export shows the confirmation '
-        'with the Downloads disclosure', (tester) async {
-      final mem = <String, String>{};
-      final store = SettingsStore.withStorage(
-        read: (k) async => mem[k],
-        write: (k, v) async => mem[k] = v,
-        delete: (k) async => mem.remove(k),
-      );
-      final backend = _FakeBackend();
-      final pipeline = ClinicianReportPipeline(
-        collector: ReportDataCollector(
-            backend: backend, hc: _FakeHcDisconnected()),
-        clinicianCollector: _collector(),
-      );
-      await tester.pumpWidget(MaterialApp(
-        home: Scaffold(
-          body: ListView(children: [
-            ProgressReportsPage(
-              profileData: const SettingsProfileData(),
-              backend: backend,
-              store: store,
-              clinicianPipeline: pipeline,
-              savePdf: (bytes, name) async => '/tmp/$name',
-              saveToDownloads: (bytes, name) async => true,
-              sharePdf: (bytes, name) async {},
-            ),
-          ]),
-        ),
-      ));
-      await tester.pumpAndSettle();
-      // The button sits below the fold of the default test
-      // surface — scroll it into the viewport before tapping.
-      await tester
-          .ensureVisible(find.text('Export Clinician Report (1 page)'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Export Clinician Report (1 page)'));
-      await tester.pumpAndSettle();
-      expect(find.text('Share health report'), findsOneWidget);
-      expect(
-          find.text('A copy was also saved to your Downloads folder.'),
-          findsOneWidget);
-    });
-
-    // VC 100109 combine — Q7 premium gate tests (the merge gate
-    // from the item-3 build's Vera conditions).
-    testWidgets('16b. premium gate: non-premium cannot generate the '
-        'one-page clinician report', (tester) async {
-      final mem = <String, String>{};
-      final store = SettingsStore.withStorage(
-        read: (k) async => mem[k],
-        write: (k, v) async => mem[k] = v,
-        delete: (k) async => mem.remove(k),
-      );
-      final backend = _FakeBackend();
-      final pipeline = ClinicianReportPipeline(
-        collector: ReportDataCollector(
-            backend: backend, hc: _FakeHcDisconnected()),
-        clinicianCollector: _collector(),
-      );
-      await tester.pumpWidget(MaterialApp(
-        home: Scaffold(
-          body: ListView(children: [
-            ProgressReportsPage(
-              profileData: const SettingsProfileData(),
-              backend: backend,
-              store: store,
-              clinicianPipeline: pipeline,
-              clinicianPremiumCheck: () async => false,
-              savePdf: (bytes, name) async => '/tmp/$name',
-              saveToDownloads: (bytes, name) async => true,
-              sharePdf: (bytes, name) async {},
-            ),
-          ]),
-        ),
-      ));
-      await tester.pumpAndSettle();
-      final buttonFinder = find.ancestor(
-        of: find.text('Export Clinician Report (1 page)'),
-        matching: find.byType(OutlinedButton),
-      );
-      expect(buttonFinder, findsOneWidget);
-      // Locked: the button is disabled and carries the lock icon.
-      expect(tester.widget<OutlinedButton>(buttonFinder).onPressed,
-          isNull);
-      expect(find.byIcon(Icons.lock_outline), findsOneWidget);
-      // A tap attempt generates nothing: no share confirmation.
-      await tester.ensureVisible(find.text('Export Clinician Report (1 page)'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Export Clinician Report (1 page)'),
-          warnIfMissed: false);
-      await tester.pumpAndSettle();
-      expect(find.text('Share health report'), findsNothing);
-    });
-
-    testWidgets('16c. premium gate: a failed entitlement check is '
-        'fail-closed (locked, no generation)', (tester) async {
-      final mem = <String, String>{};
-      final store = SettingsStore.withStorage(
-        read: (k) async => mem[k],
-        write: (k, v) async => mem[k] = v,
-        delete: (k) async => mem.remove(k),
-      );
-      final backend = _FakeBackend();
-      await tester.pumpWidget(MaterialApp(
-        home: Scaffold(
-          body: ListView(children: [
-            ProgressReportsPage(
-              profileData: const SettingsProfileData(),
-              backend: backend,
-              store: store,
-              clinicianPremiumCheck: () async =>
-                  throw StateError('membership unreachable'),
-              savePdf: (bytes, name) async => '/tmp/$name',
-              saveToDownloads: (bytes, name) async => true,
-              sharePdf: (bytes, name) async {},
-            ),
-          ]),
-        ),
-      ));
-      await tester.pumpAndSettle();
-      final buttonFinder = find.ancestor(
-        of: find.text('Export Clinician Report (1 page)'),
-        matching: find.byType(OutlinedButton),
-      );
-      expect(tester.widget<OutlinedButton>(buttonFinder).onPressed,
-          isNull);
-      expect(find.byIcon(Icons.lock_outline), findsOneWidget);
-    });
+    // RETIRED (Unified Report, Juno §3e): tests 16/16b/16c drove
+    // the page's 'Export Clinician Report (1 page)' entry point.
+    // That entry point is removed — appointment prep opens the
+    // unified generation flow, and the clinician one-pager no
+    // longer exists as an artifact. The clinician pipeline and
+    // PDF remain covered by the data-layer tests above; nothing
+    // on the rebuilt screen can start one.
   });
 
   group('Declared-form changes (spec §8 tests 17–20)', () {

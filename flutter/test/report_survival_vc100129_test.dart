@@ -517,8 +517,7 @@ void main() {
           onStage: onStage,
           isCancelled: isCancelled,
           renderPdf: (snapshot, aiSummary,
-              {required bool isRawFallback,
-              RawReportBanner? rawBanner}) async {
+              {required bool isRawFallback}) async {
             renders++;
             return [5, 5, 5];
           },
@@ -641,8 +640,7 @@ void main() {
         last30Days: true,
         profile: const ReportProfileInput(),
         renderPdf: (s, summary,
-                {required bool isRawFallback,
-                RawReportBanner? rawBanner}) async =>
+                {required bool isRawFallback}) async =>
             [1],
         savePdf: (bytes, name) async => '/tmp/$name',
       );
@@ -738,8 +736,7 @@ void main() {
         last30Days: true,
         profile: const ReportProfileInput(),
         renderPdf: (s, summary,
-                {required bool isRawFallback,
-                RawReportBanner? rawBanner}) async =>
+                {required bool isRawFallback}) async =>
             [1],
         savePdf: (bytes, name) async => '/tmp/$name',
       );
@@ -804,8 +801,8 @@ void main() {
   });
 
   group('restored-decision Case 2 surface (e)', () {
-    testWidgets('page renders Case 2 body + single action; the '
-        'same-session body/buttons are absent', (tester) async {
+    testWidgets('page renders the not-generated state + single '
+        'action; the retired decision block is absent', (tester) async {
       final mem = <String, String>{};
       await seedJournal(
           mem,
@@ -844,15 +841,19 @@ void main() {
         ),
       ));
       await tester.pumpAndSettle();
-      expect(find.text(aiDecisionTitle), findsOneWidget);
+      // Unified Report: the restored-decision surface is the
+      // honest not-generated state — framing line + the single
+      // action. The retired decision block (title/body/buttons)
+      // renders nowhere.
       expect(find.text('From your earlier attempt at 1:37 AM.'),
           findsOneWidget);
+      expect(find.text('Your report was not generated.'), findsOneWidget);
+      expect(find.text('Start a new report'), findsOneWidget);
+      expect(find.text(aiDecisionTitle), findsNothing);
       expect(
           find.text(
               'Your data is safe. The AI analysis could not be completed on your earlier attempt. To try again, start a new report.'),
-          findsOneWidget);
-      expect(find.text('Start a new report'), findsOneWidget);
-      // Same-session-only copy must NOT appear for a restore.
+          findsNothing);
       expect(find.text(aiDecisionBody), findsNothing);
       expect(find.text(aiDecisionRetryLabel), findsNothing);
       expect(find.text(aiDecisionRawLabel), findsNothing);

@@ -181,9 +181,9 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    await tester.ensureVisible(find.text('Export PDF Report'));
+    await tester.ensureVisible(find.byKey(const Key('progress_generate_button')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Export PDF Report'));
+    await tester.tap(find.byKey(const Key('progress_generate_button')));
     // Advance until collection reaches the gated documents stage.
     for (var i = 0; i < 50 && !docsEntered; i++) {
       await tester.pump(const Duration(milliseconds: 20));
@@ -219,13 +219,11 @@ void main() {
     expect(find.text('Syncing health metrics...'), findsNothing);
     expect(find.text('Share health report'), findsNothing);
     // Idle again: the export button is back and enabled.
-    await tester.ensureVisible(find.text('Export PDF Report'));
+    await tester.ensureVisible(find.byKey(const Key('progress_generate_button')));
     await tester.pumpAndSettle();
-    expect(find.text('Export PDF Report'), findsOneWidget);
-    final exportButton = tester.widget<ElevatedButton>(find.ancestor(
-      of: find.text('Export PDF Report'),
-      matching: find.byType(ElevatedButton),
-    ));
+    expect(find.text('Generate Report'), findsOneWidget);
+    final exportButton = tester.widget<ElevatedButton>(
+        find.byKey(const Key('progress_generate_button')));
     expect(exportButton.onPressed, isNotNull);
   });
 

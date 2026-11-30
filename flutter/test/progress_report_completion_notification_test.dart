@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/clinician_report.dart';
+import 'package:tabs_lab/src/data/clinician_report_pdf.dart';
+import 'package:tabs_lab/src/data/report_generation_journal.dart';
+import 'package:tabs_lab/src/data/report_generation_service.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
@@ -204,12 +207,17 @@ void main() {
     HealthHistoryStore.instance.debugReset();
   });
 
-  Future<({_FakeReportReadyNotifier notifier, _FakeBackend backend})>
-      pumpPage(
+  Future<
+      ({
+        _FakeReportReadyNotifier notifier,
+        _FakeBackend backend,
+        ReportGenerationService service
+      })> pumpPage(
     WidgetTester tester, {
     ReportGenerationPipeline? pipeline,
     ClinicianReportPipeline? clinicianPipeline,
     _FakeBackend? backend,
+    ReportGenerationService? service,
   }) async {
     final notifier = _FakeReportReadyNotifier();
     final be = backend ?? _FakeBackend();
@@ -236,6 +244,7 @@ void main() {
           pipeline: pipeline,
           clinicianPipeline: clinicianPipeline,
           clinicianPremiumCheck: () async => true,
+          generationService: service,
           reportReadyNotifier: notifier,
           savePdf: (bytes, name) async => '/tmp/$name',
           saveToDownloads: (bytes, name) async => true,
@@ -244,7 +253,11 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
-    return (notifier: notifier, backend: be);
+    return (
+      notifier: notifier,
+      backend: be,
+      service: service ?? ReportGenerationService(notifier: notifier),
+    );
   }
 
   testWidgets(
@@ -260,9 +273,9 @@ void main() {
     );
     final h = await pumpPage(tester, pipeline: pipeline);
 
-    await tester.ensureVisible(find.text('Export PDF Report'));
+    await tester.ensureVisible(find.byKey(const Key('progress_generate_button')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Export PDF Report'));
+    await tester.tap(find.byKey(const Key('progress_generate_button')));
     await _pumpUntil(tester, () => docsEntered);
     expect(docsEntered, isTrue);
 
@@ -295,9 +308,9 @@ void main() {
     );
     final h = await pumpPage(tester, pipeline: pipeline);
 
-    await tester.ensureVisible(find.text('Export PDF Report'));
+    await tester.ensureVisible(find.byKey(const Key('progress_generate_button')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Export PDF Report'));
+    await tester.tap(find.byKey(const Key('progress_generate_button')));
     await _pumpUntil(
         tester, () => find.text('Share health report').evaluate().isNotEmpty);
     expect(find.text('Share health report'), findsOneWidget);
@@ -316,9 +329,9 @@ void main() {
     );
     final h = await pumpPage(tester, pipeline: pipeline);
 
-    await tester.ensureVisible(find.text('Export PDF Report'));
+    await tester.ensureVisible(find.byKey(const Key('progress_generate_button')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Export PDF Report'));
+    await tester.tap(find.byKey(const Key('progress_generate_button')));
     await _pumpUntil(tester, () => docsEntered);
     expect(docsEntered, isTrue);
 
@@ -340,8 +353,8 @@ void main() {
     expect(h.notifier.shows, 0);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await _pumpUntil(
-        tester, () => find.text('Export PDF Report').evaluate().isNotEmpty);
-    expect(find.text('Export PDF Report'), findsOneWidget);
+        tester, () => find.byKey(const Key('progress_generate_button')).evaluate().isNotEmpty);
+    expect(find.byKey(const Key('progress_generate_button')), findsOneWidget);
     expect(h.notifier.shows, 0);
     expect(find.text('Share health report'), findsNothing);
   });
@@ -360,9 +373,9 @@ void main() {
     );
     final h = await pumpPage(tester, pipeline: pipeline);
 
-    await tester.ensureVisible(find.text('Export PDF Report'));
+    await tester.ensureVisible(find.byKey(const Key('progress_generate_button')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Export PDF Report'));
+    await tester.tap(find.byKey(const Key('progress_generate_button')));
     await _pumpUntil(tester, () => docsEntered);
     expect(docsEntered, isTrue);
 
@@ -410,12 +423,36 @@ void main() {
         categoriesLoader: () async => _cats(),
       ),
     );
-    final h = await pumpPage(tester, clinicianPipeline: clinicianPipeline);
+    // Unified Report: the clinician page entry point is retired
+    // (Juno §3e) — the away-completion notify/hold behavior is a
+    // property of the shared generation service, driven here
+    // directly with the same run the page's restore path builds.
+    final service = ReportGenerationService(notifier: _FakeReportReadyNotifier());
+    final h = await pumpPage(tester,
+        clinicianPipeline: clinicianPipeline, service: service);
+    // The page binds its own notifier into the shared service
+    // (useNotifier), so completions announce through h.notifier.
 
-    await tester
-        .ensureVisible(find.text('Export Clinician Report (1 page)'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Export Clinician Report (1 page)'));
+    unawaited(service.start(
+      ({required onStage, required isCancelled}) =>
+          clinicianPipeline.generate(
+        selectedCategories: _cats(),
+        last30Days: true,
+        profile: const ReportProfileInput(),
+        onStage: onStage,
+        isCancelled: isCancelled,
+        renderPdf: (data) async => buildClinicianPdfBytes(data,
+            fonts: await loadClinicianPdfFonts()),
+        savePdf: (bytes, name) async => '/tmp/$name',
+        saveToDownloads: (bytes, name) async => true,
+      ),
+      request: const ReportRequestIdentity(
+        kind: 'clinician',
+        focusKey: 'health',
+        last30Days: true,
+        categoryIds: ['1'],
+      ),
+    ));
     await _pumpUntil(tester, () => scoreEntered);
     expect(scoreEntered, isTrue);
 

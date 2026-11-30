@@ -377,10 +377,18 @@ class ReportSnapshot {
   /// Range duration in days: native `ClinicalReportRange.durationDays`
   /// — 30 for LAST_30_DAYS, 180 for FULL (its start is now−180d);
   /// 7 for the weekly Mon–Sun range.
-  int get durationDays => isWeekly ? 7 : (last30Days ? 30 : 180);
+  int get durationDays => isWeekly
+      ? (weekEnd != null
+          ? weekEnd!.difference(DateTime(weekStart!.year, weekStart!.month,
+                      weekStart!.day))
+                  .inDays +
+              1
+          : 7)
+      : (last30Days ? 30 : 180);
 
-  String get rangeTypeName =>
-      isWeekly ? 'WEEKLY' : (last30Days ? 'LAST_30_DAYS' : 'FULL');
+  String get rangeTypeName => explicitRange
+      ? 'CUSTOM'
+      : (isWeekly ? 'WEEKLY' : (last30Days ? 'LAST_30_DAYS' : 'FULL'));
 
   /// The report range's concrete calendar endpoints (device-local
   /// midnights, inclusive): the SAME start/end the report itself
@@ -480,10 +488,24 @@ class ReportSnapshot {
   /// from it. Null for legacy/raw reports (v1 rendering).
   final ComputedMetrics? computedMetrics;
 
+  /// Unified Report: an explicit fixed range (the page's Custom
+  /// picker / 7-days pill) rides the fixed-range collection mode
+  /// through [weekStart]/[weekEnd]; this flag marks the range as
+  /// a CUSTOM range rather than the Mon–Sun weekly window, so
+  /// labels and duration read from the actual span.
+  final bool explicitRange;
+
+  /// Unified Report: the All Time range — the request builder
+  /// sends the server's `rangeAllTime` signal and the server
+  /// resolves the true earliest date from its own held data.
+  final bool rangeAllTime;
+
   const ReportSnapshot({
     required this.last30Days,
     this.weekStart,
     this.weekEnd,
+    this.explicitRange = false,
+    this.rangeAllTime = false,
     required this.generationTimestampMs,
     required this.logEntries,
     required this.categoriesMap,
@@ -551,6 +573,8 @@ class ReportSnapshot {
       last30Days: last30Days,
       weekStart: weekStart,
       weekEnd: weekEnd,
+      explicitRange: explicitRange,
+      rangeAllTime: rangeAllTime,
       generationTimestampMs: generationTimestampMs,
       logEntries: logEntries,
       categoriesMap: categoriesMap,
@@ -586,6 +610,8 @@ class ReportSnapshot {
       last30Days: last30Days,
       weekStart: weekStart,
       weekEnd: weekEnd,
+      explicitRange: explicitRange,
+      rangeAllTime: rangeAllTime,
       generationTimestampMs: generationTimestampMs,
       logEntries: logEntries,
       categoriesMap: categoriesMap,
@@ -1025,6 +1051,12 @@ Map<String, dynamic> buildAiReportRequest(ReportSnapshot s,
     // 180-day) has concrete endpoints.
     'rangeStart': dateStrOf(s.rangeSpan.start),
     'rangeEnd': dateStrOf(s.rangeSpan.end),
+    // Unified Report: the All Time signal — the server resolves
+    // the true earliest date from its own held data (the app
+    // never computes earliest itself). The explicit endpoints
+    // above still ride for the legacy bridge; the server checks
+    // this signal first.
+    if (s.rangeAllTime) 'rangeAllTime': true,
     'knowledgeBase': kb.trim().isEmpty ? null : kb,
     'fitbitData': buildHealthSummary(s),
     'dataAvailability': availability.isEmpty ? null : availability,
@@ -1289,24 +1321,6 @@ class AiAttemptRecord {
   });
 }
 
-/// Which raw-report banner a shipped raw PDF carries (Phase 3,
-/// Juno's Phase 3 ruling strings 5/5b). The two states are
-/// mutually exclusive and are selected by the state recorded at
-/// ship time: a user who explicitly chose the data-only report
-/// gets the choice banner; a raw report that ships WITHOUT that
-/// decision (a fatal-class failure's raw fallback) gets the
-/// failure banner. The rejected
-/// cause-asserting suffix appears in neither.
-enum RawReportBanner {
-  /// "RAW DATA REPORT: DATA ONLY, NO AI ANALYSIS" /
-  /// "You chose to make this report without AI analysis."
-  explicitChoice,
-
-  /// "RAW DATA REPORT: AI ANALYSIS UNAVAILABLE AT GENERATION
-  /// TIME" / "AI analysis could not be completed."
-  noChoiceFailure,
-}
-
 /// Juno's ruled decision-surface strings (Phase 3 ruling,
 /// byte-exact — verified against the ruling by byte comparison,
 /// never retyped from memory; see
@@ -1317,55 +1331,7 @@ const aiDecisionBody =
 const aiDecisionRetryLabel = 'Try AI analysis again';
 const aiDecisionRawLabel = 'Make report without AI analysis';
 
-/// Juno's ruled raw-report Notice texts (Weekly Format package,
-/// Ruling 4a/4b, Nov 25, 2026 — byte-exact; the text after the
-/// `[BOLD]Notice:[BOLD] ` prefix). The Notice is generated from
-/// the SAME ship-time cause as the banner ([RawReportBanner]):
-/// an explicit-choice report carries the neutral choice Notice
-/// and no failure wording anywhere; a no-choice failure report
-/// carries the amended failure Notice. Both share one identical
-/// second sentence. The retired constant — which asserted
-/// unavailability regardless of the recorded cause — appears in
-/// neither.
-const rawReportChoiceNotice =
-    'This report was made without AI analysis. The following report compiles the recorded entries and measurements for the report period directly.';
-const rawReportFailureNotice =
-    'AI summary generation could not be completed. The following report compiles the recorded entries and measurements for the report period directly.';
-
 // ── Raw fallback summary (ReportGenerator.kt, byte format) ────────
-
-/// The fallback summary text rendered for a raw (data-only)
-/// report, in the byte format `ReportGenerator.generateReport`
-/// builds. The Notice is NOT a constant: it is generated from
-/// the ship-time cause [rawBanner] (Weekly Format package,
-/// outcome E; Juno Ruling 4, Nov 25, 2026) so the body can never
-/// contradict the banner pair the same document carries — an
-/// explicit-choice ship gets [rawReportChoiceNotice] (no failure
-/// wording), a no-choice failure ship gets
-/// [rawReportFailureNotice]. The cause is a required parameter:
-/// no caller may default it. Founder delta (Oct 15/16):
-/// Flutter-composed report text renders sleep durations with the
-/// shared compact `7h6m` formatter; the fallback text contains no
-/// sleep duration. AI prose is never post-edited, and the
-/// request's health-summary string keeps native's decimal-hours
-/// server format.
-String buildRawFallbackSummary(ReportSnapshot s,
-    {required RawReportBanner rawBanner}) {
-  final conditions =
-      s.conditions.isNotEmpty ? s.conditions.join(', ') : 'None listed';
-  final meds = s.medications.isNotEmpty
-      ? s.medications.map((m) => '${m.name} ${m.dose}').join(', ')
-      : 'None listed';
-  final notice = rawBanner == RawReportBanner.explicitChoice
-      ? rawReportChoiceNotice
-      : rawReportFailureNotice;
-  return '[SECTION] RAW CLINICAL LOG SUMMARY\n'
-      '[BOLD]Notice:[BOLD] $notice\n\n'
-      '[SECTION] PATIENT OVERVIEW\n'
-      '• Total Recorded Entries: ${s.logEntries.length}\n'
-      '• Active Conditions: $conditions\n'
-      '• Active Medications: $meds';
-}
 
 /// Friendly EXPORT banner (native `FriendlyErrors` Kind.EXPORT).
 const reportExportFailureMessage =
@@ -1555,6 +1521,15 @@ class ReportDataCollector {
     /// ranges. [last30Days] is ignored in weekly mode.
     DateTime? weekStart,
     DateTime? weekEnd,
+
+    /// Unified Report: the fixed range is a user-picked range
+    /// (Custom / 7-days pill), not the Mon–Sun weekly window.
+    bool explicitRange = false,
+
+    /// Unified Report: All Time — collected over the widest
+    /// on-device window (the All Time collector shape) while the
+    /// request carries the server's all-time signal.
+    bool rangeAllTime = false,
   }) {
     // R-1 F4: the whole collection runs under one deadline; a
     // timeout surfaces as the named [ReportCollectionTimeout],
@@ -1568,6 +1543,8 @@ class ReportDataCollector {
       now: now,
       weekStart: weekStart,
       weekEnd: weekEnd,
+      explicitRange: explicitRange,
+      rangeAllTime: rangeAllTime,
     ).timeout(collectTimeout,
         onTimeout: () => throw const ReportCollectionTimeout());
   }
@@ -1581,6 +1558,8 @@ class ReportDataCollector {
     DateTime? now,
     DateTime? weekStart,
     DateTime? weekEnd,
+    bool explicitRange = false,
+    bool rangeAllTime = false,
   }) async {
     // Cancellation is honored at the collection's stage
     // boundaries: on entry, before the documents stage, and
@@ -2006,6 +1985,8 @@ class ReportDataCollector {
       last30Days: last30Days,
       weekStart: weekly ? weekStart : null,
       weekEnd: weekly ? weekEndDate : null,
+      explicitRange: explicitRange,
+      rangeAllTime: rangeAllTime,
       generationTimestampMs: nowMs,
       logEntries: entries,
       categoriesMap: {for (final c in selectedCategories) c.id: c.name},
@@ -2073,11 +2054,6 @@ class ReportReady extends ReportOutcome {
   final bool isRawFallback;
   final String? aiFailureReason;
 
-  /// Which banner the raw PDF carries (Phase 3): set exactly when
-  /// [isRawFallback] is true — the user's explicit choice vs. a
-  /// no-choice failure ship, recorded at ship time.
-  final RawReportBanner? rawBanner;
-
   /// The generation's AI attempt history (Phase 3): every attempt
   /// made for this report, including the failed attempts a held
   /// decision's successful retry followed. Empty when no AI leg
@@ -2110,7 +2086,6 @@ class ReportReady extends ReportOutcome {
     required this.savedPath,
     required this.isRawFallback,
     this.aiFailureReason,
-    this.rawBanner,
     this.aiAttempts = const [],
     this.downloadsSaved,
     this.heldCompletedAtMs,
@@ -2131,12 +2106,6 @@ class ReportFailed extends ReportOutcome {
   /// the failure came from the AI leg.
   final String? aiFailureReason;
 
-  /// The banner a raw ship reached from THIS failure carries
-  /// (Phase 3): a fatal AI class's raw fallback is a no-choice
-  /// failure ship; other failures (export/render) leave the raw
-  /// ship to the user's explicit tap, which is a choice.
-  final RawReportBanner rawFallbackBanner;
-
   /// VC 100130 diagnostic record: the failure's classification
   /// and the pipeline stage that produced it, when the producer
   /// knows them. Null for failures outside the classified
@@ -2150,7 +2119,6 @@ class ReportFailed extends ReportOutcome {
       this.snapshot,
       this.aiAttempts = const [],
       this.aiFailureReason,
-      this.rawFallbackBanner = RawReportBanner.explicitChoice,
       this.failureKind,
       this.failureStage});
 }
@@ -2228,14 +2196,14 @@ class ReportGenerationExpired extends ReportOutcome {
 }
 
 /// The injected render step: builds the PDF bytes for a collected
-/// snapshot. [rawBanner] is set exactly when [isRawFallback] is
-/// true and selects which of Juno's two ruled banners the raw PDF
-/// carries (see [RawReportBanner]).
+/// snapshot. Unified Report (A1): there is no raw-fallback
+/// rendering — [isRawFallback] is retained in the signature for
+/// the journal/outcome plumbing's shape only and is always false
+/// on every path that reaches a render.
 typedef ReportRenderPdf = Future<List<int>> Function(
   ReportSnapshot snapshot,
   String? aiSummary, {
   required bool isRawFallback,
-  RawReportBanner? rawBanner,
 });
 
 /// How one run of the AI leg ended (Phase 3): the leg is a unit
@@ -2262,9 +2230,10 @@ class _AiLegResult {
   final DateTime? heldCompletedAt;
 
   /// Weekly Report v2: the server computedMetrics parsed from
-  /// the POST response body (success only). Pickup-collected
-  /// successes carry none — the pickup payload is narrative-only
-  /// today (contract note in the package stage log).
+  /// the POST response body (success only). Unified Report:
+  /// pickup-collected successes may also carry it — a held
+  /// envelope result (deploy B) delivers the object through
+  /// pickup instead of a narrative.
   final ComputedMetrics? computedMetrics;
 
   const _AiLegResult(this.kind,
@@ -2392,8 +2361,11 @@ class ReportGenerationPipeline {
   /// pickup, under the same tombstone guard; a hit is handled
   /// exactly as a [PickupReady] outcome. The page wires this to
   /// the service; null in unit tests that drive pickup directly.
-  final ({String result, DateTime? completedAt})? Function(
-      String generationId)? prefetchedNarrativeProvider;
+  final ({
+    String result,
+    DateTime? completedAt,
+    Map<String, dynamic>? computedMetrics
+  })? Function(String generationId)? prefetchedNarrativeProvider;
 
   /// Pickup poll cadence while the server answers `running`
   /// (wire contract: every 5 s).
@@ -2485,14 +2457,6 @@ class ReportGenerationPipeline {
     required List<QuickLogCategory> selectedCategories,
     required bool last30Days,
     required ReportProfileInput profile,
-    bool forceRawFallback = false,
-
-    /// The banner a forced-raw ship carries. The page passes the
-    /// held failure's [ReportFailed.rawFallbackBanner]: a fatal
-    /// AI class's raw fallback is a no-choice failure ship; the
-    /// default (an export/render failure's raw tap) is the user's
-    /// explicit choice.
-    RawReportBanner forceRawBanner = RawReportBanner.explicitChoice,
     required ReportRenderPdf renderPdf,
     required Future<String> Function(List<int> bytes, String fileName)
         savePdf,
@@ -2519,10 +2483,15 @@ class ReportGenerationPipeline {
     String? pickupCheckGenerationId,
 
     /// Weekly Report Package 1: weekly range mode (see
-    /// [ReportDataCollector.collect]); the weekly caller also
-    /// passes forceRawFallback so no AI narrative is generated.
+    /// [ReportDataCollector.collect]); the weekly caller runs the
+    /// unified generation leg like every other range.
     DateTime? weekStart,
     DateTime? weekEnd,
+
+    /// Unified Report: explicit-range / all-time generation (see
+    /// [ReportDataCollector.collect]).
+    bool explicitRange = false,
+    bool rangeAllTime = false,
   }) async {
     bool cancelled() => isCancelled?.call() ?? false;
 
@@ -2539,6 +2508,8 @@ class ReportGenerationPipeline {
         now: now,
         weekStart: weekStart,
         weekEnd: weekEnd,
+        explicitRange: explicitRange,
+        rangeAllTime: rangeAllTime,
         onStage: (s) {
           lastCollectStage =
               s == 'syncing' ? ReportStage.syncing : ReportStage.collecting;
@@ -2572,20 +2543,6 @@ class ReportGenerationPipeline {
     if (!snapshot.hasAnyData && !snapshot.isWeekly) {
       return const ReportFailed(
           'No patient logs or health data found in selected range.');
-    }
-
-    if (forceRawFallback) {
-      return _renderAndFinish(
-        snapshot,
-        aiSummary: null,
-        rawBanner: forceRawBanner,
-        aiAttempts: const [],
-        renderPdf: renderPdf,
-        savePdf: savePdf,
-        saveToDownloads: saveToDownloads,
-        onStage: onStage,
-        isCancelled: cancelled,
-      );
     }
 
     onStage?.call(ReportStage.buildingSummary);
@@ -2638,7 +2595,6 @@ class ReportGenerationPipeline {
         return _renderAndFinish(
           snapshot,
           aiSummary: leg.summary,
-          rawBanner: null,
           aiAttempts: leg.attempts,
           renderPdf: renderPdf,
           savePdf: savePdf,
@@ -2663,7 +2619,6 @@ class ReportGenerationPipeline {
           snapshot: snapshot,
           aiAttempts: leg.attempts,
           aiFailureReason: failure.plainReason,
-          rawFallbackBanner: RawReportBanner.noChoiceFailure,
         );
       case _AiLegKind.exhausted:
         return _decisionOutcome(
@@ -2701,19 +2656,15 @@ class ReportGenerationPipeline {
         required bool Function() isCancelled,
       }) async {
         if (!retryAi) {
-          // The user's explicit choice: render the data-only
-          // report over the ALREADY-COLLECTED snapshot, with the
-          // choice banner recorded at ship time.
-          return _renderAndFinish(
-            snapshot,
-            aiSummary: null,
-            rawBanner: RawReportBanner.explicitChoice,
+          // Unified Report (A1): there is no data-only ship. The
+          // held decision's non-retry resolution is an honest
+          // not-generated failure — no lesser document renders,
+          // saves, or archives.
+          return ReportFailed(
+            failure.plainReason,
+            snapshot: snapshot,
             aiAttempts: leg.attempts,
-            renderPdf: renderPdf,
-            savePdf: savePdf,
-            saveToDownloads: saveToDownloads,
-            onStage: onStage,
-            isCancelled: isCancelled,
+            aiFailureReason: failure.plainReason,
           );
         }
         // Retry ONLY the AI analysis on the already-collected
@@ -2880,7 +2831,11 @@ class ReportGenerationPipeline {
     /// brief — the pickup is not re-checked in between).
     Future<_AiLegResult?> handlePickup(ReportPickupOutcome outcome) async {
       switch (outcome) {
-        case PickupReady(:final result, :final completedAt):
+        case PickupReady(
+            :final result,
+            :final completedAt,
+            :final computedMetrics
+          ):
           attempt++;
           attempts.add(AiAttemptRecord(
             attempt: attempt,
@@ -2889,10 +2844,18 @@ class ReportGenerationPipeline {
             succeeded: true,
             at: clock(),
           ));
+          // Unified envelope: no narrative exists — the summary
+          // is the empty (non-null) string so the finish path is
+          // NOT the raw-fallback path, and the render consumes
+          // the object. Legacy string results pass through
+          // exactly as before.
           return _AiLegResult(_AiLegKind.success,
-              summary: result,
+              summary: computedMetrics != null ? '' : result,
               attempts: attempts,
-              heldCompletedAt: completedAt);
+              heldCompletedAt: completedAt,
+              computedMetrics: computedMetrics == null
+                  ? null
+                  : ComputedMetrics.tryParse(computedMetrics));
         case PickupExpired():
           // Juno R8-1: no POST, no retry, no decision surface —
           // the generation ends in the expired state.
@@ -2932,7 +2895,8 @@ class ReportGenerationPipeline {
           prefetchedNarrativeProvider?.call(effectivePickupId);
       if (prefetched == null) return null;
       return handlePickup(PickupReady(prefetched.result,
-          completedAt: prefetched.completedAt));
+          completedAt: prefetched.completedAt,
+          computedMetrics: prefetched.computedMetrics));
     }
 
     var pickupBeforeDispatch = checkPickupFirst;
@@ -3043,9 +3007,17 @@ class ReportGenerationPipeline {
         continue;
       }
       final result = res.body?['result'];
+      // Unified envelope POST serve (deploy B): a 200 whose body
+      // carries computedMetrics and NO narrative result is a
+      // complete unified report — success with the object, the
+      // empty (non-null) summary keeping the finish path off the
+      // raw-fallback branch.
+      final envelopeMetrics = res.statusCode == 200
+          ? ComputedMetrics.tryParse(res.body?['computedMetrics'])
+          : null;
       if (res.statusCode == 200 &&
-          result is String &&
-          result.trim().isNotEmpty) {
+          ((result is String && result.trim().isNotEmpty) ||
+              envelopeMetrics != null)) {
         attempts.add(AiAttemptRecord(
           attempt: attempt,
           failureClass: null,
@@ -3054,14 +3026,15 @@ class ReportGenerationPipeline {
           at: clock(),
         ));
         return _AiLegResult(_AiLegKind.success,
-            summary: result,
+            summary: result is String && result.trim().isNotEmpty
+                ? result
+                : '',
             attempts: attempts,
             // Weekly Report v2 (SPEC §5.5/§5.6): the SAME response
             // carries the server's computedMetrics object; the app
             // renders its v2 sections from it and recomputes
             // nothing. Absent → null → legacy rendering.
-            computedMetrics:
-                ComputedMetrics.tryParse(res.body?['computedMetrics']));
+            computedMetrics: envelopeMetrics);
       }
       // THE classification: one object, from which the retry
       // decision below and the recorded reason both read.
@@ -3100,12 +3073,12 @@ class ReportGenerationPipeline {
   }
 
   /// Render → save → Downloads, shared by every ship path (AI
-  /// success, forced raw, decision ship-raw). Cancellation is
-  /// honored at the stage boundaries exactly as PR #55 built it.
+  /// success only — the raw ship retired with the unified
+  /// report, A1). Cancellation is honored at the stage
+  /// boundaries exactly as PR #55 built it.
   Future<ReportOutcome> _renderAndFinish(
     ReportSnapshot snapshot, {
     required String? aiSummary,
-    required RawReportBanner? rawBanner,
     required List<AiAttemptRecord> aiAttempts,
     required ReportRenderPdf renderPdf,
     required Future<String> Function(List<int> bytes, String fileName)
@@ -3130,7 +3103,7 @@ class ReportGenerationPipeline {
     List<int> bytes;
     try {
       bytes = await renderPdf(renderSnapshot, aiSummary,
-          isRawFallback: isRaw, rawBanner: rawBanner);
+          isRawFallback: isRaw);
     } catch (_) {
       return ReportFailed(
         isRaw
@@ -3185,7 +3158,6 @@ class ReportGenerationPipeline {
       savedPath: savedPath,
       isRawFallback: isRaw,
       aiFailureReason: null,
-      rawBanner: rawBanner,
       aiAttempts: aiAttempts,
       downloadsSaved: downloadsSaved,
       heldCompletedAtMs: heldCompletedAtMs,

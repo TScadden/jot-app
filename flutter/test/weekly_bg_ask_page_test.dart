@@ -110,8 +110,6 @@ class _FakePipeline extends ReportGenerationPipeline {
     required List<QuickLogCategory> selectedCategories,
     required bool last30Days,
     required ReportProfileInput profile,
-    bool forceRawFallback = false,
-    RawReportBanner forceRawBanner = RawReportBanner.explicitChoice,
     required ReportRenderPdf renderPdf,
     required Future<String> Function(List<int> bytes, String fileName) savePdf,
     Future<bool> Function(List<int> bytes, String fileName)? saveToDownloads,
@@ -123,14 +121,15 @@ class _FakePipeline extends ReportGenerationPipeline {
     String? pickupCheckGenerationId,
     DateTime? weekStart,
     DateTime? weekEnd,
+    bool explicitRange = false,
+    bool rangeAllTime = false,
   }) async {
     generateCalls++;
     onStage?.call(ReportStage.collecting);
     final bytes = await renderPdf(
       snapshot,
-      null,
-      isRawFallback: true,
-      rawBanner: RawReportBanner.explicitChoice,
+      '',
+      isRawFallback: false,
     );
     final fileName = reportFileName(
       DateTime.fromMillisecondsSinceEpoch(snapshot.generationTimestampMs),
@@ -141,8 +140,7 @@ class _FakePipeline extends ReportGenerationPipeline {
       pdfBytes: bytes,
       fileName: fileName,
       savedPath: savedPath,
-      isRawFallback: true,
-      rawBanner: RawReportBanner.explicitChoice,
+      isRawFallback: false,
     );
   }
 }

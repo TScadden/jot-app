@@ -336,19 +336,16 @@ void main() {
   });
 
   group('fallback summary + failure reasons', () {
-    test('raw fallback text: failure-cause Notice is Juno\'s amended '
-        'string, byte-for-byte (Weekly Format Ruling 4b)', () {
+    test('no raw fallback summary exists: a null summary resolves '
+        'to the fixed unavailable line (Unified A1)', () {
       expect(
-        buildRawFallbackSummary(fixtureSnapshot(),
-            rawBanner: RawReportBanner.noChoiceFailure),
-        '[SECTION] RAW CLINICAL LOG SUMMARY\n'
-        '[BOLD]Notice:[BOLD] AI summary generation could not be completed. '
-        'The following report compiles the recorded entries and measurements for the report period directly.\n\n'
-        '[SECTION] PATIENT OVERVIEW\n'
-        '• Total Recorded Entries: 2\n'
-        '• Active Conditions: POTS, MCAS\n'
-        '• Active Medications: Ivabradine 7.5 mg',
-      );
+          effectiveSummaryText(fixtureSnapshot(),
+              aiSummary: null, isRawFallback: true),
+          'Clinical summary unavailable. Analysis based on raw snapshot data.');
+      expect(
+          effectiveSummaryText(fixtureSnapshot(),
+              aiSummary: null, isRawFallback: false),
+          'Clinical summary unavailable. Analysis based on raw snapshot data.');
     });
     test('plain reasons are fixed strings mapped from status only', () {
       expect(const AiFailure(timedOut: true).plainReason,
@@ -430,42 +427,6 @@ void main() {
       expect(availabilityPdfLabel('hrSpikes'), 'HrSpikes');
       expect(availabilityPdfLabel('hrv'), 'Hrv');
       expect(availabilityPdfLabel('logs'), 'Logs');
-    });
-  });
-
-  group('charts data', () {
-    test('zero filtering + sleep hours conversion', () {
-      final s = ReportSnapshot(
-        last30Days: true,
-        generationTimestampMs: 0,
-        logEntries: const [],
-        categoriesMap: const {},
-        sleepSeries: const [
-          ('2026-10-02', 480),
-          ('2026-10-01', 0),
-          ('2026-10-03', 420),
-        ],
-      );
-      final page1 = chartPage1Series(s);
-      expect(page1[0].points, [('Oct 2', 8.0), ('Oct 3', 7.0)]);
-      expect(page1[1].points, isEmpty); // HR <2 → not-enough-data chart
-    });
-    test('y-range padding rules', () {
-      ChartSeries cs(String title, List<double> vs) => ChartSeries(
-          title: title,
-          colorHex: '#000000',
-          unit: '',
-          points: [for (var i = 0; i < vs.length; i++) ('d$i', vs[i])]);
-      expect(chartYRange(cs('Avg Heart Rate', [60, 80])).minY, 55);
-      expect(chartYRange(cs('HRV (RMSSD)', [3, 9])).minY, 0);
-      expect(chartYRange(cs('Systolic Blood Pressure', [120, 130])).minY, 110);
-      expect(chartYRange(cs('Sleep Duration', [5, 9])).minY, 0);
-      expect(chartYRange(cs('Sleep Duration', [5, 9])).maxY, 14);
-    });
-    test('x label candidates include last point', () {
-      expect(chartXLabelCandidates(12), [0, 2, 4, 6, 8, 10, 11]);
-      expect(chartXLabelCandidates(2), [0, 1]);
-      expect(chartXLabelCandidates(0), isEmpty);
     });
   });
 
@@ -587,8 +548,7 @@ void main() {
   group('pipeline', () {
     Future<ReportOutcome> run(
       FakeBackend backend, {
-      bool forceRaw = false,
-      void Function(String?, bool, RawReportBanner?)? onRender,
+      void Function(String?, bool)? onRender,
     }) {
       final collector = ReportDataCollector(backend: backend, hc: FakeHc());
       final pipeline = ReportGenerationPipeline(
@@ -600,10 +560,9 @@ void main() {
         selectedCategories: [cat('1', 'Symptoms')],
         last30Days: true,
         profile: const ReportProfileInput(),
-        forceRawFallback: forceRaw,
         renderPdf: (snapshot, aiSummary,
-            {required bool isRawFallback, RawReportBanner? rawBanner}) async {
-          onRender?.call(aiSummary, isRawFallback, rawBanner);
+            {required bool isRawFallback}) async {
+          onRender?.call(aiSummary, isRawFallback);
           return [1, 2, 3];
         },
         savePdf: (bytes, name) async => '/tmp/$name',
@@ -624,7 +583,7 @@ void main() {
       String? seenSummary;
       bool? seenRaw;
       final outcome = await run(backend,
-          onRender: (s, raw, b) {
+          onRender: (s, raw) {
             seenSummary = s;
             seenRaw = raw;
           });
@@ -654,7 +613,7 @@ void main() {
         );
       var renders = 0;
       final outcome = await run(backend,
-          onRender: (s, raw, b) {
+          onRender: (s, raw) {
             renders++;
           });
       expect(backend.aiCalls, 2);
@@ -714,26 +673,25 @@ void main() {
       expect(failed.message, 'HTTP 401 (signed out?)');
       expect(failed.aiFailureReason, 'HTTP 401 (signed out?)');
       expect(failed.allowRawFallback, isTrue);
-      expect(failed.rawFallbackBanner, RawReportBanner.noChoiceFailure);
       expect(failed.aiAttempts, hasLength(1));
       expect(failed.aiAttempts.single.failureClass, AiFailureClass.session);
     });
 
-    test('forceRaw skips the AI call and carries no reason', () async {
+    test('AI exhaustion holds a decision and renders NOTHING '
+        '(no raw ship exists, Unified A1)', () async {
       final backend = FakeBackend()
-        ..entries = [entry('1', '1', DateTime.now().millisecondsSinceEpoch)];
-      RawReportBanner? seenBanner;
-      final outcome = await run(backend, forceRaw: true,
-          onRender: (s, raw, b) {
-            seenBanner = b;
-          });
-      expect(backend.aiCalls, 0);
-      expect((outcome as ReportReady).isRawFallback, isTrue);
-      expect(outcome.aiFailureReason, isNull);
-      // A forced-raw ship is the user's explicit tap: choice banner.
-      expect(seenBanner, RawReportBanner.explicitChoice);
-      expect(outcome.rawBanner, RawReportBanner.explicitChoice);
-      expect(outcome.aiAttempts, isEmpty);
+        ..entries = [entry('1', '1', DateTime.now().millisecondsSinceEpoch)]
+        ..aiResponse = (
+          statusCode: null,
+          body: null,
+          serverError: null,
+          transportFailure: AiTransportFailure.noResponse,
+        );
+      var renders = 0;
+      final outcome = await run(backend, onRender: (s, raw) => renders++);
+      expect(outcome, isA<ReportAiDecision>());
+      expect(renders, 0);
+      expect((outcome as ReportAiDecision).aiAttempts, hasLength(4));
     });
   });
 
@@ -761,7 +719,8 @@ void main() {
   });
 
   group('PDF artifact', () {
-    test('generates a real PDF (AI + raw variants) into the audit dir',
+    test('generates a real PDF (AI + summary-less variants) into '
+        'the audit dir',
         () async {
       // Portable: CI runners have no workspace audit dir. Locally
       // R66_AUDIT_DIR points at ~/workspace/audit-r66 for the
@@ -781,9 +740,7 @@ void main() {
       await File('${dir.path}/fixture_report_ai.pdf').writeAsBytes(ai);
 
       final raw = await buildReportPdfBytes(fixtureSnapshot(),
-          aiSummary: null,
-          isRawFallback: true,
-          rawBanner: RawReportBanner.noChoiceFailure);
+          aiSummary: null, isRawFallback: true);
       await File('${dir.path}/fixture_report_raw.pdf').writeAsBytes(raw);
       expect(raw.length, greaterThan(3000));
     });
@@ -836,28 +793,37 @@ void main() {
       return (backend: backend, store: store, notifs: notifs);
     }
 
-    testWidgets('overview, preview, details render with native copy',
+    testWidgets('unified screen renders (Mock B v3 sections)',
         (tester) async {
       await pumpPage(tester);
-      expect(find.text('Report type'), findsOneWidget);
-      expect(find.text('Symptoms, meds, sleep, mood, and vitals'),
-          findsOneWidget);
-      expect(find.text('Health report, this month. 2 entries across 5 categories.'),
-          findsOneWidget);
+      // Retired surfaces are gone: no report-type picker, no
+      // per-category counts card (the HELD element — omitted
+      // pending the founder's answer), no coverage line.
+      expect(find.text('Report type'), findsNothing);
+      expect(find.text('Details'), findsNothing);
+      expect(find.textContaining('Logged 1 of'), findsNothing);
+      // The unified sections, in order.
       expect(find.text('Log activity by hour'), findsOneWidget);
-      expect(find.text('Export PDF Report'), findsOneWidget);
-      expect(find.text('Logged 1 of 30 days'), findsOneWidget);
-      expect(find.textContaining('Tabs is not a medical device'),
+      expect(find.text('New report'), findsOneWidget);
+      expect(find.text('7 days'), findsOneWidget);
+      expect(find.text('30 days'), findsOneWidget);
+      expect(find.text('All Time'), findsOneWidget);
+      expect(find.text('Custom'), findsOneWidget);
+      expect(find.text('Generate Report'), findsOneWidget);
+      expect(find.text('All reports'), findsOneWidget);
+      expect(find.text('No reports yet'), findsOneWidget);
+      expect(find.text('Prepare for an appointment'), findsOneWidget);
+      expect(find.text('Get a reminder the day before'), findsOneWidget);
+      // Exactly one disclaimer line, byte-exact (Juno §6).
+      expect(
+          find.text(
+              'Tabs is not a medical device. AI insights are informational only.'),
           findsOneWidget);
-      // Details card lists the 5 health categories.
-      expect(find.text('Details'), findsOneWidget);
-      expect(find.text('Medication'), findsOneWidget);
     });
 
-    testWidgets('empty state verbatim when no entries in selection',
-        (tester) async {
+    testWidgets('empty state verbatim when no entries', (tester) async {
       await pumpPage(tester, entries: const []);
-      expect(find.text('Nothing to preview yet'), findsOneWidget);
+      expect(find.text('Nothing to show yet'), findsOneWidget);
       expect(
           find.text(
               'Log symptoms, meds, or sleep and your activity will show up here.'),
@@ -866,26 +832,11 @@ void main() {
           findsOneWidget);
     });
 
-    testWidgets('custom preselects all on first open; clear empties',
-        (tester) async {
-      await pumpPage(tester);
-      // 'Custom' also labels the appointment card's type picker;
-      // the report-type picker is the first one.
-      await tester.tap(find.text('Custom').first);
-      await tester.pumpAndSettle();
-      expect(find.text('Include these categories'), findsOneWidget);
-      final boxes = tester
-          .widgetList<Checkbox>(find.byType(Checkbox))
-          .toList();
-      expect(boxes.length, 8);
-      expect(boxes.every((b) => b.value == true), isTrue);
-      await tester.tap(find.text('Clear'));
-      await tester.pumpAndSettle();
-      expect(find.text('No categories selected'), findsOneWidget);
-      expect(
-          find.text('Pick at least one category above to see a preview.'),
-          findsOneWidget);
-    });
+    // RETIRED (Unified Report): 'custom preselects all on first
+    // open; clear empties' — the report-type Custom focus and its
+    // category checkboxes no longer exist; the unified screen's
+    // Custom is a date range (covered in
+    // unified_report_app_test.dart).
 
     testWidgets('export opens share confirmation; Not now never shares',
         (tester) async {
@@ -919,9 +870,10 @@ void main() {
         ),
       ));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Export PDF Report'));
+      await tester.ensureVisible(
+          find.byKey(const Key('progress_generate_button')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Export PDF Report'));
+      await tester.tap(find.byKey(const Key('progress_generate_button')));
       // Generation shows an indeterminate spinner (pumpAndSettle
       // would never settle), so pump in steps until the dialog lands.
       for (var i = 0; i < 40 && find.text('Share health report').evaluate().isEmpty; i++) {
@@ -948,42 +900,52 @@ void main() {
           findsOneWidget);
     });
 
-    testWidgets('appointment save schedules day-before reminder id 770002',
+    testWidgets('appointment: picking a date in the sheet saves '
+        'it and schedules the reminder; clear cancels id 770002',
         (tester) async {
       final h = await pumpPage(tester);
-      await tester.ensureVisible(find.text('Pick a date'));
+      await tester.ensureVisible(
+          find.byKey(const Key('progress_appointment_row')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Pick a date'));
+      await tester.tap(find.byKey(const Key('progress_appointment_row')));
       await tester.pumpAndSettle();
+      expect(find.text('Pick the appointment date'), findsOneWidget);
+      await tester.tap(find.text('Pick the appointment date'));
+      await tester.pumpAndSettle();
+      // The sheet's default date is 7 days out: OK saves it and
+      // the day-before 9 AM reminder schedules.
+      final now = DateTime.now();
+      final appt = DateTime(now.year, now.month, now.day + 7);
       await tester.tap(find.text('OK'));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Save appointment'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Save appointment'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('Appointment:'), findsOneWidget);
-      expect(find.text('Health report saved'), findsOneWidget);
-      // Saved today → fire time (yesterday 9 AM) is past → native
-      // no-ops; pick a future flow instead: the id must NOT be in
-      // the once map, and clear cancels it.
-      await tester.ensureVisible(find.text('Clear'));
-      await tester.tap(find.text('Clear'));
+      expect(await h.store.getReportAppointmentDate(),
+          '${appt.year.toString().padLeft(4, '0')}-${appt.month.toString().padLeft(2, '0')}-${appt.day.toString().padLeft(2, '0')}');
+      expect(h.notifs.once[appointmentReminderId],
+          DateTime(appt.year, appt.month, appt.day - 1, 9));
+      // Clear cancels the reminder and closes the sheet.
+      await tester.tap(find.text('Clear appointment'));
       await tester.pumpAndSettle();
       expect(h.notifs.cancelled, contains(appointmentReminderId));
+      expect(await h.store.getReportAppointmentDate(), isNull);
     });
 
     testWidgets(
         'appointment with a FUTURE date schedules day-before 9 AM reminder',
         (tester) async {
       final h = await pumpPage(tester);
-      await tester.ensureVisible(find.text('Pick a date'));
+      await tester.ensureVisible(
+          find.byKey(const Key('progress_appointment_row')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Pick a date'));
+      await tester.tap(find.byKey(const Key('progress_appointment_row')));
       await tester.pumpAndSettle();
-      // Move one month ahead so the picked day is always in the
-      // future, whatever today's date is.
+      await tester.tap(find.text('Pick the appointment date'));
+      await tester.pumpAndSettle();
+      // Move one month ahead of the picker's initial month (the
+      // sheet defaults to today + 7) so the picked day is always
+      // in the future, whatever today's date is.
       final now = DateTime.now();
-      final picked = DateTime(now.year, now.month + 1, 15);
+      final initial = DateTime(now.year, now.month, now.day + 7);
+      final picked = DateTime(initial.year, initial.month + 1, 15);
       await tester.tap(find.descendant(
           of: find.byType(DatePickerDialog),
           matching: find.byIcon(Icons.chevron_right)));
@@ -994,11 +956,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('OK'));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Save appointment'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Save appointment'));
-      await tester.pumpAndSettle();
-      // scheduleOnce actually fired, for the day before at 9:00 AM.
+      // Picking the date saves immediately in the unified sheet:
+      // scheduleOnce fired for the day before at 9:00 AM.
       expect(h.notifs.once[appointmentReminderId],
           DateTime(picked.year, picked.month, picked.day - 1, 9));
     });
