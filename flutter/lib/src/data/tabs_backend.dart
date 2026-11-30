@@ -1707,24 +1707,35 @@ class TabsBackend {
     // Mapping: HTTP status first, body `status` field second.
     switch (response.statusCode) {
       case 200:
+        // Deploy-B combined serve: the body may carry BOTH a
+        // compat `result` string (v2 markup — required by the
+        // old VC 100212 pickup parser) AND top-level
+        // `computedMetrics`. Extract the object FIRST and carry
+        // it on the PickupReady in both branches below: a
+        // combined pickup is a unified report whose narrative
+        // happens to be present, not a legacy narrative-only
+        // row. Legacy result-only rows (no object) behave
+        // exactly as before.
+        final rawMetrics = decoded?['computedMetrics'];
+        final Map<String, dynamic>? metrics =
+            rawMetrics is Map<String, dynamic>
+                ? rawMetrics
+                : rawMetrics is Map
+                    ? rawMetrics.cast<String, dynamic>()
+                    : null;
         final result = decoded?['result'];
         if (result is String && result.trim().isNotEmpty) {
           return PickupReady(result,
-              completedAt: _parsePickupCompletedAt(decoded?['completedAt']));
+              completedAt: _parsePickupCompletedAt(decoded?['completedAt']),
+              computedMetrics: metrics);
         }
         // Unified envelope serve (deploy B): the body carries
         // `computedMetrics` and NO narrative `result` — that is
         // a complete unified report, not an unusable response.
-        final envelope = decoded?['computedMetrics'];
-        if (envelope is Map<String, dynamic>) {
+        if (metrics != null) {
           return PickupReady('',
               completedAt: _parsePickupCompletedAt(decoded?['completedAt']),
-              computedMetrics: envelope);
-        }
-        if (envelope is Map) {
-          return PickupReady('',
-              completedAt: _parsePickupCompletedAt(decoded?['completedAt']),
-              computedMetrics: envelope.cast<String, dynamic>());
+              computedMetrics: metrics);
         }
         // A 200 without a usable narrative or envelope is an
         // unusable pickup response, not a generation outcome:

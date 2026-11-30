@@ -38,6 +38,8 @@ import 'package:tabs_lab/src/data/report_generation_journal.dart';
 import 'package:tabs_lab/src/data/report_generation_service.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/weekly_report.dart';
+import 'package:tabs_lab/src/data/weekly_report_v2.dart';
 import 'package:tabs_lab/src/features/settings/progress_reports_page.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
 
@@ -202,6 +204,41 @@ Future<ReportOutcome> generate(
 }
 
 const testId = '0123456789abcdef0123456789abcdef';
+
+/// A computedMetrics object in the server's landed shape
+/// (compact form of the unified fixture): headlineKey 2 over a
+/// worse-leaning tally resolves to 'Harder week than his usual.'
+Map<String, dynamic> combinedMetrics() => <String, dynamic>{
+      'range': {'start': '2026-11-16', 'end': '2026-11-22', 'days': 7},
+      'rangeClass': 'R7',
+      'labels': {
+        'snapshotTitle':
+            'Tyson · Snapshot, this week (2026-11-16–2026-11-22)',
+        'rangeLabel': 'Nov 16–22, 2026 · 7 days',
+        'periodColumnHeader': 'This week',
+        'priorColumnHeader': 'Last week',
+      },
+      'headlineKey': 2,
+      'tally': {
+        'worse': 7,
+        'better': 0,
+        'same': 1,
+        'mixed': 1,
+        'noData': 1,
+        'total': 10,
+        'noDataRowLabels': <String>[],
+      },
+      'scorecard': [
+        {
+          'key': 'dailyScore',
+          'label': 'Daily Score (avg)',
+          'thisPeriod': {'value': 45, 'n': 7, 'display': '45'},
+          'priorPeriod': {'value': 66, 'n': 7, 'display': '66'},
+          'normal': {'value': 62, 'n': 30, 'display': '62'},
+          'trend': 'Same',
+        },
+      ],
+    };
 
 void main() {
   setUp(() {
@@ -399,6 +436,40 @@ void main() {
           AiFailureClass.connection);
       expect(ready.aiAttempts.last.succeeded, isTrue);
       expect(ready.aiAttempts.last.attempt, 2);
+    });
+
+    test('pickup Ready with BOTH a compat narrative and '
+        'computedMetrics → the leg prefers the object: unified '
+        'success with the object on the outcome, ZERO POSTs',
+        () async {
+      final s = scripted(
+        backendWithData(),
+        ai: (n) => aiOk(),
+        pickup: (n) => PickupReady('COMPAT MARKUP',
+            completedAt: DateTime.fromMillisecondsSinceEpoch(4242),
+            computedMetrics: combinedMetrics()),
+      );
+      String? rendered;
+      final outcome = await generate(
+        s.pipeline,
+        reportGenerationId: testId,
+        checkPickupFirst: true,
+        onRender: (summary) => rendered = summary,
+      );
+      expect(outcome, isA<ReportReady>());
+      expect(s.aiCalls, 0);
+      expect(s.pickupCalls, 1);
+      // handlePickup prefers the object: the summary is the
+      // empty (non-null) unified string, NOT the compat markup,
+      // and the parsed object rides the outcome.
+      expect(rendered, '');
+      final ready = outcome as ReportReady;
+      expect(ready.computedMetrics, isNotNull);
+      expect(ready.computedMetrics!.headline,
+          'Harder week than his usual.');
+      expect(ready.computedMetrics!.labels['rangeLabel'],
+          'Nov 16–22, 2026 · 7 days');
+      expect(ready.heldCompletedAtMs, 4242);
     });
 
     test('pickup Running → poll → Ready (restore head check, '
@@ -884,6 +955,167 @@ void main() {
       expect(svc.expiredEntry, isNull);
       expect(mem.containsKey(ReportGenerationJournal.journalKey),
           isFalse);
+    });
+  });
+
+  group('weekly path — combined pickup lands in the archive', () {
+    test('a held weekly generation collected via pickup with '
+        'the combined shape archives WITH its computedMetrics '
+        '(seeded through the pickup/stash path)', () async {
+      const weeklyId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      // The server-side held row, in deploy-B combined shape:
+      // compat `result` AND top-level computedMetrics.
+      final server = TabsBackend(
+        client: MockClient((req) async {
+          if (req.url.path.contains('/api/ai/report/result/')) {
+            // Bytes + utf8 (the labels carry · / –): a String
+            // body would mangle them and the pickup JSON decode
+            // would fail to Unreachable.
+            return http.Response.bytes(
+                utf8.encode(jsonEncode({
+                  'status': 'ready',
+                  'result': '[SECTION] USER SUMMARY\nCompat markup.',
+                  'v': 2,
+                  'computedMetrics': combinedMetrics(),
+                  'completedAt': 1764000000000,
+                })),
+                200,
+                headers: {
+                  'content-type': 'application/json; charset=utf-8'
+                });
+          }
+          return http.Response('{}', 404);
+        }),
+        sessionStore: FakeSessionStore()..token = 'tok',
+      );
+
+      // Seed a restored weekly decision (the held generation),
+      // then let the weekly service's reconciliation probe
+      // collect it: the probe consumes the held row through the
+      // REAL backend pickup parser and stashes the outcome for
+      // the delivery leg (the pickup/stash path the weekly leg
+      // rides — weekly_production's prefetched seam).
+      final mem = <String, String>{};
+      await ReportGenerationJournal.inMemory(mem)
+          .write(const ReportJournalEntry(
+        generationId: 'w1-1',
+        startedAtMs: 100,
+        updatedAtMs: 100,
+        finishedAtMs: 200,
+        request: ReportRequestIdentity(
+          kind: 'weekly',
+          focusKey: 'health',
+          last30Days: false,
+          categoryIds: ['1'],
+        ),
+        outcomeKind: JournalOutcomeKind.decision,
+        reportGenerationId: weeklyId,
+        failureClassName: 'connection',
+        attempts: [],
+      ));
+      final weeklyService = ReportGenerationService(
+        journal: ReportGenerationJournal.inMemory(mem),
+        notifier: WeeklySilentNotifier(),
+        pickupCall: server.fetchReportPickup,
+      );
+      await weeklyService.restoreSettled;
+      expect(weeklyService.restoredDecisionEntry, isNotNull);
+      await weeklyService.reconcileDecisionPickup();
+      expect(weeklyService.interruptedEntry?.reportGenerationId,
+          weeklyId);
+
+      // The delivery run: a weekly pipeline wired exactly as
+      // buildWeeklyPipeline wires it (providers + prefetched
+      // seam → the weekly service), over the Mon–Sun window.
+      final backend = backendWithData();
+      var aiCalls = 0;
+      var legPickups = 0;
+      ComputedMetrics? renderedMetrics;
+      final pipeline = ReportGenerationPipeline(
+        collector: ReportDataCollector(backend: backend, hc: FakeHc()),
+        backend: backend,
+        aiCall: (body) async {
+          aiCalls++;
+          return aiOk();
+        },
+        pickupCall: (id) async {
+          legPickups++;
+          return const PickupUnreachable();
+        },
+        delay: (_) async {},
+        pickupPollInterval: const Duration(milliseconds: 1),
+        pickupPollCap: const Duration(milliseconds: 500),
+        reportGenerationIdProvider: () =>
+            weeklyService.currentReportGenerationId,
+        checkPickupFirstProvider: () =>
+            weeklyService.currentCheckPickupFirst,
+        pickupCheckIdProvider: () => weeklyService.currentPickupCheckId,
+        generationInvalidatedProvider: () =>
+            weeklyService.currentGenerationInvalidated,
+        prefetchedNarrativeProvider: weeklyService.takePrefetchedNarrative,
+      );
+      final week =
+          WeeklyWeekWindow(DateTime(2026, 11, 16), DateTime(2026, 11, 22));
+      final ok = await weeklyService.autoRestoreInterrupted(
+        ({required onStage, required isCancelled}) => pipeline.generate(
+          selectedCategories: [cat('1', 'Symptoms')],
+          last30Days: false,
+          weekStart: week.start,
+          weekEnd: week.end,
+          profile: const ReportProfileInput(),
+          onStage: onStage,
+          isCancelled: isCancelled,
+          renderPdf: (snapshot, aiSummary,
+              {required bool isRawFallback}) async {
+            renderedMetrics = snapshot.computedMetrics;
+            return [1, 2, 3];
+          },
+          savePdf: (bytes, name) async => '/tmp/$name',
+        ),
+      );
+      expect(ok, isTrue);
+      expect(aiCalls, 0, reason: 'pickup collected it — no POST');
+      expect(legPickups, 0,
+          reason: 'the leg consumed the stash, never re-fetched');
+      final ready = weeklyService.pendingShare;
+      expect(ready, isNotNull);
+      // The unified object survived the whole weekly path.
+      expect(ready!.computedMetrics, isNotNull);
+      expect(ready.computedMetrics!.headline,
+          'Harder week than his usual.');
+      expect(renderedMetrics?.headline, 'Harder week than his usual.');
+
+      // Archive exactly as the page's weekly archiver does
+      // (evaluate + upsert), and read the archive back.
+      final archive = WeeklyReportStore.inMemory({});
+      final evaluation = evaluateWeeklyCompleteness(
+        snapshot: ready.snapshot,
+        week: week,
+        generationCompleted: true,
+      );
+      await archive.upsert(WeeklyArchiveRecord(
+        weekStartKey: week.startKey,
+        weekEndKey: week.endKey,
+        generatedAtMs: ready.snapshot.generationTimestampMs,
+        fileName: ready.fileName,
+        savedPath: ready.savedPath,
+        label: evaluation.label,
+        blockedSections: evaluation.blockedSections,
+        dailyScoreDays: evaluation.dailyScoreDays,
+        sleepNights: evaluation.sleepNights,
+        loggedDays: evaluation.loggedDays,
+        completeDays: evaluation.completeDays,
+        avgScoreCompleteDays: evaluation.avgScoreCompleteDays,
+      ));
+      final records = await archive.readAll();
+      expect(records, hasLength(1));
+      expect(records.single.weekStartKey, '2026-11-16');
+      expect(records.single.weekEndKey, '2026-11-22');
+      // The archived generation IS the unified one: the object
+      // that archives with it (the featured/latest payload for
+      // this week) carries its own labels.
+      expect(ready.computedMetrics!.labels['rangeLabel'],
+          'Nov 16–22, 2026 · 7 days');
     });
   });
 
