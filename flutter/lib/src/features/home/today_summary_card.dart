@@ -11,8 +11,6 @@ import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
-import 'package:tabs_lab/src/features/home/daily_score_circle.dart';
-import 'package:tabs_lab/src/features/home/daily_score_vocabulary.dart';
 import 'package:tabs_lab/src/features/home/migraine_block.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
@@ -174,18 +172,6 @@ class TodaySummaryCard extends StatefulWidget {
   /// then behaves exactly as before.
   final VoidCallback? onPlanActionLanded;
 
-  /// UXPeak fix (Nov 29, 2026; Juno item 2 — layout only, no new
-  /// copy): the Daily Score, promoted from Home's corner band
-  /// into this card's face as its weighted key metric. Home
-  /// passes today's score, its pending state, and the tap that
-  /// opens the Daily Score screen — the exact semantics strings
-  /// the corner band carried move with it. All three are null /
-  /// false on standalone mounts, which render no score element,
-  /// exactly as before.
-  final int? dailyScore;
-  final bool dailyScorePending;
-  final VoidCallback? onDailyScoreTap;
-
   const TodaySummaryCard({
     super.key,
     this.backend,
@@ -201,9 +187,6 @@ class TodaySummaryCard extends StatefulWidget {
     this.checkInScoredSemantics,
     this.checkInAnnouncement,
     this.onPlanActionLanded,
-    this.dailyScore,
-    this.dailyScorePending = false,
-    this.onDailyScoreTap,
   });
 
   @override
@@ -997,82 +980,6 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     _enqueueAction(() => _loader.setMedicationAction(item, status));
   }
 
-  /// Whether Home wired the Daily Score into this card's face
-  /// (see [TodaySummaryCard.dailyScore]). Standalone mounts pass
-  /// none of the three seams and render no score element.
-  bool get _showsDailyScore =>
-      widget.onDailyScoreTap != null ||
-      widget.dailyScore != null ||
-      widget.dailyScorePending;
-
-  /// The Daily Score as the card face's weighted key metric
-  /// (UXPeak fix, Nov 29, 2026): the 72dp face — the largest
-  /// element on the card — with the "Daily Score" label and the
-  /// band-word chip beside it, the same pairing language the
-  /// corner band used at 54dp. Every string is an existing one
-  /// (Juno item 2: layout only, no new copy): the label, the
-  /// band words, and the three-way semantics sentence are the
-  /// band's own, moved with the score.
-  Widget _dailyScoreFace() {
-    final score = widget.dailyScore;
-    final band = score == null ? null : bandForScore(score);
-    return Semantics(
-      button: true,
-      label: score == null
-          ? (widget.dailyScorePending
-              ? 'Daily Score, waiting for today\'s health data'
-              : 'Daily Score, building baseline')
-          : 'Daily Score $score, ${band!.label}',
-      child: InkWell(
-        onTap: widget.onDailyScoreTap,
-        borderRadius: BorderRadius.circular(12),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Row(
-            children: [
-              DailyScoreFace(score: score, size: 72),
-              const SizedBox(width: 12),
-              Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Daily Score',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: NotelColors.textSecondary,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 7, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: band?.color ?? NotelColors.surfaceHigh,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      band?.label ??
-                          (widget.dailyScorePending ? 'Waiting' : 'Building'),
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                        color: band == null
-                            ? NotelColors.textSecondary
-                            : NotelColors.background,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     // Home redesign — while the sheet is open, every rebuild of
@@ -1167,12 +1074,6 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                   ),
                 ],
               ),
-              // UXPeak fix (Nov 29, 2026): the Daily Score on the
-              // card face, under the header row — the face's
-              // weighted key metric. A sibling of the header's
-              // sheet-opening region, so its tap opens the Daily
-              // Score screen, never the summary sheet.
-              if (_showsDailyScore) _dailyScoreFace(),
               // Round 4 scored line (Part C): the day's recorded
               // check-in, flat on the card face under the header row.
               // Round 5: display-only — no tap target (see the field

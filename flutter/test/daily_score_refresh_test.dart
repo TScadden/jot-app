@@ -721,10 +721,9 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump();
-      // Redesign + UXPeak fix (Nov 29, 2026): the header pairing
-      // is gone and the bare face (DailyScoreFace) moved out of
-      // the corner band into the Today Summary card face; tapping
-      // it opens the score screen exactly as the pairing did.
+      // Redesign: the header pairing is gone — the corner band
+      // carries the bare face (DailyScoreFace); tapping it opens
+      // the score screen exactly as the pairing did.
       expect(find.byType(DailyScoreCircle), findsNothing);
       expect(find.byType(DailyScoreFace), findsOneWidget);
       expect(find.text('62'), findsOneWidget);
@@ -746,11 +745,9 @@ void main() {
       await tester.pump();
       expect(find.byType(DailyScoreFace), findsOneWidget);
       expect(find.text('100'), findsOneWidget);
-      // UXPeak fix (Nov 29, 2026): on the card face the score
-      // carries its pairing — the band word renders as the
-      // visible chip beside the face (and rides the semantics
-      // label too, as before).
-      expect(find.text('Great'), findsOneWidget);
+      // No verdict text on Home under the redesign; the verdict
+      // rides the face's semantics label.
+      expect(find.text('Great'), findsNothing);
       expect(
         find.bySemanticsLabel(RegExp(r'^Daily Score 100, Great')),
         findsOneWidget,
@@ -1098,15 +1095,13 @@ void main() {
       for (var i = 0; i < 5; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
-      // Redesign + UXPeak fix (Nov 29, 2026): the bare face
-      // renders the pending state as its '--' null number, now on
-      // the Today Summary card face, where the score's pairing
-      // shows the visible 'Waiting' chip beside it; the pending
-      // state also reaches assistive tech via the semantics
-      // label, as before.
+      // Redesign: the bare face renders the pending state as its
+      // '--' null number; the pairing's visible 'Waiting' text is
+      // gone, and the pending state reaches assistive tech via
+      // the semantics label instead.
       expect(find.byType(DailyScoreCircle), findsNothing);
       expect(find.byType(DailyScoreFace), findsOneWidget);
-      expect(find.text('Waiting'), findsOneWidget);
+      expect(find.text('Waiting'), findsNothing);
       expect(find.text('Building'), findsNothing);
       expect(
         find.bySemanticsLabel(

@@ -8,17 +8,16 @@ import 'package:tabs_lab/src/data/correlation_copy.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
-import 'package:tabs_lab/src/features/home/daily_score_circle.dart';
-import 'package:tabs_lab/src/features/home/today_summary_card.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
 import 'package:tabs_lab/src/features/tools/blood_pressure_tool_screen.dart';
 
 import 'test_helpers.dart';
 
 /// Regression tests for the UXPeak scorecard fixes package
-/// (Nov 29, 2026) — items 1, 3, 4, 5, 6 (formatter half) and the
-/// Today Summary half of item 2. Every user-visible string here
-/// is Juno's ruled text (JUNO-COPY.md), byte-exact.
+/// (Nov 29, 2026) — items 1, 3, 4, 5, 6 (formatter half). Every
+/// user-visible string here is Juno's ruled text (JUNO-COPY.md),
+/// byte-exact. (Item 2 — the Daily Score's move onto this card —
+/// was reverted Nov 29, 2026; its card-face tests went with it.)
 
 // ── History harness (the history_search_clear_test pattern) ─────
 
@@ -61,39 +60,39 @@ int _yesterdayAt(int hour) => _todayAt(hour) - 24 * 60 * 60 * 1000;
 /// bodies contain neither their category name nor their chip
 /// labels, so the widened-match tests isolate each match channel.
 List<Map<String, dynamic>> _entries() => [
-      {
-        'id': 1,
-        'categoryId': 3,
-        'body': 'Brain fog all morning',
-        'chips': '["Headache"]',
-        'manualText': '',
-        'timestamp': _todayAt(9),
-      },
-      {
-        'id': 2,
-        'categoryId': 7,
-        'body': 'Took my dose',
-        'chips': '["Vitamin D"]',
-        'manualText': '',
-        'timestamp': _todayAt(10),
-      },
-      {
-        'id': 3,
-        'categoryId': 3,
-        'body': 'Evening walk',
-        'chips': '[]',
-        'manualText': '',
-        'timestamp': _yesterdayAt(18),
-      },
-      {
-        'id': 4,
-        'categoryId': 7,
-        'body': 'Refilled the bottle',
-        'chips': '["Vitamin D"]',
-        'manualText': '',
-        'timestamp': _yesterdayAt(8),
-      },
-    ];
+  {
+    'id': 1,
+    'categoryId': 3,
+    'body': 'Brain fog all morning',
+    'chips': '["Headache"]',
+    'manualText': '',
+    'timestamp': _todayAt(9),
+  },
+  {
+    'id': 2,
+    'categoryId': 7,
+    'body': 'Took my dose',
+    'chips': '["Vitamin D"]',
+    'manualText': '',
+    'timestamp': _todayAt(10),
+  },
+  {
+    'id': 3,
+    'categoryId': 3,
+    'body': 'Evening walk',
+    'chips': '[]',
+    'manualText': '',
+    'timestamp': _yesterdayAt(18),
+  },
+  {
+    'id': 4,
+    'categoryId': 7,
+    'body': 'Refilled the bottle',
+    'chips': '["Vitamin D"]',
+    'manualText': '',
+    'timestamp': _yesterdayAt(8),
+  },
+];
 
 class _FakeServer {
   final List<Map<String, dynamic>> entries;
@@ -115,8 +114,7 @@ class _FakeServer {
           200,
         );
       }
-      if (request.url.path == '/api/sync/entries' &&
-          request.method == 'POST') {
+      if (request.url.path == '/api/sync/entries' && request.method == 'POST') {
         return http.Response('{"ok":true}', 200);
       }
       return http.Response('not found', 404);
@@ -186,8 +184,9 @@ void main() {
       expect(find.text('No entries yet'), findsNothing);
     });
 
-    testWidgets('genuinely empty: no-entries state + 0 entries line',
-        (tester) async {
+    testWidgets('genuinely empty: no-entries state + 0 entries line', (
+      tester,
+    ) async {
       await _pumpHistory(tester, const []);
       expect(find.text('No entries yet'), findsOneWidget);
       expect(find.text('0 entries'), findsOneWidget);
@@ -200,8 +199,9 @@ void main() {
 
   group('Item 5 — History filter chip counts', () {
     testWidgets('every chip carries its count from the full entry '
-        'list, zero counts render, counts do not move with search',
-        (tester) async {
+        'list, zero counts render, counts do not move with search', (
+      tester,
+    ) async {
       await _pumpHistory(tester, _entries());
       expect(find.text('TODAY · 2'), findsOneWidget);
       expect(find.text('ALL · 4'), findsOneWidget);
@@ -221,8 +221,9 @@ void main() {
   });
 
   group('Item 4 — History search widening', () {
-    testWidgets('hint names what can be searched (Juno ruling)',
-        (tester) async {
+    testWidgets('hint names what can be searched (Juno ruling)', (
+      tester,
+    ) async {
       await _pumpHistory(tester, _entries());
       final field = tester.widget<TextField>(find.byType(TextField));
       expect(field.decoration?.hintText, 'Search symptoms, meds, notes…');
@@ -265,24 +266,21 @@ void main() {
     const day = 24 * 60 * 60 * 1000;
 
     BpUiRecord rec(int sys, int dia, int ageDays) => BpUiRecord(
-          record: BpRecord(
-            systolic: sys,
-            diastolic: dia,
-            timeEpochMs: now - ageDays * day,
-          ),
-          source: BpSource.manual,
-        );
+      record: BpRecord(
+        systolic: sys,
+        diastolic: dia,
+        timeEpochMs: now - ageDays * day,
+      ),
+      source: BpSource.manual,
+    );
 
     test('N ≥ 2: averages the in-window subset only, rounded', () {
-      final line = bpAverageLine(
-        [
-          rec(200, 120, 40), // old manual reading: excluded
-          rec(120, 80, 1),
-          rec(118, 76, 2),
-          rec(122, 82, 3),
-        ],
-        now,
-      );
+      final line = bpAverageLine([
+        rec(200, 120, 40), // old manual reading: excluded
+        rec(120, 80, 1),
+        rec(118, 76, 2),
+        rec(122, 82, 3),
+      ], now);
       expect(line, 'Average 120 / 79 mmHg · last 30 days · 3 readings');
     });
 
@@ -299,8 +297,7 @@ void main() {
 
     test('N = 0: line absent (empty list, or only old readings)', () {
       expect(bpAverageLine(const [], now), isNull);
-      expect(bpAverageLine([rec(130, 85, 31), rec(128, 84, 90)], now),
-          isNull);
+      expect(bpAverageLine([rec(130, 85, 31), rec(128, 84, 90)], now), isNull);
     });
   });
 
@@ -352,87 +349,6 @@ void main() {
         'On a (5 days), your Daily Score averaged 70. On b (6 days), '
         'it averaged 80.',
       );
-    });
-  });
-
-  group('Item 2 — Daily Score on the Today Summary card face', () {
-    Future<SemanticsHandle> pumpCard(
-      WidgetTester tester, {
-      int? score,
-      bool pending = false,
-      VoidCallback? onTap,
-    }) async {
-      // The semantics finders below need the semantics tree
-      // built (the daily_score_refresh_test precedent). The
-      // caller disposes the returned handle at the end of the
-      // test body — addTearDown runs after the framework's
-      // handle verification and fails the test.
-      final semantics = tester.ensureSemantics();
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: TodaySummaryCard(
-              dailyScore: score,
-              dailyScorePending: pending,
-              onDailyScoreTap: onTap,
-            ),
-          ),
-        ),
-      );
-      await tester.pump();
-      // A second frame so the semantics tree is compiled before
-      // the bySemanticsLabel finders run (under parallel-suite
-      // load a single frame proved not to be enough).
-      await tester.pump();
-      return semantics;
-    }
-
-    testWidgets('score face renders on the card at 72dp with the '
-        'label, band chip, and band semantics; tap fires', (tester) async {
-      var tapped = false;
-      final semantics =
-          await pumpCard(tester, score: 78, onTap: () => tapped = true);
-      final face = find.descendant(
-        of: find.byType(TodaySummaryCard),
-        matching: find.byType(DailyScoreFace),
-      );
-      expect(face, findsOneWidget);
-      expect(tester.getSize(face), const Size(72, 72));
-      expect(find.text('Daily Score'), findsOneWidget);
-      expect(find.text('Good'), findsOneWidget); // 78 → Good band
-      // Start-anchored: the face's painted number merges into
-      // the same semantics node after the label (house pattern,
-      // see daily_score_r70_test).
-      expect(
-        find.bySemanticsLabel(RegExp(r'^Daily Score 78, Good')),
-        findsOneWidget,
-      );
-      await tester.tap(face);
-      expect(tapped, isTrue);
-      semantics.dispose();
-    });
-
-    testWidgets('pending state carries the band\'s waiting semantics',
-        (tester) async {
-      final semantics =
-          await pumpCard(tester, pending: true, onTap: () {});
-      expect(find.byType(DailyScoreFace), findsOneWidget);
-      expect(
-        find.bySemanticsLabel(
-            RegExp(r"^Daily Score, waiting for today's health data")),
-        findsOneWidget,
-      );
-      expect(find.text('Waiting'), findsOneWidget);
-      semantics.dispose();
-    });
-
-    testWidgets('standalone mount (no score seams) renders no face',
-        (tester) async {
-      await tester.pumpWidget(
-        const MaterialApp(home: Scaffold(body: TodaySummaryCard())),
-      );
-      await tester.pump();
-      expect(find.byType(DailyScoreFace), findsNothing);
     });
   });
 }

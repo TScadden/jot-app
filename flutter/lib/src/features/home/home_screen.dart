@@ -47,6 +47,8 @@ import 'package:tabs_lab/src/features/badges/badge_widget.dart';
 import 'package:tabs_lab/src/features/badges/badges_screen.dart';
 import 'package:tabs_lab/src/features/connections/connections_screen.dart';
 import 'package:tabs_lab/src/features/home/bandit_reading_slot.dart';
+import 'package:tabs_lab/src/features/home/daily_score_circle.dart';
+import 'package:tabs_lab/src/features/home/daily_score_vocabulary.dart';
 import 'package:tabs_lab/src/features/home/event_counter_rotator.dart';
 import 'package:tabs_lab/src/features/home/daily_score_screen.dart';
 import 'package:tabs_lab/src/features/home/checkin_sheets.dart';
@@ -3525,7 +3527,18 @@ class _HomeScreenState extends State<HomeScreen>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      // Light-mode background fix (Nov 29, 2026): Home's page
+      // background reads the ACTIVE PALETTE's background, not
+      // NotelColors.background. That getter resolves through the
+      // dev-only background override, whose every preset is a
+      // dark color — with one persisted on the founder's device
+      // it pinned Home black in Light mode while the cards
+      // (surface tokens, which never follow the override) went
+      // light. The palette value follows the active brightness
+      // exactly like the rest of the screen; in Dark it is the
+      // same 0xFF0A0A0B the resolved getter returns with no
+      // override in effect, so Dark rendering is unchanged.
+      backgroundColor: NotelColors.palette.background,
       // Drawer nav fade (founder, Nov 20, 2026): forward the
       // drawer's open/close state to the shell so its nav dock can
       // fade (see [HomeScreen.onDrawerOpenChanged]).
@@ -3720,7 +3733,10 @@ class _HomeScreenState extends State<HomeScreen>
         ),
       ),
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        // Same palette background as the Scaffold above (Light-
+        // mode background fix, Nov 29, 2026) — the header strip
+        // and the body behind Bandit are one page background.
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         automaticallyImplyLeading: false,
         // Header alignment package (Nov 10, 2026, founder
@@ -3982,16 +3998,34 @@ class _HomeScreenState extends State<HomeScreen>
                         ],
                       ),
                     ),
-                    // UXPeak fix (Nov 29, 2026; Juno item 2): the
-                    // Daily Score left the corner band — it now
-                    // sits on the Today Summary card face as its
-                    // weighted key metric (see TodaySummaryCard).
-                    // The band keeps streak/gems only. This slot
-                    // stays as an empty 62×54 placeholder so the
-                    // band's geometry — the center slot's position
-                    // and the header axes — is byte-for-byte the
-                    // layout it was: nothing else on Home moves.
-                    const SizedBox(width: 62, height: 54),
+                    SizedBox(
+                      width: 62,
+                      child: Semantics(
+                        button: true,
+                        label: _todayScore == null
+                            ? (_todayScorePending
+                                ? 'Daily Score, waiting for today\'s health data'
+                                : 'Daily Score, building baseline')
+                            : 'Daily Score $_todayScore, '
+                                '${bandForScore(_todayScore!).label}',
+                        child: InkWell(
+                          onTap: () => unawaited(_openDailyScore()),
+                          borderRadius: BorderRadius.circular(12),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(
+                                minWidth: 48, minHeight: 48),
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 4),
+                              child: DailyScoreFace(
+                                score: _todayScore,
+                                size: 54,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                       ],
                     ),
                     // The streak stack overlay (gem pill fit
@@ -4123,13 +4157,6 @@ class _HomeScreenState extends State<HomeScreen>
                         // instead of waiting for an incidental
                         // trigger.
                         backend: _backend,
-                        // UXPeak fix (Nov 29, 2026): the Daily
-                        // Score promoted into the card face (see
-                        // TodaySummaryCard.dailyScore).
-                        dailyScore: _todayScore,
-                        dailyScorePending: _todayScorePending,
-                        onDailyScoreTap: () =>
-                            unawaited(_openDailyScore()),
                         onPlanActionLanded: _onTodayPlanActionLanded,
                         notificationService: _checkInNotifs,
                         migraineController: widget.migraineController,

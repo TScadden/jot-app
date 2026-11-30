@@ -670,17 +670,8 @@ void main() {
         // Ruling A: shared center axes within ~1dp.
         expect(pillRects[0].center.dx, closeTo(drawer.center.dx, 1.0),
             reason: 'streak stack axis vs drawer button axis');
-        // UXPeak fix (Nov 29, 2026): the Daily Score left the
-        // corner band for the Today Summary card face — the band
-        // keeps streak/gems only, so there is no score axis in the
-        // header anymore; the face is the card's key metric.
-        expect(
-            find.descendant(
-                of: find.byType(TodaySummaryCard),
-                matching: find.byType(DailyScoreFace)),
-            findsOneWidget);
-        expect(face.center.dy, greaterThan(pill.center.dy),
-            reason: 'score face sits below the header, in the card');
+        expect(face.center.dx, closeTo(gear.center.dx, 1.0),
+            reason: 'Daily Score axis vs gear axis');
 
         // Ruling B: the pill stepped up to ≈250–270 × 38–40dp and
         // sits centered between the corner buttons with equal
@@ -736,8 +727,8 @@ void main() {
   group('check-in relocation + Bandit overlap (round 4)', () {
     testWidgets(
         'unscored: the flat strip renders in the top area between '
-        'the streak stack and the (now empty) right slot — no '
-        'container, tap targets 44dp', (tester) async {
+        'the streak stack and the Daily Score face — no container, '
+        'tap targets 44dp', (tester) async {
       await _pumpHome(
         tester,
         physicalSize: const Size(1080, 2400),
@@ -764,23 +755,15 @@ void main() {
       );
 
       // Position: centered in the corner band's center slot —
-      // right of the streak stack's 62dp slot, left of the right
-      // 62dp slot (empty since the Nov 29, 2026 UXPeak fix moved
-      // the Daily Score into the Today Summary card face),
-      // centered on the screen axis.
+      // right of the streak stack's 62dp slot, left of the Daily
+      // Score face's 62dp slot, centered on the screen axis.
       final strip = tester.getRect(find.byType(HomeCheckInStrip));
       final stack = tester.getRect(find.byType(HomeStreakStack));
       final face = tester.getRect(find.byType(DailyScoreFace));
       expect(strip.left, greaterThanOrEqualTo(stack.right - 1));
-      expect(strip.right, lessThanOrEqualTo(360 - 62 + 1));
+      expect(strip.right, lessThanOrEqualTo(face.left + 1));
       expect(strip.center.dx, closeTo(180, 1.5));
-      // The score face is in the card now, below the band.
-      expect(
-          find.descendant(
-              of: find.byType(TodaySummaryCard),
-              matching: find.byType(DailyScoreFace)),
-          findsOneWidget);
-      expect(face.top, greaterThan(strip.bottom));
+      expect(face.center.dx, closeTo(360 - 31, 1.0));
 
       // Invisible tap targets: exactly 44×44dp per number.
       for (var level = 1; level <= 5; level++) {
