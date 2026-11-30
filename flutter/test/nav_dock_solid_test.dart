@@ -6,8 +6,10 @@ import 'package:tabs_lab/src/features/shell/nav_dock_solid.dart';
 
 /// Nav Bar Style package — the NEW Solid dock (NavDockSolid):
 /// geometry pins from the founder-approved Withings-style mock
-/// (.wdock/.wcell CSS), the always-on labels with the codebase's
-/// destination names, the heart/sleep glyph+label swap, the
+/// (.wdock/.wcell CSS), the labels with the codebase's
+/// destination names when showLabels is on (and icon-only,
+/// bar-centered cells when it is off — the labels-toggle fix),
+/// the heart/sleep glyph+label swap, the
 /// selected/unselected colors, the capsule spring character
 /// (mirroring lab_navbar_test.dart's motion approach), the
 /// reduced-motion jump, tap routing, and the bottom-float rule.
@@ -28,6 +30,7 @@ void main() {
   Widget dock({
     DockTab selected = DockTab.home,
     HeartSleepMode heartSleepMode = HeartSleepMode.heart,
+    bool showLabels = true,
     bool disableAnimations = false,
     ValueChanged<DockTab>? onSelect,
     double? viewPaddingBottom,
@@ -47,6 +50,7 @@ void main() {
                 child: NavDockSolid(
                   selected: selected,
                   onSelect: onSelect ?? (_) {},
+                  showLabels: showLabels,
                   heartSleepMode: heartSleepMode,
                 ),
               ),
@@ -162,9 +166,10 @@ void main() {
       );
     });
 
-    testWidgets('labels always render with the real destination names',
-        (tester) async {
-      await tester.pumpWidget(dock());
+    testWidgets(
+        'labels render with the real destination names when '
+        'showLabels is true', (tester) async {
+      await tester.pumpWidget(dock(showLabels: true));
       await tester.pump();
       for (final label in ['Home', 'Tools', 'Quick log', 'Heart']) {
         expect(
@@ -198,6 +203,165 @@ void main() {
       for (final icon in icons) {
         expect(icon.size, 20);
       }
+    });
+
+    testWidgets(
+        'labels OFF: no visible label Text, icons present and '
+        'vertically centered in the bar', (tester) async {
+      await tester.pumpWidget(dock(showLabels: false));
+      await tester.pump();
+      // No visible label Text for any destination.
+      for (final label in ['Home', 'Tools', 'Quick log', 'Heart']) {
+        expect(
+          find.descendant(
+              of: find.byType(NavDockSolid), matching: find.text(label)),
+          findsNothing,
+          reason: 'no visible label "$label" when showLabels is false',
+        );
+      }
+      expect(
+        find.descendant(
+            of: find.byType(NavDockSolid), matching: find.byType(Text)),
+        findsNothing,
+      );
+      // Icons present, with semantic labels retained.
+      final icons = tester
+          .widgetList<Icon>(find.descendant(
+              of: find.byType(NavDockSolid), matching: find.byType(Icon)))
+          .toList();
+      expect(icons.map((i) => i.icon), [
+        Icons.home,
+        Icons.assignment,
+        Icons.edit,
+        Icons.favorite,
+      ]);
+      expect(icons.map((i) => i.semanticLabel), [
+        'Home',
+        'Tools',
+        'Quick log',
+        'Heart',
+      ]);
+      for (final icon in icons) {
+        expect(icon.size, 20);
+      }
+      // Each icon's vertical center matches the bar's vertical
+      // center (and the capsule's center — the 100216 pattern).
+      final barCenter = tester.getCenter(gradientBar());
+      final pill = find.byKey(const ValueKey('solid_dock_selection_pill'));
+      final pillCenter = tester.getCenter(pill);
+      expect(pillCenter.dy, closeTo(barCenter.dy, 0.01));
+      for (final glyph in [
+        Icons.home,
+        Icons.assignment,
+        Icons.edit,
+        Icons.favorite,
+      ]) {
+        final iconCenter = tester.getCenter(find.descendant(
+            of: find.byType(NavDockSolid), matching: find.byIcon(glyph)));
+        expect(iconCenter.dy, closeTo(barCenter.dy, 0.01),
+            reason: 'icon $glyph centered in the bar');
+        expect(iconCenter.dy, closeTo(pillCenter.dy, 0.01),
+            reason: 'icon $glyph level with the capsule center');
+      }
+    });
+
+    testWidgets(
+        'labels ON: icons + labels centered as a group in the bar',
+        (tester) async {
+      await tester.pumpWidget(dock(showLabels: true));
+      await tester.pump();
+      // The icon+label group is centered: the midpoint between
+      // the Home icon's top and its label's bottom sits at the
+      // bar's vertical center.
+      final barCenter = tester.getCenter(gradientBar());
+      final iconRect = tester.getRect(find.descendant(
+          of: find.byType(NavDockSolid), matching: find.byIcon(Icons.home)));
+      final labelRect = tester.getRect(find.descendant(
+          of: find.byType(NavDockSolid), matching: find.text('Home')));
+      final groupCenterDy = (iconRect.top + labelRect.bottom) / 2;
+      expect(groupCenterDy, closeTo(barCenter.dy, 0.5));
+    });
+
+    testWidgets('live toggle: showLabels flipping follows on rebuild',
+        (tester) async {
+      await tester.pumpWidget(dock(showLabels: true));
+      await tester.pump();
+      expect(
+        find.descendant(
+            of: find.byType(NavDockSolid), matching: find.text('Home')),
+        findsOneWidget,
+      );
+      await tester.pumpWidget(dock(showLabels: false));
+      await tester.pump();
+      expect(
+        find.descendant(
+            of: find.byType(NavDockSolid), matching: find.byType(Text)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+            of: find.byType(NavDockSolid),
+            matching: find.byIcon(Icons.home)),
+        findsOneWidget,
+      );
+      await tester.pumpWidget(dock(showLabels: true));
+      await tester.pump();
+      for (final label in ['Home', 'Tools', 'Quick log', 'Heart']) {
+        expect(
+          find.descendant(
+              of: find.byType(NavDockSolid), matching: find.text(label)),
+          findsOneWidget,
+          reason: 'label "$label" back after toggle on',
+        );
+      }
+    });
+
+    testWidgets(
+        'heart/sleep with labels OFF: glyph swaps, no label text '
+        'in either mode', (tester) async {
+      await tester.pumpWidget(dock(
+          showLabels: false, heartSleepMode: HeartSleepMode.heart));
+      await tester.pump();
+      expect(
+        find.descendant(
+            of: find.byType(NavDockSolid),
+            matching: find.byIcon(Icons.favorite)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+            of: find.byType(NavDockSolid), matching: find.byType(Text)),
+        findsNothing,
+      );
+      final heartIcon = tester.widget<Icon>(find.descendant(
+          of: find.byType(NavDockSolid),
+          matching: find.byIcon(Icons.favorite)));
+      expect(heartIcon.semanticLabel, 'Heart');
+
+      await tester.pumpWidget(dock(
+          showLabels: false, heartSleepMode: HeartSleepMode.sleep));
+      await tester.pump();
+      expect(
+        find.descendant(
+            of: find.byType(NavDockSolid),
+            matching: find.byIcon(Icons.bedtime)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+            of: find.byType(NavDockSolid),
+            matching: find.byIcon(Icons.favorite)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+            of: find.byType(NavDockSolid), matching: find.byType(Text)),
+        findsNothing,
+      );
+      final sleepIcon = tester.widget<Icon>(find.descendant(
+          of: find.byType(NavDockSolid),
+          matching: find.byIcon(Icons.bedtime)));
+      expect(sleepIcon.semanticLabel, 'Sleep');
     });
 
     testWidgets('selected is white, unselected is #C6C6CE',

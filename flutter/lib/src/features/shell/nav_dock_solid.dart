@@ -19,12 +19,17 @@ import 'package:tabs_lab/src/theme/animations.dart';
 /// - Body: vertical gradient #2B2B30 (top) -> #232327 (bottom),
 ///   1dp border white @ 9% (Color(0x17FFFFFF)), drop shadow
 ///   black @ 45%, blur 28, offset (0, 12).
-/// - Four labeled cells in [DockTab] order (Home, Tools,
+/// - Four cells in [DockTab] order (Home, Tools,
 ///   Quick log, Heart/Sleep): icon 20dp + label 10.5px w600,
-///   gap 2.5dp. Labels are ALWAYS shown in this style — there
-///   is no showLabels parameter. The visible labels are the
-///   codebase's destination names, the same strings
-///   [NavDock] uses as semantic labels; the heart cell follows
+///   gap 2.5dp when labels are shown. Labels follow the
+///   [NavDockSolid.showLabels] parameter (wired from the
+///   Settings "Show Navigation Bar Labels" preference in
+///   MainShell, exactly like the glass docks): when true the
+///   visible labels are the codebase's destination names, the
+///   same strings [NavDock] uses as semantic labels; when
+///   false the cells render icon-only, the icon centered in
+///   the bar, and the destination name is carried only by
+///   the Icon's semanticLabel. The heart cell follows
 ///   [HeartSleepMode] for BOTH glyph and label, exactly like
 ///   the glass dock.
 /// - Selection: white icon + label (#FFFFFF) over a gliding
@@ -48,7 +53,7 @@ import 'package:tabs_lab/src/theme/animations.dart';
 /// libapp.so strings.
 const String kNavDockSolidMarker = 'NavDockSolid';
 
-/// The bar's height in every state (labels are always shown).
+/// The bar's height in every state (with or without labels).
 const double kNavDockSolidHeight = 58.0;
 
 /// The bar's corner radius: height/2 — a true pill.
@@ -153,6 +158,15 @@ class NavDockSolid extends StatefulWidget {
   final DockTab selected;
   final ValueChanged<DockTab> onSelect;
 
+  /// Whether the cells show their text labels under the icons.
+  /// True (the default) is the labeled layout; false renders
+  /// icon-only cells with the icon centered in the bar. The
+  /// destination name still rides the Icon's semanticLabel in
+  /// both modes. Mirrors [NavDock.showLabels]; MainShell wires
+  /// it from the Settings "Show Navigation Bar Labels"
+  /// preference, live, exactly like the glass docks.
+  final bool showLabels;
+
   /// Heart/Sleep toggle: which screen the heart slot currently
   /// hosts. The heart cell's glyph + label follow it — heart
   /// mode draws Icons.favorite / 'Heart', sleep mode draws
@@ -163,6 +177,7 @@ class NavDockSolid extends StatefulWidget {
     super.key,
     required this.selected,
     required this.onSelect,
+    this.showLabels = true,
     this.heartSleepMode = HeartSleepMode.heart,
   });
 
@@ -336,24 +351,28 @@ class _NavDockSolidState extends State<NavDockSolid>
                               icon: Icons.home,
                               label: 'Home',
                               selected: widget.selected == DockTab.home,
+                              showLabels: widget.showLabels,
                               onTap: () => widget.onSelect(DockTab.home),
                             ),
                             _SolidDockCell(
                               icon: Icons.assignment,
                               label: 'Tools',
                               selected: widget.selected == DockTab.tools,
+                              showLabels: widget.showLabels,
                               onTap: () => widget.onSelect(DockTab.tools),
                             ),
                             _SolidDockCell(
                               icon: Icons.edit,
                               label: 'Quick log',
                               selected: widget.selected == DockTab.quickLog,
+                              showLabels: widget.showLabels,
                               onTap: () => widget.onSelect(DockTab.quickLog),
                             ),
                             _SolidDockCell(
                               icon: sleep ? Icons.bedtime : Icons.favorite,
                               label: sleep ? 'Sleep' : 'Heart',
                               selected: widget.selected == DockTab.heart,
+                              showLabels: widget.showLabels,
                               onTap: () => widget.onSelect(DockTab.heart),
                             ),
                           ],
@@ -371,19 +390,25 @@ class _NavDockSolidState extends State<NavDockSolid>
   }
 }
 
-/// One labeled cell: icon 20dp over a 10.5px w600 label, gap
-/// 2.5dp. The foreground color is the selection signal alongside
-/// the capsule: white when selected, #C6C6CE otherwise.
+/// One cell: icon 20dp over a 10.5px w600 label, gap 2.5dp,
+/// when [showLabels] is true; icon-only (centered in the bar)
+/// when it is false. The foreground color is the selection
+/// signal alongside the capsule: white when selected, #C6C6CE
+/// otherwise. The destination name always rides the Icon's
+/// semanticLabel, so the cell still announces its destination
+/// when no visible Text exists.
 class _SolidDockCell extends StatelessWidget {
   final IconData icon;
   final String label;
   final bool selected;
+  final bool showLabels;
   final VoidCallback onTap;
 
   const _SolidDockCell({
     required this.icon,
     required this.label,
     required this.selected,
+    required this.showLabels,
     required this.onTap,
   });
 
@@ -408,15 +433,17 @@ class _SolidDockCell extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Icon(icon, size: 20, semanticLabel: label, color: color),
-              const SizedBox(height: 2.5),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w600,
-                  color: color,
+              if (showLabels) ...[
+                const SizedBox(height: 2.5),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: color,
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
         ),

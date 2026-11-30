@@ -648,6 +648,7 @@ class _MainShellState extends State<MainShell>
                   ),
                 NavBarStyle.solid => NavDockSolid(
                     selected: _tab,
+                    showLabels: _showNavLabels,
                     heartSleepMode: _heartSleepMode,
                     onSelect: (tab) {
                       _selectTab(tab);
