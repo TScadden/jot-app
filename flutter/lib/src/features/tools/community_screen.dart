@@ -403,9 +403,9 @@ class _CommunityToolScreenState extends State<CommunityToolScreen> {
   Widget build(BuildContext context) {
     final leaderboard = buildLeaderboardWithSelf(_friends, _self);
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         leading: IconButton(
           icon: Icon(Icons.arrow_back,

@@ -348,7 +348,7 @@ class _SetupLoadingScreenState extends State<SetupLoadingScreen> {
   Widget build(BuildContext context) {
     final dots = '.' * _dotCount;
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(24),

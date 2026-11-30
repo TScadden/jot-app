@@ -277,9 +277,9 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
     final balance = _gems.balance;
     return Scaffold(
       key: const Key('gemStoreScreen'),
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         title: Text(
           StoreCopy.storeTitle,
           style: TextStyle(

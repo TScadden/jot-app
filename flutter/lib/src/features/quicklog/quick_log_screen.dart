@@ -1026,9 +1026,9 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   Widget build(BuildContext context) {
     final activeCatColor = _selectedCategory?.color ?? NotelColors.primary;
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         title: Text(
           'Quick Log',

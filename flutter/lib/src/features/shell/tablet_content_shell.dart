@@ -36,7 +36,7 @@ class TabletContentShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ColoredBox(
-      color: NotelColors.background,
+      color: NotelColors.palette.background,
       child: Center(
         child: ConstrainedBox(
           key: const ValueKey('tabletContentShell'),

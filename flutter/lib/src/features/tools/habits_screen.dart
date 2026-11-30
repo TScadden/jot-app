@@ -578,9 +578,9 @@ class _HabitsScreenState extends State<HabitsScreen> {
         _habits.isEmpty ? 0.0 : checkedCount / _habits.length;
 
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         leading: IconButton(
           icon: Icon(

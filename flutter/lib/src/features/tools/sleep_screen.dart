@@ -698,9 +698,9 @@ class _SleepScreenState extends State<SleepScreen> {
     // Heart/Sleep toggle: hosted by the shell (see [onShowHeart]).
     final hosted = widget.onShowHeart != null;
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         // Hosted: no back button and no implied one — the shell's
         // root route is below, so a pop path must not exist here.

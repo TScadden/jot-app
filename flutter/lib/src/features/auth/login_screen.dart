@@ -727,7 +727,7 @@ class _LoginScreenState extends State<LoginScreen> {
         onBack?.call();
       },
       child: Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {

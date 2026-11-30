@@ -186,9 +186,9 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
     final examined = valid.isNotEmpty;
 
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         leading: IconButton(
           icon: Icon(Icons.arrow_back,

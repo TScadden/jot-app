@@ -2189,9 +2189,9 @@ class _ReportMirrorPage extends StatelessWidget {
       ...weeklyV2AppendixSections(metrics),
     ];
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         title: Text(metrics.snapshotTitle,
             style: TextStyle(color: NotelColors.textPrimary, fontSize: 15)),
       ),

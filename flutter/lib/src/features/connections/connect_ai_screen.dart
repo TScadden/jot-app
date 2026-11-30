@@ -901,9 +901,9 @@ class _ConnectAiScreenState extends State<ConnectAiScreen> {
   Widget build(BuildContext context) {
     final connections = _connections;
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         leading: IconButton(
           onPressed: () => Navigator.of(context).pop(),

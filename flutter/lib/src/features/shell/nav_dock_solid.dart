@@ -318,33 +318,46 @@ class _NavDockSolidState extends State<NavDockSolid>
                           );
                         },
                       ),
-                      Row(
-                        children: [
-                          _SolidDockCell(
-                            icon: Icons.home,
-                            label: 'Home',
-                            selected: widget.selected == DockTab.home,
-                            onTap: () => widget.onSelect(DockTab.home),
-                          ),
-                          _SolidDockCell(
-                            icon: Icons.assignment,
-                            label: 'Tools',
-                            selected: widget.selected == DockTab.tools,
-                            onTap: () => widget.onSelect(DockTab.tools),
-                          ),
-                          _SolidDockCell(
-                            icon: Icons.edit,
-                            label: 'Quick log',
-                            selected: widget.selected == DockTab.quickLog,
-                            onTap: () => widget.onSelect(DockTab.quickLog),
-                          ),
-                          _SolidDockCell(
-                            icon: sleep ? Icons.bedtime : Icons.favorite,
-                            label: sleep ? 'Sleep' : 'Heart',
-                            selected: widget.selected == DockTab.heart,
-                            onTap: () => widget.onSelect(DockTab.heart),
-                          ),
-                        ],
+                      // The cells row fills the bar's full height
+                      // (Positioned.fill): as a plain non-positioned
+                      // Stack child it shrink-wrapped to the
+                      // icon+label group's height (~35dp) and the
+                      // Stack placed it at the TOP of the 58dp bar,
+                      // so the group rode high — the selected icon
+                      // poked above the capsule's top edge and a
+                      // wide empty band sat below the labels
+                      // (founder, Nov 29–30, 2026). Filled, the
+                      // Row's centered cross axis centers each cell
+                      // in the bar, level with the capsule.
+                      Positioned.fill(
+                        child: Row(
+                          children: [
+                            _SolidDockCell(
+                              icon: Icons.home,
+                              label: 'Home',
+                              selected: widget.selected == DockTab.home,
+                              onTap: () => widget.onSelect(DockTab.home),
+                            ),
+                            _SolidDockCell(
+                              icon: Icons.assignment,
+                              label: 'Tools',
+                              selected: widget.selected == DockTab.tools,
+                              onTap: () => widget.onSelect(DockTab.tools),
+                            ),
+                            _SolidDockCell(
+                              icon: Icons.edit,
+                              label: 'Quick log',
+                              selected: widget.selected == DockTab.quickLog,
+                              onTap: () => widget.onSelect(DockTab.quickLog),
+                            ),
+                            _SolidDockCell(
+                              icon: sleep ? Icons.bedtime : Icons.favorite,
+                              label: sleep ? 'Sleep' : 'Heart',
+                              selected: widget.selected == DockTab.heart,
+                              onTap: () => widget.onSelect(DockTab.heart),
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   );

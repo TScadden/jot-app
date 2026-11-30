@@ -275,10 +275,14 @@ class HomeScreen extends StatefulWidget {
 
   /// Unified Report (Lane 2) test seam: the membership check
   /// behind the drawer's "Generate Weekly Report" entry.
-  /// Production defaults to the server membership check
-  /// ([TabsBackend.fetchMembership]'s `isUnlimited`), fail-closed:
-  /// an unresolved or failed check leaves the entry dimmed and
-  /// routing to Membership.
+  /// Production defaults to the Membership screen's own
+  /// entitlement value — [SettingsProfileData.fromPull]'s
+  /// `isUnlimited` parsed from the sync pull (the exact factory
+  /// and field Settings renders its Membership page from, so
+  /// the two can never disagree; an admin-only account, whose
+  /// pull carries `isAdmin` with `isUnlimited` unset, reads as
+  /// a member) — fail-closed: an unresolved or failed check
+  /// leaves the entry dimmed and routing to Membership.
   final Future<bool> Function()? reportMembershipCheck;
 
   const HomeScreen(
@@ -1770,6 +1774,19 @@ class _HomeScreenState extends State<HomeScreen>
       final body = await _backend.fetchSyncPull();
       if (body == null) return;
       final data = SettingsProfileData.fromPull(body);
+      // Drawer report gate (Nov 30, 2026): the "Generate Weekly
+      // Report" entry's member state re-lands from THIS parse —
+      // the Membership screen's own entitlement value — on every
+      // counters load, so the drawer and the Membership screen
+      // can never disagree (the founder's admin account rendered
+      // dimmed when the gate was a separate one-shot check made
+      // at first build). An injected test seam keeps sole
+      // ownership of the state.
+      if (widget.reportMembershipCheck == null &&
+          mounted &&
+          _reportMember != data.isUnlimited) {
+        setState(() => _reportMember = data.isUnlimited);
+      }
       final counters =
           data.eventCounters.map(EventCounterItem.fromMap).toList();
       final active = activeEventCounters(counters);
@@ -3384,12 +3401,21 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
-  /// Resolves the drawer entry's membership state once, at
-  /// first build; failures read as non-member (dimmed).
+  /// Resolves the drawer entry's membership state at first
+  /// build; failures read as non-member (dimmed). The production
+  /// check reads the SAME entitlement the Membership screen
+  /// renders — [SettingsProfileData.fromPull] over the sync
+  /// pull — never a parallel membership computation; the state
+  /// is also re-landed from that same parse on every counters
+  /// load (see [_loadCounters]), so a first-build check that
+  /// raced the session/pull can never strand the entry dimmed
+  /// for an entitled account.
   Future<void> _resolveReportMembership() async {
     try {
       final check = widget.reportMembershipCheck ??
-          () async => (await _backend.fetchMembership()).isUnlimited;
+          () async => SettingsProfileData.fromPull(
+                await _backend.fetchSyncPull(),
+              ).isUnlimited;
       final member = await check();
       if (!mounted) return;
       setState(() => _reportMember = member);

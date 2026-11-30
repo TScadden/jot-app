@@ -307,9 +307,9 @@ class _ToolsScreenState extends State<ToolsScreen>
   @override
   Widget build(BuildContext context) {
     final content = Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         automaticallyImplyLeading: false,
         title: Text(

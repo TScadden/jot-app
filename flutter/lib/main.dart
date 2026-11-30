@@ -2426,7 +2426,7 @@ class _AppFlowState extends State<AppFlow>
           // purpose: the login form is unmounted so nothing on it
           // (back, a second submit) can race the routing decision.
           Scaffold(
-            backgroundColor: NotelColors.background,
+            backgroundColor: NotelColors.palette.background,
             body: const Center(
               child: CircularProgressIndicator(color: NotelColors.primary),
             ),

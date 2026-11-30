@@ -25,7 +25,7 @@ class SplashScreen extends StatelessWidget {
       // VC 100116 follow-up: the hard-coded 0xFF080E1A is tokenized
       // to NotelColors.background (the token's ported black-glass
       // value now governs the splash like every other surface).
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       body: const Center(
         child: _SplashContent(),
       ),

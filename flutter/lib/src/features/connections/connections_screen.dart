@@ -488,9 +488,9 @@ class _ConnectionsScreenState extends State<ConnectionsScreen>
         state == IosHealthAvailabilityState.connected ||
             state == IosHealthAvailabilityState.noDataYet;
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         leading: IconButton(
           onPressed: widget.onBack ?? () => Navigator.of(context).pop(),
@@ -622,9 +622,9 @@ class _ConnectionsScreenState extends State<ConnectionsScreen>
     final effectiveStatus = _effectiveStatus;
     final showLoading = status == null && !_persistedConnected;
     return Scaffold(
-      backgroundColor: NotelColors.background,
+      backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
-        backgroundColor: NotelColors.background,
+        backgroundColor: NotelColors.palette.background,
         elevation: 0,
         leading: IconButton(
           onPressed: widget.onBack ?? () => Navigator.of(context).pop(),
