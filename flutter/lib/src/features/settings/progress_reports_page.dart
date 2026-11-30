@@ -1044,6 +1044,10 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (_latestMetrics != null) ...[
+          // Juno §6.3: the featured card carries the "Latest
+          // report" section label above it (Mock B v3).
+          _sectionLabel('Latest report'),
+          const SizedBox(height: 12),
           _featuredCard(_latestMetrics!),
           const SizedBox(height: 16),
         ],
@@ -1109,44 +1113,58 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Mock B v3 hierarchy: date line + range chip, then
+          // the verdict, then the eyebrow directly above the
+          // stat grid.
           Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Expanded(
-                child: Text(lastReportEyebrow(m),
+                child: Text(m.rangeShort,
                     style: TextStyle(
-                        color: NotelColors.textSecondary, fontSize: 12)),
+                        color: NotelColors.textPrimary,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800)),
               ),
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
-                  color: NotelColors.primary.withValues(alpha: 0.18),
+                  color: NotelColors.primary.withValues(alpha: 0.14),
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(rangeChipText(m),
                     style: const TextStyle(
                         color: NotelColors.primary,
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold)),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.3)),
               ),
             ],
           ),
-          const SizedBox(height: 6),
-          Text(m.rangeShort,
-              style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold)),
-          const SizedBox(height: 6),
+          const SizedBox(height: 10),
           // The verdict is the report's OWN headline from its
-          // computedMetrics — never invented copy.
+          // computedMetrics — never invented copy. It is the
+          // card's prominent line: 20px, bold, upright.
           Text(m.headline,
               style: TextStyle(
                   color: NotelColors.textPrimary,
-                  fontSize: 15,
-                  fontStyle: FontStyle.italic)),
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                  height: 1.25)),
           const SizedBox(height: 14),
+          // The eyebrow sits directly above the stat grid
+          // (Mock B v3: 11.5px, 800, uppercase, letterspaced —
+          // the uppercase is a render transform, like the
+          // mock's CSS text-transform; the copy itself is
+          // lastReportEyebrow's ruled form).
+          Text(lastReportEyebrow(m).toUpperCase(),
+              style: const TextStyle(
+                  color: NotelColors.primary,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.4)),
+          const SizedBox(height: 9),
           for (var r = 0; r < 2; r++) ...[
             if (r > 0) const SizedBox(height: 10),
             Row(children: [
@@ -1853,7 +1871,25 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
 
   Widget _allReportsCard() {
     final latest = _latestMetrics;
-    final hasRows = latest != null || _weeklyRecords.isNotEmpty;
+    // Dedupe (Vera C-A): every weekly generation lands in BOTH
+    // stores — _archiveWeekly upserts the archive record and
+    // _persistLatest keeps the same report as the featured
+    // latest. A weekly archive record whose window equals the
+    // featured latest report's range is that same report, so
+    // the list renders the week once, via the featured row
+    // (which opens the report).
+    final latestStart =
+        latest == null ? null : DateTime.tryParse(latest.rangeStart);
+    final latestEnd =
+        latest == null ? null : DateTime.tryParse(latest.rangeEnd);
+    bool sameDay(DateTime a, DateTime b) =>
+        a.year == b.year && a.month == b.month && a.day == b.day;
+    final records = _weeklyRecords.where((record) {
+      if (latestStart == null || latestEnd == null) return true;
+      return !(sameDay(record.window.start, latestStart) &&
+          sameDay(record.window.end, latestEnd));
+    }).toList();
+    final hasRows = latest != null || records.isNotEmpty;
     return _card([
       _sectionLabel('All reports'),
       const SizedBox(height: 8),
@@ -1867,7 +1903,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
           sublabel: '${reportKindSublabel(latest)} · Complete',
           onTap: () => _viewReport(latest),
         ),
-      for (final record in _weeklyRecords)
+      for (final record in records)
         _reportRow(
           title: weeklyWeekLabel(record.window),
           sublabel: 'Weekly report · ${record.label.label}',

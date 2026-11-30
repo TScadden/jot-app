@@ -631,7 +631,12 @@ void main() {
       settingsMem[SettingsStore.reportLastPdfNameKey] = 'r.pdf';
       await pumpPage(tester);
       expect(find.byKey(const Key('progress_featured_card')), findsOneWidget);
-      expect(find.text('Last report · Nov 16–22 averages'), findsOneWidget);
+      // Juno §6.3: the "Latest report" section label renders
+      // above the featured card (Vera C-B).
+      expect(find.text('Latest report'), findsOneWidget);
+      // The eyebrow copy is lastReportEyebrow's ruled form,
+      // rendered uppercase per Mock B v3 (text-transform).
+      expect(find.text('LAST REPORT · NOV 16–22 AVERAGES'), findsOneWidget);
       expect(find.text('WEEKLY'), findsOneWidget);
       final card = find.byKey(const Key('progress_featured_card'));
       expect(
@@ -650,6 +655,77 @@ void main() {
       expect(find.text('43 ms'), findsOneWidget);
       expect(find.text('View Report'), findsOneWidget);
       expect(find.text('Export PDF'), findsOneWidget);
+
+      // Mock B v3 hierarchy (Vera C-B): section label above the
+      // card; inside the card, date → verdict → eyebrow directly
+      // above the stat grid.
+      final labelY = tester.getTopLeft(find.text('Latest report')).dy;
+      final cardY = tester.getTopLeft(card).dy;
+      expect(labelY, lessThan(cardY));
+      final dateFinder =
+          find.descendant(of: card, matching: find.text('Nov 16–22, 2026'));
+      final verdictFinder = find.text('Harder week than his usual.');
+      final eyebrowFinder = find.text('LAST REPORT · NOV 16–22 AVERAGES');
+      final dateY = tester.getCenter(dateFinder).dy;
+      final verdictY = tester.getCenter(verdictFinder).dy;
+      final eyebrowY = tester.getCenter(eyebrowFinder).dy;
+      final gridY = tester.getCenter(find.text('Daily Score')).dy;
+      expect(dateY, lessThan(verdictY));
+      expect(verdictY, lessThan(eyebrowY));
+      expect(eyebrowY, lessThan(gridY));
+      // The verdict is the card's prominent line: 20px, w800,
+      // upright — not italic.
+      final verdictStyle = tester.widget<Text>(verdictFinder).style!;
+      expect(verdictStyle.fontSize, 20);
+      expect(verdictStyle.fontWeight, FontWeight.w800);
+      expect(verdictStyle.fontStyle, isNot(FontStyle.italic));
+      // The date is 15px w800; the eyebrow 11.5px w800
+      // letterspaced, directly over the grid.
+      final dateStyle = tester.widget<Text>(dateFinder).style!;
+      expect(dateStyle.fontSize, 15);
+      expect(dateStyle.fontWeight, FontWeight.w800);
+      final eyebrowStyle = tester.widget<Text>(eyebrowFinder).style!;
+      expect(eyebrowStyle.fontSize, 11.5);
+      expect(eyebrowStyle.fontWeight, FontWeight.w800);
+      expect(eyebrowStyle.letterSpacing, 1.4);
+    });
+
+    testWidgets('all reports: a weekly record matching the '
+        'featured latest range renders once (Vera C-A)',
+        (tester) async {
+      settingsMem[SettingsStore.reportLastMetricsKey] =
+          jsonEncode(unifiedObject());
+      settingsMem[SettingsStore.reportLastPdfPathKey] = '/tmp/r.pdf';
+      settingsMem[SettingsStore.reportLastPdfNameKey] = 'r.pdf';
+      // pumpPage seeds the archive with Nov 9–15 AND Nov 16–22;
+      // the featured latest is the same Nov 16–22 report.
+      await pumpPage(tester);
+      // Exactly one row for the Nov 16–22 week: the featured
+      // latest row survives, the duplicate archive row (titled
+      // in the archive's label form) is not rendered.
+      expect(find.byKey(const Key('progress_all_reports_latest')),
+          findsOneWidget);
+      expect(find.text('Nov 16 – Nov 22, 2026'), findsNothing);
+      // The distinct week still renders its own row: two
+      // "Weekly report · Complete" rows in total, not three.
+      expect(find.text('Nov 9 – Nov 15, 2026'), findsOneWidget);
+      expect(find.text('Weekly report · Complete'), findsNWidgets(2));
+      // The surviving row opens that report.
+      await tester
+          .tap(find.byKey(const Key('progress_all_reports_latest')));
+      await tester.pumpAndSettle();
+      expect(find.text('Verdict'), findsOneWidget);
+      expect(find.text('Harder week than his usual.'), findsWidgets);
+    });
+
+    testWidgets('all reports: two distinct weeks both render '
+        'when no featured report duplicates one', (tester) async {
+      // No latest metrics seeded — both archive weeks render.
+      await pumpPage(tester);
+      expect(find.text('Nov 9 – Nov 15, 2026'), findsOneWidget);
+      expect(find.text('Nov 16 – Nov 22, 2026'), findsOneWidget);
+      expect(find.text('Weekly report · Complete'), findsNWidgets(2));
+      expect(find.text('No reports yet'), findsNothing);
     });
 
     testWidgets('disclaimer renders exactly once; retired '
