@@ -46,6 +46,7 @@ import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/widget_sync.dart';
 import 'package:tabs_lab/src/features/settings/app_background_section.dart';
 import 'package:tabs_lab/src/features/settings/grant_diagnostics.dart';
+import 'package:tabs_lab/src/features/settings/notification_diagnostics.dart';
 import 'package:tabs_lab/src/features/settings/workout_sync_diagnostics.dart';
 import 'package:tabs_lab/src/features/settings/streak_restore.dart';
 import 'package:tabs_lab/src/data/gem_service.dart';
@@ -1682,6 +1683,15 @@ class _SettingsScreenState extends State<SettingsScreen>
           // counts, abort code; no health values). See
           // workout_sync_diagnostics.dart.
           const WorkoutSyncDiagnosticsCard(),
+        ]),
+        const SizedBox(height: 16),
+        _card([
+          // Notification diagnostics (Reminders train, item 2):
+          // same dev gate — the pending-notifications read-back
+          // (count, ids, per-reminder ARMED/MISSING; ids and
+          // states only, never titles). See
+          // notification_diagnostics.dart.
+          const NotificationDiagnosticsCard(),
         ]),
       ]);
     }

@@ -61,16 +61,103 @@ String? severityForRanking(int ranking) {
   }
 }
 
-/// Type words, in sheet order (spec §3 item 6).
-const List<String> flareTypes = ['Dizzy', 'Pain', 'Fog', 'Crash'];
+/// Type words in the WRITING vocabulary, in sheet order (spec
+/// §3 item 6; Reminders train, Dec 1, 2026): the only words the
+/// sheet offers or writes. `Crash` was renamed to `Tired` by the
+/// founder — going forward only; stored records are untouched
+/// (see [flareReadTypes]).
+const List<String> flareTypes = ['Dizzy', 'Pain', 'Fog', 'Tired'];
+
+/// Type words in the READ vocabulary: every word a flare record
+/// may legitimately carry — the writing vocabulary plus `Crash`,
+/// which stays recognised FOREVER on pre-existing records and
+/// displays exactly as recorded (the [flareSeverities] / `Bad`
+/// precedent above; Juno ruling, Dec 1, 2026). It is never
+/// offered and never written again. Consulted by [flareTypesOf]
+/// and the icon lookup.
+const List<String> flareReadTypes = [...flareTypes, 'Crash'];
 
 /// Icon per type word (spec §2 step 3: icon+label options).
+/// `Tired` is Juno-approved (Dec 1, 2026); `Crash` keeps its
+/// icon on the read path for legacy records.
 const Map<String, IconData> flareTypeIcons = {
   'Dizzy': Icons.blur_circular,
   'Pain': Icons.healing,
   'Fog': Icons.cloud,
+  'Tired': Icons.bedtime,
   'Crash': Icons.battery_alert,
 };
+
+// ── Custom type word (Reminders train, item 3; Juno §2c) ──────
+//
+// A user may log ONE custom word instead of a preset. The rules
+// (all binding, enforced by the input formatter AND the
+// validator — [flareCustomTypeError]): trim first and store
+// exactly as typed (case preserved); one word only, no
+// whitespace anywhere inside, a pasted phrase is invalid and is
+// never silently stripped or joined; non-empty; at most
+// [flareCustomMaxLength] characters; Unicode LETTERS only (no
+// digits, punctuation, symbols, or emoji); and no collision —
+// compared case-insensitively — with a preset type, the legacy
+// type `Crash`, a severity word, or a reserved flow word
+// (`Flare Day`, `Custom`). One-off entry only: nothing saves,
+// suggests, or autocompletes past custom words.
+
+/// Hard length cap for a custom type word (trimmed, in
+/// characters).
+const int flareCustomMaxLength = 20;
+
+/// Validation copy — Juno's verbatim set (Dec 1, 2026). Do not
+/// paraphrase.
+const String flareCustomErrorOneWord = 'Use one word only.';
+const String flareCustomErrorLength = 'Keep it to 20 letters or less.';
+const String flareCustomErrorLetters = 'Use letters only.';
+const String flareCustomErrorTaken = 'That word is already an option.';
+
+/// The collision set for a custom word (Juno §2c rule 6),
+/// lower-cased for the case-insensitive comparison: the preset
+/// types, the legacy type, the severity words, and the reserved
+/// flow words.
+final Set<String> _flareCustomBlocklist = {
+  for (final t in flareTypes) t.toLowerCase(),
+  'crash',
+  for (final s in flareSeverities) s.toLowerCase(),
+  'flare day',
+  'custom',
+};
+
+final RegExp _whitespacePattern = RegExp(r'\s');
+final RegExp _lettersOnlyPattern = RegExp(r'^\p{L}+$', unicode: true);
+
+/// Validates a raw custom type word (the sheet's input value).
+/// Returns Juno's verbatim error string for the first rule the
+/// word breaks, or null when the word is a valid custom type.
+/// The stored value is `raw.trim()` — exactly as typed, case
+/// preserved.
+String? flareCustomTypeError(String raw) {
+  final word = raw.trim();
+  if (word.isEmpty) return flareCustomErrorOneWord;
+  if (_whitespacePattern.hasMatch(word)) return flareCustomErrorOneWord;
+  if (word.length > flareCustomMaxLength) return flareCustomErrorLength;
+  if (!_lettersOnlyPattern.hasMatch(word)) return flareCustomErrorLetters;
+  if (_flareCustomBlocklist.contains(word.toLowerCase())) {
+    return flareCustomErrorTaken;
+  }
+  return null;
+}
+
+/// Whether [chip] reads as a CUSTOM type word on the read path:
+/// not a known vocabulary word (preset, legacy, severity, or the
+/// reserved tag), and itself a valid custom word under
+/// [flareCustomTypeError]. `Crash` is deliberately NOT a custom
+/// word (the validator's blocklist rejects it) — it surfaces
+/// only through [flareReadTypes], so the legacy vocabulary
+/// stays load-bearing on the read path.
+bool isFlareCustomType(String chip) =>
+    chip != flareTag &&
+    !flareReadTypes.contains(chip) &&
+    !flareSeverities.contains(chip) &&
+    flareCustomTypeError(chip) == null;
 
 /// Accessibility label for a late-add severity option (Juno
 /// Item 8): `Rough, severity 1 of 2` / `Really bad, severity 2 of 2`.
@@ -151,11 +238,16 @@ String? flareSeverityOf(QuickLogEntry entry) {
   return null;
 }
 
-/// The type words carried by a flare record's chips (pinned
-/// vocabulary only), in chip order.
+/// The type words carried by a flare record's chips, in chip
+/// order: the READ vocabulary ([flareReadTypes] — presets plus
+/// legacy `Crash`, displayed exactly as recorded) plus a custom
+/// word ([isFlareCustomType] — the chip that is neither the
+/// reserved [flareTag] nor a severity, Juno §2c rule 7), so a
+/// custom word surfaces on Home's logged-state display exactly
+/// like a preset.
 List<String> flareTypesOf(QuickLogEntry entry) => [
       for (final chip in parseFlareChips(entry.chips))
-        if (flareTypes.contains(chip)) chip,
+        if (flareReadTypes.contains(chip) || isFlareCustomType(chip)) chip,
     ];
 
 // ── Identity (spec §4.2; mirrors hasFeelingCheckIn) ──────────────────

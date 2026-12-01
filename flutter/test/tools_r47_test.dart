@@ -391,11 +391,14 @@ void main() {
     int base(int id) => 100000 + id * 1500;
     List<int> block(int id) => [for (var s = 0; s < 1500; s++) base(id) + s];
 
-    test('FIXED no-days: cancel whole block, then daily at block slot 0',
-        () async {
+    test('FIXED no-days: daily at block slot 0 scheduled FIRST, '
+        'then every NON-desired slot cancelled (Reminders train: '
+        'schedule-before-cancel — a live reminder never sits '
+        'disarmed mid-sync)', () async {
       final fake = FakeReminderNotificationService();
       await syncReminderAlarms(fake, model(_medsRow()));
-      expect(fake.cancelled, block(3));
+      expect(fake.cancelled,
+          [for (var s = 1; s < 1500; s++) base(3) + s]);
       expect(fake.daily, {base(3): '9:0'});
       expect(fake.weekly, isEmpty);
     });
@@ -750,7 +753,9 @@ void main() {
       await syncReminderAlarms(fake, model(daysRow));
       // Slots are the Calendar constants inside id 1's block.
       expect(fake.weekly, {101503: '3 8:30', 101504: '4 9:45'});
-      expect(fake.cancelled, hasLength(1500));
+      // Schedule-before-cancel (Reminders train): the two desired
+      // slots are NOT cancelled — 1498 of the block's 1500 are.
+      expect(fake.cancelled, hasLength(1498));
       for (final id in [...fake.cancelled, ...fake.weekly.keys]) {
         expect(isReserved(id), isFalse, reason: 'id $id is reserved');
         expect(id, inInclusiveRange(101500, 102999));

@@ -14,6 +14,9 @@ import 'package:tabs_lab/src/data/coach_memory_store.dart';
 import 'package:tabs_lab/src/data/cosmetics_service.dart';
 import 'package:tabs_lab/src/data/crash_reporting.dart';
 import 'package:tabs_lab/src/data/first_run_sync.dart';
+import 'package:tabs_lab/src/data/reminder_alarm_sync.dart';
+import 'package:tabs_lab/src/features/tools/reminders_screen.dart'
+    show parseReminderModels;
 import 'package:tabs_lab/src/data/knowledge_documents.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
@@ -1722,6 +1725,7 @@ class _AppFlowState extends State<AppFlow>
     _triggerMedicationChangeEventFlush();
     _triggerOnboardingSyncFlush();
     _firstRunResyncFuture ??= _runFirstRunResync();
+    _reminderVerifyFuture ??= _runReminderVerification();
     // Every home landing funnels through here (cold-start restore,
     // sign-in, onboarding completion): a stashed Daily Score
     // notification tap is delivered on the same landing.
@@ -1747,6 +1751,50 @@ class _AppFlowState extends State<AppFlow>
       // Unstamped → retried on the next launch. Silent by design:
       // the Settings Notifications page surfaces schedule errors
       // with their codes when the user goes there.
+    }
+  }
+
+  // Reminders train, item 2 fix spec (d) — the every-cold-start
+  // verification door. The once-per-install resync above is not
+  // enough on its own: an arming loop interrupted AFTER that
+  // run (a wipe-first reconcile, an app update, a plugin stall)
+  // used to leave an enabled reminder disarmed forever, because
+  // nothing ever read the pending set back. This door runs once
+  // per process (memoized below, beside the first-run future):
+  // it pulls the profile's reminders and the pending plugin ids,
+  // and only when an enabled in-range reminder is missing an
+  // expected slot does it run the full resync directly — which
+  // re-arms and re-verifies (see performReminderResync).
+  // Fire-and-forget and invisible by design (Juno condition 4):
+  // it never blocks home, never surfaces an error, prompt, or
+  // badge; a failed check simply leaves the next launch to try
+  // again.
+  Future<void>? _reminderVerifyFuture;
+
+  Future<void> _runReminderVerification() async {
+    try {
+      final service =
+          widget.notificationService ?? LocalReminderNotificationService();
+      final profile = await _tabsBackend.fetchProfile();
+      if (profile == null) return;
+      final models = parseReminderModels(
+          TabsBackend.decodeProfileList(profile['reminders']));
+      if (!models.any((r) => r.isEnabled)) return;
+      final pending = (await service.pendingRequests()).toSet();
+      final missing = models.any((r) =>
+          r.isEnabled &&
+          isReminderIdSchedulable(r.id) &&
+          expectedReminderPluginIds(r)
+              .any((id) => !pending.contains(id)));
+      if (!missing) return;
+      await performReminderResync(
+        backend: _tabsBackend,
+        settingsStore: SettingsStore(),
+        notifications: service,
+      );
+    } catch (_) {
+      // Silent by design (see the doc above): the heal's only
+      // failure consequence is a retry on the next launch.
     }
   }
 

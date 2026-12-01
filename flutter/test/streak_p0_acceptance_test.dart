@@ -408,7 +408,7 @@ void main() {
 
     test(
         'the founder\'s plan shape (daily peptide meds, a '
-        'blank-frequency med, a PT reminder, check-in done, 4 items '
+        'blank-frequency med, a PT reminder, check-in done, 3 items '
         'remaining) does NOT complete', () {
       final profile = <String, dynamic>{
         'medications': jsonEncode([
@@ -475,10 +475,13 @@ void main() {
           },
         ]),
       };
-      // Plan shape pin: every med (blank-frequency included) and
-      // the PT reminder are planned; with Desvenlafaxine +
-      // Ivabradine taken and the check-in done, exactly the
-      // founder's 4 items remain (BPC-157, SS-31, MOTS-c, PT).
+      // Plan shape pin: every med (blank-frequency included) is
+      // planned; the PT reminder is NOT — since the Reminders
+      // train (Dec 1, 2026) reminders are notifications only and
+      // never enter the plan. With Desvenlafaxine + Ivabradine
+      // taken and the check-in done, exactly 3 items remain
+      // (BPC-157, SS-31, MOTS-c), so the day still does NOT
+      // complete — now on the medications alone.
       final meds = <SummaryMedication>[];
       for (final row
           in TabsBackend.decodeProfileList(profile['medications'])) {
@@ -526,8 +529,8 @@ void main() {
         medicationCategoryId: medCat,
         goalsCategoryId: goalsCat,
       );
-      expect(plan.plannedCount, 6);
-      expect(plan.remainingCount, 4);
+      expect(plan.plannedCount, 5);
+      expect(plan.remainingCount, 3);
       expect(
         isSummaryComplete(
           feelingDayStart: dayStart,

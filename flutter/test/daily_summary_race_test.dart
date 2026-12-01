@@ -215,16 +215,27 @@ class RaceServer {
       return http.Response('{"success":true}', 200);
     }
     if (request.url.path == '/api/habits') {
+      // Reminders train (Dec 1, 2026): reminders no longer enter
+      // the plan, so the race vehicles are habits — four of them,
+      // each completing through the SAME serialized entry-write
+      // chain the reminder check-off used (habit completion posts
+      // its Round 41 entry via the loader's _postCompletionEntry).
       return http.Response(
         jsonEncode({
           'habits': [
-            {
-              'id': 'h1',
-              'title': 'Stretch',
-              'target_time': '07:15',
-              'created_at': '2026-01-01',
-              'logs': <String>[],
-            },
+            for (final (id, title) in [
+              ('h1', 'Stretch'),
+              ('h2', 'Walk'),
+              ('h3', 'Read'),
+              ('h4', 'Meditate'),
+            ])
+              {
+                'id': id,
+                'title': title,
+                'target_time': '07:15',
+                'created_at': '2026-01-01',
+                'logs': <String>[],
+              },
           ],
         }),
         200,
@@ -296,8 +307,8 @@ void main() {
     final h = harness();
     final now = DateTime.now();
     final items = await planItems(h.loader, now);
-    final salt = items['Salt pills']!;
-    final electrolytes = items['Electrolytes']!;
+    final stretch = items['Stretch']!;
+    final walk = items['Walk']!;
 
     // A pull goes in flight and parks (Home's own load / the
     // previous link's reconciling reload on a slow network). Both
@@ -305,9 +316,8 @@ void main() {
     // back-to-back tapping the founder described, at the loader
     // level whose write section is the thing being fixed.
     h.server.armPullGate();
-    final fA = h.loader.setReminderCompleted(salt, true, now: now);
-    final fB =
-        h.loader.setReminderCompleted(electrolytes, true, now: now);
+    final fA = h.loader.setHabitCompleted(stretch, true, now: now);
+    final fB = h.loader.setHabitCompleted(walk, true, now: now);
     await until(() => h.server.pullRequests >= 1,
         reason: 'first pull in flight');
     h.server.releasePullGate();
@@ -319,8 +329,8 @@ void main() {
         reason: 'both completions must stand in the log; got '
             '${completions.map((e) => '${e['id']}:${e['body']}').toList()}');
     expect(completions.map((e) => e['body']).toSet(), {
-      'Completed reminder: Salt pills',
-      'Completed reminder: Electrolytes',
+      'Completed habit: Stretch',
+      'Completed habit: Walk',
     });
     expect(completions.map((e) => e['id']).toSet(), hasLength(2),
         reason: 'each completion must own a distinct entry id');
@@ -358,19 +368,18 @@ void main() {
   });
 
   test(
-      'rapid-fire: five concurrent completions (3 reminders, '
-      'habit, med take) all land exactly once with distinct ids',
+      'rapid-fire: five concurrent completions (4 habits, '
+      'med take) all land exactly once with distinct ids',
       () async {
     final h = harness();
     final now = DateTime.now();
     final items = await planItems(h.loader, now);
 
     final results = await Future.wait<Object?>([
-      h.loader.setReminderCompleted(items['Salt pills']!, true, now: now),
-      h.loader
-          .setReminderCompleted(items['Electrolytes']!, true, now: now),
-      h.loader.setReminderCompleted(items['Magnesium']!, true, now: now),
       h.loader.setHabitCompleted(items['Stretch']!, true, now: now),
+      h.loader.setHabitCompleted(items['Walk']!, true, now: now),
+      h.loader.setHabitCompleted(items['Read']!, true, now: now),
+      h.loader.setHabitCompleted(items['Meditate']!, true, now: now),
       h.loader
           .setMedicationAction(items['Ivabradine']!, DoseStatus.taken,
               now: now)
@@ -384,10 +393,10 @@ void main() {
             'got ${completions.map((e) => '${e['id']}:${e['body']}').toList()}');
     expect(completions.map((e) => e['id']).toSet(), hasLength(5));
     expect(completions.map((e) => e['body']).toSet(), {
-      'Completed reminder: Salt pills',
-      'Completed reminder: Electrolytes',
-      'Completed reminder: Magnesium',
       'Completed habit: Stretch',
+      'Completed habit: Walk',
+      'Completed habit: Read',
+      'Completed habit: Meditate',
       'Took Ivabradine 7.5 mg',
     });
 
@@ -396,29 +405,29 @@ void main() {
     expect(
       after.plan.items.map((i) => i.title).toSet(),
       isNot(anyOf(
-        contains('Salt pills'),
-        contains('Electrolytes'),
-        contains('Magnesium'),
         contains('Stretch'),
+        contains('Walk'),
+        contains('Read'),
+        contains('Meditate'),
         contains('Ivabradine'),
       )),
     );
   });
 
   test(
-      'sequential double-completion of one reminder still yields '
+      'sequential double-completion of one habit still yields '
       'exactly one entry (idempotency preserved)', () async {
     final h = harness();
     final now = DateTime.now();
     final items = await planItems(h.loader, now);
-    final salt = items['Salt pills']!;
+    final stretch = items['Stretch']!;
 
-    expect(await h.loader.setReminderCompleted(salt, true, now: now),
+    expect(await h.loader.setHabitCompleted(stretch, true, now: now),
         isTrue);
-    expect(await h.loader.setReminderCompleted(salt, true, now: now),
+    expect(await h.loader.setHabitCompleted(stretch, true, now: now),
         isTrue);
     final matches = h.server.completions
-        .where((e) => e['body'] == 'Completed reminder: Salt pills')
+        .where((e) => e['body'] == 'Completed habit: Stretch')
         .toList();
     expect(matches, hasLength(1));
   });

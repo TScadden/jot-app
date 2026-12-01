@@ -118,7 +118,12 @@ class FirstRunReminderResync {
 ///   blob, parsed with the Reminders screen's own parser.
 ///
 /// Throws [FirstRunSyncException] (`PULL_FAILED` /
-/// `PROFILE_FAILED`) when either read fails. Crucially, a failed
+/// `PROFILE_FAILED`) when either read fails, and — since the
+/// Reminders train (item 2) — `REMINDER_RECONCILE_FAILED` /
+/// `REMINDER_NOT_ARMED` when the reminder reconcile reports a
+/// failure or the post-reconcile pending read-back finds an
+/// enabled reminder missing an expected slot (verify-and-heal;
+/// see the end of the function). Crucially, a failed
 /// reminders read NEVER reconciles against an empty list — that
 /// would cancel every user-reminder alarm on a guess.
 Future<void> performReminderResync({
@@ -159,5 +164,31 @@ Future<void> performReminderResync({
     throw const FirstRunSyncException('PROFILE_FAILED');
   }
   final rows = TabsBackend.decodeProfileList(profile['reminders']);
-  await reconcileReminderAlarms(notifications, parseReminderModels(rows));
+  final models = parseReminderModels(rows);
+  // Verify-and-heal (Reminders train, item 2 fix spec (d) — the
+  // open-loop arming fix). The pre-fix resync IGNORED the
+  // reconcile's result: a fully failed reminder reconcile still
+  // stamped the once-per-key done-flag, so the startup resync
+  // never retried, and nothing ever read the pending set back.
+  // Now: a reconcile that reports any failure throws
+  // REMINDER_RECONCILE_FAILED, and after a clean reconcile the
+  // pending ids are read back — every ENABLED in-range reminder
+  // must actually hold every expected slot, or the resync throws
+  // REMINDER_NOT_ARMED. Either throw leaves the done-flag
+  // unstamped (see [FirstRunReminderResync.runOnce]), so the
+  // next launch retries; the resync is idempotent, so retrying
+  // can never duplicate an alarm.
+  final reconciled = await reconcileReminderAlarms(notifications, models);
+  if (!reconciled) {
+    throw const FirstRunSyncException('REMINDER_RECONCILE_FAILED');
+  }
+  final pending = (await notifications.pendingRequests()).toSet();
+  for (final r in models) {
+    if (!r.isEnabled || !isReminderIdSchedulable(r.id)) continue;
+    final missing =
+        expectedReminderPluginIds(r).where((id) => !pending.contains(id));
+    if (missing.isNotEmpty) {
+      throw const FirstRunSyncException('REMINDER_NOT_ARMED');
+    }
+  }
 }

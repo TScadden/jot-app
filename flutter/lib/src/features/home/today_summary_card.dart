@@ -29,9 +29,11 @@ import 'package:tabs_lab/src/theme/slide_page_route.dart';
 /// - subtitle: the native `summaryText` ("N items remaining ·
 ///   M overdue" / "Everything planned for today is complete" /
 ///   "No plans recorded today");
-/// - Today's Plan: medications (Daily slot), enabled reminders, and
-///   habits with native's sort, overdue badges, and working
-///   complete / take / skip / undo actions;
+/// - Today's Plan: medications (Daily slot) and habits with
+///   native's sort, overdue badges, and working complete / take /
+///   skip actions. (Native also listed enabled reminders;
+///   the Reminders train, Dec 1, 2026, removed them — reminders
+///   are notifications only, never plan items.);
 /// - Trends: Sleep / Resting HR / Symptom comparisons with native's
 ///   exact strings; the refresh button re-runs the comparison load.
 ///
@@ -52,7 +54,7 @@ import 'package:tabs_lab/src/theme/slide_page_route.dart';
 ///   background through a serialized chain (see [_actionChain]),
 ///   so a slow or stalled connection never leaves a tapped row
 ///   sitting motionless and rapid back-to-back taps on different
-///   rows all register. A reminder/habit write that reports
+///   rows all register. A habit write that reports
 ///   failure restores its row on the reconciling reload — no
 ///   phantom completions. (Still no spinner and no count-up
 ///   replay — there are no animated numbers in this card.)
@@ -161,7 +163,7 @@ class TodaySummaryCard extends StatefulWidget {
 
   /// Celebration-delay fix (Nov 23, 2026) — invoked after each
   /// plan write LANDS through the card's action chain (habit
-  /// toggle, reminder toggle, med action: every completing write
+  /// toggle, med action: every completing write
   /// funnels through `_enqueueAction`). Home passes this so a
   /// write from THIS surface queues a Home completion evaluation
   /// immediately: before this seam, the card's writes bypassed
@@ -303,7 +305,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
   /// out NOW, the same frame as the tap, or remove it instantly
   /// when reduced motion is on. The loader write has NOT landed
   /// yet — it runs in the background through [_actionChain] and
-  /// the reconciling reload follows it; a failed reminder/habit
+  /// the reconciling reload follows it; a failed habit
   /// write restores the row via [_restoreItem]. [index] is the
   /// row's position in the currently rendered list (plan items
   /// minus [_goneItemIds]), captured at tap time so back-to-back
@@ -918,7 +920,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     });
   }
 
-  /// Failure rollback for reminder/habit toggles: the optimistic
+  /// Failure rollback for habit toggles: the optimistic
   /// exit is undone so the row honestly returns — no phantom
   /// completion. (Medication actions have no rollback: they
   /// return void and land device-locally first by design — the
@@ -953,8 +955,11 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     _slideOrVanish(item, _renderedIndexOf(item));
     _enqueueAction(() async {
       final ok = switch (item.kind) {
-        PlanItemKind.reminder =>
-          await _loader.setReminderCompleted(item, true),
+        // Reminders train (Dec 1, 2026): reminder rows are never
+        // produced or rendered anymore (notifications only), so
+        // this arm is unreachable — it exists only to keep the
+        // switch exhaustive over the stored-state kind enum.
+        PlanItemKind.reminder => true,
         PlanItemKind.habit =>
           await _loader.setHabitCompleted(item, true),
         PlanItemKind.medication => true, // unreachable (guard above)
@@ -1158,7 +1163,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
 /// items ever render (completed/resolved items are excluded from
 /// the plan data), so there is no dimmed/struck-through state and
 /// no Undo affordance here:
-/// - reminder/habit: a toggle button (unchecked circle; Round 49:
+/// - habit: a toggle button (unchecked circle; Round 49:
 ///   48dp hit area, glyph unchanged);
 /// - medication: a status icon, "{dose} · {slot}" line, and the
 ///   Take/Skip buttons (a pending or snoozed dose).
