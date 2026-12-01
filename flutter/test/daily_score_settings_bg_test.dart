@@ -19,13 +19,18 @@ import 'settings_r51_connstate_test.dart' as r51;
 ///   a NEUTRAL checking line — not the off copy, not the on copy,
 ///   not the enablement button, no grant claim at all.
 ///
-/// The card title (`Daily Score in the Background`) and the
-/// button label are unchanged from the drafted round.
+/// Juno condition C1 (Background Health Connect Sync package,
+/// Dec 1, 2026): the card title and both body branches were
+/// widened byte-exactly as ruled in JUNO-RULINGS.md §1b — the
+/// background grant also syncs workouts and health data, not
+/// just the Daily Score. The unknown branch
+/// (`Checking background access…`) and the button label are
+/// unchanged.
 
 const _offBody =
-    'Tabs can build your Daily Score in the background, so a score may be ready even on days you do not open the app. Android may delay background work to save battery, so a score is not guaranteed by a set time. To allow it, tap Open Health Connect Settings below, then tap Tabs, App permissions, Additional access, and turn on Background access.';
+    'Tabs can keep your Health Connect data up to date in the background, including workouts, and build your Daily Score, so your data and a score may be ready even on days you do not open the app. Android may delay background work to save battery, so updates are not guaranteed by a set time. To allow it, tap Open Health Connect Settings below, then tap Tabs, App permissions, Additional access, and turn on Background access.';
 const _onBody =
-    'Background access is on. Tabs can work on your Daily Score in the background a few times a day at most, and Android may delay that work to save battery. When a background run creates a new Daily Score, Tabs can notify you if notifications are turned on for Tabs.';
+    'Background access is on. Tabs can keep your Health Connect data up to date in the background, including workouts, and work on your Daily Score, a few times a day at most. Android may delay that work to save battery. When a background run creates a new Daily Score, Tabs can notify you if notifications are turned on for Tabs.';
 
 /// The r51 fake HC service with a controllable background-grant
 /// read (the base fake's real implementation would hit the
@@ -51,14 +56,14 @@ Future<void> _openCard(WidgetTester tester, _BgHc hc) async {
   await r51.pumpSettings(tester, backend: backend, map: {}, hc: hc);
   await r51.openConnectedApps(tester);
   await tester.scrollUntilVisible(
-    find.text('Daily Score in the Background'),
+    find.text('Background Health Sync'),
     200,
   );
   await tester.pumpAndSettle();
 }
 
 void main() {
-  group('Daily Score in the Background card (MF-7 / MF-10)', () {
+  group('Background Health Sync card (MF-7 / MF-10, Juno C1)', () {
     testWidgets('grant OFF: Juno-final off copy + settings button',
         (tester) async {
       await _openCard(
