@@ -198,6 +198,41 @@ void main() {
       );
     });
 
+    // Vera C-V1 regression: enumeration must be calendar-based.
+    // Epoch subtraction (subtract(Duration(days: i))) skips the
+    // 23-hour spring-forward day — 2026-03-08 in America/Denver —
+    // and shifts every earlier date one slot. These assertions
+    // only bite under a DST-observing local zone; verification
+    // runs under TZ=America/Denver (under UTC pre- and post-fix
+    // are indistinguishable).
+    test('window enumeration contains the spring-forward day', () {
+      final mar20 = DateTime(2026, 3, 20, 12);
+      final dates = hcWindowDates(windowDays: 16, now: mar20);
+      expect(dates, hasLength(16));
+      expect(dates.first, '2026-03-05');
+      expect(dates.last, '2026-03-20');
+      expect(dates, contains('2026-03-08'));
+      // No duplicates, no skips: every calendar day exactly once.
+      expect(dates.toSet(), hasLength(16));
+    });
+
+    test('due enumeration contains the spring-forward day', () {
+      final mar20 = DateTime(2026, 3, 20, 12);
+      final due = hcDueDays(
+          marks: const {}, type: 'restingHr', now: mar20, sweepDays: 16);
+      expect(due, hasLength(16));
+      expect(due, contains('2026-03-08'));
+    });
+
+    test('span counts calendar days across the spring-forward', () {
+      final mar20 = DateTime(2026, 3, 20, 12);
+      expect(
+        hcDueSpanDays(
+            dueDays: const ['2026-03-07', '2026-03-20'], now: mar20),
+        14,
+      );
+    });
+
     test('markers are the ruled strings', () {
       expect(HcCoverageStore.storageKey, 'hc-coverage-v1');
       expect(HcPassDiagnostics.marker, 'HC_DUE_PASS');

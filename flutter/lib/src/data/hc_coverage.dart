@@ -163,10 +163,14 @@ List<String> hcDueDays({
   required DateTime now,
   required int sweepDays,
 }) {
-  final today = DateTime(now.year, now.month, now.day);
   final out = <String>[];
   for (var i = sweepDays - 1; i >= 0; i--) {
-    final date = hcDateStr(today.subtract(Duration(days: i)));
+    // Calendar construction, not epoch subtraction: across a DST
+    // spring-forward, `subtract(Duration(days: i))` lands at
+    // 23:00 on the day before and skips the transition day
+    // entirely (Vera C-V1). The constructor normalizes month/
+    // year overflow and stays wall-clock correct.
+    final date = hcDateStr(DateTime(now.year, now.month, now.day - i));
     if (hcIsDue(date: date, markMs: marks[date]?[type], now: now)) {
       out.add(date);
     }
@@ -186,11 +190,14 @@ int hcDueSpanDays({
   required DateTime now,
 }) {
   if (dueDays.isEmpty) return 0;
-  final today = DateTime(now.year, now.month, now.day);
   final oldest = _dayStart(dueDays.first, now);
   if (oldest == null) return 0;
-  final oldestDay = DateTime(oldest.year, oldest.month, oldest.day);
-  return today.difference(oldestDay).inDays + 1;
+  // Span in calendar days: difference on UTC-normalized calendar
+  // copies, so a DST transition between the two dates cannot make
+  // the span undercount by a day (Vera C-V1).
+  final todayUtc = DateTime.utc(now.year, now.month, now.day);
+  final oldestUtc = DateTime.utc(oldest.year, oldest.month, oldest.day);
+  return todayUtc.difference(oldestUtc).inDays + 1;
 }
 
 /// The dates a successful read of [windowDays] (ending today,
@@ -199,10 +206,11 @@ List<String> hcWindowDates({
   required int windowDays,
   required DateTime now,
 }) {
-  final today = DateTime(now.year, now.month, now.day);
   return [
     for (var i = windowDays - 1; i >= 0; i--)
-      hcDateStr(today.subtract(Duration(days: i))),
+      // Calendar construction (see hcDueDays): epoch subtraction
+      // skips the DST spring-forward day.
+      hcDateStr(DateTime(now.year, now.month, now.day - i)),
   ];
 }
 
@@ -210,9 +218,10 @@ List<String> hcWindowDates({
 /// ([kHcWidestWindowDays] − 1). Anything older is pruned
 /// (DESIGN §2).
 String hcPruneFloor({required DateTime now}) {
-  final today = DateTime(now.year, now.month, now.day);
-  return hcDateStr(today.subtract(
-      const Duration(days: kHcWidestWindowDays - 1)));
+  // Calendar construction (see hcDueDays): epoch subtraction
+  // skips the DST spring-forward day.
+  return hcDateStr(
+      DateTime(now.year, now.month, now.day - (kHcWidestWindowDays - 1)));
 }
 
 /// Per-type counts for ONE due-days pass (DESIGN §5 diagnostics):
