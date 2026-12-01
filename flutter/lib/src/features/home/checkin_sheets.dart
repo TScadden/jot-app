@@ -172,6 +172,27 @@ final _promptStyle = TextStyle(
   color: NotelColors.textSecondary,
 );
 
+/// Refuses any edit whose NEW value contains whitespace
+/// (Reminders-train delta, Dec 1, 2026 — Juno §2c rule 2). The
+/// field can NEVER contain whitespace: typing a space, tab, or
+/// newline is a refused keystroke, and pasting a phrase is
+/// refused wholesale (the field is left unchanged) — a paste is
+/// invalid, never silently strip-and-joined the way
+/// `FilteringTextInputFormatter.deny(RegExp(r'\s'))` did
+/// ('brain fog' → 'brainfog').
+class _RefuseWhitespaceFormatter extends TextInputFormatter {
+  static final RegExp _whitespace = RegExp(r'\s');
+
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    if (_whitespace.hasMatch(newValue.text)) return oldValue;
+    return newValue;
+  }
+}
+
 /// The kind options block (prompt + four kinds in a 2×2 grid +
 /// the Custom tile), shared by the kind sheet and the amend
 /// sheet. [onTap] commits immediately, per the flow's
@@ -217,8 +238,18 @@ List<Widget> _kindOptions({
     // Reminders train, item 3 (Juno §2b): the fifth option is a
     // full-width `Custom` tile on its OWN row directly under the
     // unchanged 2×2 preset grid — the same full-width row
-    // position `Just log this` occupies below it.
-    _CustomKindTile(committing: committing, onCommitWord: onCustomWord),
+    // position `Just log this` occupies below it. On the amend
+    // sheet, a [selectedKind] that is not a preset is a custom
+    // word already on the record: the tile reflects it as the
+    // selected state showing that word (delta fix, Dec 1, 2026).
+    _CustomKindTile(
+      committing: committing,
+      onCommitWord: onCustomWord,
+      selectedWord: (selectedKind != null &&
+              !flareTypes.contains(selectedKind))
+          ? selectedKind
+          : null,
+    ),
   ];
 }
 
@@ -244,9 +275,15 @@ class _CustomKindTile extends StatefulWidget {
   final bool committing;
   final void Function(String word) onCommitWord;
 
+  /// The custom word already on the record being amended, or
+  /// null. When set, the collapsed tile shows THIS word in the
+  /// selected state instead of the plain `Custom` label.
+  final String? selectedWord;
+
   const _CustomKindTile({
     required this.committing,
     required this.onCommitWord,
+    this.selectedWord,
   });
 
   @override
@@ -255,7 +292,8 @@ class _CustomKindTile extends StatefulWidget {
 
 class _CustomKindTileState extends State<_CustomKindTile> {
   bool _open = false;
-  final TextEditingController _controller = TextEditingController();
+  late final TextEditingController _controller =
+      TextEditingController(text: widget.selectedWord ?? '');
   String? _error;
 
   @override
@@ -278,9 +316,9 @@ class _CustomKindTileState extends State<_CustomKindTile> {
   Widget build(BuildContext context) {
     if (!_open) {
       return CheckInSheetOption(
-        label: 'Custom',
+        label: widget.selectedWord ?? 'Custom',
         semanticsLabel: 'Custom, add your own word',
-        selected: false,
+        selected: widget.selectedWord != null,
         onTap: widget.committing
             ? null
             : () => setState(() => _open = true),
@@ -289,8 +327,8 @@ class _CustomKindTileState extends State<_CustomKindTile> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const CheckInSheetOption(
-          label: 'Custom',
+        CheckInSheetOption(
+          label: widget.selectedWord ?? 'Custom',
           semanticsLabel: 'Custom, add your own word',
           selected: true,
           onTap: null,
@@ -308,15 +346,26 @@ class _CustomKindTileState extends State<_CustomKindTile> {
           enabled: !widget.committing,
           autocorrect: false,
           textCapitalization: TextCapitalization.none,
+          // NOT maxLines 1: EditableText prepends its own
+          // singleLineFormatter (deny '\n' — a strip) BEFORE the
+          // user formatters when maxLines == 1, so a pasted
+          // newline would be silently stripped-and-joined before
+          // the refusal formatter could ever see it. With
+          // maxLines 2 the refusal formatter sees the newline and
+          // refuses the edit wholesale; the field still renders
+          // one line in practice because a newline can never land
+          // in it (and the keyboard stays the single-line text
+          // keyboard via the explicit keyboardType).
+          maxLines: 2,
+          keyboardType: TextInputType.text,
           maxLength: flareCustomMaxLength,
           maxLengthEnforcement: MaxLengthEnforcement.enforced,
           inputFormatters: [
-            FilteringTextInputFormatter.deny(RegExp(r'\s')),
+            _RefuseWhitespaceFormatter(),
           ],
           style: TextStyle(color: NotelColors.textPrimary, fontSize: 16),
           decoration: InputDecoration(
             hintText: 'One word',
-            helperText: 'One word only, up to 20 letters.',
             errorText: _error,
             counterText: '',
             border: OutlineInputBorder(
@@ -326,6 +375,19 @@ class _CustomKindTileState extends State<_CustomKindTile> {
           onChanged: (_) {
             if (_error != null) setState(() => _error = null);
           },
+        ),
+        // Juno §2c copy table: the helper line is ALWAYS visible
+        // while the input is open. InputDecoration.helperText
+        // cannot do that (it is hidden whenever errorText shows),
+        // so the line renders as a persistent widget under the
+        // field instead (delta fix, Dec 1, 2026).
+        const SizedBox(height: 4),
+        Text(
+          'One word only, up to 20 letters.',
+          style: TextStyle(
+            color: NotelColors.textSecondary,
+            fontSize: 12,
+          ),
         ),
         const SizedBox(height: 8),
         CheckInSheetOption(

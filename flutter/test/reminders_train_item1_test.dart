@@ -131,6 +131,84 @@ void main() {
     });
   });
 
+  group('cache-load strip — a pre-upgrade cached blob never '
+      'renders a reminder row (delta fix)', () {
+    test('a cached blob JSON containing a reminder item loads '
+        'with ZERO reminder items; fromJson parse-compat is '
+        'untouched', () async {
+      const stored = TodayPlanData(
+        items: [
+          TodayPlanItem(
+            kind: PlanItemKind.medication,
+            id: 'med_k1_Daily',
+            title: 'Ivabradine',
+            timeDisplay: 'Daily',
+            isCompleted: false,
+          ),
+          TodayPlanItem(
+            kind: PlanItemKind.reminder,
+            id: 'rem_9',
+            title: 'Take meds',
+            timeDisplay: '10:00',
+            isCompleted: false,
+            reminderId: 9,
+            reminderHour: 10,
+            reminderMinute: 0,
+          ),
+        ],
+        plannedCount: 2,
+        remainingCount: 2,
+        overdueCount: 0,
+        summaryText: '2 items remaining',
+      );
+      // Parse compatibility stays: fromJson alone still surfaces
+      // the reminder item exactly as stored.
+      final parsedOnly = TodayPlanData.fromJson(
+        jsonDecode(jsonEncode(stored.toJson()))
+            as Map<String, dynamic>,
+      );
+      expect(
+        parsedOnly!.items
+            .where((i) => i.kind == PlanItemKind.reminder),
+        hasLength(1),
+      );
+
+      final mem = <String, String>{};
+      final cache = TodaySummaryCache.testInstance();
+      cache.debugSetStore(
+        read: (k) async => mem[k],
+        write: (k, v) async => mem[k] = v,
+        delete: (k) async => mem.remove(k),
+      );
+      mem[TodaySummaryCache.storageKey] = jsonEncode({
+        'ownerEmail': 'a@x.com',
+        'date': '2026-11-30',
+        'plan': stored.toJson(),
+        'trends': const [],
+      });
+      final loaded =
+          await cache.load(email: 'a@x.com', todayStr: '2026-11-30');
+      expect(loaded, isNotNull);
+      expect(
+        loaded!.plan.items
+            .where((i) => i.kind == PlanItemKind.reminder),
+        isEmpty,
+        reason: 'the materialized cached plan carries no '
+            'reminder rows for the card to render or toggle',
+      );
+      expect(loaded.plan.items.map((i) => i.title), ['Ivabradine']);
+      // The synchronous snapshot path materializes the same
+      // stripped plan.
+      final snap =
+          cache.snapshot(email: 'a@x.com', todayStr: '2026-11-30');
+      expect(
+        snap!.plan.items
+            .where((i) => i.kind == PlanItemKind.reminder),
+        isEmpty,
+      );
+    });
+  });
+
   group('attestation — remindersResolved is inert (Juno §1.4)', () {
     // A feeling day whose plan is fully resolved on the legs that
     // still count (medications + habits) and EMPTY (nothing

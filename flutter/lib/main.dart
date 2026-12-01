@@ -1773,6 +1773,25 @@ class _AppFlowState extends State<AppFlow>
 
   Future<void> _runReminderVerification() async {
     try {
+      // Delta fix (Dec 1, 2026): never race the first-run resync.
+      // Both doors fire from _kickFirstRunResync, and a verification
+      // that read the pending set while the resync was still
+      // scheduling could launch a SECOND concurrent
+      // performReminderResync — interleaved schedule/cancel loops,
+      // the open-loop interleave class this package exists to kill.
+      // Chain onto the SAME memoized future the resync uses and
+      // run only after it settles, success or failure. This stays
+      // fire-and-forget from the caller's side and never blocks
+      // home landing.
+      final resyncFuture = _firstRunResyncFuture;
+      if (resyncFuture != null) {
+        try {
+          await resyncFuture;
+        } catch (_) {
+          // Settled with a failure: verification still runs — a
+          // failed resync is exactly when the heal matters.
+        }
+      }
       final service =
           widget.notificationService ?? LocalReminderNotificationService();
       final profile = await _tabsBackend.fetchProfile();
