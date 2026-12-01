@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/main.dart';
 import 'package:tabs_lab/src/data/auth_api.dart';
 import 'package:tabs_lab/src/features/auth/login_screen.dart';
+import 'package:tabs_lab/src/features/splash/splash_screen.dart';
 
 import 'test_helpers.dart';
 
@@ -190,14 +191,22 @@ void main() {
 
   testWidgets('app flow reveals welcome after splash exit', (tester) async {
     await tester.pumpWidget(const TabsLabApp());
-    // Splash entry visible first.
-    expect(find.text('Health & Symptom Intelligence'), findsOneWidget);
-    // Advance past entry (650ms) + hold (1200ms) + exit (650ms).
-    await tester.pump(const Duration(milliseconds: 1900));
-    await tester.pump(const Duration(milliseconds: 700));
+    // Splash visible first (the opening has no text at all — its
+    // presence is the trace CustomPaint carrying the ship marker).
+    expect(find.byType(SplashScreen), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('tabs_opening_trace_v2')),
+      findsOneWidget,
+    );
+    // Advance past the opening (3900ms) + exit sweep (550ms,
+    // with the same +100ms slack the old 1900/700 pumps carried —
+    // the exit ticker starts a frame after the dismissal timer).
+    await tester.pump(const Duration(milliseconds: 3900));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 650));
     await tester.pump();
     expect(find.text('For the days that'), findsOneWidget);
-    expect(find.text('Health & Symptom Intelligence'), findsNothing);
+    expect(find.byType(SplashScreen), findsNothing);
   });
 
   testWidgets('login screen honors initialRegisterMode=false', (tester) async {

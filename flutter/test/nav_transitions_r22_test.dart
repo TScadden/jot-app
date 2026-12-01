@@ -114,9 +114,10 @@ void main() {
         isA<SlidePageTransitionsBuilder>(),
       );
       expect(theme.scaffoldBackgroundColor, NotelColors.background);
-      // Drain the splash timers so the test ends clean.
-      await tester.pump(const Duration(milliseconds: 1900));
-      await tester.pump(const Duration(milliseconds: 700));
+      // Drain the splash timers so the test ends clean
+      // (3900ms opening + 550ms exit).
+      await tester.pump(const Duration(milliseconds: 3900));
+      await tester.pump(const Duration(milliseconds: 550));
       await tester.pump();
     });
   });

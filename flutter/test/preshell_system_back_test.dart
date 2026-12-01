@@ -98,7 +98,7 @@ Future<void> pumpPushedFlow(
 
 /// Pushes the real [AppFlow] (the _FlowStage machine) over a
 /// minimal launcher page and fast-forwards past the splash
-/// (650 entry + 1200 hold + 650 exit), landing on Welcome with no
+/// (3900ms opening + 550ms exit), landing on Welcome with no
 /// stored session.
 Future<void> pumpPushedAppFlow(WidgetTester tester) async {
   tester.view.physicalSize = const Size(1080, 3400);
@@ -137,8 +137,8 @@ Future<void> pumpPushedAppFlow(WidgetTester tester) async {
   await tester.pump();
   await tester.tap(find.text('OPEN APP'));
   await tester.pump();
-  await tester.pump(const Duration(milliseconds: 1850));
-  await tester.pump(const Duration(milliseconds: 650));
+  await tester.pump(const Duration(milliseconds: 3900));
+  await tester.pump(const Duration(milliseconds: 550));
   await tester.pump();
 }
 
@@ -331,8 +331,8 @@ void main() {
       await tester.pump();
       await tester.tap(find.text('OPEN APP'));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 1850));
-      await tester.pump(const Duration(milliseconds: 650));
+      await tester.pump(const Duration(milliseconds: 3900));
+      await tester.pump(const Duration(milliseconds: 550));
       await tester.pump();
       expectAppFlowAlive(tester);
       expect(find.byType(EmailVerificationScreen), findsOneWidget);
