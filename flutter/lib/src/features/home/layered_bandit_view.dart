@@ -70,6 +70,35 @@ abstract final class BanditTimeline {
       steps.fold(0, (sum, s) => sum + s.durationMs);
 }
 
+/// The tap reaction's timeline (Bandit tap cosmetics, Dec 1,
+/// 2026): while the Home slot plays the reaction, this table
+/// drives the eye-band patch state and the moving group's rigid
+/// vertical offset (dy in 832×992 frame px, negative = up).
+/// Eyes open at rest, lids close as the hop rises, one full
+/// blink (state 4) held across the −28 px peak, then the settle
+/// back to the exact state-0 composite. Durations sum to
+/// exactly 1250 ms == BanditReadingSlot.tapDuration — the
+/// slot's timer owns the reaction's start/stop; this table only
+/// steps while the slot holds the reaction open. Pinned by
+/// bandit_tap_cosmetics_test.dart.
+abstract final class BanditTapReaction {
+  static const List<({int durationMs, int eyeState, int dy})> steps = [
+    (durationMs: 167, eyeState: 0, dy: 0),
+    (durationMs: 83, eyeState: 1, dy: -3),
+    (durationMs: 83, eyeState: 2, dy: -8),
+    (durationMs: 84, eyeState: 3, dy: -14),
+    (durationMs: 125, eyeState: 4, dy: -22),
+    (durationMs: 83, eyeState: 4, dy: -28),
+    (durationMs: 83, eyeState: 3, dy: -22),
+    (durationMs: 84, eyeState: 2, dy: -14),
+    (durationMs: 83, eyeState: 1, dy: -7),
+    (durationMs: 375, eyeState: 0, dy: 0),
+  ];
+
+  static int get totalMs =>
+      steps.fold(0, (sum, s) => sum + s.durationMs);
+}
+
 /// The eye-band rectangle in the 832×992 frame, from the art
 /// package's assets_manifest.json (bandRect x 277, y 271, w 278,
 /// h 101) — independently confirmed against the v9 loop itself
@@ -99,6 +128,12 @@ abstract final class BanditBandRect {
 /// renders the state-0 still composite. The head never moves in
 /// the reading loop (blink only — the v9 audit), so the shades
 /// layer is a static overlay and blinks happen under the lenses.
+///
+/// Tap reaction (Dec 1, 2026): the Home slot may opt in via
+/// [LayeredBanditView.reactionPlaying] — while it plays, the
+/// [BanditTapReaction] timeline drives the eye patches and one
+/// rigid vertical translate of the Bandit + eyes + book + shades
+/// group; the chair never moves. Store previews never opt in.
 class LayeredBanditView extends StatefulWidget {
   final BanditSelection selection;
 
@@ -114,12 +149,25 @@ class LayeredBanditView extends StatefulWidget {
   final String? semanticLabel;
   final bool excludeSemantics;
 
+  /// Opt-in tap reaction (the Home slot only — Gem Store hero /
+  /// card / detail previews leave this false and are unaffected).
+  /// While true, the [BanditTapReaction] timeline supersedes the
+  /// blink loop: the eye-band patch follows the reaction step and
+  /// Bandit base + eye patch + book + shades translate together
+  /// as ONE rigid group (the chair layer never moves). The
+  /// caller owns the duration — the Home slot passes its
+  /// tap-playing state, driven by BanditReadingSlot.tapDuration.
+  /// When this goes false the reaction state clears and the
+  /// blink loop resumes.
+  final bool reactionPlaying;
+
   const LayeredBanditView({
     super.key,
     required this.selection,
     this.animate = true,
     this.semanticLabel,
     this.excludeSemantics = false,
+    this.reactionPlaying = false,
   });
 
   static const double frameAspect = 832 / 992;
@@ -142,6 +190,11 @@ class LayeredBanditView extends StatefulWidget {
 class _LayeredBanditViewState extends State<LayeredBanditView> {
   int _step = 0;
   Timer? _timer;
+
+  /// Current [BanditTapReaction] step while the tap reaction
+  /// plays; −1 when not reacting.
+  int _reactionStep = -1;
+  Timer? _reactionTimer;
 
   bool get _motionOn {
     if (!widget.animate) return false;
@@ -166,6 +219,29 @@ class _LayeredBanditViewState extends State<LayeredBanditView> {
   }
 
   void _syncTimer() {
+    // The tap reaction supersedes the blink loop while it plays
+    // (motion gating mirrors the blink's: reduced motion wins,
+    // so a reaction requested with motion off never steps and
+    // the state-0 still composite renders).
+    if (widget.reactionPlaying && _motionOn) {
+      _timer?.cancel();
+      _timer = null;
+      if (_reactionStep < 0) {
+        _reactionStep = 0;
+        _scheduleReactionTimer();
+      }
+      return;
+    }
+    // Not reacting: clear any reaction state and run the blink
+    // loop as before. The blink loop restarts from step 0 after
+    // a reaction — its first and last frames are the same
+    // state-0 composite, so the hand-off has no visible seam.
+    _reactionTimer?.cancel();
+    _reactionTimer = null;
+    if (_reactionStep >= 0) {
+      _reactionStep = -1;
+      _step = 0;
+    }
     if (_motionOn) {
       _timer ??= Timer(
         Duration(milliseconds: BanditTimeline.steps[_step].durationMs),
@@ -178,6 +254,30 @@ class _LayeredBanditViewState extends State<LayeredBanditView> {
     }
   }
 
+  void _scheduleReactionTimer() {
+    _reactionTimer?.cancel();
+    _reactionTimer = Timer(
+      Duration(
+        milliseconds: BanditTapReaction.steps[_reactionStep].durationMs,
+      ),
+      _advanceReaction,
+    );
+  }
+
+  void _advanceReaction() {
+    _reactionTimer = null;
+    if (!mounted) return;
+    final next = _reactionStep + 1;
+    if (next >= BanditTapReaction.steps.length) {
+      // The table is exhausted; the final step IS the state-0
+      // composite, so hold it until the owner (the slot's
+      // tapDuration timer) clears reactionPlaying.
+      return;
+    }
+    setState(() => _reactionStep = next);
+    if (widget.reactionPlaying && _motionOn) _scheduleReactionTimer();
+  }
+
   void _advance() {
     _timer = null;
     if (!mounted) return;
@@ -188,6 +288,7 @@ class _LayeredBanditViewState extends State<LayeredBanditView> {
   @override
   void dispose() {
     _timer?.cancel();
+    _reactionTimer?.cancel();
     super.dispose();
   }
 
@@ -202,7 +303,11 @@ class _LayeredBanditViewState extends State<LayeredBanditView> {
   @override
   Widget build(BuildContext context) {
     final selection = widget.selection;
-    final eyeState = BanditTimeline.steps[_step].eyeState;
+    final reacting = _reactionStep >= 0;
+    final eyeState = reacting
+        ? BanditTapReaction.steps[_reactionStep].eyeState
+        : BanditTimeline.steps[_step].eyeState;
+    final frameDy = reacting ? BanditTapReaction.steps[_reactionStep].dy : 0;
     final stack = AspectRatio(
       aspectRatio: LayeredBanditView.frameAspect,
       child: LayoutBuilder(
@@ -212,35 +317,58 @@ class _LayeredBanditViewState extends State<LayeredBanditView> {
           return Stack(
             fit: StackFit.expand,
             children: [
+              // The chair layer NEVER moves.
               _layer(
                 LayeredBanditView.chairAsset(selection.chair),
                 const ValueKey('layered_chair'),
               ),
-              _layer(
-                LayeredBanditView.banditAsset(selection.bandit),
-                const ValueKey('layered_bandit_base'),
-              ),
-              if (eyeState > 0)
-                Positioned(
-                  left: BanditBandRect.left / BanditBandRect.frameWidth * w,
-                  top: BanditBandRect.top / BanditBandRect.frameHeight * h,
-                  width: BanditBandRect.width / BanditBandRect.frameWidth * w,
-                  height:
-                      BanditBandRect.height / BanditBandRect.frameHeight * h,
-                  child: _layer(
-                    LayeredBanditView.eyesAsset(selection.bandit, eyeState),
-                    ValueKey('layered_bandit_eyes_$eyeState'),
-                  ),
+              // Bandit base + eye patch + book + shades move as
+              // ONE rigid group during the tap reaction (offset 0
+              // whenever the reaction is not playing, so the
+              // resting composite is exactly the layered composite
+              // as before). No scale, no rotation, no per-layer
+              // drift — the layers stay in lockstep.
+              Transform.translate(
+                key: const ValueKey('layered_reaction_group'),
+                offset: Offset(0, frameDy / BanditBandRect.frameHeight * h),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _layer(
+                      LayeredBanditView.banditAsset(selection.bandit),
+                      const ValueKey('layered_bandit_base'),
+                    ),
+                    if (eyeState > 0)
+                      Positioned(
+                        left:
+                            BanditBandRect.left / BanditBandRect.frameWidth * w,
+                        top:
+                            BanditBandRect.top / BanditBandRect.frameHeight * h,
+                        width:
+                            BanditBandRect.width / BanditBandRect.frameWidth * w,
+                        height: BanditBandRect.height /
+                            BanditBandRect.frameHeight *
+                            h,
+                        child: _layer(
+                          LayeredBanditView.eyesAsset(
+                            selection.bandit,
+                            eyeState,
+                          ),
+                          ValueKey('layered_bandit_eyes_$eyeState'),
+                        ),
+                      ),
+                    _layer(
+                      LayeredBanditView.bookAsset(selection.book),
+                      const ValueKey('layered_book'),
+                    ),
+                    if (selection.shades != null)
+                      _layer(
+                        LayeredBanditView.shadesAsset(selection.shades!),
+                        const ValueKey('layered_shades'),
+                      ),
+                  ],
                 ),
-              _layer(
-                LayeredBanditView.bookAsset(selection.book),
-                const ValueKey('layered_book'),
               ),
-              if (selection.shades != null)
-                _layer(
-                  LayeredBanditView.shadesAsset(selection.shades!),
-                  const ValueKey('layered_shades'),
-                ),
             ],
           );
         },

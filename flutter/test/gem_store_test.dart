@@ -543,7 +543,10 @@ void main() {
   // ── Home slot with cosmetics ────────────────────────────────
 
   group('BanditReadingSlot with an equipped look', () {
-    tearDown(() => debugBanditSlotMotionOverride = null);
+    tearDown(() {
+      debugBanditSlotMotionOverride = null;
+      debugLayeredBanditMotionOverride = null;
+    });
 
     CosmeticsService serviceWith(BanditSelection selection) {
       final fake = FakeStoreBackend();
@@ -565,10 +568,11 @@ void main() {
       return service;
     }
 
-    testWidgets('non-default look renders the layered view; taps do nothing', (
-      tester,
-    ) async {
+    testWidgets(
+        'non-default look renders the layered view; taps play the reaction',
+        (tester) async {
       debugBanditSlotMotionOverride = true;
+      debugLayeredBanditMotionOverride = true;
       final service = serviceWith(
         BanditSelection.defaults.withItem(
           CosmeticCatalog.banditRose,
@@ -586,11 +590,37 @@ void main() {
       );
       expect(layered.selection.bandit.id, 'bandit_rose');
       expect(layered.animate, isTrue);
+      expect(layered.reactionPlaying, isFalse);
       await tester.tap(find.byKey(const ValueKey('bandit_reading_tap_target')));
       await tester.pump();
-      // No tap reaction with cosmetics equipped (Otto decision):
-      // the layered view is still what's on screen.
+      // Tap reaction with cosmetics equipped (Dec 1, 2026): the
+      // layered view stays on screen and the reaction plays in it.
       expect(find.byType(LayeredBanditView), findsOneWidget);
+      expect(
+        tester
+            .widget<LayeredBanditView>(find.byType(LayeredBanditView))
+            .reactionPlaying,
+        isTrue,
+      );
+      // At the hop peak the moving group is translated up.
+      await tester.pump(const Duration(milliseconds: 620));
+      final group = tester.widget<Transform>(
+        find.byKey(const ValueKey('layered_reaction_group')),
+      );
+      expect(group.transform.getTranslation().y, lessThan(0));
+      // After tapDuration the slot is back to the plain layered
+      // view: reaction off, group offset back to zero.
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(
+        tester
+            .widget<LayeredBanditView>(find.byType(LayeredBanditView))
+            .reactionPlaying,
+        isFalse,
+      );
+      final rested = tester.widget<Transform>(
+        find.byKey(const ValueKey('layered_reaction_group')),
+      );
+      expect(rested.transform.getTranslation().y, 0);
       await tester.pumpWidget(const MaterialApp(home: SizedBox()));
     });
 
