@@ -78,24 +78,28 @@ abstract final class BanditTimeline {
 /// leaves the chair: the scale never exceeds 1.0, so nothing
 /// ever stretches or lifts off the seat. Eyes open at rest,
 /// lids close as the squash deepens, one full blink (state 4)
-/// held across the two deepest steps (peak squash 0.940), then
+/// held across the two deepest steps (peak squash 0.965), then
 /// a rebound, a smaller second settle dip, and back to the
-/// exact state-0 composite. Durations sum to exactly 1250 ms
-/// == BanditReadingSlot.tapDuration — the slot's timer owns
-/// the reaction's start/stop; this table only steps while the
-/// slot holds the reaction open. Pinned by
-/// bandit_tap_cosmetics_test.dart.
+/// exact state-0 composite. The squash is deliberately shallow
+/// (revision round 2): a deeper squash pulls his silhouette
+/// away from the chair back and leaves empty space behind him,
+/// so the chair also follows the squash at half depth about
+/// the same anchor (see [chairFollowFactor]). Durations sum
+/// to exactly 1250 ms == BanditReadingSlot.tapDuration — the
+/// slot's timer owns the reaction's start/stop; this table
+/// only steps while the slot holds the reaction open. Pinned
+/// by bandit_tap_cosmetics_test.dart.
 abstract final class BanditTapReaction {
   static const List<({int durationMs, int eyeState, double squash})> steps = [
     (durationMs: 150, eyeState: 0, squash: 1.000),
-    (durationMs: 80, eyeState: 1, squash: 0.990),
-    (durationMs: 80, eyeState: 2, squash: 0.972),
-    (durationMs: 85, eyeState: 3, squash: 0.954),
-    (durationMs: 140, eyeState: 4, squash: 0.940),
-    (durationMs: 110, eyeState: 4, squash: 0.946),
-    (durationMs: 80, eyeState: 3, squash: 0.968),
-    (durationMs: 80, eyeState: 2, squash: 0.988),
-    (durationMs: 95, eyeState: 1, squash: 0.980),
+    (durationMs: 80, eyeState: 1, squash: 0.994),
+    (durationMs: 80, eyeState: 2, squash: 0.984),
+    (durationMs: 85, eyeState: 3, squash: 0.973),
+    (durationMs: 140, eyeState: 4, squash: 0.965),
+    (durationMs: 110, eyeState: 4, squash: 0.969),
+    (durationMs: 80, eyeState: 3, squash: 0.981),
+    (durationMs: 80, eyeState: 2, squash: 0.993),
+    (durationMs: 95, eyeState: 1, squash: 0.988),
     (durationMs: 350, eyeState: 0, squash: 1.000),
   ];
 
@@ -108,9 +112,19 @@ abstract final class BanditTapReaction {
   static const double anchorFrameY = 742.0;
 
   /// Horizontal compensation for the squash: scaleX =
-  /// 1 + (1 − squash) × widenFactor, a slight widen as the
-  /// group squashes down.
-  static const double widenFactor = 0.45;
+  /// 1 + (1 − squash) × widenFactor, a widen as the group
+  /// squashes down so his sides press outward toward the chair.
+  static const double widenFactor = 0.9;
+
+  /// How much of the group's squash the chair follows: the
+  /// chair's own anchored scaleY is
+  /// 1 − chairFollowFactor × (1 − squash), so at the peak the
+  /// chair settles at half the group's depth about the same
+  /// seat anchor (its scaleX stays exactly 1.0 and it never
+  /// translates), keeping his back registered against the
+  /// backrest through the motion. At rest the chair transform
+  /// is exactly the identity, like the group's.
+  static const double chairFollowFactor = 0.5;
 
   static int get totalMs =>
       steps.fold(0, (sum, s) => sum + s.durationMs);
@@ -149,11 +163,13 @@ abstract final class BanditBandRect {
 /// Tap reaction (Dec 1, 2026): the Home slot may opt in via
 /// [LayeredBanditView.reactionPlaying] — while it plays, the
 /// [BanditTapReaction] timeline drives the eye patches and one
-/// seated anchored squash-and-stretch of the Bandit + eyes +
-/// book + shades group (a vertical scale about the seat
-/// contact point, with a slight compensating widen; Bandit
-/// never leaves the chair); the chair never moves. Store
-/// previews never opt in.
+/// shallow seated anchored squash-and-stretch of the Bandit +
+/// eyes + book + shades group (a vertical scale about the seat
+/// contact point, with a compensating widen; Bandit never
+/// leaves the chair); the chair follows the squash at half
+/// depth about the same anchor, never translating, so his back
+/// stays registered against the backrest. Both transforms are
+/// exactly the identity at rest. Store previews never opt in.
 class LayeredBanditView extends StatefulWidget {
   final BanditSelection selection;
 
@@ -175,7 +191,8 @@ class LayeredBanditView extends StatefulWidget {
   /// blink loop: the eye-band patch follows the reaction step and
   /// Bandit base + eye patch + book + shades squash together as
   /// ONE group, anchored at the seat contact point so Bandit
-  /// stays seated (the chair layer never moves). The caller owns
+  /// stays seated (the chair follows at half depth about the
+  /// same anchor and never translates). The caller owns
   /// the duration — the Home slot passes its tap-playing state,
   /// driven by BanditReadingSlot.tapDuration. When this goes
   /// false the reaction state clears and the blink loop resumes.
@@ -331,6 +348,10 @@ class _LayeredBanditViewState extends State<LayeredBanditView> {
         ? BanditTapReaction.steps[_reactionStep].squash
         : 1.0;
     final scaleX = 1 + (1 - squash) * BanditTapReaction.widenFactor;
+    // The chair settles at half the group's depth: exactly 1.0
+    // (identity) whenever the group is not squashing.
+    final chairSquash =
+        1 - BanditTapReaction.chairFollowFactor * (1 - squash);
     final stack = AspectRatio(
       aspectRatio: LayeredBanditView.frameAspect,
       child: LayoutBuilder(
@@ -346,17 +367,32 @@ class _LayeredBanditViewState extends State<LayeredBanditView> {
           return Stack(
             fit: StackFit.expand,
             children: [
-              // The chair layer NEVER moves.
-              _layer(
-                LayeredBanditView.chairAsset(selection.chair),
-                const ValueKey('layered_chair'),
+              // The chair layer sits OUTSIDE the group transform
+              // under its OWN anchored follow transform: it
+              // settles at half the group's squash depth about
+              // the same seat contact point (scaleX exactly 1.0,
+              // no translation — its anchor maps to itself too),
+              // so the backrest stays registered against his back
+              // as he squashes instead of leaving empty space
+              // behind him. At rest (squash 1.0) this transform is
+              // exactly the identity.
+              Transform(
+                key: const ValueKey('layered_chair_squash'),
+                transform: Matrix4.identity()
+                  ..translateByDouble(anchorX, anchorY, 0, 1)
+                  ..scaleByDouble(1.0, chairSquash, 1, 1)
+                  ..translateByDouble(-anchorX, -anchorY, 0, 1),
+                child: _layer(
+                  LayeredBanditView.chairAsset(selection.chair),
+                  const ValueKey('layered_chair'),
+                ),
               ),
               // Bandit base + eye patch + book + shades squash as
               // ONE group during the tap reaction: a vertical
-              // scale (with a slight compensating widen) anchored
-              // at the seat contact point, so the anchor maps to
-              // itself and Bandit stays seated — he never leaves
-              // the chair. At rest (squash 1.0) the transform is
+              // scale (with a compensating widen) anchored at the
+              // seat contact point, so the anchor maps to itself
+              // and Bandit stays seated — he never leaves the
+              // chair. At rest (squash 1.0) the transform is
               // exactly the identity, so the resting composite is
               // exactly the layered composite as before. No
               // rotation, no per-layer drift — the layers stay in

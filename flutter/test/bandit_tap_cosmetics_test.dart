@@ -19,12 +19,16 @@ import 'package:tabs_lab/src/features/home/layered_bandit_view.dart';
 /// * a tap plays the reaction for a fully mixed look (incl.
 ///   shades) and for looks where ONLY bandit / chair / book /
 ///   shades is non-default;
-/// * during the reaction the chair layer is untransformed and
-///   outside the group, while Bandit base + eye patch + book +
-///   shades share ONE anchored squash: scaleY in [0.94, 1.0] at
-///   every step (never > 1.0 — nothing stretches or lifts), and
-///   the seat contact anchor (frame (416, 742)) maps to itself
-///   under the group matrix, so the seat contact never breaks;
+/// * during the reaction the chair layer is outside the group
+///   under its own anchored follow transform (scaleX exactly
+///   1.0, scaleY at half the group's depth, its seat anchor
+///   mapping to itself — it never translates), while Bandit
+///   base + eye patch + book + shades share ONE anchored
+///   squash: scaleY in [0.965, 1.0] at every step (never > 1.0
+///   — nothing stretches or lifts), the seat contact anchor
+///   (frame (416, 742)) maps to itself under the group matrix,
+///   so the seat contact never breaks, and the group's retreat
+///   relative to the chair at backrest height stays bounded;
 /// * a mid-reaction re-tap does not restart the reaction — it
 ///   ends 1250 ms after the FIRST tap;
 /// * after 1250 ms the slot is back to the plain layered view
@@ -56,9 +60,13 @@ void main() {
   }
 
   const groupKey = ValueKey('layered_reaction_group');
+  const chairKey = ValueKey('layered_chair_squash');
 
   Matrix4 groupMatrix(WidgetTester tester) =>
       tester.widget<Transform>(find.byKey(groupKey)).transform;
+
+  Matrix4 chairMatrix(WidgetTester tester) =>
+      tester.widget<Transform>(find.byKey(chairKey)).transform;
 
   /// The group's vertical scale (matrix storage[5]).
   double groupScaleY(WidgetTester tester) =>
@@ -93,6 +101,35 @@ void main() {
       moreOrLessEquals(anchorXpx, epsilon: 0.05),
       reason: 'the seat anchor must map to itself horizontally',
     );
+  }
+
+  /// Chair-anchor assertion: the same invariance pattern as the
+  /// group's seat anchor, applied to the chair's own follow
+  /// matrix — its seat anchor maps to itself under the chair
+  /// matrix at every step.
+  void expectChairAnchorHolds(WidgetTester tester) {
+    final m = chairMatrix(tester);
+    expect(
+      m.storage[5] * anchorYpx + m.storage[13],
+      moreOrLessEquals(anchorYpx, epsilon: 0.05),
+      reason: 'the chair seat anchor must map to itself vertically',
+    );
+    expect(
+      m.storage[0] * anchorXpx + m.storage[12],
+      moreOrLessEquals(anchorXpx, epsilon: 0.05),
+      reason: 'the chair seat anchor must map to itself horizontally',
+    );
+  }
+
+  /// Exact identity assertion for the chair transform at rest.
+  void expectChairIdentity(WidgetTester tester) {
+    final m = chairMatrix(tester);
+    expect(m.storage[0], 1.0);
+    expect(m.storage[5], 1.0);
+    expect(m.storage[10], 1.0);
+    expect(m.storage[15], 1.0);
+    expect(m.storage[12], 0);
+    expect(m.storage[13], 0);
   }
 
   Future<void> pumpSlot(
@@ -134,7 +171,7 @@ void main() {
       );
     });
 
-    test('shape: 10 steps, state-0 ends, seated squash peak 0.94', () {
+    test('shape: 10 steps, state-0 ends, seated squash peak 0.965', () {
       final steps = BanditTapReaction.steps;
       expect(steps, hasLength(10));
       expect(steps.first.eyeState, 0);
@@ -142,25 +179,29 @@ void main() {
       expect(steps.last.eyeState, 0);
       expect(steps.last.squash, 1.0);
       // Nothing ever stretches or lifts off the seat: every
-      // step's squash stays in [0.94, 1.0].
+      // step's squash stays in [0.965, 1.0].
       for (final s in steps) {
-        expect(s.squash, inInclusiveRange(0.94, 1.0));
+        expect(s.squash, inInclusiveRange(0.965, 1.0));
       }
       final minSquash =
           steps.map((s) => s.squash).reduce((a, b) => a < b ? a : b);
-      expect(minSquash, 0.94);
+      expect(minSquash, 0.965);
       // The peak squash (step 5) and the second-deepest step
       // (step 6) are exactly the two state-4 steps — the full
       // blink is held across the deepest squash.
       final state4 = steps.where((s) => s.eyeState == 4).toList();
       expect(state4, hasLength(2));
       expect(steps[4].eyeState, 4);
-      expect(steps[4].squash, 0.94);
+      expect(steps[4].squash, 0.965);
       expect(steps[5].eyeState, 4);
-      expect(steps[5].squash, 0.946);
-      expect(state4.map((s) => s.squash), contains(0.94));
+      expect(steps[5].squash, 0.969);
+      expect(state4.map((s) => s.squash), contains(0.965));
       // A smaller second settle dip at step 9.
-      expect(steps[8].squash, 0.980);
+      expect(steps[8].squash, 0.988);
+      // Round 2 constants: the widen and the chair's half-depth
+      // follow are pinned with the table.
+      expect(BanditTapReaction.widenFactor, 0.9);
+      expect(BanditTapReaction.chairFollowFactor, 0.5);
     });
   });
 
@@ -181,14 +222,19 @@ void main() {
       expect(reactionPlaying(tester), isTrue);
       // Still reacting mid-window, at the squash peak (step 5,
       // 500 ms in): full blink patch shown, group squashed to
-      // 0.94 about the seat anchor — the anchor holds while the
+      // 0.965 about the seat anchor — the anchor holds while the
       // group origin shifts DOWN (the anchored-squash signature,
       // opposite of the v1 hop's upward lift).
       await tester.pump(const Duration(milliseconds: 500));
       expect(reactionPlaying(tester), isTrue);
       expect(find.byKey(const ValueKey('layered_bandit_eyes_4')),
           findsOneWidget);
-      expect(groupScaleY(tester), moreOrLessEquals(0.94, epsilon: 0.001));
+      expect(groupScaleY(tester), moreOrLessEquals(0.965, epsilon: 0.001));
+      // Group scaleX at the peak: 1 + 0.035 × 0.9 = 1.0315.
+      expect(
+        groupMatrix(tester).storage[0],
+        moreOrLessEquals(1.0315, epsilon: 0.001),
+      );
       expectSeatAnchorHolds(tester);
       expect(groupMatrix(tester).storage[13], greaterThan(0));
       // After 1250 ms total: back to the plain layered view —
@@ -204,12 +250,12 @@ void main() {
       await tester.pumpWidget(const MaterialApp(home: SizedBox()));
     });
 
-    testWidgets('chair never moves; group squashes together at the peak',
+    testWidgets('chair follows outside group; group squashes at peak',
         (tester) async {
       await pumpSlot(tester, mixed);
       await tapBandit(tester);
       await tester.pump(const Duration(milliseconds: 500));
-      expect(groupScaleY(tester), moreOrLessEquals(0.94, epsilon: 0.001),
+      expect(groupScaleY(tester), moreOrLessEquals(0.965, epsilon: 0.001),
           reason: 'the reaction must be at the squash peak here');
       expectSeatAnchorHolds(tester);
       // The chair is NOT inside the squashing group…
@@ -236,6 +282,86 @@ void main() {
         );
       }
       await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    });
+
+    testWidgets('back registration: chair follows at half depth at peak',
+        (tester) async {
+      await pumpSlot(tester, mixed);
+      // At rest the chair transform is exactly the identity.
+      expectChairIdentity(tester);
+      await tapBandit(tester);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(groupScaleY(tester), moreOrLessEquals(0.965, epsilon: 0.001),
+          reason: 'the reaction must be at the squash peak here');
+      final group = groupMatrix(tester);
+      final chair = chairMatrix(tester);
+      // (i) Chair scaleY at the peak: 1 − 0.5 × (1 − 0.965).
+      expect(chair.storage[5], moreOrLessEquals(0.9825, epsilon: 0.001));
+      // (ii) The chair never widens: scaleX exactly 1.0.
+      expect(chair.storage[0], 1.0);
+      // (iii) The chair's seat anchor maps to itself under the
+      // chair matrix.
+      expectChairAnchorHolds(tester);
+      // (iv) The chair layer is NOT a descendant of the group
+      // transform, and the group layers are NOT descendants of
+      // the chair transform.
+      expect(
+        find.descendant(
+          of: find.byKey(groupKey),
+          matching: find.byKey(chairKey),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(groupKey),
+          matching: find.byKey(const ValueKey('layered_chair')),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(chairKey),
+          matching: find.byKey(groupKey),
+        ),
+        findsNothing,
+      );
+      for (final key in const [
+        ValueKey('layered_bandit_base'),
+        ValueKey('layered_bandit_eyes_4'),
+        ValueKey('layered_book'),
+        ValueKey('layered_shades'),
+      ]) {
+        expect(
+          find.descendant(of: find.byKey(chairKey), matching: find.byKey(key)),
+          findsNothing,
+          reason: '$key must not sit under the chair transform',
+        );
+      }
+      // The chair layer DOES live under its own follow transform.
+      expect(
+        find.descendant(
+          of: find.byKey(chairKey),
+          matching: find.byKey(const ValueKey('layered_chair')),
+        ),
+        findsOneWidget,
+      );
+      // (v) Relative-retreat bound in frame px at backrest
+      // height (frame y 450): the group's retreat past the
+      // chair's is at most 6.5 frame px (by construction
+      // 0.5 × 0.035 × 292 ≈ 5.1). Both matrices live in the same
+      // rendered space, so the rendered scale cancels and the
+      // frame-px factor applies directly to the storages.
+      final retreatPx =
+          ((1 - group.storage[5]) - (1 - chair.storage[5])) *
+              (BanditTapReaction.anchorFrameY - 450);
+      expect(retreatPx, lessThanOrEqualTo(6.5));
+      // After the reaction the chair transform is exactly the
+      // identity again.
+      await tester.pump(const Duration(milliseconds: 750));
+      expect(reactionPlaying(tester), isFalse);
+      expectChairIdentity(tester);
       await tester.pumpWidget(const MaterialApp(home: SizedBox()));
     });
 
@@ -277,7 +403,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 500));
         expect(
           groupScaleY(tester),
-          moreOrLessEquals(0.94, epsilon: 0.001),
+          moreOrLessEquals(0.965, epsilon: 0.001),
         );
         await tester.pump(const Duration(milliseconds: 750));
         expect(reactionPlaying(tester), isFalse);
