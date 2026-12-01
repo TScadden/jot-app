@@ -860,9 +860,23 @@ void main() {
       expect(find.text('Rough'), findsNothing);
       expect(find.text('Really bad'), findsNothing);
       expect(find.text('Bad'), findsNothing);
-      for (final t in ['Dizzy', 'Pain', 'Fog', 'Crash', 'Just log this']) {
+      // Reminders train (Dec 1, 2026): the writing vocabulary is
+      // Dizzy/Pain/Fog/Tired — `Crash` is offered NOWHERE (it
+      // survives only on the read path for legacy records) — and
+      // the fifth option is the full-width `Custom` tile.
+      expect(find.text('Crash'), findsNothing);
+      for (final t in [
+        'Dizzy',
+        'Pain',
+        'Fog',
+        'Tired',
+        'Custom',
+        'Just log this',
+      ]) {
         expect(find.text(t), findsOneWidget, reason: t);
-        final size = tester.getSize(_semantics(t));
+        final size = tester.getSize(
+          _semantics(t == 'Custom' ? 'Custom, add your own word' : t),
+        );
         expect(size.height, greaterThanOrEqualTo(48), reason: t);
         expect(size.width, greaterThanOrEqualTo(48), reason: t);
       }

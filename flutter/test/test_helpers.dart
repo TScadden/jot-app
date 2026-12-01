@@ -246,4 +246,17 @@ class FakeReminderNotificationService implements ReminderNotificationService {
     weekly.remove(id);
     countdown.remove(id);
   }
+
+  /// Every id this fake currently holds as scheduled — the
+  /// pending set the verify-and-heal read-back compares against.
+  @override
+  Future<List<int>> pendingRequests() async {
+    return <int>{
+      ...daily.keys,
+      ...once.keys,
+      ...weekly.keys,
+      ...countdown.keys,
+    }.toList()
+      ..sort();
+  }
 }

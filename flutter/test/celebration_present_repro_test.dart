@@ -619,7 +619,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
       expect(find.byType(CheckInKindSheet), findsOneWidget);
       // Tap a kind: _run starts the commit and awaits the gate.
-      await tester.tap(find.text('Crash'));
+      // (Reminders train, Dec 1, 2026: the sheet no longer offers
+      // 'Crash' — Tired is the tile tapped now; the race under
+      // test is identical for any kind tile.)
+      await tester.tap(find.text('Tired'));
       await tester.pump();
       // The completion chain wins: the celebration is pushed over
       // the still-open kind sheet (the exact call Home makes).

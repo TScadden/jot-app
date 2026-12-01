@@ -389,6 +389,15 @@ abstract class ReminderNotificationService {
     required bool highImportance,
   });
   Future<void> cancel(int id);
+
+  /// The plugin ids of every notification request currently
+  /// pending with the OS (Reminders train, item 2 — the
+  /// verify-and-heal read-back). IDS ONLY, by design: the
+  /// plugin's pending-request objects also carry title / body /
+  /// payload, which are user content and never cross this
+  /// surface (Juno ruling, Dec 1, 2026 — the diagnostics card
+  /// and the startup heal consume ids and counts, nothing else).
+  Future<List<int>> pendingRequests();
 }
 
 /// Round 47 — java Calendar day-of-week constant for a local
@@ -1828,6 +1837,23 @@ class LocalReminderNotificationService implements ReminderNotificationService {
       rethrow;
     } catch (_) {
       throw const NotificationServiceException('CANCEL_FAILED');
+    }
+  }
+
+  @override
+  Future<List<int>> pendingRequests() async {
+    try {
+      await initialize();
+      final pending = await _plugin.pendingNotificationRequests();
+      // Ids only — the request objects' title/body/payload are
+      // user content and are dropped here, at the boundary
+      // (Juno ruling, Dec 1, 2026).
+      return pending.map((r) => r.id).toList();
+    } on NotificationServiceException {
+      rethrow;
+    } catch (_) {
+      throw const NotificationServiceException(
+          'PENDING_REQUESTS_FAILED');
     }
   }
 }

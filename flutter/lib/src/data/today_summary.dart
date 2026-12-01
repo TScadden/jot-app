@@ -45,12 +45,15 @@ import 'package:tabs_lab/src/features/home/vitals_strip.dart';
 ///   one reads SKIPPED, no entry reads PENDING; [TodayPlanStore]
 ///   keeps the device-local record and remains the only trace of a
 ///   SNOOZE (native logs nothing for one either).
-/// - Reminders: the pull's `profile.reminders` blob (native `Reminder`
-///   entity rows, ids included). Native completion was ONLY the
-///   device-local DataStore set — no log entry. Round 41: a check-off
-///   posts a "Completed reminder: {title}" entry (Goals & Habits
-///   category) and completion derives from it; the [TodayPlanStore]
-///   per-day set remains as a device-local cache of that evidence.
+/// - Reminders: NOT a plan source since the Reminders train
+///   (Dec 1, 2026, founder directive: "a reminder is a nudge,
+///   never a checklist item"). Reminders are notifications only:
+///   they never enter the plan, the remaining/overdue counts, or
+///   completion/streak math. (Native and Round 41 treated them
+///   as plan items whose check-off posted a "Completed reminder:
+///   {title}" entry; entries of that shape already in a user's
+///   log are inert history — they prove nothing and count toward
+///   nothing — and are never produced by this surface again.)
 /// - Habits: `GET /api/habits` (`HabitDto`) for the plan rows; the
 ///   check-off still posts `POST /api/habits/log` (native's only
 ///   trace — a habit-side record, not a log entry) and Round 41 adds
@@ -505,29 +508,29 @@ bool medSkippedFromEntries({
   return false;
 }
 
-// ── Habit / reminder completion entries (Round 41) ───────────────────
+// ── Habit completion entries (Round 41) ─────────────────────────────
 //
 // Founder rule: "everything you check off should be logged." Native
-// logs NEITHER of these in Today: `completeReminder` writes only a
-// device-local DataStore set, and `toggleHabitLog` writes only the
-// habit-side record (`POST /api/habits/log`) — neither leaves a
-// deletable entry in the user's log, so neither could ever be
-// restored by deleting one. Round 41 gives both a real entry,
+// logs no habit check-off in Today: `toggleHabitLog` writes only
+// the habit-side record (`POST /api/habits/log`) — no deletable
+// entry in the user's log, so it could never be restored by
+// deleting one. Round 41 gives the habit check-off a real entry,
 // shaped on the closest native completion entry (the med take's
 // "Took {name} {dose}" in its category): a verb-phrase body naming
 // the item, in the seeded "Goals & Habits" category (native
-// `DefaultCategories` id 4 — the category both features belong to).
-// The entry is the completion EVIDENCE the plan derives from:
-// present → the item is complete (and, per the Round 41 rendering
-// rule, absent from the plan); deleted in History → the item
-// returns on the next load.
+// `DefaultCategories` id 4). The entry is the completion EVIDENCE
+// the plan derives from: present → the item is complete (and, per
+// the Round 41 rendering rule, absent from the plan); deleted in
+// History → the item returns on the next load.
+//
+// (Round 41 also gave reminder check-offs an entry —
+// "Completed reminder: {title}". The Reminders train, Dec 1,
+// 2026, removed reminders from the plan entirely, so that entry
+// shape is no longer produced here; existing entries are inert
+// history.)
 
 /// Body of the log entry a Today Summary habit check-off creates.
 String habitCompletionBody(String habitTitle) => 'Completed habit: $habitTitle';
-
-/// Body of the log entry a Today Summary reminder check-off creates.
-String reminderCompletionBody(String reminderTitle) =>
-    'Completed reminder: $reminderTitle';
 
 bool _completionEntryPresent({
   required String body,
@@ -555,44 +558,31 @@ bool habitCompletedFromEntries({
       goalsCategoryId: goalsCategoryId,
     );
 
-/// Whether today's entries prove the reminder [reminderTitle] was
-/// checked off (its completion entry stands in the Goals & Habits
-/// category).
-bool reminderCompletedFromEntries({
-  required String reminderTitle,
-  required List<QuickLogEntry> todayEntries,
-  required String? goalsCategoryId,
-}) =>
-    _completionEntryPresent(
-      body: reminderCompletionBody(reminderTitle),
-      todayEntries: todayEntries,
-      goalsCategoryId: goalsCategoryId,
-    );
-
-/// Builds the plan: meds (Daily slot) → enabled reminders →
-/// habits; sorted incomplete first, then by `timeDisplay` string;
+/// Builds the plan: meds (Daily slot) → habits; sorted
+/// incomplete first, then by `timeDisplay` string;
 /// remaining/overdue counts and the subtitle string follow the
-/// native formulas verbatim over the FULL plan.
+/// native formulas verbatim over the FULL plan. (Native's plan
+/// also carried enabled reminders; the Reminders train, Dec 1,
+/// 2026, removed them — reminders are notifications only. The
+/// [reminders] parameter remains for call-site compatibility
+/// and is ignored.)
 ///
 /// Round 41 founder rules layered on the native computation:
 /// - The RETURNED `items` exclude every completed/resolved item
-///   (taken or skipped meds, completed reminders, completed
-///   habits) — completed items never render. Counts and the
-///   subtitle still derive from the full plan, so completion
-///   shows there and nowhere else.
+///   (taken or skipped meds, completed habits) — completed items
+///   never render. Counts and the subtitle still derive from
+///   the full plan, so completion shows there and nowhere else.
 /// - Completion is derived from LOG EVIDENCE (today's entries),
 ///   so deleting the entry in History restores the item on the
 ///   next load: meds from their "Took …" / "[Corrected to
-///   Skipped] …" entries, habits and reminders from their Round 41
-///   completion entries. The one device-local exception is a
-///   SNOOZED dose — native leaves no entry for a snooze, so the
-///   plan store's record remains its only trace. (Round 35 let
-///   the local med record win over entries; the founder's
+///   Skipped] …" entries, habits from their Round 41 completion
+///   entries. The one device-local exception is a SNOOZED dose
+///   — native leaves no entry for a snooze, so the plan store's
+///   record remains its only trace. (Round 35 let the local med
+///   record win over entries; the founder's
 ///   delete-the-log-to-restore-it model reverses that precedence
 ///   for TAKEN/SKIPPED/PENDING — a local record whose entry was
-///   deleted no longer holds the dose out of the plan. The
-///   reminder per-day set likewise remains only as a write
-///   cache; the entry is the source of truth.)
+///   deleted no longer holds the dose out of the plan.)
 TodayPlanData buildTodayPlan({
   required List<SummaryMedication> medications,
   required List<SummaryReminder> reminders,
@@ -647,24 +637,13 @@ TodayPlanData buildTodayPlan({
     ));
   }
 
-  for (final rem in reminders) {
-    if (!rem.isEnabled) continue;
-    plan.add(TodayPlanItem(
-      kind: PlanItemKind.reminder,
-      id: 'rem_${rem.id}',
-      title: rem.title,
-      timeDisplay:
-          '${rem.fixedHour.toString().padLeft(2, '0')}:${rem.fixedMinute.toString().padLeft(2, '0')}',
-      isCompleted: reminderCompletedFromEntries(
-        reminderTitle: rem.title,
-        todayEntries: todayEntries,
-        goalsCategoryId: goalsCategoryId,
-      ),
-      reminderId: rem.id,
-      reminderHour: rem.fixedHour,
-      reminderMinute: rem.fixedMinute,
-    ));
-  }
+  // Reminders train (Dec 1, 2026): [reminders] is accepted for
+  // call-site compatibility and deliberately contributes NOTHING
+  // — reminders are notifications only, never plan items, and no
+  // reminder can enter the counts below or completion/streak
+  // math. (The parameter stays so the loader, the feeling-day
+  // plan builder, and stored call sites keep their shape; the
+  // plan is medications + habits only.)
 
   for (final habit in habits) {
     plan.add(TodayPlanItem(
@@ -697,15 +676,18 @@ TodayPlanData buildTodayPlan({
       plan.where((i) => !todayPlanItemResolved(i)).length;
 
   // Native's summary overdue count (NOT the per-row badge rule):
-  // meds count only a missed Morning slot at/after noon, reminders
-  // when their hour has passed, habits never; resolved items
-  // (completed or skipped) exempt.
+  // meds count only a missed Morning slot at/after noon, habits
+  // never; resolved items (completed or skipped) exempt.
+  // Reminders train (Dec 1, 2026): reminders never enter the
+  // plan, so they can never raise this count; the reminder arm
+  // below exists only so a stored plan blob's parsed reminder
+  // item (kept for JSON compatibility) counts as never overdue.
   final overdueCount = plan.where((item) {
     if (todayPlanItemResolved(item)) return false;
     return switch (item.kind) {
       PlanItemKind.medication =>
         item.slot == 'Morning' && now.hour >= 12,
-      PlanItemKind.reminder => item.reminderHour < now.hour,
+      PlanItemKind.reminder => false,
       PlanItemKind.habit => false,
     };
   }).length;
@@ -720,7 +702,7 @@ TodayPlanData buildTodayPlan({
   // Round 41 rendering rule: completed/resolved items do not
   // render at all. A skipped dose is resolved (an intentional
   // action, never an open task), so it leaves the rendered plan
-  // alongside taken doses and completed reminders/habits. The
+  // alongside taken doses and completed habits. The
   // filter uses the SAME top-level predicate as the counts above
   // ([todayPlanItemResolved]) — one definition, by construction.
   return TodayPlanData(
@@ -1227,7 +1209,7 @@ class TodaySummaryLoader {
   /// ALL of this loader's actions. The card serializes its own
   /// taps, but the loader is the shared write path: two actions
   /// overlapping here (rapid completions the card chain has not
-  /// sequenced, a med action racing a reminder check-off) each
+  /// sequenced, a med action racing a habit check-off) each
   /// computed maxId + 1 from the same pulled snapshot and allocated
   /// the SAME entry id, so the second POST upserted over the
   /// first's server row and the first completion was destroyed.
@@ -1499,43 +1481,13 @@ class TodaySummaryLoader {
     return ok;
   }
 
-  /// Reminder checkbox — Round 41: checking a reminder off creates
-  /// a real log entry (see [reminderCompletionBody]); native's
-  /// `completeReminder` wrote only a device-local DataStore set, so
-  /// the plan store's per-day set is still written, but now as a
-  /// device-local CACHE of the entry evidence — the entry is the
-  /// source of truth the plan derives from, and deleting it in
-  /// History restores the reminder on the next load. False when
-  /// the entry post failed: nothing is cached and the row keeps
-  /// its state (no phantom completion).
-  Future<bool> setReminderCompleted(TodayPlanItem item, bool completed,
-      {DateTime? now}) async {
-    final at = now ?? DateTime.now();
-    final email = await _email();
-    if (!completed) {
-      await planStore.setReminderCompleted(
-        email: email,
-        todayStr: dateStrOf(at),
-        reminderId: item.reminderId,
-        completed: false,
-      );
-      return true;
-    }
-    try {
-      final ok =
-          await _postCompletionEntry(reminderCompletionBody(item.title), at);
-      if (!ok) return false;
-      await planStore.setReminderCompleted(
-        email: email,
-        todayStr: dateStrOf(at),
-        reminderId: item.reminderId,
-        completed: true,
-      );
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
+  // Reminders train (Dec 1, 2026): the loader's reminder
+  // checkbox action (Round 41's setReminderCompleted) is REMOVED
+  // with the reminder plan items themselves — reminders are
+  // notifications only and have no completion path here. The
+  // plan store's per-day reminder set remains readable for
+  // stored-state compatibility; nothing writes it from the
+  // summary anymore.
 
   /// Habit checkbox — native `toggleHabit` → `POST /api/habits/log`
   /// (payload byte-identical, kept first: streaks/widgets read the

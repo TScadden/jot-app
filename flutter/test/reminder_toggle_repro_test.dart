@@ -412,9 +412,21 @@ void main() {
       // Drain the queued reconciles explicitly (pumpAndSettle
       // returns once frames stop; the alarm crawl runs on timers):
       // load crawl 15s + write crawl 15s of fake time, bounded.
-      for (var i = 0; i < 90 && notifs.daily[113500] != '10:0'; i++) {
+      // Reminders train (Dec 1, 2026): the write reconcile now
+      // SCHEDULES FIRST and crawls its cancels after, so the
+      // schedule landing no longer marks the end of the work —
+      // drain until BOTH crawls have run every cancel (load:
+      // 1500 for the disabled row; write: 1499 non-desired slots
+      // of the enabled row's block), or the test would end with
+      // the crawl's timers still pending.
+      for (var i = 0;
+          i < 90 &&
+              (notifs.daily[113500] != '10:0' ||
+                  notifs.cancelCalls < 2999);
+          i++) {
         await tester.pump(const Duration(seconds: 1));
       }
+      expect(notifs.cancelCalls, greaterThanOrEqualTo(2999));
       // After everything drains, the alarm matches the saved state.
       expect(notifs.daily[113500], '10:0');
       expect(tester.widget<Switch>(find.byType(Switch).first).onChanged,
@@ -440,8 +452,14 @@ void main() {
       expect(notifs.cancelCalls, 1500);
 
       // Arm the one-shot stall and toggle ON: the push lands and
-      // task A starts reconciling its [enabled] snapshot, parking
-      // on the first cancel of its cancel loop.
+      // task A starts reconciling its [enabled] snapshot.
+      // Reminders train (Dec 1, 2026): the sync is
+      // schedule-before-cancel now, so A ARMS slot 113500 first
+      // and then parks on the first (stalled) cancel of its
+      // cancel crawl — the exact inverse of the pre-train order
+      // this test was written against, and the property the fix
+      // exists for: an interrupted sync leaves the reminder
+      // ARMED, never wiped.
       notifs.stallNextCancel();
       await tester.tap(find.byType(Switch).first);
       for (var i = 0; i < 20; i++) {
@@ -449,6 +467,9 @@ void main() {
       }
       expect(server.pushes, hasLength(1));
       expect(server.rows.single['isEnabled'], isTrue);
+      expect(notifs.daily.containsKey(113500), isTrue,
+          reason: 'schedule-before-cancel: task A arms the slot '
+              'FIRST, before its cancel crawl');
       expect(notifs.cancelCalls, greaterThan(1500),
           reason: 'task A must be inside its cancel loop, parked on '
               'the stalled cancel');
@@ -483,23 +504,29 @@ void main() {
       }
       expect(server.pushes, hasLength(2));
       expect(server.rows.single['isEnabled'], isFalse);
-      expect(notifs.daily.containsKey(113500), isFalse,
-          reason: 'nothing has scheduled slot 113500 yet');
+      // (No slot-state checkpoint here under schedule-first: A
+      // armed 113500 before it stalled — by design — and the OFF
+      // task's cancel crawl has not necessarily landed yet. The
+      // binding invariant is the END state, asserted below.)
 
-      // Release the stall: detached A finishes its cancels and
-      // reaches its schedule step holding a stale ENABLED
-      // snapshot. Drain WITHOUT re-entry — no fresh-screen load
-      // reconcile may mask the in-session result (that masking is
-      // exactly what test (f) does and why it missed this).
+      // Release the stall: detached A finishes its cancel crawl
+      // holding a stale ENABLED snapshot — its one schedule
+      // already happened (before the stall), and the generation
+      // guard bars any further schedule from the stale snapshot;
+      // the OFF task's crawl cancels the slot. Drain WITHOUT
+      // re-entry — no fresh-screen load reconcile may mask the
+      // in-session result (that masking is exactly what test (f)
+      // does and why it missed this).
       notifs.releaseStall();
       for (var i = 0; i < 40; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
 
       expect(notifs.daily.containsKey(113500), isFalse,
-          reason: 'a superseded reconcile must never schedule: the '
-              'saved state is OFF, so slot 113500 must stay absent '
-              'even though the stalled ON task finished last');
+          reason: 'the saved state is OFF, so slot 113500 must be '
+              'absent at the end: the OFF reconcile\'s cancels win '
+              'over the detached ON task\'s early schedule, and the '
+              'stale task never schedules again after its stall');
       final sw = tester.widget<Switch>(find.byType(Switch).first);
       expect(sw.value, isFalse);
       expect(sw.onChanged, isNotNull);

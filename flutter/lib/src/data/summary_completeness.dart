@@ -63,9 +63,20 @@ import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart';
 /// habits, the fetch actually answered (fetchHabitsOrNull non-
 /// null). A genuinely plan-free account (every input loaded, all
 /// empty) attests fully resolved and can still complete on the
-/// check-in alone — Vera's protected case.
+/// check-in alone — Vera's protected case. Since the Reminders
+/// train (Dec 1, 2026) the plan's inputs are medications and
+/// habits only; the reminders flag is kept on the shape but is
+/// inert (see [PlanAttestation.remindersResolved]).
 class PlanAttestation {
   final bool medicationsResolved;
+
+  /// Retained for shape compatibility only — INERT since the
+  /// Reminders train (Dec 1, 2026; Juno ruling §1.4): reminders
+  /// are notifications only and are no longer a plan input, so
+  /// whether the profile's `reminders` field resolved must NOT
+  /// gate a day's completion. [resolved] never consults this
+  /// flag; Home may keep populating it or stop — either is
+  /// compliant.
   final bool remindersResolved;
   final bool habitsResolved;
 
@@ -82,8 +93,11 @@ class PlanAttestation {
         remindersResolved = false,
         habitsResolved = false;
 
-  bool get resolved =>
-      medicationsResolved && remindersResolved && habitsResolved;
+  /// The plan leg is attested iff every input that still counts
+  /// was actually loaded: medications and habits. (Reminders
+  /// counted toward this until the Reminders train; see
+  /// [remindersResolved].)
+  bool get resolved => medicationsResolved && habitsResolved;
 
   @override
   bool operator ==(Object other) =>

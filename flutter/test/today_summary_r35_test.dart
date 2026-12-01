@@ -165,33 +165,18 @@ void main() {
     });
 
     test('remaining counts + pluralization', () {
-      final data = build(reminders: [
-        const SummaryReminder(
-            id: 1, title: 'A', fixedHour: 23, fixedMinute: 0, isEnabled: true),
-        const SummaryReminder(
-            id: 2, title: 'B', fixedHour: 23, fixedMinute: 30, isEnabled: true),
-      ]);
+      final data = build(habits: [habit('h1', 'A'), habit('h2', 'B')]);
       expect(data.summaryText, '2 items remaining');
-      final one = build(reminders: [
-        const SummaryReminder(
-            id: 1, title: 'A', fixedHour: 23, fixedMinute: 0, isEnabled: true),
-      ]);
+      final one = build(habits: [habit('h1', 'A')]);
       expect(one.summaryText, '1 item remaining');
     });
 
     test('all complete → "Everything planned for today is complete" '
         'and the completed item does not render (R41)', () {
       final data = build(
-        reminders: [
-          const SummaryReminder(
-              id: 1,
-              title: 'A',
-              fixedHour: 8,
-              fixedMinute: 0,
-              isEnabled: true),
-        ],
+        habits: [habit('h1', 'A')],
         entries: [
-          entry('7', '4', 'Completed reminder: A', DateTime(2026, 10, 13, 8, 5)),
+          entry('7', '4', 'Completed habit: A', DateTime(2026, 10, 13, 8, 5)),
         ],
       );
       expect(data.summaryText, 'Everything planned for today is complete');
@@ -281,17 +266,23 @@ void main() {
       expect(data.items.single.title, 'Stretch');
     });
 
-    test('overdue suffix joins with " · "', () {
-      // 09:00 now; an 08:00 reminder is overdue by the summary rule
-      // (fixedHour < currentHour), a 23:00 one is not.
+    test('reminders contribute nothing — no items, no remaining, '
+        'no overdue (Reminders train)', () {
+      // 09:00 now; under the native rules an 08:00 reminder would
+      // have been overdue and a 23:00 one remaining. Since the
+      // Reminders train both are notifications only: the plan is
+      // exactly as if they were never passed in.
       final data = build(reminders: [
         const SummaryReminder(
             id: 1, title: 'A', fixedHour: 8, fixedMinute: 0, isEnabled: true),
         const SummaryReminder(
             id: 2, title: 'B', fixedHour: 23, fixedMinute: 0, isEnabled: true),
       ]);
-      expect(data.summaryText, '2 items remaining · 1 overdue');
-      expect(data.overdueCount, 1);
+      expect(data.items, isEmpty);
+      expect(data.plannedCount, 0);
+      expect(data.remainingCount, 0);
+      expect(data.overdueCount, 0);
+      expect(data.summaryText, 'No plans recorded today');
     });
 
     test('disabled reminders are excluded (native: isEnabled only)', () {
@@ -306,28 +297,13 @@ void main() {
     test('sort: open items by timeDisplay string order; a completed '
         'item is excluded entirely (R41)', () {
       final data = build(
-        reminders: [
-          const SummaryReminder(
-              id: 1,
-              title: 'late',
-              fixedHour: 21,
-              fixedMinute: 0,
-              isEnabled: true),
-          const SummaryReminder(
-              id: 2,
-              title: 'early',
-              fixedHour: 7,
-              fixedMinute: 30,
-              isEnabled: true),
-          const SummaryReminder(
-              id: 3,
-              title: 'done',
-              fixedHour: 6,
-              fixedMinute: 0,
-              isEnabled: true),
+        habits: [
+          habit('h1', 'late', target: '21:00'),
+          habit('h2', 'early', target: '07:30'),
+          habit('h3', 'done', target: '06:00'),
         ],
         entries: [
-          entry('7', '4', 'Completed reminder: done',
+          entry('7', '4', 'Completed habit: done',
               DateTime(2026, 10, 13, 6, 5)),
         ],
       );
@@ -362,17 +338,18 @@ void main() {
           'Everything planned for today is complete');
     });
 
-    test('reminder completion comes from its log ENTRY, not the '
-        'local per-day set (R41: the set is a cache, the entry is '
-        'the source of truth)', () {
+    test('a Round 41 reminder entry and the local per-day set are '
+        'both INERT now (Reminders train: reminders are '
+        'notifications only, never plan items)', () {
       const rem = SummaryReminder(
           id: 1, title: 'A', fixedHour: 8, fixedMinute: 0, isEnabled: true);
       final fromSetOnly = build(
         reminders: [rem],
         local: const TodayPlanLocalState(completedReminderIds: {1}),
       );
-      expect(fromSetOnly.items.single.title, 'A');
-      expect(fromSetOnly.remainingCount, 1);
+      expect(fromSetOnly.items, isEmpty);
+      expect(fromSetOnly.plannedCount, 0);
+      expect(fromSetOnly.remainingCount, 0);
       final withEntry = build(
         reminders: [rem],
         entries: [
@@ -380,6 +357,7 @@ void main() {
         ],
       );
       expect(withEntry.items, isEmpty);
+      expect(withEntry.plannedCount, 0);
       expect(withEntry.remainingCount, 0);
     });
   });
@@ -672,49 +650,50 @@ void main() {
 
   group('overdue rules — summary count vs per-row badge (native has both)',
       () {
-    test('summary count: reminder uses hour only; badge uses minutes', () {
-      final now = DateTime(2026, 10, 13, 9, 15);
-      final data = buildTodayPlan(
-        medications: const [],
-        reminders: const [
-          SummaryReminder(
-              id: 1,
-              title: 'A',
-              fixedHour: 9,
-              fixedMinute: 30,
-              isEnabled: true),
-        ],
-        habits: const [],
-        localState: const TodayPlanLocalState(),
-        entries: const [],
-        medicationCategoryId: null,
-        now: now,
+    test('reminder badge rule survives on a stored item (minute '
+        'precision); the plan itself never counts a reminder '
+        '(Reminders train)', () {
+      // The per-row badge rule lives on TodayPlanItem so a stored
+      // plan blob's parsed reminder item still answers isOverdue
+      // exactly as native did — 09:30 has not passed at 09:15;
+      // at 09:31 the badge fires (minute precision).
+      const item = TodayPlanItem(
+        kind: PlanItemKind.reminder,
+        id: 'rem_1',
+        title: 'A',
+        timeDisplay: '09:30',
+        isCompleted: false,
+        reminderId: 1,
+        reminderHour: 9,
+        reminderMinute: 30,
       );
-      // 09:30 has not passed at 09:15, and fixedHour (9) is not <
-      // currentHour (9): neither rule fires.
-      expect(data.overdueCount, 0);
-      expect(data.items.single.isOverdue(now), isFalse);
-      // At 09:31 the badge fires (minute precision) while the
-      // summary count still does not (hour rule) — native exactly.
-      final later = DateTime(2026, 10, 13, 9, 31);
-      expect(data.items.single.isOverdue(later), isTrue);
-      final dataLater = buildTodayPlan(
-        medications: const [],
-        reminders: const [
-          SummaryReminder(
-              id: 1,
-              title: 'A',
-              fixedHour: 9,
-              fixedMinute: 30,
-              isEnabled: true),
-        ],
-        habits: const [],
-        localState: const TodayPlanLocalState(),
-        entries: const [],
-        medicationCategoryId: null,
-        now: later,
-      );
-      expect(dataLater.overdueCount, 0);
+      expect(item.isOverdue(DateTime(2026, 10, 13, 9, 15)), isFalse);
+      expect(item.isOverdue(DateTime(2026, 10, 13, 9, 31)), isTrue);
+      // But buildTodayPlan produces no reminder item and no
+      // overdue count from the same input, at either time.
+      for (final at in [
+        DateTime(2026, 10, 13, 9, 15),
+        DateTime(2026, 10, 13, 9, 31),
+      ]) {
+        final data = buildTodayPlan(
+          medications: const [],
+          reminders: const [
+            SummaryReminder(
+                id: 1,
+                title: 'A',
+                fixedHour: 9,
+                fixedMinute: 30,
+                isEnabled: true),
+          ],
+          habits: const [],
+          localState: const TodayPlanLocalState(),
+          entries: const [],
+          medicationCategoryId: null,
+          now: at,
+        );
+        expect(data.items, isEmpty);
+        expect(data.overdueCount, 0);
+      }
     });
 
     test('med Daily badge fires at 18:00; summary count never counts '
@@ -1194,13 +1173,18 @@ void main() {
       final loader = loaderFor(healthyClient(), hc: hc);
       final data = await loader.load(now: _now);
       expect(data.pullSucceeded, isTrue);
-      // All three remain: the habit's `logs` list contains today,
-      // but R41 derives summary completion from the habit's log
-      // ENTRY — none stands in this pull, so Stretch stays open.
-      expect(data.plan.summaryText, '3 items remaining');
-      expect(data.plan.plannedCount, 3);
+      // Med + habit remain: the habit's `logs` list contains
+      // today, but R41 derives summary completion from the
+      // habit's log ENTRY — none stands in this pull, so Stretch
+      // stays open. The profile's enabled reminder (Salt pills)
+      // contributes NOTHING since the Reminders train — it is a
+      // notification, not a plan item.
+      expect(data.plan.summaryText, '2 items remaining');
+      expect(data.plan.plannedCount, 2);
       expect(data.plan.items.map((i) => i.title).toList(),
-          containsAll(['Ivabradine', 'Salt pills', 'Stretch']));
+          containsAll(['Ivabradine', 'Stretch']));
+      expect(data.plan.items.map((i) => i.title).toList(),
+          isNot(contains('Salt pills')));
       final habitItem =
           data.plan.items.firstWhere((i) => i.title == 'Stretch');
       expect(habitItem.isCompleted, isFalse);
@@ -1350,7 +1334,9 @@ void main() {
       final after = await loader.load(now: _now);
       expect(after.plan.items.map((i) => i.title),
           isNot(contains('Ivabradine')));
-      expect(after.plan.plannedCount, 2);
+      // The med is the whole plan: the fixture's reminder counts
+      // toward nothing since the Reminders train (was 2).
+      expect(after.plan.plannedCount, 1);
     });
 
     test('med Skip after a Take posts the "[Corrected to Skipped]" '
@@ -1488,36 +1474,35 @@ void main() {
       return (client: client, serverEntries: serverEntries);
     }
 
-    test('R41 matrix — reminder: one entry on check-off, absent '
-        'while it stands, back when deleted', () async {
+    test('Reminders train — the profile reminder never enters '
+        'the plan, and a standing Round 41 reminder entry is '
+        'inert (no check-off path exists anymore)', () async {
       final server = matrixServer();
-      final planMem = MemoryStore();
-      final loader = loaderFor(server.client, planMem: planMem);
+      final loader = loaderFor(server.client);
       final before = await loader.load(now: _now);
-      final rem = before.plan.items
-          .firstWhere((i) => i.title == 'Salt pills');
-      final ok = await loader.setReminderCompleted(rem, true, now: _now);
-      expect(ok, isTrue);
-      expect(server.serverEntries, hasLength(1));
-      expect(server.serverEntries.single['body'],
-          'Completed reminder: Salt pills');
-      expect(server.serverEntries.single['categoryId'], 4);
-      // The per-day set is written as a cache of the evidence.
-      final state = await planStoreWith(planMem)
-          .load(email: 'a@x.com', todayStr: _today);
-      expect(state.completedReminderIds, contains(5));
+      // The pull's profile carries the enabled Salt pills
+      // reminder; the plan is the med + the habit only.
+      expect(before.plan.items.map((i) => i.title),
+          isNot(contains('Salt pills')));
+      expect(before.plan.plannedCount, 2);
+      expect(before.plan.remainingCount, 2);
+      // A historical "Completed reminder:" entry standing in the
+      // log changes nothing — it proves nothing, restores
+      // nothing, counts toward nothing.
+      server.serverEntries.add({
+        'id': '77',
+        'categoryId': 4,
+        'body': 'Completed reminder: Salt pills',
+        'chips': '[]',
+        'manualText': '',
+        'timestamp': _pastMs,
+      });
+      loader.backend.invalidateSyncPull();
       final during = await loader.load(now: _now);
       expect(during.plan.items.map((i) => i.title),
           isNot(contains('Salt pills')));
-      // Delete the entry (History) → the reminder returns. (The
-      // invalidate models the fresh mount's fresh pull — production
-      // builds a new backend per mount, so no stale pull cache.)
-      server.serverEntries.clear();
-      loader.backend.invalidateSyncPull();
-      final after = await loader.load(now: _now);
-      final restored = after.plan.items
-          .firstWhere((i) => i.title == 'Salt pills');
-      expect(restored.isCompleted, isFalse);
+      expect(during.plan.plannedCount, 2);
+      expect(during.plan.remainingCount, 2);
     });
 
     test('R41 matrix — habit: one entry on check-off (plus the '
@@ -1591,41 +1576,10 @@ void main() {
       expect(restored.status, DoseStatus.pending);
     });
 
-    test('R41 — reminder check-off whose entry post FAILS reports '
-        'false, caches nothing, and the item stays (no phantom '
-        'completion)', () async {
-      final client = MockClient((request) async {
-        if (request.url.path == '/api/sync/pull') {
-          return http.Response(jsonEncode(pullBody()), 200);
-        }
-        if (request.url.path == '/api/sync/entries') {
-          return http.Response('{"error":"down"}', 500);
-        }
-        if (request.url.path == '/api/habits') {
-          return http.Response('{"habits":[]}', 200);
-        }
-        return http.Response('{}', 404);
-      });
-      final planMem = MemoryStore();
-      final loader = loaderFor(client, planMem: planMem);
-      const item = TodayPlanItem(
-        kind: PlanItemKind.reminder,
-        id: 'rem_5',
-        title: 'Salt pills',
-        timeDisplay: '23:45',
-        isCompleted: false,
-        reminderId: 5,
-        reminderHour: 23,
-        reminderMinute: 45,
-      );
-      final ok = await loader.setReminderCompleted(item, true, now: _now);
-      expect(ok, isFalse);
-      final state = await planStoreWith(planMem)
-          .load(email: 'a@x.com', todayStr: _today);
-      expect(state.completedReminderIds, isEmpty);
-      final after = await loader.load(now: _now);
-      expect(after.plan.items.map((i) => i.title), contains('Salt pills'));
-    });
+    // (The R41 reminder check-off failure test is gone with the
+    // reminder completion path itself — Reminders train, Dec 1,
+    // 2026. The habit twin below pins the same no-phantom rule
+    // for the surviving toggle kind.)
 
     test('R41 — habit check-off whose entry post FAILS reports '
         'false even though the habit-side log landed', () async {
@@ -1751,10 +1705,12 @@ void main() {
         'no in-place expansion, no chevron)', (tester) async {
       await pumpCard(tester, client: dataClient());
       expect(find.text('Today Summary'), findsOneWidget);
-      // Med + reminder + habit all open: the habit's `logs` entry
-      // (habitDone fixture) is a habit-side record only — R41
-      // completes summary rows from log ENTRIES, so it still counts.
-      expect(find.text('3 items remaining'), findsOneWidget);
+      // Med + habit open: the habit's `logs` entry (habitDone
+      // fixture) is a habit-side record only — R41 completes
+      // summary rows from log ENTRIES, so it still counts. The
+      // fixture's enabled reminder (Salt pills) is NOT a plan
+      // item since the Reminders train — no row, no count.
+      expect(find.text('2 items remaining'), findsOneWidget);
       expect(find.text("Today's Plan"), findsNothing);
       expect(find.byIcon(Icons.keyboard_arrow_down), findsNothing);
 
@@ -1763,7 +1719,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text("Today's Plan"), findsOneWidget);
         expect(find.text('Ivabradine'), findsOneWidget);
-        expect(find.text('Salt pills'), findsOneWidget);
+        expect(find.text('Salt pills'), findsNothing);
         expect(find.text('Stretch'), findsOneWidget);
         // Dismiss via the scrim above the sheet.
         await tester.tapAt(const Offset(400, 10));
@@ -2213,42 +2169,28 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    // Reminder-only fixture: one reminder (id 5, optionally a
-    // second). Round 41: a reminder check-off posts a real log
-    // entry, so the fixture is a stateful fake server — posts to
-    // /api/sync/entries land in the pull, exactly like production.
-    // The persisted plan-store blob can still be compared
-    // byte-for-byte across runs (the set is written as a cache of
-    // the entry evidence, deterministically).
-    MockClient reminderClient({bool second = false}) {
+    // Habit-only fixture: one habit (Stretch, optionally a
+    // second, Meditate). This group originally ran on reminder
+    // rows; since the Reminders train (Dec 1, 2026) reminders
+    // never render, so the slide-away vehicle is the habit
+    // toggle — the other _onToggleItem kind, with the same
+    // optimistic slide + serialized write + reload shape.
+    // Round 41: a habit check-off posts a real log entry, so
+    // the fixture is a stateful fake server — posts to
+    // /api/sync/entries land in the pull, exactly like
+    // production, and the habit-side log endpoint answers.
+    ({MockClient client, List<Map<String, dynamic>> serverEntries})
+        habitFixture({bool second = false}) {
       final serverEntries = <Map<String, dynamic>>[];
-      final reminders = jsonEncode([
-        {
-          'id': 5,
-          'title': 'Salt pills',
-          'type': 'FIXED',
-          'fixedHour': 23,
-          'fixedMinute': 45,
-          'isEnabled': true,
-          'daysOfWeekConfig': '',
-        },
-        if (second)
-          {
-            'id': 6,
-            'title': 'Water bottle',
-            'type': 'FIXED',
-            'fixedHour': 23,
-            'fixedMinute': 50,
-            'isEnabled': true,
-            'daysOfWeekConfig': '',
-          },
-      ]);
-      return MockClient((request) async {
+      final client = MockClient((request) async {
         if (request.url.path == '/api/sync/entries') {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
           for (final e in (body['entries'] as List)) {
             serverEntries.add(e as Map<String, dynamic>);
           }
+          return http.Response('{"success":true}', 200);
+        }
+        if (request.url.path == '/api/habits/log') {
           return http.Response('{"success":true}', 200);
         }
         if (request.url.path == '/api/sync/pull') {
@@ -2270,16 +2212,38 @@ void main() {
                 {'id': 4, 'name': 'Goals & Habits'},
                 {'id': 8, 'name': 'Medication'},
               ],
-              'profile': {'medications': '[]', 'reminders': reminders},
+              'profile': {'medications': '[]', 'reminders': '[]'},
             }),
             200,
           );
         }
         if (request.url.path == '/api/habits') {
-          return http.Response(jsonEncode({'habits': []}), 200);
+          return http.Response(
+            jsonEncode({
+              'habits': [
+                {
+                  'id': 'h1',
+                  'title': 'Stretch',
+                  'target_time': 'Anytime',
+                  'created_at': '2026-01-01',
+                  'logs': <String>[],
+                },
+                if (second)
+                  {
+                    'id': 'h2',
+                    'title': 'Meditate',
+                    'target_time': 'Anytime',
+                    'created_at': '2026-01-01',
+                    'logs': <String>[],
+                  },
+              ],
+            }),
+            200,
+          );
         }
         return http.Response('{}', 404);
       });
+      return (client: client, serverEntries: serverEntries);
     }
 
     // Home redesign — the plan rows live in the summary SHEET,
@@ -2321,10 +2285,10 @@ void main() {
         'item leaves the view, remaining rows stay and the section '
         'stays expanded', (tester) async {
       await pumpMotionCard(tester,
-          client: reminderClient(second: true));
-      expect(find.text('Salt pills'), findsOneWidget);
-      expect(find.text('Water bottle'), findsOneWidget);
-      await tester.ensureVisible(find.text('Salt pills'));
+          client: habitFixture(second: true).client);
+      expect(find.text('Stretch'), findsOneWidget);
+      expect(find.text('Meditate'), findsOneWidget);
+      await tester.ensureVisible(find.text('Stretch'));
       await tester.pumpAndSettle();
       await tester.tap(find.byIcon(Icons.radio_button_unchecked).first);
       final midDx = await pumpUntilSlide(tester);
@@ -2334,16 +2298,16 @@ void main() {
       expect(midDx, isNotNull);
       expect(midDx!, greaterThan(0));
       expect(midDx, lessThan(1));
-      // The exiting row is still the one rendering 'Salt pills',
+      // The exiting row is still the one rendering 'Stretch',
       // and the dust overlay NEVER appears.
-      expect(find.text('Salt pills'), findsOneWidget);
+      expect(find.text('Stretch'), findsOneWidget);
       expect(find.byKey(const Key('dust-particles')), findsNothing);
-      expect(find.text('Water bottle'), findsOneWidget);
+      expect(find.text('Meditate'), findsOneWidget);
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('slide-away-slot')), findsNothing);
       expect(find.byKey(const Key('dust-particles')), findsNothing);
-      expect(find.text('Salt pills'), findsNothing);
-      expect(find.text('Water bottle'), findsOneWidget);
+      expect(find.text('Stretch'), findsNothing);
+      expect(find.text('Meditate'), findsOneWidget);
       // Not the last item — the section stays open (founder rule).
       expect(find.text("Today's Plan"), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -2352,8 +2316,8 @@ void main() {
     testWidgets('checking the LAST remaining item: the sheet '
         'stays open after the slide finishes (home redesign — no '
         'in-place section, no auto-collapse)', (tester) async {
-      await pumpMotionCard(tester, client: reminderClient());
-      await tester.ensureVisible(find.text('Salt pills'));
+      await pumpMotionCard(tester, client: habitFixture().client);
+      await tester.ensureVisible(find.text('Stretch'));
       await tester.pumpAndSettle();
       await tester.tap(find.byIcon(Icons.radio_button_unchecked));
       final midDx = await pumpUntilSlide(tester);
@@ -2361,7 +2325,7 @@ void main() {
       expect(find.byKey(const Key('slide-away-slot')), findsOneWidget);
       expect(find.text("Today's Plan"), findsOneWidget);
       await tester.pumpAndSettle();
-      expect(find.text('Salt pills'), findsNothing);
+      expect(find.text('Stretch'), findsNothing);
       // The sheet remains open on its plan section, which now
       // shows the completed message.
       expect(find.text("Today's Plan"), findsOneWidget);
@@ -2373,8 +2337,8 @@ void main() {
     testWidgets('reduced motion: instant removal, no slide slot; '
         'the sheet stays open (home redesign)', (tester) async {
       await pumpMotionCard(tester,
-          client: reminderClient(), disableAnimations: true);
-      await scrollSheetTo(tester, find.text('Salt pills'));
+          client: habitFixture().client, disableAnimations: true);
+      await scrollSheetTo(tester, find.text('Stretch'));
       await tester.tap(find.byIcon(Icons.radio_button_unchecked));
       // Two frames: the vanish setStates the card, and the sheet
       // rebuilds on the post-frame tick that setState schedules.
@@ -2382,7 +2346,7 @@ void main() {
       await tester.pump();
       expect(find.byKey(const Key('slide-away-slot')), findsNothing);
       expect(find.byKey(const Key('dust-particles')), findsNothing);
-      expect(find.text('Salt pills'), findsNothing);
+      expect(find.text('Stretch'), findsNothing);
       expect(find.text("Today's Plan"), findsOneWidget);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
@@ -2391,33 +2355,34 @@ void main() {
     testWidgets('reduced motion: a non-final check-off stays '
         'expanded with the remaining rows present', (tester) async {
       await pumpMotionCard(tester,
-          client: reminderClient(second: true),
+          client: habitFixture(second: true).client,
           disableAnimations: true);
-      await scrollSheetTo(tester, find.text('Salt pills'));
+      await scrollSheetTo(tester, find.text('Stretch'));
       await tester.tap(find.byIcon(Icons.radio_button_unchecked).first);
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('slide-away-slot')), findsNothing);
       expect(find.byKey(const Key('dust-particles')), findsNothing);
-      expect(find.text('Salt pills'), findsNothing);
-      expect(find.text('Water bottle'), findsOneWidget);
+      expect(find.text('Stretch'), findsNothing);
+      expect(find.text('Meditate'), findsOneWidget);
       expect(find.text("Today's Plan"), findsOneWidget);
     });
 
     testWidgets('persisted state after an ANIMATED check-off is '
         'identical to a non-animated one', (tester) async {
-      final animatedMem = MemoryStore();
-      await pumpMotionCard(tester,
-          client: reminderClient(), planMem: animatedMem);
-      await tester.ensureVisible(find.text('Salt pills'));
+      // The habit check-off's persisted state is the posted log
+      // entry (Round 41) — the plan-store blob carries nothing
+      // for a habit — so identity across animation modes is the
+      // posted entry's body + category.
+      final animated = habitFixture();
+      await pumpMotionCard(tester, client: animated.client);
+      await tester.ensureVisible(find.text('Stretch'));
       await tester.pumpAndSettle();
       await tester.tap(find.byIcon(Icons.radio_button_unchecked));
       await tester.pumpAndSettle();
-      final animatedBlob = Map<String, String>.of(animatedMem.map);
-      final animatedState = await planStoreWith(animatedMem).load(
-        email: 'a@x.com',
-        todayStr: _today,
-      );
-      expect(animatedState.completedReminderIds, contains(5));
+      expect(animated.serverEntries, hasLength(1));
+      expect(animated.serverEntries.single['body'],
+          'Completed habit: Stretch');
+      expect(animated.serverEntries.single['categoryId'], 4);
 
       // Close the sheet before the second scenario re-pumps the
       // card: pumpWidget updates the same MaterialApp, so the modal
@@ -2431,23 +2396,27 @@ void main() {
       // drop the shared pull cache so its pre-check-off body is
       // read, not the first server's post-check-off cached body.
       TabsBackend.debugResetSharedCaches();
-      final reducedMem = MemoryStore();
+      final reduced = habitFixture();
       await pumpMotionCard(tester,
-          client: reminderClient(),
-          planMem: reducedMem,
-          disableAnimations: true);
-      await scrollSheetTo(tester, find.text('Salt pills'));
+          client: reduced.client, disableAnimations: true);
+      await scrollSheetTo(tester, find.text('Stretch'));
       await tester.tap(find.byIcon(Icons.radio_button_unchecked));
       await tester.pumpAndSettle();
-      expect(reducedMem.map, animatedBlob);
+      expect(
+        reduced.serverEntries
+            .map((e) => [e['body'], e['categoryId']])
+            .toList(),
+        animated.serverEntries
+            .map((e) => [e['body'], e['categoryId']])
+            .toList(),
+      );
     });
 
     testWidgets('a second check-off mid-slide finalizes the '
         'first instantly and loses neither write', (tester) async {
-      final planMem = MemoryStore();
-      await pumpMotionCard(tester,
-          client: reminderClient(second: true), planMem: planMem);
-      await tester.ensureVisible(find.text('Salt pills'));
+      final fixture = habitFixture(second: true);
+      await pumpMotionCard(tester, client: fixture.client);
+      await tester.ensureVisible(find.text('Stretch'));
       await tester.pumpAndSettle();
       await tester.tap(find.byIcon(Icons.radio_button_unchecked).first);
       final midDx = await pumpUntilSlide(tester);
@@ -2459,16 +2428,14 @@ void main() {
       await tester.tap(find.byIcon(Icons.radio_button_unchecked).last);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(find.text('Salt pills'), findsNothing);
-      expect(find.text('Water bottle'), findsNothing);
-      final blob = planMem.map.values.join('\n');
-      expect(blob, contains('5'));
-      expect(blob, contains('6'));
-      final state = await planStoreWith(planMem).load(
-        email: 'a@x.com',
-        todayStr: _today,
+      expect(find.text('Stretch'), findsNothing);
+      expect(find.text('Meditate'), findsNothing);
+      // Both writes landed — exactly one entry per habit.
+      expect(
+        fixture.serverEntries.map((e) => e['body']).toSet(),
+        {'Completed habit: Stretch', 'Completed habit: Meditate'},
       );
-      expect(state.completedReminderIds, containsAll(<int>[5, 6]));
+      expect(fixture.serverEntries, hasLength(2));
     });
 
     testWidgets('med Take slides the dose row away after posting '

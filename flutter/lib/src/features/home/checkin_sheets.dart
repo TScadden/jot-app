@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:tabs_lab/src/features/home/flare_day_logging.dart';
 import 'package:tabs_lab/src/features/home/good_day_logging.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// Merged check-in flow — the follow-up and amend sheets (Juno
-/// ruling Oct 28, 2026, Items 4/5/8/9/11).
+/// ruling Oct 28, 2026, Items 4/5/8/9/11; the Custom kind tile
+/// and its validation copy are Juno's Reminders-train ruling,
+/// Dec 1, 2026, §2b/§2c).
 ///
 /// Every string here is in Juno's FINAL VERBATIM STRING SET (§4)
 /// and no others: no added headings, no explanatory lines, no
@@ -169,13 +172,17 @@ final _promptStyle = TextStyle(
   color: NotelColors.textSecondary,
 );
 
-/// The kind options block (prompt + four kinds in a 2×2 grid),
-/// shared by the kind sheet and the amend sheet. [onTap] commits
-/// immediately, per the flow's tap-to-commit pattern.
+/// The kind options block (prompt + four kinds in a 2×2 grid +
+/// the Custom tile), shared by the kind sheet and the amend
+/// sheet. [onTap] commits immediately, per the flow's
+/// tap-to-commit pattern; the Custom tile (below) is the one
+/// exception — it reveals its input in place and commits only
+/// through that input's `Done`.
 List<Widget> _kindOptions({
   required String? selectedKind,
   required bool committing,
   required void Function(String kind) onTap,
+  required void Function(String word) onCustomWord,
 }) {
   Widget option(String type) => CheckInSheetOption(
         label: type,
@@ -206,7 +213,129 @@ List<Widget> _kindOptions({
         Expanded(child: option(flareTypes[3])),
       ],
     ),
+    const SizedBox(height: 8),
+    // Reminders train, item 3 (Juno §2b): the fifth option is a
+    // full-width `Custom` tile on its OWN row directly under the
+    // unchanged 2×2 preset grid — the same full-width row
+    // position `Just log this` occupies below it.
+    _CustomKindTile(committing: committing, onCommitWord: onCustomWord),
   ];
+}
+
+/// The `Custom` kind option (Reminders train, item 3; Juno
+/// §2b/§2c — every string below is her verbatim set). Collapsed
+/// it is a plain full-width tile; tapping it commits NOTHING —
+/// it reveals the one-word input in place within the same
+/// sheet, and the word commits only through the input row's
+/// `Done`. While the input is open the preset tiles and
+/// `Just log this` stay visible and tappable above/below it, so
+/// backing out by tapping a preset is always free; dismissing
+/// the sheet with an uncommitted word writes nothing.
+///
+/// Validation is two-layered (Juno §2c): the input formatter
+/// denies whitespace as typed and the field caps at
+/// [flareCustomMaxLength]; the validator
+/// ([flareCustomTypeError]) re-checks the trimmed value on
+/// `Done` — a pasted phrase is invalid, never silently fixed —
+/// and an invalid commit surfaces its error inline and keeps
+/// the sheet open (an empty `Done` included: the user chose
+/// `Custom`, so it errors in place rather than closing).
+class _CustomKindTile extends StatefulWidget {
+  final bool committing;
+  final void Function(String word) onCommitWord;
+
+  const _CustomKindTile({
+    required this.committing,
+    required this.onCommitWord,
+  });
+
+  @override
+  State<_CustomKindTile> createState() => _CustomKindTileState();
+}
+
+class _CustomKindTileState extends State<_CustomKindTile> {
+  bool _open = false;
+  final TextEditingController _controller = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _done() {
+    final error = flareCustomTypeError(_controller.text);
+    if (error != null) {
+      setState(() => _error = error);
+      return;
+    }
+    // Stored exactly as typed (case preserved), trimmed.
+    widget.onCommitWord(_controller.text.trim());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_open) {
+      return CheckInSheetOption(
+        label: 'Custom',
+        semanticsLabel: 'Custom, add your own word',
+        selected: false,
+        onTap: widget.committing
+            ? null
+            : () => setState(() => _open = true),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const CheckInSheetOption(
+          label: 'Custom',
+          semanticsLabel: 'Custom, add your own word',
+          selected: true,
+          onTap: null,
+        ),
+        const SizedBox(height: 12),
+        Text(
+          'Your word for it',
+          style: _promptStyle,
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _controller,
+          autofocus: true,
+          enabled: !widget.committing,
+          autocorrect: false,
+          textCapitalization: TextCapitalization.none,
+          maxLength: flareCustomMaxLength,
+          maxLengthEnforcement: MaxLengthEnforcement.enforced,
+          inputFormatters: [
+            FilteringTextInputFormatter.deny(RegExp(r'\s')),
+          ],
+          style: TextStyle(color: NotelColors.textPrimary, fontSize: 16),
+          decoration: InputDecoration(
+            hintText: 'One word',
+            helperText: 'One word only, up to 20 letters.',
+            errorText: _error,
+            counterText: '',
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+          onChanged: (_) {
+            if (_error != null) setState(() => _error = null);
+          },
+        ),
+        const SizedBox(height: 8),
+        CheckInSheetOption(
+          label: 'Done',
+          selected: false,
+          onTap: widget.committing ? null : _done,
+        ),
+      ],
+    );
+  }
 }
 
 // ── Kind sheet — from a 1–2 tap (Item 4) ────────────────────────────
@@ -301,6 +430,7 @@ class _CheckInKindSheetState extends State<CheckInKindSheet> {
           selectedKind: null,
           committing: _committing,
           onTap: (kind) => _run(() => widget.onKind(kind)),
+          onCustomWord: (word) => _run(() => widget.onKind(word)),
         ),
         const SizedBox(height: 8),
         CheckInSheetOption(
@@ -570,6 +700,9 @@ class _CheckInAmendSheetState extends State<CheckInAmendSheet> {
             onTap: (kind) => _run(
               () => widget.onFlareAdd!(severity: severity, type: kind),
             ),
+            onCustomWord: (word) => _run(
+              () => widget.onFlareAdd!(severity: severity, type: word),
+            ),
           ),
           const SizedBox(height: 8),
           CheckInSheetOption(
@@ -591,6 +724,7 @@ class _CheckInAmendSheetState extends State<CheckInAmendSheet> {
         selectedKind: widget.currentKind,
         committing: _committing,
         onTap: (kind) => _run(() => widget.onKind!(kind)),
+        onCustomWord: (word) => _run(() => widget.onKind!(word)),
       ));
     }
     if (widget.showFlareAddSection && widget.onFlareAdd != null) {
