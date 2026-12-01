@@ -111,9 +111,13 @@ void main() {
       await tester.pumpWidget(_wrap(const AppFlow(), disableAnimations: true));
       await tester.pump();
       expect(find.byType(SplashScreen), findsOneWidget);
+      // Pin the dismissal from below: just before 3900ms the splash
+      // must still be on screen (an earlier dismissal fails here).
+      await tester.pump(const Duration(milliseconds: 3899));
+      expect(find.byType(SplashScreen), findsOneWidget);
       // The 3900ms opening elapses: splash is gone immediately,
       // without the extra 550ms sweep.
-      await tester.pump(const Duration(milliseconds: 3900));
+      await tester.pump(const Duration(milliseconds: 1));
       await tester.pump();
       expect(find.byType(SplashScreen), findsNothing);
     });
@@ -122,7 +126,17 @@ void main() {
         (tester) async {
       await tester.pumpWidget(_wrap(const AppFlow()));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 3900));
+      // Pin the dismissal from below: just before 3900ms the splash
+      // must still be on screen (an earlier dismissal fails here).
+      // Pump in steps so an early exit sweep gets frames to run to
+      // completion before the assertion — a single big pump would
+      // mask it, because the sweep's clock starts at the first frame
+      // after its timer fires.
+      await tester.pump(const Duration(milliseconds: 2000));
+      await tester.pump(const Duration(milliseconds: 1000));
+      await tester.pump(const Duration(milliseconds: 899));
+      expect(find.byType(SplashScreen), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1));
       await tester.pump();
       // Sweep has only just started: splash still on screen.
       expect(find.byType(SplashScreen), findsOneWidget);

@@ -346,7 +346,7 @@ class _OpeningTracePainter extends CustomPainter {
     Offset(416, 364),
     Offset(428, 472),
     Offset(437, 450),
-    Offset(556, 440),
+    Offset(556, 450),
   ];
 
   @override
