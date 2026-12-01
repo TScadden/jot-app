@@ -140,6 +140,10 @@ dependencies:
   # system share sheet via share_plus (spec addendum: no in-app
   # destination list, no direct posting, no network call).
   share_plus: ^13.3.1
+  # Opening splash (Dec 1, 2026) — the one-shot heartbeat (lub-dub)
+  # at t=1.55s of the new opening; see
+  # lib/src/features/splash/splash_screen.dart.
+  audioplayers: ^6.4.0
   # Home redesign — Bandit reading-loop video on Home (muted, looping).
   video_player: ^2.9.2
   mobile_scanner: ^7.5.0
@@ -180,6 +184,8 @@ flutter:
         - asset: assets/fonts/Nunito-Variable.ttf
 
   assets:
+    # Opening splash (Dec 1, 2026) — the single heartbeat clip.
+    - assets/audio/heartbeat.wav
     # Chests (Nov 26, 2026) — the six pre-rendered chest sprites
     # (normal + gold per tier) from the founder-approved mock v5
     # pipeline; do not recolor at runtime.
