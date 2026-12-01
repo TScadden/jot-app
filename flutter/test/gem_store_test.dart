@@ -602,18 +602,29 @@ void main() {
             .reactionPlaying,
         isTrue,
       );
-      // Mid-reaction the moving group is in its seated anchored
-      // squash: squashed vertically (scaleY < 1) with the group
-      // origin shifted DOWN while the seat anchor holds — the
-      // opposite of a hop's upward lift.
+      // Mid-reaction (620 ms, step index 5) each layer renders
+      // its own per-variant reaction frame for that step — the
+      // equipped Rose body, the default chair and book.
       await tester.pump(const Duration(milliseconds: 620));
-      final group = tester.widget<Transform>(
-        find.byKey(const ValueKey('layered_reaction_group')),
+      String reactionAssetOf(Key key) {
+        final image = tester.widget<Image>(find.byKey(key));
+        return (image.image as AssetImage).assetName;
+      }
+
+      expect(
+        reactionAssetOf(const ValueKey('layered_reaction_bandit')),
+        'assets/bandit_store/reaction_bandit_rose_s5.webp',
       );
-      expect(group.transform.storage[5], lessThan(1.0));
-      expect(group.transform.getTranslation().y, greaterThan(0));
+      expect(
+        reactionAssetOf(const ValueKey('layered_reaction_chair')),
+        'assets/bandit_store/reaction_chair_classic_s5.webp',
+      );
+      expect(
+        reactionAssetOf(const ValueKey('layered_reaction_book')),
+        'assets/bandit_store/reaction_book_purple_s5.webp',
+      );
       // After tapDuration the slot is back to the plain layered
-      // view: reaction off, group transform back to the identity.
+      // view: reaction off and no reaction frames remain.
       await tester.pump(const Duration(milliseconds: 700));
       expect(
         tester
@@ -621,11 +632,12 @@ void main() {
             .reactionPlaying,
         isFalse,
       );
-      final rested = tester.widget<Transform>(
-        find.byKey(const ValueKey('layered_reaction_group')),
-      );
-      expect(rested.transform.getTranslation().y, 0);
-      expect(rested.transform.storage[5], 1.0);
+      expect(find.byKey(const ValueKey('layered_reaction_bandit')),
+          findsNothing);
+      expect(find.byKey(const ValueKey('layered_reaction_chair')),
+          findsNothing);
+      expect(find.byKey(const ValueKey('layered_reaction_book')),
+          findsNothing);
       await tester.pumpWidget(const MaterialApp(home: SizedBox()));
     });
 

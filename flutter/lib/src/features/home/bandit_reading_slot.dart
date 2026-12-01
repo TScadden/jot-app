@@ -69,11 +69,13 @@ bool _slotMotionEnabled(BuildContext context) {
 /// the equipped selection instead (layered still composite under
 /// reduced motion). The default look's paths are unchanged.
 ///
-/// Tap reaction with cosmetics (Dec 1, 2026) — a tap on a
-/// non-default look plays the layered reaction inside
-/// [LayeredBanditView] (the BanditTapReaction timeline: blink
-/// patches at the peak of one rigid hop of the Bandit + eyes +
-/// book + shades group; the chair never moves) for exactly
+/// Tap reaction with cosmetics (Dec 1, 2026; revision round
+/// 4) — a tap on a non-default look plays the layered reaction
+/// inside [LayeredBanditView]: each layer (chair, Bandit body,
+/// book, shades) renders its own per-variant reaction frames,
+/// stepped by the one BanditTapReaction timeline, with the
+/// blink patches as a runtime layer at the peak; there is no
+/// group transform. The reaction plays for exactly
 /// [tapDuration], driven by the same tap timer as the default
 /// path. Taps during playback are ignored on both paths; under
 /// reduced motion taps still do nothing everywhere.
@@ -258,6 +260,7 @@ class _BanditReadingSlotState extends State<BanditReadingSlot> {
               selection: equipped,
               animate: _slotMotionEnabled(context),
               reactionPlaying: _tapPlaying,
+              precacheReaction: true,
             ),
           ),
         ),
