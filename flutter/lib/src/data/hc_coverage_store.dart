@@ -215,6 +215,21 @@ class HcCoverageStore {
     if (!_warmed) await warmFromDisk();
   }
 
+  /// The mark/record paths' warm gate: fail-open, never
+  /// blocking. Marking is best-effort by design (an unmarked
+  /// day simply stays due and is re-read next pass), so a
+  /// capture must never wait on a warm whose storage read is
+  /// slow — or, in a wedged-channel environment, never lands
+  /// at all. Marks applied over an unloaded blob would be
+  /// clobbered by the warm's load (and must never persist
+  /// over it, H1-04), so an unwarmed store SKIPS the mark
+  /// entirely. Warming is owned by the bootstrap, the
+  /// background runner's warm seam, and the pass head, which
+  /// starts (but does not await) a warm on every pass — on a
+  /// real device the warm lands long before the first leg
+  /// finishes reading, so marks apply from the first pass.
+  bool get _readyToMark => _warmed;
+
   /// Ownership enforcement — the sibling-store contract.
   /// Never throws. Returns true when a populated foreign /
   /// unowned store was dropped.
@@ -282,13 +297,15 @@ class HcCoverageStore {
   /// older than the prune floor (the widest window, DESIGN §2)
   /// are dropped on the way in, and stored dates that age past
   /// the floor are pruned in the same write. Never throws.
+  /// Skipped entirely (days stay due) while the store is
+  /// unwarmed — see [_readyToMark].
   Future<void> markRead({
     required Iterable<String> dates,
     required String type,
     required int readAtMs,
     required DateTime now,
   }) async {
-    await _ensureWarmed();
+    if (!_readyToMark) return;
     final floor = hcPruneFloor(now: now);
     var changed = false;
     for (final date in dates) {
@@ -311,8 +328,10 @@ class HcCoverageStore {
 
   /// Records one completed pass's diagnostics (counts only)
   /// and persists. Never throws (goes through [persist]).
+  /// Same warm gate as [markRead]: an unwarmed store skips
+  /// the record rather than blocking the pass on a warm.
   Future<void> recordPass(HcPassDiagnostics diagnostics) async {
-    await _ensureWarmed();
+    if (!_readyToMark) return;
     _lastPass = diagnostics;
     await persist();
   }

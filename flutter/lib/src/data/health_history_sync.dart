@@ -877,8 +877,11 @@ class HealthHistorySync {
       // fresh isolate's memory, where every pair is honestly
       // due), never foreign, because in-memory marks can only
       // exist after a completed warm or a mark write (both
-      // owner-checked), and the mark/persist paths join this
-      // same in-flight warm through the store before writing.
+      // owner-checked). The mark/persist paths are gated on a
+      // completed warm inside the store (never blocking): a
+      // warm that cannot land means this pass's marks are
+      // skipped and the days stay due — fail-open toward
+      // re-reading, never toward wedging the capture.
       // One exception, awaited: when the in-memory marks are
       // bound to a DIFFERENT account than the history store's
       // (an in-isolate account switch), the mismatch drop must
