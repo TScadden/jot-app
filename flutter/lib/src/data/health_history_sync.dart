@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show debugPrint;
+
 import 'package:tabs_lab/src/data/crash_reporting.dart';
 import 'package:tabs_lab/src/data/daily_score.dart';
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
@@ -7,6 +9,8 @@ import 'package:tabs_lab/src/data/daily_biometrics_sync.dart';
 import 'package:tabs_lab/src/data/health_data.dart'
     show HrSample, HrSpikeEvent, computeDailyHrSpikeSummary;
 import 'package:tabs_lab/src/data/hc_availability.dart';
+import 'package:tabs_lab/src/data/hc_coverage.dart';
+import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart'
     show HistoryMetric;
@@ -41,6 +45,34 @@ import 'package:tabs_lab/src/data/progress_report.dart'
 /// longer pays a full capture. Opens after a real gap (>= the
 /// floor) still capture, preserving the founder's
 /// freshness-on-open intent.
+///
+/// Background Health Connect Sync (Dec 1, 2026, DESIGN §§2–3):
+/// every non-forced run of [captureFromHealthConnect] is a
+/// DUE-DAYS PASS (marker `HC_DUE_PASS`). Per-day / per-type
+/// coverage watermarks ([HcCoverageStore], key `hc-coverage-v1`)
+/// decide what is owed: a leg reads a window covering its oldest
+/// due day (never narrower than its legacy window), a clean leg
+/// success marks every day its read covered, and a failed or
+/// partial leg marks nothing — its days stay due and are
+/// retried by the next pass. One pass implementation serves
+/// every door; the doors differ only in their entry gate:
+/// - app-open ([captureOnAppOpen]): the 30-min freshness floor
+///   above — unchanged;
+/// - background ([captureInBackground]): NO 6h throttle and no
+///   freshness floor — the coordinator ruling (DESIGN §3) is
+///   that coverage makes the blunt 6h throttle unnecessary for
+///   the background door (due work is by construction unfinished
+///   work), and the WorkManager 30-minute cadence bounds its
+///   frequency. It is neither the app-open bypass nor a force:
+///   Juno's no-bypass / no-force discipline for the background
+///   is preserved as its own distinct intent;
+/// - plain ([capture]): the shared 6h [throttle] — unchanged
+///   (Juno ruling, Oct 22, 2026, C2: the relaxation was scoped
+///   to the open entry point; Home / repository callers keep
+///   the throttle the cadence tests pin);
+/// - forced: no entry gate and no due scoping — full legacy
+///   windows, exactly as before (post-grant + refresh
+///   semantics).
 ///
 /// Per-metric read failures are never swallowed either: each
 /// read's outcome object (Phase 2 §1 — `HcReadOutcome`) carries
@@ -176,6 +208,17 @@ class HealthHistorySync {
   }) =>
       errorCode == null && windowDays == 180;
 
+  /// Coverage cleanliness of one leg's outcome (DESIGN §1):
+  /// a leg marks its days ONLY on a fully clean read — no
+  /// failure code and no partial code (the [noteRead] empty-
+  /// string convention: an empty code is no code). A partial
+  /// read returned real data, but it did not succeed for every
+  /// day in its window, so it marks nothing and its due days
+  /// are retried whole.
+  static bool _outcomeClean(HcReadOutcome<dynamic> outcome) =>
+      (outcome.errorCode == null || outcome.errorCode!.isEmpty) &&
+      (outcome.partialCode == null || outcome.partialCode!.isEmpty);
+
   /// Heart store-first fix (Nov 24, 2026) — the spike-summary
   /// leg's chunk-read concurrency cap. The shipped leg issued up
   /// to 26 simultaneous native range reads over a 180-day window
@@ -204,6 +247,7 @@ class HealthHistorySync {
         _scoreSync = DailyScoreSync.instance,
         _biometricsSync = DailyBiometricsSync.instance,
         _workoutSync = WorkoutSyncService.instance,
+        _coverage = HcCoverageStore.instance,
         _readTimeout = HealthConnectService.readTimeout;
 
   /// Injectable for tests / WS2 wiring. [readTimeoutOverride]
@@ -229,6 +273,7 @@ class HealthHistorySync {
     DailyScoreSync? scoreSync,
     DailyBiometricsSync? biometricsSync,
     WorkoutSyncService? workoutSync,
+    HcCoverageStore? coverageStore,
   }) =>
       HealthHistorySync._(
           hc ?? HealthConnectService(),
@@ -237,14 +282,28 @@ class HealthHistorySync {
           readTimeoutOverride ?? HealthConnectService.readTimeout,
           scoreSync,
           biometricsSync,
-          workoutSync);
+          workoutSync,
+          coverageStore ?? HcCoverageStore.instance);
 
-  HealthHistorySync._(this._hc, this._store, this._now, this._readTimeout,
-      this._scoreSync, this._biometricsSync, this._workoutSync);
+  HealthHistorySync._(
+      this._hc,
+      this._store,
+      this._now,
+      this._readTimeout,
+      this._scoreSync,
+      this._biometricsSync,
+      this._workoutSync,
+      this._coverage);
 
   HealthConnectService _hc;
   HealthHistoryStore _store;
   DateTime Function() _now;
+
+  /// The per-day / per-type coverage store the due-days pass
+  /// reads and marks (DESIGN §1). Injectable like the other
+  /// deps; the shared instance and production wiring use
+  /// [HcCoverageStore.instance].
+  HcCoverageStore _coverage;
 
   /// The Daily Score server-sync hook handed to the post-capture
   /// engine run (see the factory doc). Null = sync off.
@@ -343,10 +402,31 @@ class HealthHistorySync {
     HealthConnectService? hc,
     HealthHistoryStore? store,
     DateTime Function()? now,
+    HcCoverageStore? coverageStore,
   }) {
     if (hc != null) _hc = hc;
     if (store != null) _store = store;
     if (now != null) _now = now;
+    if (coverageStore != null) _coverage = coverageStore;
+  }
+
+  /// The most recent completed due-days pass's diagnostics
+  /// (DESIGN §5: per-type due / read / failed counts — counts
+  /// only, no health values), or null when no pass has
+  /// completed in this isolate. STATIC / shared across
+  /// instances for the same reason as [_lastCaptureEvidence]:
+  /// the pass runs on the shared single flight, so its record
+  /// describes the flight's run, not any one instance. The
+  /// durable copy lives in the coverage store
+  /// ([HcCoverageStore.lastPass]).
+  static HcPassDiagnostics? _lastPassDiagnostics;
+  HcPassDiagnostics? get lastPassDiagnostics => _lastPassDiagnostics;
+
+  /// Test hook (the [debugResetFlight] pattern): clear the
+  /// shared last-pass diagnostics so a test cannot inherit a
+  /// prior run's record.
+  static void debugResetPassDiagnostics() {
+    _lastPassDiagnostics = null;
   }
 
   // ── Single-flight (V-2 correction, delta-2) ─────────────────
@@ -614,10 +694,41 @@ class HealthHistorySync {
     return _startCapture(force: false, bypassThrottle: true);
   }
 
+  /// The BACKGROUND entry point (Background Health Connect
+  /// Sync, Dec 1, 2026, DESIGN §§3–4): the due-days pass as the
+  /// background runner's door. Its entry gate is due-ness
+  /// itself — it is NOT subject to the shared 6h [throttle]
+  /// (coordinator ruling, DESIGN §3: coverage makes the blunt
+  /// throttle unnecessary for this door; the WorkManager
+  /// 30-minute cadence is its frequency bound) and NOT subject
+  /// to the app-open freshness floor (a foreground concept).
+  /// It is a DISTINCT intent from both [captureOnAppOpen] and
+  /// `force`: the background never borrows the app-open bypass
+  /// and never forces (Juno's no-bypass / no-force discipline,
+  /// preserved) — this door simply has its own gate. Inside the
+  /// pass it additionally runs the workout leg FIRST and
+  /// AWAITED (DESIGN §4), so a background wake cannot end
+  /// before its workout sync settles.
+  ///
+  /// BACKGROUND ONLY: the sole production caller is the Daily
+  /// Score background runner's production capture wiring,
+  /// itself gated on the verified background grant. Like the
+  /// app-open entry, it joins any in-flight run and never
+  /// chains; it counts as NON-forced for flight purposes.
+  Future<bool> captureInBackground() {
+    final inFlight = _inFlightCapture;
+    if (inFlight != null) return inFlight;
+    return _startCapture(force: false, backgroundDoor: true);
+  }
+
   Future<bool> _startCapture(
-      {required bool force, bool bypassThrottle = false}) {
-    final run =
-        captureFromHealthConnect(force: force, bypassThrottle: bypassThrottle);
+      {required bool force,
+      bool bypassThrottle = false,
+      bool backgroundDoor = false}) {
+    final run = captureFromHealthConnect(
+        force: force,
+        bypassThrottle: bypassThrottle,
+        backgroundDoor: backgroundDoor);
     _trackFlight(run, forced: force);
     return run;
   }
@@ -713,13 +824,30 @@ class HealthHistorySync {
   /// outside the sync's own entry points should not pass it;
   /// [force] keeps its exact prior meaning for its existing
   /// callers.
+  /// [backgroundDoor] is the background intent (see
+  /// [captureInBackground]): it skips BOTH the 6h throttle and
+  /// the freshness floor (its gate is due-ness + the caller's
+  /// grant gate + the WorkManager cadence), runs the workout
+  /// leg first and awaited, and is never combined with [force]
+  /// or [bypassThrottle] by any caller.
+  ///
+  /// Due-days pass (DESIGN §§2–3): on every NON-forced run the
+  /// legs' read windows and coverage marks are driven by the
+  /// per-day / per-type coverage watermarks (see the class
+  /// doc). A forced run bypasses due scoping entirely — full
+  /// legacy windows for every leg — but its successful reads
+  /// still MARK coverage (a read that landed is a read that
+  /// landed, whatever door opened it).
   Future<bool> captureFromHealthConnect(
-      {bool force = false, bool bypassThrottle = false}) async {
+      {bool force = false,
+      bool bypassThrottle = false,
+      bool backgroundDoor = false}) async {
     try {
       await _store.warmFromDisk();
       final sleepRuleUpgradePending = _store.sleepTotalsRuleVersion <
           HealthHistoryStore.currentSleepTotalsRuleVersion;
       final now = _now();
+      final nowMs = now.millisecondsSinceEpoch;
       final isFirst = (await _store.dayCount()) == 0;
       final last = _store.lastCaptureMs;
       if (!force && bypassThrottle &&
@@ -729,9 +857,135 @@ class HealthHistorySync {
               isFirst: isFirst)) {
         return false;
       }
-      if (!force && !bypassThrottle && !isFirst && last != null) {
+      if (!force &&
+          !bypassThrottle &&
+          !backgroundDoor &&
+          !isFirst &&
+          last != null) {
         final age = now.millisecondsSinceEpoch - last;
         if (age >= 0 && age < throttle.inMilliseconds) return false;
+      }
+
+      // ── Due-days pass setup (DESIGN §§1–2) ──────────────────
+      // The coverage store is warmed owner-bound at bootstrap /
+      // by the background runner (main.dart / the runner's warm
+      // seam), exactly like its sibling stores, so its marks
+      // are already in memory here. This head call is the safety
+      // net for any isolate that reaches a capture unwarmed: it
+      // is STARTED but not awaited — the marks snapshot below is
+      // either authoritative (a completed warm) or empty (a
+      // fresh isolate's memory, where every pair is honestly
+      // due), never foreign, because in-memory marks can only
+      // exist after a completed warm or a mark write (both
+      // owner-checked), and the mark/persist paths join this
+      // same in-flight warm through the store before writing.
+      // One exception, awaited: when the in-memory marks are
+      // bound to a DIFFERENT account than the history store's
+      // (an in-isolate account switch), the mismatch drop must
+      // land before the snapshot — it is a memory clear + disk
+      // delete over an already-warmed store, never a read.
+      final coverageOwner = _coverage.ownerEmail;
+      final historyOwner = _store.ownerEmail;
+      if (coverageOwner != null &&
+          historyOwner != null &&
+          coverageOwner != historyOwner) {
+        try {
+          await _coverage.clearIfOwnerMismatch(historyOwner);
+        } catch (_) {}
+      }
+      unawaited(_coverage.warmFromDisk(currentEmail: historyOwner));
+      final coverageMarks = _coverage.marks;
+      int sweepFor(String type) => hcCoverageSweepDays(
+            type,
+            hrvBackfillComplete: _store.hrvBackfillComplete,
+            spikeBackfillComplete: _store.spikeBackfillComplete,
+            spikeBackfillDeferred: !_store.spikeBackfillComplete &&
+                _store.isSpikeBackfillDeferred(nowMs),
+          );
+      final dueByType = <String, List<String>>{
+        for (final type in kHcCoverageTypes)
+          type: force
+              ? hcWindowDates(
+                  windowDays: hcCoverageFullWindowDays(type), now: now)
+              : hcDueDays(
+                  marks: coverageMarks,
+                  type: type,
+                  now: now,
+                  sweepDays: sweepFor(type)),
+      };
+      int dueSpanFor(String type) =>
+          hcDueSpanDays(dueDays: dueByType[type] ?? const [], now: now);
+      // The window a leg actually reads: its legacy window,
+      // widened (never narrowed) to cover its oldest due day,
+      // capped at the type's full window. Forced runs keep the
+      // legacy window exactly. The window-shaped HC APIs cannot
+      // address individual days, so the span to the oldest due
+      // day is the scoping the API allows; days inside the
+      // window that were already final ride along and are
+      // re-marked by the clean read that covered them.
+      int scopedWindow(String type, int legacyWindow) {
+        if (force) return legacyWindow;
+        final span = dueSpanFor(type);
+        final widened = span > legacyWindow ? span : legacyWindow;
+        final cap = hcCoverageFullWindowDays(type);
+        return widened > cap ? cap : widened;
+      }
+
+      // Per-type pass bookkeeping for the DESIGN §5 diagnostics
+      // (counts only): how many of each type's due days this run
+      // read (marked) vs left failed. Filled as each leg lands;
+      // recorded whole at the end of the pass.
+      final passReadDue = <String, int>{};
+      final passFailedDue = <String, int>{};
+      void settleLeg(String type,
+          {required bool clean, required int windowDays}) {
+        final due = dueByType[type] ?? const [];
+        if (clean) {
+          final covered =
+              hcWindowDates(windowDays: windowDays, now: now).toSet();
+          passReadDue[type] =
+              due.where((d) => covered.contains(d)).length;
+          passFailedDue[type] = 0;
+        } else {
+          passReadDue[type] = 0;
+          passFailedDue[type] = due.length;
+        }
+      }
+
+      Future<void> markLeg(String type, int windowDays) async {
+        try {
+          await _coverage.markRead(
+            dates: hcWindowDates(windowDays: windowDays, now: now),
+            type: type,
+            readAtMs: nowMs,
+            now: now,
+          );
+        } catch (_) {}
+      }
+
+      // Background door (DESIGN §4): the workout leg runs
+      // FIRST and AWAITED, under the runner's existing grant
+      // gate + owner-bound warming (both already done by the
+      // caller / the capture head). Other doors keep the
+      // historical tail placement (see the capture tail below).
+      var backgroundWorkoutsSettled = false;
+      if (backgroundDoor && !force) {
+        final workoutSync = _workoutSync;
+        if (workoutSync != null &&
+            (dueByType['workouts'] ?? const []).isNotEmpty) {
+          var ok = false;
+          try {
+            ok = await workoutSync.syncAfterCapture();
+          } catch (_) {
+            ok = false;
+          }
+          backgroundWorkoutsSettled = true;
+          settleLeg('workouts',
+              clean: ok, windowDays: WorkoutSyncService.readWindowDays);
+          if (ok) {
+            await markLeg('workouts', WorkoutSyncService.readWindowDays);
+          }
+        }
       }
 
       // Gap-aware routine windows (resting HR / calories /
@@ -753,12 +1007,21 @@ class HealthHistorySync {
         return days;
       }
 
-      final restingHrWindowDays = windowDays(180);
-      final caloriesWindowDays = windowDays(180);
+      // Due-days scoping (DESIGN §3): each window is its legacy
+      // window widened to cover the leg's oldest due day — a
+      // leg whose days stayed due while the shared stamp
+      // advanced (a failed leg beside successful siblings)
+      // re-reads deep enough to retry them, instead of the
+      // gap-aware window stranding them forever (gap 2).
+      final restingHrWindowDays =
+          scopedWindow('restingHr', windowDays(180));
+      final caloriesWindowDays =
+          scopedWindow('calories', windowDays(180));
       // A stale sleep-totals rule version forces the full
       // 90-day sleep backfill (like a first capture) regardless
       // of the gap-aware window; the other windows are unchanged.
-      final sleepWindowDays = sleepRuleUpgradePending ? 90 : windowDays(90);
+      final sleepWindowDays = scopedWindow(
+          'sleep', sleepRuleUpgradePending ? 90 : windowDays(90));
 
       final byDate = <String, DailyBiometrics>{};
       void put(String date,
@@ -891,6 +1154,11 @@ class HealthHistorySync {
           _hc.readRestingHrHistoryWithOutcome(restingHrWindowDays));
       noteRead('restingHr', hrOutcome);
       captureRowCounts['restingHr'] = hrOutcome.value.length;
+      // Coverage (DESIGN §1): a clean read marks every day its
+      // window covered; a failed/partial read marks nothing.
+      final hrClean = _outcomeClean(hrOutcome);
+      settleLeg('restingHr', clean: hrClean, windowDays: restingHrWindowDays);
+      if (hrClean) await markLeg('restingHr', restingHrWindowDays);
       for (final r in hrOutcome.value) {
         put(r.date, hr: r.bpm);
       }
@@ -906,6 +1174,10 @@ class HealthHistorySync {
       // even though noteRead treats it as no failure.)
       final sleepReadClean =
           sleepOutcome.errorCode == null && sleepOutcome.partialCode == null;
+      // Coverage (DESIGN §1): clean sleep read marks its window.
+      final sleepClean = _outcomeClean(sleepOutcome);
+      settleLeg('sleep', clean: sleepClean, windowDays: sleepWindowDays);
+      if (sleepClean) await markLeg('sleep', sleepWindowDays);
       for (final r in sleepOutcome.value) {
         put(r.date, sleep: r.mins, deep: r.deep);
       }
@@ -959,6 +1231,12 @@ class HealthHistorySync {
             _hc.readHrvSdnnSamplesWithOutcome(sdnnWindowDays));
         final sdnnCode = sdnnOutcome.errorCode;
         final sdnnPartialCode = sdnnOutcome.partialCode;
+        // Coverage (DESIGN §1): the SDNN leg fills the `hrv`
+        // coverage slot on iOS — clean marks, failed/partial
+        // marks nothing, exactly like the RMSSD branch below.
+        final sdnnClean = _outcomeClean(sdnnOutcome);
+        settleLeg('hrv', clean: sdnnClean, windowDays: sdnnWindowDays);
+        if (sdnnClean) await markLeg('hrv', sdnnWindowDays);
         if (sdnnCode != null && sdnnCode.isNotEmpty) {
           captureFailures['sdnn'] = sdnnCode;
           _lastCaptureEvidence['sdnn'] = CaptureMetricEvidence(
@@ -1002,7 +1280,10 @@ class HealthHistorySync {
         // sibling metric merged data, so HRV in chunks that
         // failed during the first capture (days 31–90) was never
         // re-read.
-        final hrvWindowDays = _store.hrvBackfillComplete ? 31 : 90;
+        // Due-days scoping (DESIGN §3): the backfill-flag
+        // window widened to the HRV due span, capped at 90.
+        final hrvWindowDays = scopedWindow(
+            'hrv', _store.hrvBackfillComplete ? 31 : 90);
         final today = DateTime(now.year, now.month, now.day);
         final hrvDates = <String>{
           for (var i = 0; i < hrvWindowDays; i++)
@@ -1011,6 +1292,11 @@ class HealthHistorySync {
         final hrvOutcome =
             await boundedRead(_hc.readHrvSamplesWithOutcome(hrvWindowDays));
         noteRead('hrv', hrvOutcome);
+        // Coverage (DESIGN §1): a clean HRV read marks its
+        // window; a failed/partial read marks nothing.
+        final hrvClean = _outcomeClean(hrvOutcome);
+        settleLeg('hrv', clean: hrvClean, windowDays: hrvWindowDays);
+        if (hrvClean) await markLeg('hrv', hrvWindowDays);
         final hrvSamples = hrvOutcome.value;
         // Defect 1b — HRV outcome numbers: the partial code (the
         // read returned data with chunks missing — Defect 0's new
@@ -1038,6 +1324,10 @@ class HealthHistorySync {
           _hc.readCaloriesHistoryWithOutcome(caloriesWindowDays));
       noteRead('calories', calOutcome);
       captureRowCounts['calories'] = calOutcome.value.length;
+      // Coverage (DESIGN §1): clean calories read marks its window.
+      final calClean = _outcomeClean(calOutcome);
+      settleLeg('calories', clean: calClean, windowDays: caloriesWindowDays);
+      if (calClean) await markLeg('calories', caloriesWindowDays);
       for (final r in calOutcome.value) {
         put(r.date, kcal: r.kcal);
       }
@@ -1061,12 +1351,26 @@ class HealthHistorySync {
       final spikeBackfillDeferred =
           !_store.spikeBackfillComplete &&
               _store.isSpikeBackfillDeferred(now.millisecondsSinceEpoch);
-      final spikeWindowDays =
-          (_store.spikeBackfillComplete || spikeBackfillDeferred) ? 31 : 180;
+      // Due-days scoping (DESIGN §3): the backfill-flag window
+      // widened to each spike leg's own due span, capped at
+      // 180. The counts and summary legs scope independently —
+      // either can owe a deeper retry than the other.
+      final spikeWindowDays = scopedWindow('spikeCounts',
+          (_store.spikeBackfillComplete || spikeBackfillDeferred) ? 31 : 180);
+      final spikeSummaryWindowDays = scopedWindow('spikeSummary',
+          (_store.spikeBackfillComplete || spikeBackfillDeferred) ? 31 : 180);
       final spikeOutcome = await boundedRead(
           _hc.readSpikeCountsWithOutcome(spikeWindowDays));
       noteRead('spikes', spikeOutcome);
       captureRowCounts['spikes'] = spikeOutcome.value.length;
+      // Coverage (DESIGN §1): a clean counts read marks its
+      // window; a failed/partial read marks nothing (the
+      // backfill-flag rule below is a separate, pre-existing
+      // contract and is unchanged by coverage).
+      final spikeClean = _outcomeClean(spikeOutcome);
+      settleLeg('spikeCounts',
+          clean: spikeClean, windowDays: spikeWindowDays);
+      if (spikeClean) await markLeg('spikeCounts', spikeWindowDays);
       for (final r in spikeOutcome.value) {
         put(r.date, spikes: r.count);
       }
@@ -1131,11 +1435,16 @@ class HealthHistorySync {
       var spikeSummaryChunksClean = 0;
       var spikeSummaryChunksFailed = 0;
       String? spikeSummaryFirstFailureCode;
+      // Coverage (DESIGN §1): the dates of the chunks that read
+      // fully clean — the summary leg marks per chunk, so one
+      // failed chunk leaves only its own days due.
+      final spikeSummaryCleanDates = <String>{};
       {
         final windowEnd =
             DateTime(now.year, now.month, now.day).add(const Duration(days: 1));
         final ranges = <({int startMs, int endMs})>[];
-        var chunkStart = windowEnd.subtract(Duration(days: spikeWindowDays));
+        var chunkStart =
+            windowEnd.subtract(Duration(days: spikeSummaryWindowDays));
         while (chunkStart.isBefore(windowEnd)) {
           var chunkEnd = chunkStart.add(const Duration(days: 7));
           if (chunkEnd.isAfter(windowEnd)) chunkEnd = windowEnd;
@@ -1174,7 +1483,10 @@ class HealthHistorySync {
           final batch = ranges.skip(i).take(spikeSummaryMaxConcurrentChunks);
           outcomes.addAll(await Future.wait(batch.map(readChunk)));
         }
-        for (final chunkOutcome in outcomes) {
+        for (var chunkIndex = 0;
+            chunkIndex < outcomes.length;
+            chunkIndex++) {
+          final chunkOutcome = outcomes[chunkIndex];
           final chunkError = chunkOutcome.errorCode;
           final chunkFailed = chunkError != null && chunkError.isNotEmpty;
           final chunkPartialCode = chunkOutcome.partialCode;
@@ -1187,6 +1499,16 @@ class HealthHistorySync {
                 chunkFailed ? chunkError : chunkPartialCode;
           } else {
             spikeSummaryChunksClean++;
+            // This chunk's days were successfully read for the
+            // summary leg (chunk range is [startMs, endMs) at
+            // local midnights).
+            final range = ranges[chunkIndex];
+            var dayMs = range.startMs;
+            while (dayMs < range.endMs) {
+              spikeSummaryCleanDates.add(_historyDateStr(
+                  DateTime.fromMillisecondsSinceEpoch(dayMs)));
+              dayMs += 86400000;
+            }
             spikeSummarySamplesApplied += chunkOutcome.value.length;
             final samplesByDate = <String, List<HrSample>>{};
             for (final s in chunkOutcome.value) {
@@ -1218,6 +1540,26 @@ class HealthHistorySync {
           spikeSummaryChunksFailed > 0 && spikeSummaryChunksClean > 0
               ? 'SPIKE_SUMMARY_PARTIAL'
               : null;
+      // Coverage (DESIGN §1): the summary leg settles per
+      // chunk — due days inside clean chunks are read, due
+      // days inside failed/partial chunks stay due.
+      {
+        final summaryDue = (dueByType['spikeSummary'] ?? const []).toSet();
+        passReadDue['spikeSummary'] =
+            summaryDue.intersection(spikeSummaryCleanDates).length;
+        passFailedDue['spikeSummary'] =
+            summaryDue.difference(spikeSummaryCleanDates).length;
+        if (spikeSummaryCleanDates.isNotEmpty) {
+          try {
+            await _coverage.markRead(
+              dates: spikeSummaryCleanDates,
+              type: 'spikeSummary',
+              readAtMs: nowMs,
+              now: now,
+            );
+          } catch (_) {}
+        }
+      }
 
       await _store.mergeRefresh(byDate.values);
       // A failed read leaves a visible trace even though the
@@ -1342,6 +1684,35 @@ class HealthHistorySync {
       if (biometricsSync != null) {
         unawaited(biometricsSync.syncAfterCapture());
       }
+      // ── Pass diagnostics (DESIGN §5) ────────────────────────
+      // Per-type due / read / failed counts for THIS pass —
+      // counts only, no health values, no session content, no
+      // exception text (Juno ruling §3.2) — recorded in the
+      // coverage store beside the marks and mirrored in the
+      // shared [lastPassDiagnostics]. The `HC_DUE_PASS` marker
+      // names the pass in the log line (counts only there too).
+      HcPassDiagnostics? thisPassRecord;
+      Future<void> recordPassDiagnostics() async {
+        final record = HcPassDiagnostics(
+          atMs: nowMs,
+          perType: {
+            for (final type in kHcCoverageTypes)
+              type: HcPassTypeCounts(
+                due: (dueByType[type] ?? const []).length,
+                read: passReadDue[type] ?? 0,
+                failed: passFailedDue[type] ?? 0,
+              ),
+          },
+        );
+        thisPassRecord = record;
+        _lastPassDiagnostics = record;
+        debugPrint('${HcPassDiagnostics.marker} at=$nowMs '
+            '${record.perType.entries.map((e) => '${e.key}:${e.value.due}/${e.value.read}/${e.value.failed}').join(' ')}');
+        try {
+          await _coverage.recordPass(record);
+        } catch (_) {}
+      }
+
       // Workout sync (Nov 27, 2026, DESIGN §3.1): fire-and-forget
       // at the same capture tail, so the one hook covers
       // foreground, post-grant, manual refresh, and background
@@ -1349,10 +1720,41 @@ class HealthHistorySync {
       // sync can never run more often than the biometrics
       // capture already does. The service is fail-closed and
       // never throws into the capture.
+      //
+      // Background Health Sync (Dec 1, 2026, DESIGN §§3–4): the
+      // tail now fires only when workout (day, type) pairs are
+      // DUE, and a completed run marks the workout window's
+      // coverage (an aborted run marks nothing — its days stay
+      // due). The BACKGROUND door already ran this leg first
+      // and awaited at the pass head, so it never re-fires here.
       final workoutSync = _workoutSync;
-      if (workoutSync != null) {
-        unawaited(workoutSync.syncAfterCapture());
+      if (workoutSync != null && !backgroundWorkoutsSettled) {
+        if ((dueByType['workouts'] ?? const []).isNotEmpty) {
+          final workoutFuture = workoutSync.syncAfterCapture();
+          unawaited(workoutFuture.then((ok) async {
+            settleLeg('workouts',
+                clean: ok, windowDays: WorkoutSyncService.readWindowDays);
+            if (ok) {
+              await markLeg(
+                  'workouts', WorkoutSyncService.readWindowDays);
+            }
+            // Refresh this pass's diagnostics record with the
+            // workout leg's settled counts — only while this
+            // pass is still the latest recorded one, so a slow
+            // workout leg can never overwrite a newer pass's
+            // record with its own stale counts.
+            if (identical(_lastPassDiagnostics, thisPassRecord)) {
+              await recordPassDiagnostics();
+            }
+          }, onError: (_) {}));
+        } else {
+          // Nothing due: the leg does not run (its window is
+          // fully covered), and the diagnostics settle at zero.
+          settleLeg('workouts',
+              clean: true, windowDays: WorkoutSyncService.readWindowDays);
+        }
       }
+      await recordPassDiagnostics();
       return true;
     } catch (e, st) {
       // Capture failure must never break a screen. C7 allowlisted
