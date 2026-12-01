@@ -99,8 +99,8 @@ void main() {
         weatherApi: WeatherApiClient(client: _mockWeather()),
       ),
     ));
-    await tester.pump(const Duration(milliseconds: 1850));
-    await tester.pump(const Duration(milliseconds: 650));
+    await tester.pump(const Duration(milliseconds: 3900));
+    await tester.pump(const Duration(milliseconds: 550));
     await tester.pump();
 
     // Welcome -> login in login mode, as account B.

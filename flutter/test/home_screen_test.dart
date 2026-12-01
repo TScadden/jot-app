@@ -47,7 +47,7 @@ void expectNoEmailRendered(WidgetTester tester, String email) {
 }
 
 /// Pumps [AppFlow] with a mock backend and fast-forwards past the splash
-/// (entry 650ms + hold 1200ms + exit 650ms).
+/// (3900ms opening + 550ms exit).
 Future<void> _pumpAppFlow(
   WidgetTester tester, {
   required http.Client mockHttp,
@@ -61,8 +61,8 @@ Future<void> _pumpAppFlow(
       weatherApi: WeatherApiClient(client: _mockWeatherClient(weatherTemp)),
     ),
   ));
-  await tester.pump(const Duration(milliseconds: 1850));
-  await tester.pump(const Duration(milliseconds: 650));
+  await tester.pump(const Duration(milliseconds: 3900));
+  await tester.pump(const Duration(milliseconds: 550));
   await tester.pump();
 }
 
@@ -267,8 +267,8 @@ void main() {
 
   testWidgets('"Sign Up" stays a no-op (no navigation)', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: AppFlow()));
-    await tester.pump(const Duration(milliseconds: 1850));
-    await tester.pump(const Duration(milliseconds: 650));
+    await tester.pump(const Duration(milliseconds: 3900));
+    await tester.pump(const Duration(milliseconds: 550));
     await tester.pump();
 
     // Register mode via Log In -> Sign Up toggle (Welcome's

@@ -1195,7 +1195,7 @@ void main() {
       expect(find.text('7 Days'), findsOneWidget);
 
       await tester.tap(find.text('Lock it In'));
-      // Short pumps only: the splash auto-advances on a 2s timer,
+      // Short pumps only: the splash dismisses on a 3900ms timer,
       // which must not fire before the splash assertions.
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));

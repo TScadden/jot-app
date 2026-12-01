@@ -54,9 +54,10 @@ Future<void> _pumpApp(
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
   await tester.pump(const Duration(milliseconds: 600));
-  // Advance past AppFlow's splash timers (650 + 1200 + 650ms) so
-  // no fake timer is left pending at test end.
-  await tester.pump(const Duration(seconds: 3));
+  // Advance past AppFlow's splash timers (3900ms opening + 550ms
+  // exit; 900ms already pumped above) so no fake timer is left
+  // pending at test end.
+  await tester.pump(const Duration(milliseconds: 3600));
 }
 
 ThemeData _appTheme(WidgetTester tester) =>

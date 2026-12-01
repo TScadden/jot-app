@@ -153,7 +153,7 @@ MockClient _mockWeatherClient() {
   });
 }
 
-/// Pumps AppFlow and fast-forwards past the splash (650+1200+650).
+/// Pumps AppFlow and fast-forwards past the splash (3900+550).
 Future<void> _pumpAppFlow(
   WidgetTester tester, {
   required FakeSessionStore session,
@@ -174,8 +174,8 @@ Future<void> _pumpAppFlow(
       notificationService: FakeReminderNotificationService(),
     ),
   ));
-  await tester.pump(const Duration(milliseconds: 1850));
-  await tester.pump(const Duration(milliseconds: 650));
+  await tester.pump(const Duration(milliseconds: 3900));
+  await tester.pump(const Duration(milliseconds: 550));
   await tester.pump();
 }
 

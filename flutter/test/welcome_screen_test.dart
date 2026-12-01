@@ -50,9 +50,9 @@ void main() {
         notificationService: FakeReminderNotificationService(),
       ),
     ));
-    // Fast-forward past splash entry (650ms) + hold (1200ms) + exit (650ms).
-    await tester.pump(const Duration(milliseconds: 1850));
-    await tester.pump(const Duration(milliseconds: 650));
+    // Fast-forward past the splash (3900ms opening + 550ms exit).
+    await tester.pump(const Duration(milliseconds: 3900));
+    await tester.pump(const Duration(milliseconds: 550));
     await tester.pump();
     expect(find.text('For the days that'), findsOneWidget);
 
@@ -68,8 +68,8 @@ void main() {
 
   testWidgets('Log In button routes to login in login mode', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: AppFlow()));
-    await tester.pump(const Duration(milliseconds: 1850));
-    await tester.pump(const Duration(milliseconds: 650));
+    await tester.pump(const Duration(milliseconds: 3900));
+    await tester.pump(const Duration(milliseconds: 550));
     await tester.pump();
 
     await tester.tap(find.text('Log In'));
@@ -81,8 +81,8 @@ void main() {
 
   testWidgets('login back button returns to welcome', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: AppFlow()));
-    await tester.pump(const Duration(milliseconds: 1850));
-    await tester.pump(const Duration(milliseconds: 650));
+    await tester.pump(const Duration(milliseconds: 3900));
+    await tester.pump(const Duration(milliseconds: 550));
     await tester.pump();
 
     await tester.tap(find.text('Log In'));

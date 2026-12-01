@@ -574,9 +574,10 @@ class _TabsLabAppState extends State<TabsLabApp>
   }
 }
 
-/// Round 5 app flow: splash entry (650ms) -> hold (1200ms) -> native-spec
-/// exit (650ms slide-up, FastOutSlowIn, alpha holding through the first 60%
-/// of travel then fading) revealing the welcome screen underneath.
+/// Round 5 app flow: the opening splash runs its own 3900ms timeline
+/// (logo bloom, ECG trace, spin-return, fade-out — see SplashScreen),
+/// then a 550ms exit (slide-up, easeInCubic, no fade) reveals the
+/// welcome screen underneath.
 /// Welcome Register -> login screen in register mode;
 /// welcome Log In -> login screen in login mode; login back -> welcome.
 /// Login "Log In" performs REAL authentication against
@@ -655,9 +656,11 @@ enum _VerifyOrigin { register, login, restore, preAccountRegister }
 
 class _AppFlowState extends State<AppFlow>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
-  static const _entryMs = 650;
-  static const _holdMs = 1200;
-  static const _exitMs = 650;
+  // Opening splash replacement (Dec 1, 2026): the splash runs its
+  // own 3900ms internal timeline (see SplashScreen), then this exit
+  // sweep slides the emptied splash up and off.
+  static const _splashDismissMs = 3900;
+  static const _exitMs = 550;
 
   late final AnimationController _exitController;
   late final Animation<double> _exit;
@@ -2200,16 +2203,17 @@ class _AppFlowState extends State<AppFlow>
     );
     _exit = CurvedAnimation(
       parent: _exitController,
-      curve: Curves.fastOutSlowIn,
+      curve: Curves.easeInCubic,
     );
-    // Entry (650ms) + hold (1200ms), then the native exit sweep.
-    // Audit 6c (Oct 27, 2026) — reduced motion: skip the 650ms exit
+    // The splash's own 3900ms timeline runs first, then this exit
+    // sweep slides it up and off.
+    // Audit 6c (Oct 27, 2026) — reduced motion: skip the 550ms exit
     // sweep entirely and remove the splash instantly at the same
     // moment the sweep would have started (the central
     // [animationsDisabled] gate; final state rendered instantly,
     // matching StaggeredEntrance / SlidePageTransitionsBuilder).
     Future.delayed(
-      const Duration(milliseconds: _entryMs + _holdMs),
+      const Duration(milliseconds: _splashDismissMs),
       () {
         if (!mounted) return;
         if (animationsDisabled(context)) {
@@ -2555,22 +2559,20 @@ class _AppFlowState extends State<AppFlow>
         if (_splashVisible && animationsDisabled(context))
           // Audit 6c — reduced motion: the splash renders plain, with
           // no exit-sweep Transform/Opacity wrappers applied; it is
-          // removed instantly when the entry+hold elapses (initState).
+          // removed instantly when the 3900ms dismissal lands
+          // (initState).
           const SplashScreen()
         else if (_splashVisible)
           AnimatedBuilder(
             animation: _exit,
             builder: (context, child) {
-              final p = _exit.value;
-              // Native spec: alpha holds at 1 through the first 60% of the
-              // travel, then fades to 0 over the final 40%.
-              final alpha = p < 0.6 ? 1.0 : 1.0 - (p - 0.6) / 0.4;
+              // Opening splash replacement (Dec 1, 2026): pure
+              // slide-up by exit progress × screenHeight — opacity
+              // stays 1, NO alpha fade (the splash content has
+              // already faded itself out by this point).
               return Transform.translate(
-                offset: Offset(0, -p * screenHeight),
-                child: Opacity(
-                  opacity: alpha.clamp(0.0, 1.0),
-                  child: child,
-                ),
+                offset: Offset(0, -_exit.value * screenHeight),
+                child: child,
               );
             },
             child: const SplashScreen(),

@@ -350,9 +350,9 @@ void main() {
           weatherApi: WeatherApiClient(client: _mockWeatherClient()),
         ),
       ));
-      // Fast-forward past splash entry + hold + exit.
-      await tester.pump(const Duration(milliseconds: 1850));
-      await tester.pump(const Duration(milliseconds: 650));
+      // Fast-forward past the splash (3900ms opening + 550ms exit).
+      await tester.pump(const Duration(milliseconds: 3900));
+      await tester.pump(const Duration(milliseconds: 550));
       await tester.pump();
       expectNoException(tester);
       expect(find.text('For the days that'), findsOneWidget);
@@ -497,8 +497,8 @@ void main() {
           weatherApi: WeatherApiClient(client: _mockWeatherClient()),
         ),
       ));
-      await tester.pump(const Duration(milliseconds: 1850));
-      await tester.pump(const Duration(milliseconds: 650));
+      await tester.pump(const Duration(milliseconds: 3900));
+      await tester.pump(const Duration(milliseconds: 550));
       await tester.pump();
       expectNoException(tester);
       expect(find.text('For the days that'), findsOneWidget);

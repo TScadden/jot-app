@@ -1494,8 +1494,8 @@ void main() {
       ));
       // Past the splash; the legacy session (no onboarding state)
       // restores to Home.
-      await tester.pump(const Duration(milliseconds: 1850));
-      await tester.pump(const Duration(milliseconds: 650));
+      await tester.pump(const Duration(milliseconds: 3900));
+      await tester.pump(const Duration(milliseconds: 550));
       await tester.pump();
       expect(find.byType(HomeScreen), findsOneWidget);
       expect(secure.containsKey(SettingsStore.deletedCounterIdsKey),
