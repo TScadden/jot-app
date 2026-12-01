@@ -602,14 +602,18 @@ void main() {
             .reactionPlaying,
         isTrue,
       );
-      // At the hop peak the moving group is translated up.
+      // Mid-reaction the moving group is in its seated anchored
+      // squash: squashed vertically (scaleY < 1) with the group
+      // origin shifted DOWN while the seat anchor holds — the
+      // opposite of a hop's upward lift.
       await tester.pump(const Duration(milliseconds: 620));
       final group = tester.widget<Transform>(
         find.byKey(const ValueKey('layered_reaction_group')),
       );
-      expect(group.transform.getTranslation().y, lessThan(0));
+      expect(group.transform.storage[5], lessThan(1.0));
+      expect(group.transform.getTranslation().y, greaterThan(0));
       // After tapDuration the slot is back to the plain layered
-      // view: reaction off, group offset back to zero.
+      // view: reaction off, group transform back to the identity.
       await tester.pump(const Duration(milliseconds: 700));
       expect(
         tester
@@ -621,6 +625,7 @@ void main() {
         find.byKey(const ValueKey('layered_reaction_group')),
       );
       expect(rested.transform.getTranslation().y, 0);
+      expect(rested.transform.storage[5], 1.0);
       await tester.pumpWidget(const MaterialApp(home: SizedBox()));
     });
 

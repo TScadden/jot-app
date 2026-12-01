@@ -72,28 +72,45 @@ abstract final class BanditTimeline {
 
 /// The tap reaction's timeline (Bandit tap cosmetics, Dec 1,
 /// 2026): while the Home slot plays the reaction, this table
-/// drives the eye-band patch state and the moving group's rigid
-/// vertical offset (dy in 832×992 frame px, negative = up).
-/// Eyes open at rest, lids close as the hop rises, one full
-/// blink (state 4) held across the −28 px peak, then the settle
-/// back to the exact state-0 composite. Durations sum to
-/// exactly 1250 ms == BanditReadingSlot.tapDuration — the
-/// slot's timer owns the reaction's start/stop; this table only
-/// steps while the slot holds the reaction open. Pinned by
+/// drives the eye-band patch state and the moving group's
+/// seated squash (a vertical scale about the seat contact
+/// anchor — see [anchorFrameX] / [anchorFrameY]). Bandit never
+/// leaves the chair: the scale never exceeds 1.0, so nothing
+/// ever stretches or lifts off the seat. Eyes open at rest,
+/// lids close as the squash deepens, one full blink (state 4)
+/// held across the two deepest steps (peak squash 0.940), then
+/// a rebound, a smaller second settle dip, and back to the
+/// exact state-0 composite. Durations sum to exactly 1250 ms
+/// == BanditReadingSlot.tapDuration — the slot's timer owns
+/// the reaction's start/stop; this table only steps while the
+/// slot holds the reaction open. Pinned by
 /// bandit_tap_cosmetics_test.dart.
 abstract final class BanditTapReaction {
-  static const List<({int durationMs, int eyeState, int dy})> steps = [
-    (durationMs: 167, eyeState: 0, dy: 0),
-    (durationMs: 83, eyeState: 1, dy: -3),
-    (durationMs: 83, eyeState: 2, dy: -8),
-    (durationMs: 84, eyeState: 3, dy: -14),
-    (durationMs: 125, eyeState: 4, dy: -22),
-    (durationMs: 83, eyeState: 4, dy: -28),
-    (durationMs: 83, eyeState: 3, dy: -22),
-    (durationMs: 84, eyeState: 2, dy: -14),
-    (durationMs: 83, eyeState: 1, dy: -7),
-    (durationMs: 375, eyeState: 0, dy: 0),
+  static const List<({int durationMs, int eyeState, double squash})> steps = [
+    (durationMs: 150, eyeState: 0, squash: 1.000),
+    (durationMs: 80, eyeState: 1, squash: 0.990),
+    (durationMs: 80, eyeState: 2, squash: 0.972),
+    (durationMs: 85, eyeState: 3, squash: 0.954),
+    (durationMs: 140, eyeState: 4, squash: 0.940),
+    (durationMs: 110, eyeState: 4, squash: 0.946),
+    (durationMs: 80, eyeState: 3, squash: 0.968),
+    (durationMs: 80, eyeState: 2, squash: 0.988),
+    (durationMs: 95, eyeState: 1, squash: 0.980),
+    (durationMs: 350, eyeState: 0, squash: 1.000),
   ];
+
+  /// The seat contact point in the 832×992 frame: Bandit's
+  /// base bottom rests at y 741 on the cushion top at y 742
+  /// (measured from the shipped layers). The squash transform
+  /// is anchored here, so this point maps to itself at every
+  /// step and the seat contact never breaks.
+  static const double anchorFrameX = 416.0;
+  static const double anchorFrameY = 742.0;
+
+  /// Horizontal compensation for the squash: scaleX =
+  /// 1 + (1 − squash) × widenFactor, a slight widen as the
+  /// group squashes down.
+  static const double widenFactor = 0.45;
 
   static int get totalMs =>
       steps.fold(0, (sum, s) => sum + s.durationMs);
@@ -132,8 +149,11 @@ abstract final class BanditBandRect {
 /// Tap reaction (Dec 1, 2026): the Home slot may opt in via
 /// [LayeredBanditView.reactionPlaying] — while it plays, the
 /// [BanditTapReaction] timeline drives the eye patches and one
-/// rigid vertical translate of the Bandit + eyes + book + shades
-/// group; the chair never moves. Store previews never opt in.
+/// seated anchored squash-and-stretch of the Bandit + eyes +
+/// book + shades group (a vertical scale about the seat
+/// contact point, with a slight compensating widen; Bandit
+/// never leaves the chair); the chair never moves. Store
+/// previews never opt in.
 class LayeredBanditView extends StatefulWidget {
   final BanditSelection selection;
 
@@ -153,12 +173,12 @@ class LayeredBanditView extends StatefulWidget {
   /// card / detail previews leave this false and are unaffected).
   /// While true, the [BanditTapReaction] timeline supersedes the
   /// blink loop: the eye-band patch follows the reaction step and
-  /// Bandit base + eye patch + book + shades translate together
-  /// as ONE rigid group (the chair layer never moves). The
-  /// caller owns the duration — the Home slot passes its
-  /// tap-playing state, driven by BanditReadingSlot.tapDuration.
-  /// When this goes false the reaction state clears and the
-  /// blink loop resumes.
+  /// Bandit base + eye patch + book + shades squash together as
+  /// ONE group, anchored at the seat contact point so Bandit
+  /// stays seated (the chair layer never moves). The caller owns
+  /// the duration — the Home slot passes its tap-playing state,
+  /// driven by BanditReadingSlot.tapDuration. When this goes
+  /// false the reaction state clears and the blink loop resumes.
   final bool reactionPlaying;
 
   const LayeredBanditView({
@@ -307,13 +327,22 @@ class _LayeredBanditViewState extends State<LayeredBanditView> {
     final eyeState = reacting
         ? BanditTapReaction.steps[_reactionStep].eyeState
         : BanditTimeline.steps[_step].eyeState;
-    final frameDy = reacting ? BanditTapReaction.steps[_reactionStep].dy : 0;
+    final squash = reacting
+        ? BanditTapReaction.steps[_reactionStep].squash
+        : 1.0;
+    final scaleX = 1 + (1 - squash) * BanditTapReaction.widenFactor;
     final stack = AspectRatio(
       aspectRatio: LayeredBanditView.frameAspect,
       child: LayoutBuilder(
         builder: (context, constraints) {
           final w = constraints.maxWidth;
           final h = constraints.maxHeight;
+          // The seat contact anchor in rendered px (frame point
+          // (416, 742) — see BanditTapReaction.anchorFrameX/Y).
+          final anchorX =
+              BanditTapReaction.anchorFrameX / BanditBandRect.frameWidth * w;
+          final anchorY =
+              BanditTapReaction.anchorFrameY / BanditBandRect.frameHeight * h;
           return Stack(
             fit: StackFit.expand,
             children: [
@@ -322,15 +351,22 @@ class _LayeredBanditViewState extends State<LayeredBanditView> {
                 LayeredBanditView.chairAsset(selection.chair),
                 const ValueKey('layered_chair'),
               ),
-              // Bandit base + eye patch + book + shades move as
-              // ONE rigid group during the tap reaction (offset 0
-              // whenever the reaction is not playing, so the
-              // resting composite is exactly the layered composite
-              // as before). No scale, no rotation, no per-layer
-              // drift — the layers stay in lockstep.
-              Transform.translate(
+              // Bandit base + eye patch + book + shades squash as
+              // ONE group during the tap reaction: a vertical
+              // scale (with a slight compensating widen) anchored
+              // at the seat contact point, so the anchor maps to
+              // itself and Bandit stays seated — he never leaves
+              // the chair. At rest (squash 1.0) the transform is
+              // exactly the identity, so the resting composite is
+              // exactly the layered composite as before. No
+              // rotation, no per-layer drift — the layers stay in
+              // lockstep.
+              Transform(
                 key: const ValueKey('layered_reaction_group'),
-                offset: Offset(0, frameDy / BanditBandRect.frameHeight * h),
+                transform: Matrix4.identity()
+                  ..translateByDouble(anchorX, anchorY, 0, 1)
+                  ..scaleByDouble(scaleX, squash, 1, 1)
+                  ..translateByDouble(-anchorX, -anchorY, 0, 1),
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
