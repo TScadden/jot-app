@@ -11,6 +11,7 @@ import 'package:tabs_lab/src/data/reminder_alarm_sync.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/settings/notification_diagnostics.dart';
+import 'package:tabs_lab/src/features/settings/settings_screen.dart';
 import 'package:tabs_lab/src/features/tools/reminders_screen.dart';
 
 import 'test_helpers.dart';
@@ -334,7 +335,130 @@ void main() {
       expect(find.textContaining('Missing ids'), findsNothing);
       expect(find.textContaining('Take meds'), findsNothing);
     });
+
+    testWidgets('an enabled reminder with an EMPTY expected slot '
+        'set renders NO SLOTS, never ARMED (delta fix)',
+        (tester) async {
+      final fake = _RecordingService();
+      final outOfRangeBackend = TabsBackend(
+        client: MockClient((request) async {
+          return http.Response(
+            jsonEncode({
+              'profile': {
+                'reminders': jsonEncode([fixedRow(id: 400)]),
+              },
+              'entries': [],
+              'categories': [],
+            }),
+            200,
+          );
+        }),
+        sessionStore: FakeSessionStore()..token = 'tok',
+      );
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: NotificationDiagnosticsCard(
+            service: fake,
+            backend: outOfRangeBackend,
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('Reminder 400: NO SLOTS'), findsOneWidget);
+      expect(find.text('Reminder 400: ARMED'), findsNothing);
+      expect(find.textContaining('ARMED'), findsNothing);
+    });
+
+    testWidgets('a null profile renders a profile-unavailable '
+        'line instead of Enabled reminders: none (delta fix)',
+        (tester) async {
+      final fake = _RecordingService();
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: NotificationDiagnosticsCard(
+            service: fake,
+            backend: _NullProfileBackend(
+              sessionStore: FakeSessionStore()..token = 'tok',
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('Profile unavailable'), findsOneWidget);
+      expect(find.text('Enabled reminders: none'), findsNothing);
+    });
   });
+
+  group('(f) Settings gate — Juno condition 2 (delta fix)', () {
+    setUp(() => TabsBackend.debugResetSharedCaches());
+
+    Future<void> pumpSettings(
+      WidgetTester tester, {
+      required bool devAccess,
+    }) async {
+      tester.view.physicalSize = const Size(1080, 3400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final pull = <String, dynamic>{
+        'isUnlimited': false,
+        'isAdmin': false,
+        'nickname': 'Tyson',
+        'tag': '1234',
+        'profile': <String, dynamic>{'dev_access': devAccess},
+        'insights': const [],
+      };
+      await tester.pumpWidget(MaterialApp(
+        home: SettingsScreen(
+          backend: _PullBackend(
+            sessionStore: FakeSessionStore(),
+            pull: pull,
+          ),
+          settingsStore: SettingsStore.withStorage(
+            read: (k) async => null,
+            write: (k, v) async {},
+            delete: (k) async {},
+          ),
+          notificationService: FakeReminderNotificationService(),
+          urlLauncher: (uri) async => true,
+        ),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('devAccess false → NotificationDiagnosticsCard '
+        'is absent from SettingsScreen', (tester) async {
+      await pumpSettings(tester, devAccess: false);
+      expect(find.byType(NotificationDiagnosticsCard), findsNothing);
+      expect(find.text('Notification diagnostics'), findsNothing);
+    });
+
+    testWidgets('devAccess true → NotificationDiagnosticsCard '
+        'is present in the Developer Terminal', (tester) async {
+      await pumpSettings(tester, devAccess: true);
+      final entry = find.byKey(const ValueKey('developer_terminal_entry'));
+      expect(entry, findsOneWidget);
+      await tester.ensureVisible(entry);
+      await tester.pumpAndSettle();
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+      expect(find.byType(NotificationDiagnosticsCard), findsOneWidget);
+    });
+  });
+}
+
+class _NullProfileBackend extends TabsBackend {
+  _NullProfileBackend({super.sessionStore});
+
+  @override
+  Future<Map<String, dynamic>?> fetchProfile() async => null;
+}
+
+class _PullBackend extends TabsBackend {
+  final Map<String, dynamic> pull;
+  _PullBackend({super.sessionStore, required this.pull});
+
+  @override
+  Future<Map<String, dynamic>?> fetchSyncPull() async => pull;
 }
 
 /// A [ReminderNotificationService] that records its operation

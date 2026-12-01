@@ -128,6 +128,31 @@ void main() {
       expect(flareCustomTypeError('Ménière'), isNull,
           reason: 'Unicode letters are letters');
     });
+
+    test('an internal tab or newline → the one-word error '
+        '(delta: whitespace is whitespace, not just spaces)', () {
+      expect(flareCustomTypeError('brain\tfog'),
+          flareCustomErrorOneWord);
+      expect(flareCustomTypeError('brain\nfog'),
+          flareCustomErrorOneWord);
+    });
+
+    test('an emoji-containing word → the letters-only error', () {
+      expect(flareCustomTypeError('sick🤒'), flareCustomErrorLetters);
+      expect(flareCustomTypeError('🔥'), flareCustomErrorLetters);
+    });
+
+    test('a hyphenated word → the letters-only error', () {
+      expect(flareCustomTypeError('light-headed'),
+          flareCustomErrorLetters);
+    });
+
+    test('the remaining blocklist words collide too: Pain, Fog, '
+        'and the legacy severity Bad', () {
+      expect(flareCustomTypeError('Pain'), flareCustomErrorTaken);
+      expect(flareCustomTypeError('Fog'), flareCustomErrorTaken);
+      expect(flareCustomTypeError('Bad'), flareCustomErrorTaken);
+    });
   });
 
   group('kind sheet — the Custom tile', () {
@@ -185,9 +210,10 @@ void main() {
           reason: 'the sheet is still open');
     });
 
-    testWidgets('a space cannot commit: the formatter denies '
-        'the whitespace and Done on an empty field errors in '
-        'place without closing', (tester) async {
+    testWidgets('a pasted phrase is REFUSED wholesale by the '
+        'formatter: the field is left unchanged, never '
+        'strip-and-joined (Juno §2c rule 2, delta fix)',
+        (tester) async {
       final kinds = <String>[];
       await pumpOpener(
         tester,
@@ -202,47 +228,112 @@ void main() {
       );
       await tester.tap(find.text('Custom'));
       await tester.pumpAndSettle();
-      // Typing a phrase: the space never lands in the field.
+      // Paste/enter a phrase into the EMPTY field through the
+      // formatter path: the whole edit is refused, the field
+      // stays empty — it does NOT become 'brainfog'.
       await tester.enterText(find.byType(TextField), 'brain fog');
       await tester.pump();
-      final field = tester.widget<TextField>(find.byType(TextField));
-      expect(field.controller!.text, 'brainfog');
-      // Clear it and commit empty: error in place, sheet open.
-      await tester.enterText(find.byType(TextField), '');
+      var field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.controller!.text, '',
+          reason: 'a spaced paste is refused, never joined');
+      // A valid word lands; a later spaced edit is refused too
+      // and leaves the valid word untouched.
+      await tester.enterText(find.byType(TextField), 'brain');
       await tester.pump();
+      field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.controller!.text, 'brain');
+      await tester.enterText(find.byType(TextField), 'brain fog');
+      await tester.pump();
+      field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.controller!.text, 'brain',
+          reason: 'the refused edit leaves the old value in place');
+      expect(kinds, isEmpty);
+    });
+
+    testWidgets('tab and newline edits are refused through the '
+        'formatter path too', (tester) async {
+      await pumpOpener(
+        tester,
+        (context) => showCheckInKindSheet(
+          context: context,
+          onKind: (kind) async => true,
+          onJustLog: () async => true,
+        ),
+      );
+      await tester.tap(find.text('Custom'));
+      await tester.pumpAndSettle();
+      for (final spaced in ['brain\tfog', 'brain\nfog', ' brain']) {
+        await tester.enterText(find.byType(TextField), spaced);
+        await tester.pump();
+        final field =
+            tester.widget<TextField>(find.byType(TextField));
+        expect(field.controller!.text, '',
+            reason: 'edit ${spaced.replaceAll('\t', r'\t').replaceAll('\n', r'\n')} '
+                'contains whitespace and must be refused');
+      }
+    });
+
+    testWidgets('Done on an empty field errors in place without '
+        'closing, and the helper line stays visible WITH the '
+        'error showing (Juno §2c: always visible)', (tester) async {
+      final kinds = <String>[];
+      await pumpOpener(
+        tester,
+        (context) => showCheckInKindSheet(
+          context: context,
+          onKind: (kind) async {
+            kinds.add(kind);
+            return true;
+          },
+          onJustLog: () async => true,
+        ),
+      );
+      await tester.tap(find.text('Custom'));
+      await tester.pumpAndSettle();
+      // Helper visible before any error.
+      expect(find.text('One word only, up to 20 letters.'),
+          findsOneWidget);
       await tester.tap(find.text('Done'));
       await tester.pumpAndSettle();
       expect(find.text('Use one word only.'), findsOneWidget);
+      // ...and STILL visible while the error shows (the old
+      // InputDecoration.helperText vanished at exactly this
+      // moment).
+      expect(find.text('One word only, up to 20 letters.'),
+          findsOneWidget);
       expect(find.text('Flare day'), findsOneWidget);
       expect(kinds, isEmpty);
     });
 
-    testWidgets('a pasted phrase (formatter bypassed) is '
-        'rejected by the validator with the one-word error — '
-        'never silently joined', (tester) async {
-      final kinds = <String>[];
+    testWidgets('amend sheet: a day whose current kind is a '
+        'custom word shows that word on the Custom tile in the '
+        'selected state (delta fix)', (tester) async {
       await pumpOpener(
         tester,
-        (context) => showCheckInKindSheet(
+        (context) => showCheckInAmendSheet(
           context: context,
-          onKind: (kind) async {
-            kinds.add(kind);
-            return true;
-          },
-          onJustLog: () async => true,
+          showKindSection: true,
+          currentKind: 'Nausea',
+          onKind: (kind) async => true,
+          showFlareAddSection: false,
+          showGoodSection: false,
         ),
       );
-      await tester.tap(find.text('Custom'));
-      await tester.pumpAndSettle();
-      final field = tester.widget<TextField>(find.byType(TextField));
-      // Direct controller write = the paste path that skips
-      // input formatters.
-      field.controller!.text = 'brain fog';
-      await tester.tap(find.text('Done'));
-      await tester.pumpAndSettle();
-      expect(find.text('Use one word only.'), findsOneWidget);
-      expect(find.text('Flare day'), findsOneWidget);
-      expect(kinds, isEmpty);
+      expect(find.text('Nausea'), findsOneWidget);
+      final tile = tester.widget<CheckInSheetOption>(
+        find.widgetWithText(CheckInSheetOption, 'Nausea'),
+      );
+      expect(tile.selected, isTrue,
+          reason: 'the custom word is the selected kind');
+      // No preset is selected, and the plain Custom label is
+      // replaced by the word itself.
+      expect(find.text('Custom'), findsNothing);
+      for (final preset in ['Dizzy', 'Pain', 'Fog', 'Tired']) {
+        final presetTile = tester.widget<CheckInSheetOption>(
+          find.widgetWithText(CheckInSheetOption, preset),
+        );
+        expect(presetTile.selected, isFalse);
+      }
     });
 
     testWidgets('a valid word commits exactly as typed through '

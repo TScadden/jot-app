@@ -62,7 +62,17 @@ class _ReminderArmState {
     required this.missingIds,
   });
 
-  bool get armed => missingIds.isEmpty;
+  bool get armed => expectedIds.isNotEmpty && missingIds.isEmpty;
+
+  /// An enabled reminder with an EMPTY expected slot set (an
+  /// out-of-range id, a zero-length interval) holds no slots at
+  /// all: it is NOT ARMED, and it must never render as ARMED
+  /// (delta fix, Dec 1, 2026). Its distinct ids-only state label
+  /// is `NO SLOTS`.
+  bool get noSlots => expectedIds.isEmpty;
+
+  String get stateLabel =>
+      noSlots ? 'NO SLOTS' : (armed ? 'ARMED' : 'MISSING');
 }
 
 class _NotificationDiagnosticsCardState
@@ -70,6 +80,7 @@ class _NotificationDiagnosticsCardState
   bool _loading = false;
   List<int>? _pendingIds;
   List<_ReminderArmState> _reminders = const [];
+  bool _profileUnavailable = false;
   String? _errorCode;
 
   @override
@@ -88,7 +99,11 @@ class _NotificationDiagnosticsCardState
     try {
       final pending = (await widget._service.pendingRequests()).toSet();
       final profile = await widget._backend.fetchProfile();
-      final rows = profile == null
+      // A null profile is NOT "no reminders": the card must say
+      // the profile could not be read instead of rendering the
+      // misleading 'Enabled reminders: none' (delta fix).
+      final profileUnavailable = profile == null;
+      final rows = profileUnavailable
           ? const <Map<String, dynamic>>[]
           : TabsBackend.decodeProfileList(profile['reminders']);
       final models = parseReminderModels(rows);
@@ -109,6 +124,7 @@ class _NotificationDiagnosticsCardState
       setState(() {
         _pendingIds = pending.toList()..sort();
         _reminders = states;
+        _profileUnavailable = profileUnavailable;
         _errorCode = null;
       });
     } on NotificationServiceException catch (e) {
@@ -147,19 +163,20 @@ class _NotificationDiagnosticsCardState
           const SizedBox(height: 4),
           Text('Pending ids: ${pending.join(', ')}', style: style),
           const SizedBox(height: 4),
-          if (_reminders.isEmpty)
+          if (_profileUnavailable)
+            Text('Profile unavailable', style: style)
+          else if (_reminders.isEmpty)
             Text('Enabled reminders: none', style: style)
           else
             for (final r in _reminders) ...[
               Text(
-                'Reminder ${r.reminderId}: '
-                '${r.armed ? 'ARMED' : 'MISSING'}',
+                'Reminder ${r.reminderId}: ${r.stateLabel}',
                 style: style,
               ),
               const SizedBox(height: 4),
               Text('Expected ids: ${r.expectedIds.join(', ')}',
                   style: style),
-              if (!r.armed) ...[
+              if (r.missingIds.isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text('Missing ids: ${r.missingIds.join(', ')}',
                     style: style),

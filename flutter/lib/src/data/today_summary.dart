@@ -921,6 +921,29 @@ class TodaySummaryCache {
     return (e == null || e.isEmpty) ? null : e;
   }
 
+  /// Drops [PlanItemKind.reminder] items from a cached plan as it
+  /// is materialized for the card (Reminders-train delta, Dec 1,
+  /// 2026): a blob written by a pre-upgrade build can still carry
+  /// reminder rows, and the card must NEVER render or toggle
+  /// them. This is a cache-load strip ONLY —
+  /// [TodayPlanData.fromJson] parse compatibility is untouched
+  /// (the blob still parses with its reminder items intact).
+  static TodayPlanData _withoutReminderItems(TodayPlanData plan) {
+    if (!plan.items.any((i) => i.kind == PlanItemKind.reminder)) {
+      return plan;
+    }
+    return TodayPlanData(
+      items: [
+        for (final i in plan.items)
+          if (i.kind != PlanItemKind.reminder) i,
+      ],
+      plannedCount: plan.plannedCount,
+      remainingCount: plan.remainingCount,
+      overdueCount: plan.overdueCount,
+      summaryText: plan.summaryText,
+    );
+  }
+
   /// Synchronous snapshot for the card's first frame. Null unless the
   /// in-memory copy belongs to [email] and [todayStr].
   ({TodayPlanData plan, List<TrendComparison> trends})? snapshot({
@@ -932,7 +955,7 @@ class TodaySummaryCache {
     final expected = _normalizeEmail(email);
     if (expected != null && _ownerEmail != expected) return null;
     if (expected == null && _ownerEmail != null) return null;
-    return (plan: _plan!, trends: _trends!);
+    return (plan: _withoutReminderItems(_plan!), trends: _trends!);
   }
 
   /// Stores a completed load in memory and persists it. Never throws.
@@ -1000,8 +1023,11 @@ class TodaySummaryCache {
       if (decoded['date'] != todayStr) return null;
       final planRaw = decoded['plan'];
       if (planRaw is! Map<String, dynamic>) return null;
-      final plan = TodayPlanData.fromJson(planRaw);
-      if (plan == null) return null;
+      final parsedPlan = TodayPlanData.fromJson(planRaw);
+      if (parsedPlan == null) return null;
+      // Cache-load strip (see [_withoutReminderItems]): a
+      // pre-upgrade blob's reminder rows never reach the card.
+      final plan = _withoutReminderItems(parsedPlan);
       final trends = <TrendComparison>[];
       final rawTrends = decoded['trends'];
       if (rawTrends is List) {
