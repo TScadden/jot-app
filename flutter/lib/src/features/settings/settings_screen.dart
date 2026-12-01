@@ -5290,30 +5290,33 @@ class _SettingsScreenState extends State<SettingsScreen>
       ]),
       const SizedBox(height: 24),
       _sectionLabel('DAILY SCORE'),
-      // Founder amendment #2 — the background-scoring enablement
+      // Founder amendment #2 — the background-sync enablement
       // surface. The background read grant lives ONLY in Health
       // Connect settings (it is never in the runtime request set),
       // so this card explains it and hands off there; Tabs itself
-      // never prompts for it. Copy is Juno-final (correction
-      // round): the strings make NO claim that background Health
-      // Connect checking works on device today, and the unknown
-      // grant state (MF-10: not yet read, or the read threw)
-      // renders a neutral checking line — no grant claim and no
-      // enablement button until the state is known.
+      // never prompts for it. Copy is Juno-final: the title and
+      // both body branches were widened under Juno condition C1
+      // (Background Health Connect Sync package, Dec 1, 2026) —
+      // the grant now also syncs workouts and health data in the
+      // background, not just the Daily Score, and the card says
+      // so byte-exactly as ruled. The unknown grant state
+      // (MF-10: not yet read, or the read threw) renders a
+      // neutral checking line — no grant claim and no enablement
+      // button until the state is known.
       _card([
-        Text('Daily Score in the Background',
+        Text('Background Health Sync',
             style: TextStyle(
                 color: NotelColors.textPrimary,
                 fontWeight: FontWeight.w500)),
         const SizedBox(height: 4),
         if (_bgScoreAccess == true)
           Text(
-              'Background access is on. Tabs can work on your Daily Score in the background a few times a day at most, and Android may delay that work to save battery. When a background run creates a new Daily Score, Tabs can notify you if notifications are turned on for Tabs.',
+              'Background access is on. Tabs can keep your Health Connect data up to date in the background, including workouts, and work on your Daily Score, a few times a day at most. Android may delay that work to save battery. When a background run creates a new Daily Score, Tabs can notify you if notifications are turned on for Tabs.',
               style:
                   TextStyle(color: NotelColors.textSecondary, fontSize: 12))
         else if (_bgScoreAccess == false)
           Text(
-              'Tabs can build your Daily Score in the background, so a score may be ready even on days you do not open the app. Android may delay background work to save battery, so a score is not guaranteed by a set time. To allow it, tap Open Health Connect Settings below, then tap Tabs, App permissions, Additional access, and turn on Background access.',
+              'Tabs can keep your Health Connect data up to date in the background, including workouts, and build your Daily Score, so your data and a score may be ready even on days you do not open the app. Android may delay background work to save battery, so updates are not guaranteed by a set time. To allow it, tap Open Health Connect Settings below, then tap Tabs, App permissions, Additional access, and turn on Background access.',
               style:
                   TextStyle(color: NotelColors.textSecondary, fontSize: 12))
         else

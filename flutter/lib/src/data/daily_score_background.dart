@@ -18,17 +18,22 @@
 //    no capture, no scoring, no notification, no error surface —
 //    foreground behavior is untouched.
 // 2. SNAPSHOT. With the grant present, the runner runs the SHARED
-//    capture NON-forced: the 6h throttle stamp lives in the history
-//    store, so foreground and background captures share it and never
-//    double-run. The capture's own post-capture engine run carries
-//    the Amendment-#1 gate (today scores only when complete).
-//    JUNO RULING (Oct 22, 2026, C1/C2/F2): the 30-minute wake
-//    cadence does NOT relax this — background-originated captures
-//    stay non-forced under the shared 6h throttle (the app-open
-//    throttle bypass is foreground-only and is never borrowed
-//    here), so between captures the wakes do only the probe, this
-//    throttled invocation, the past-day fallback (3), and the
-//    notification logic (4).
+//    due-days pass through its BACKGROUND door (Dec 1, 2026,
+//    DESIGN §§3–4): non-forced, never the app-open bypass, never
+//    forced (the Oct 22, 2026 Juno no-bypass / no-force
+//    discipline stands), and — superseding the Oct 22 C1/C2
+//    throttle holding for THIS door only, by the Dec 1
+//    coordinator ruling — not governed by the shared 6h
+//    throttle: per-day / per-type coverage watermarks decide
+//    what is owed (a missed day+type is retried; a closed day
+//    is not re-read), the pass includes workout sync (first,
+//    awaited), and the 30-minute WorkManager cadence bounds
+//    frequency. The capture's own post-capture engine run
+//    carries the Amendment-#1 gate (today scores only when
+//    complete). Plain foreground captures keep the 6h throttle
+//    exactly as before. When a background pass does not run
+//    (channel unreachable, or the pass fails), the wakes do the
+//    past-day fallback (3) and the notification logic (4).
 // 3. PAST-DAY FALLBACK. When the capture does not run (throttled
 //    out, failed, or the HC channel unreachable from this isolate),
 //    the runner may still score PAST days only (beforeDate: today)
@@ -79,6 +84,7 @@ import 'package:workmanager/workmanager.dart';
 
 import 'correlation_refresh.dart';
 import 'daily_score.dart';
+import 'hc_coverage_store.dart';
 import 'weekly_report_background.dart';
 import 'daily_score_sync.dart';
 import 'health_connect_service.dart';
@@ -511,11 +517,18 @@ class DailyScoreBackgroundRunner {
           return false;
         }
       },
-      // Juno ruling (Oct 22, 2026, C1/C2/F2): deliberately the
-      // PLAIN capture — non-forced and governed by the shared 6h
-      // throttle. The background runner never calls the app-open
-      // bypass (captureOnAppOpen) and never forces.
-      runCapture: () => sync.capture(),
+      // Background Health Connect Sync (Dec 1, 2026, DESIGN
+      // §§3–4, coordinator ruling): the BACKGROUND door of the
+      // shared due-days pass — non-forced, not the app-open
+      // bypass (Juno's no-bypass / no-force discipline is
+      // preserved: this is a distinct intent, never
+      // captureOnAppOpen, never force), and no longer governed
+      // by the shared 6h throttle: per-day / per-type coverage
+      // decides what is owed, and this task's 30-minute
+      // WorkManager cadence bounds the frequency. The pass runs
+      // the workout leg first and awaited under this runner's
+      // grant gate + owner-bound warming above.
+      runCapture: () => sync.captureInBackground(),
       // Daily Score server sync (Oct 28, 2026): past-day scores
       // computed in the background queue for upload exactly like
       // foreground ones. The queue is durable + owner-stamped, so
@@ -538,6 +551,12 @@ class DailyScoreBackgroundRunner {
         await WorkoutSyncStore.instance
             .warmFromDisk(currentEmail: sessionEmail);
         await LogEntryOutbox.instance
+            .warmFromDisk(currentEmail: sessionEmail);
+        // Background Health Sync (Dec 1, 2026): the due-days
+        // pass reads its coverage marks from memory, so the
+        // coverage store is warmed owner-bound here too,
+        // before the pass can run in this isolate.
+        await HcCoverageStore.instance
             .warmFromDisk(currentEmail: sessionEmail);
       },
     );
@@ -641,8 +660,9 @@ class DailyScoreBackgroundRunner {
         captureAttempted = true;
         captureRan = await _runCapture();
         if (!captureRan) {
-          // Throttled (shared stamp) or failed: past days may still
-          // score from store state; today may NOT (no snapshot ran).
+          // The pass did not run (gated or failed): past days may
+          // still score from store state; today may NOT (no
+          // snapshot ran).
           await _scorePastDays(today);
         }
         // captureRan: the capture's own post-capture run already

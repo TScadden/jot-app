@@ -482,7 +482,7 @@ void main() {
       expect(find.text('Google Health Connect'), findsNothing);
       expect(find.text('Partially connected'), findsNothing);
       expect(find.text('Grant New Permissions'), findsNothing);
-      expect(find.text('Daily Score in the Background'), findsNothing);
+      expect(find.text('Background Health Sync'), findsNothing);
       expect(find.textContaining('Background access'), findsNothing);
     });
   });

@@ -31,6 +31,7 @@ import 'package:tabs_lab/src/data/launch_trace.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/data/workout_sync_store.dart';
+import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/medication_change_event_outbox.dart';
 import 'package:tabs_lab/src/data/medication_change_events.dart';
 import 'package:tabs_lab/src/data/quick_log_cache.dart';
@@ -147,6 +148,11 @@ Future<void> _bootstrap() async {
     // workouts, and the tombstones must be in memory before the
     // first capture can create entries.
     WorkoutSyncStore.instance.warmFromDisk(currentEmail: sessionEmail),
+    // Background Health Sync (Dec 1, 2026) — same account-bound
+    // warm for the HC coverage store: the due-days pass reads
+    // its marks from memory, so they must be loaded (and
+    // owner-checked) before the first capture can run.
+    HcCoverageStore.instance.warmFromDisk(currentEmail: sessionEmail),
     // Runs tool (Nov 29, 2026) — same account-bound warm for the
     // local-only runs store: a previous account's imported runs
     // must never surface in this session, and the tombstoned
@@ -1081,6 +1087,11 @@ class _AppFlowState extends State<AppFlow>
       // so without this claim a previous account's links could
       // suppress this session's workout sync.
       unawaited(WorkoutSyncStore.instance.clearIfOwnerMismatch(email));
+      // Background Health Sync (Dec 1, 2026): same restore-claim
+      // enforcement for the HC coverage store — a previous
+      // account's coverage marks must never close this
+      // session's due days.
+      unawaited(HcCoverageStore.instance.clearIfOwnerMismatch(email));
       // Runs tool (Nov 29, 2026): same restore-claim enforcement
       // for the local-only runs store.
       unawaited(RunStore.instance.clearIfOwnerMismatch(email));
@@ -1210,6 +1221,10 @@ class _AppFlowState extends State<AppFlow>
     // is account-bound too: session expiry leaves none of the expired
     // account's all-time history or Daily Scores on device.
     unawaited(HealthHistoryStore.instance.clear());
+    // Background Health Sync (Dec 1, 2026): the HC coverage
+    // marks are account data too — session expiry leaves none
+    // of the expired account's watermarks on device.
+    unawaited(HcCoverageStore.instance.clear());
     // Daily Score server sync (Oct 28, 2026): the pending-push
     // queue is owner-stamped account data too — session expiry
     // wipes it, and its generation bump aborts any in-flight
@@ -1348,6 +1363,10 @@ class _AppFlowState extends State<AppFlow>
     // account across logout (a deleted workout stays deleted
     // when he signs back in), dropped for a different account.
     unawaited(WorkoutSyncStore.instance.clearIfOwnerMismatch(email));
+    // Background Health Sync (Dec 1, 2026): same enforcement
+    // for the HC coverage store — retained for the SAME
+    // account across logout, dropped for a different account.
+    unawaited(HcCoverageStore.instance.clearIfOwnerMismatch(email));
     // Runs tool (Nov 29, 2026): same enforcement for the
     // local-only runs store — retained for the SAME account
     // across logout, dropped for a different account.
@@ -1854,6 +1873,9 @@ class _AppFlowState extends State<AppFlow>
     // R70 fix pass (Vera F1 / Juno C1) — same owner-mismatch
     // enforcement for the historical health store.
     unawaited(HealthHistoryStore.instance.clearIfOwnerMismatch(email));
+    // Background Health Sync (Dec 1, 2026): same enforcement
+    // for the HC coverage store as login.
+    unawaited(HcCoverageStore.instance.clearIfOwnerMismatch(email));
     // Daily Score server sync (Oct 28, 2026): same owner-mismatch
     // enforcement for the pending-push queue as login.
     unawaited(DailyScoreSync.instance.clearIfOwnerMismatch(email));

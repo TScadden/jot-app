@@ -1,0 +1,496 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/daily_score_background.dart';
+import 'package:tabs_lab/src/data/hc_coverage.dart';
+import 'package:tabs_lab/src/data/hc_coverage_store.dart';
+import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/health_data.dart' show HrSample;
+import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/health_history_sync.dart';
+import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/workout_sync.dart';
+import 'package:tabs_lab/src/data/workout_sync_store.dart';
+
+import 'test_helpers.dart';
+
+/// Background Health Connect Sync (Dec 1, 2026) — the DESIGN
+/// acceptance set for the due-days pass:
+///
+/// - a workout recorded after the last capture lands from the
+///   BACKGROUND pass alone (app-open capture never invoked),
+///   even with a fresh shared throttle stamp that still gates
+///   the plain door;
+/// - failure isolation: one leg throws/fails → the other legs'
+///   coverage marks land, the failed type stays due and is
+///   retried (at its full due depth) on the next pass;
+/// - finality: a past day read <24h after day end is re-read
+///   once after the 24h mark, then closed — later passes no
+///   longer count it due;
+/// - dedup + tombstones hold on the background path;
+/// - regression: app-open capture still works through the same
+///   pass (30-min floor + shared 6h throttle for plain callers
+///   unchanged).
+
+class _Disk {
+  final Map<String, String> values = {};
+  Future<String?> read(String key) async => values[key];
+  Future<void> write(String key, String value) async => values[key] = value;
+  Future<void> delete(String key) async => values.remove(key);
+}
+
+HealthHistoryStore _historyOver(_Disk disk) {
+  final store = HealthHistoryStore.testInstance();
+  store.debugSetStore(read: disk.read, write: disk.write, delete: disk.delete);
+  return store;
+}
+
+HcCoverageStore _coverageOver(_Disk disk) {
+  final store = HcCoverageStore.testInstance();
+  store.debugSetStore(read: disk.read, write: disk.write, delete: disk.delete);
+  return store;
+}
+
+/// HC fake over the legacy read methods (the outcome variants
+/// reconstruct from the slot fields, exactly like the existing
+/// capture fakes). [failMetric] names the capture leg whose
+/// read fails this pass (`restingHr`, `sleep`, `hrv`,
+/// `calories`, `spikes`). The spike-summary range read is
+/// overridden at the outcome variant directly (its documented
+/// seam) and returns clean + empty.
+class _PassHc extends HealthConnectService {
+  List<({String date, int bpm})> hr = const [];
+  List<({String date, int mins, int deep})> sleep = const [];
+  List<({String date, int kcal})> cal = const [];
+  List<({String date, int count})> spikes = const [];
+  List<({int t, double ms, int tier})> hrvSamples = const [];
+  String? failMetric;
+
+  final Map<String, int> calls = {};
+  final Map<String, List<int>> windowHistory = {};
+
+  void _note(String metric, int days) {
+    calls[metric] = (calls[metric] ?? 0) + 1;
+    (windowHistory[metric] ??= []).add(days);
+  }
+
+  bool _fail(String metric) {
+    if (failMetric != metric) return false;
+    lastReadErrorCode = '${metric.toUpperCase()}_READ_FAILED';
+    return true;
+  }
+
+  @override
+  Future<List<({String date, int bpm})>> readRestingHrHistory(
+      int days) async {
+    _note('restingHr', days);
+    return _fail('restingHr') ? const [] : hr;
+  }
+
+  @override
+  Future<List<({String date, int mins, int deep})>> readSleepHistory(
+      int days) async {
+    _note('sleep', days);
+    return _fail('sleep') ? const [] : sleep;
+  }
+
+  @override
+  Future<List<({String date, int kcal})>> readCaloriesHistory(
+      int days) async {
+    _note('calories', days);
+    return _fail('calories') ? const [] : cal;
+  }
+
+  @override
+  Future<List<({String date, int count})>> readSpikeCounts(int days) async {
+    _note('spikes', days);
+    return _fail('spikes') ? const [] : spikes;
+  }
+
+  @override
+  Future<List<({int t, double ms, int tier})>> readHrvSamples(
+      int days) async {
+    _note('hrv', days);
+    return _fail('hrv') ? const [] : hrvSamples;
+  }
+
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
+          {required int startMs, required int endMs}) async =>
+      const HcReadOutcome(value: []);
+}
+
+const _owner = 'a@example.com';
+const _exerciseCat = QuickLogCategory(
+  id: '5',
+  name: 'Exercise',
+  icon: 'circle',
+  colorHex: '#4ECDC4',
+  isDefault: false,
+  sortOrder: 2,
+);
+
+/// A real WorkoutSyncService over in-memory disks (the
+/// workout_sync_service_test harness shape): every outside
+/// touch is a closure; the store + outbox are the real objects.
+class _WorkoutRig {
+  final storeDisk = _Disk();
+  final outboxDisk = _Disk();
+  late final WorkoutSyncStore store;
+  late final LogEntryOutbox outbox;
+  List<WorkoutSession> sessions = const [];
+  int allocateCalls = 0;
+  int stageCalls = 0;
+
+  Future<void> init() async {
+    store = WorkoutSyncStore.testInstance();
+    store.debugSetStore(
+        read: storeDisk.read,
+        write: storeDisk.write,
+        delete: storeDisk.delete);
+    await store.warmFromDisk(currentEmail: _owner);
+    outbox = LogEntryOutbox.instance;
+    outbox.debugReset();
+    outbox.debugSetStore(
+        read: outboxDisk.read,
+        write: outboxDisk.write,
+        delete: outboxDisk.delete);
+  }
+
+  WorkoutSyncService service() => WorkoutSyncService.withDeps(
+        store: store,
+        outbox: outbox,
+        probe: () async => fakeHcSnapshot(),
+        grantedPermissions: () async => const {kReadExercisePermission},
+        readRich: (days) async => HcReadOutcome(value: sessions),
+        fetchEntries: () async => const [],
+        fetchCategories: () async => const [_exerciseCat],
+        allocateId: () async {
+          allocateCalls++;
+          return outbox.allocateEntryId(ownerEmail: _owner);
+        },
+        stageEntry: (entry) async {
+          stageCalls++;
+          return outbox.stage(entry, serverKnown: false, ownerEmail: _owner);
+        },
+        flushOutbox: () async {},
+      );
+}
+
+class _FakeNotifier implements DailyScoreReadyNotifier {
+  final List<String> calls = [];
+  @override
+  Future<void> showScoreReady(String date, {int? score}) async {
+    calls.add(date);
+  }
+}
+
+/// The background runner wired the way production wires it
+/// (background door capture, verified grant, owner-bound
+/// warming), with scoring stubbed — scoring is not what these
+/// tests exercise.
+DailyScoreBackgroundRunner _bgRunner({
+  required HealthHistoryStore store,
+  required HealthHistorySync sync,
+  required _WorkoutRig rig,
+  required DateTime now,
+}) =>
+    DailyScoreBackgroundRunner(
+      store: store,
+      hasBackgroundAccess: () async => true,
+      probeChannel: () async => true,
+      runCapture: () => sync.captureInBackground(),
+      scorePastDays: (before) async => 0,
+      notifier: _FakeNotifier(),
+      now: () => now,
+      readSessionEmail: () async => _owner,
+      warmWorkoutSyncStores: (email) async {
+        await rig.store.warmFromDisk(currentEmail: email);
+        await rig.outbox.warmFromDisk(currentEmail: email);
+      },
+    );
+
+WorkoutSession _session(DateTime start) => WorkoutSession(
+      startMs: start.millisecondsSinceEpoch,
+      endMs: start.add(const Duration(minutes: 30)).millisecondsSinceEpoch,
+      exerciseType: 56, // Running
+      hcId: 'bg-workout-1',
+      dataOrigin: 'com.google.android.apps.fitness',
+    );
+
+void main() {
+  setUp(() {
+    HealthHistorySync.debugResetFlight();
+    HealthHistorySync.debugResetPassDiagnostics();
+  });
+  tearDown(() {
+    HealthHistorySync.debugResetFlight();
+    HealthHistorySync.debugResetPassDiagnostics();
+  });
+
+  group('background door (DESIGN acceptance)', () {
+    test(
+        'a workout recorded after the last capture lands from the '
+        'background pass alone — no app-open capture, fresh '
+        'throttle stamp notwithstanding', () async {
+      final now = DateTime(2026, 12, 1, 12);
+      final historyDisk = _Disk();
+      // Seed history as a prior foreground capture left it: one
+      // stored day + a FRESH last-capture stamp (age 0).
+      final seed = _historyOver(historyDisk);
+      await seed.mergeRefresh(const [
+        DailyBiometrics(date: '2026-11-30', sleepMinutes: 400),
+      ]);
+      seed.bindToAccount(_owner);
+      await seed.markCaptured(now.millisecondsSinceEpoch);
+
+      final rig = _WorkoutRig();
+      await rig.init();
+      // The workout was "recorded" after that capture.
+      rig.sessions = [_session(DateTime(2026, 12, 1, 7))];
+
+      final store = _historyOver(historyDisk);
+      final coverage = _coverageOver(_Disk());
+      final hc = _PassHc();
+      final sync = HealthHistorySync.withDeps(
+        hc: hc,
+        store: store,
+        now: () => now,
+        workoutSync: rig.service(),
+        coverageStore: coverage,
+      );
+
+      // The plain door is still throttled by the fresh stamp —
+      // the old background wiring (plain capture) would have
+      // synced nothing on this wake.
+      expect(await sync.capture(), isFalse);
+      expect(rig.outbox.entries, isEmpty);
+
+      // The background door runs the pass anyway.
+      final outcome = await _bgRunner(
+              store: store, sync: sync, rig: rig, now: now)
+          .run();
+      expect(outcome.captureAttempted, isTrue);
+      expect(outcome.captureRan, isTrue);
+
+      // The workout entry exists — staged through the outbox
+      // (the History-visible artifact) and linked, from the
+      // background pass alone.
+      expect(rig.outbox.entries, hasLength(1));
+      final entry = rig.outbox.entries.single;
+      expect(entry.timestamp, rig.sessions.single.startMs);
+      expect(entry.chips, kSyncedWorkoutChips);
+      final link = rig.store.linkForKey('hc:bg-workout-1');
+      expect(link, isNotNull);
+      expect(link!.state, WorkoutLinkState.linked);
+
+      // Coverage marked for the workout day/type, and the pass
+      // diagnostics carry the workout leg's counts.
+      expect(coverage.markFor('2026-12-01', 'workouts'),
+          now.millisecondsSinceEpoch);
+      final diag = sync.lastPassDiagnostics!;
+      expect(diag.perType['workouts']!.due, 400);
+      expect(diag.perType['workouts']!.read, 400);
+      expect(diag.perType['workouts']!.failed, 0);
+
+      // A second background wake creates no duplicate (dedup).
+      final again = await _bgRunner(
+              store: store, sync: sync, rig: rig, now: now)
+          .run();
+      expect(again.captureRan, isTrue);
+      expect(rig.outbox.entries, hasLength(1));
+      expect(rig.allocateCalls, 1);
+      expect(rig.stageCalls, 1);
+    });
+
+    test(
+        'a tombstoned workout never resurrects on the background '
+        'path', () async {
+      final now = DateTime(2026, 12, 1, 12);
+      final rig = _WorkoutRig();
+      await rig.init();
+      rig.sessions = [_session(DateTime(2026, 12, 1, 7))];
+
+      final store = _historyOver(_Disk());
+      final sync = HealthHistorySync.withDeps(
+        hc: _PassHc(),
+        store: store,
+        now: () => now,
+        workoutSync: rig.service(),
+        coverageStore: _coverageOver(_Disk()),
+      );
+      final runner = _bgRunner(store: store, sync: sync, rig: rig, now: now);
+      await runner.run();
+      expect(rig.outbox.entries, hasLength(1));
+      final entryId = rig.outbox.entries.single.id;
+
+      // The History delete hook's store effect.
+      final prior = await rig.store.tombstoneForEntry(entryId);
+      expect(prior, isNotNull);
+      expect(rig.store.linkForKey('hc:bg-workout-1')!.state,
+          WorkoutLinkState.tombstoned);
+
+      await runner.run();
+      expect(rig.allocateCalls, 1);
+      expect(rig.stageCalls, 1);
+      expect(rig.store.linkForKey('hc:bg-workout-1')!.state,
+          WorkoutLinkState.tombstoned);
+    });
+  });
+
+  group('failure isolation + retry (DESIGN acceptance)', () {
+    test(
+        'one leg failing leaves the others marked; the failed '
+        'type stays due and retries at full due depth', () async {
+      var now = DateTime(2026, 12, 1, 12);
+      final store = _historyOver(_Disk());
+      final coverage = _coverageOver(_Disk());
+      final hc = _PassHc()..failMetric = 'sleep';
+      hc.sleep = const [(date: '2026-12-01', mins: 420, deep: 60)];
+      // One real row so the store holds a day after pass 1 (a
+      // row-less store stays "first-ever" and every later window
+      // is a full backfill window by the pre-existing rule).
+      hc.hr = const [(date: '2026-12-01', bpm: 60)];
+      final sync = HealthHistorySync.withDeps(
+        hc: hc,
+        store: store,
+        now: () => now,
+        coverageStore: coverage,
+      );
+
+      expect(await sync.captureInBackground(), isTrue);
+      // The failed leg marked nothing; every other leg marked.
+      expect(coverage.markFor('2026-12-01', 'sleep'), isNull);
+      expect(coverage.markFor('2026-12-01', 'restingHr'),
+          now.millisecondsSinceEpoch);
+      expect(coverage.markFor('2026-12-01', 'calories'),
+          now.millisecondsSinceEpoch);
+      expect(coverage.markFor('2026-12-01', 'hrv'),
+          now.millisecondsSinceEpoch);
+      expect(coverage.markFor('2026-12-01', 'spikeCounts'),
+          now.millisecondsSinceEpoch);
+      // Diagnostics: sleep's due days all failed; resting HR's
+      // all read. Counts only.
+      var diag = sync.lastPassDiagnostics!;
+      expect(diag.perType['sleep']!.due, 90);
+      expect(diag.perType['sleep']!.read, 0);
+      expect(diag.perType['sleep']!.failed, 90);
+      expect(diag.perType['restingHr']!.failed, 0);
+      expect(diag.perType['restingHr']!.read, 180);
+      expect(hc.windowHistory['sleep'], [90]);
+
+      // Next pass, an hour later, sleep healthy again: it is
+      // retried at its FULL due depth (90 — it never marked, so
+      // every sweep day is still due), while the succeeded
+      // resting-HR leg scopes back to its routine window.
+      now = now.add(const Duration(hours: 1));
+      hc.failMetric = null;
+      expect(await sync.captureInBackground(), isTrue);
+      expect(hc.windowHistory['sleep'], [90, 90]);
+      expect(hc.windowHistory['restingHr'], [180, 31]);
+      expect(coverage.markFor('2026-12-01', 'sleep'),
+          now.millisecondsSinceEpoch);
+      expect((await store.readDay('2026-12-01'))!.sleepMinutes, 420);
+      diag = sync.lastPassDiagnostics!;
+      expect(diag.perType['sleep']!.failed, 0);
+      expect(diag.perType['sleep']!.read, 90);
+    });
+  });
+
+  group('finality (DESIGN acceptance)', () {
+    test(
+        'a past day read <24h after day end is re-read once after '
+        'the 24h mark, then closed to later passes', () async {
+      var now = DateTime(2026, 11, 20, 12);
+      final store = _historyOver(_Disk());
+      final coverage = _coverageOver(_Disk());
+      final hc = _PassHc();
+      final sync = HealthHistorySync.withDeps(
+        hc: hc,
+        store: store,
+        now: () => now,
+        coverageStore: coverage,
+      );
+
+      // Pass A (Nov 20 noon): Nov 19 is read 12h after its day
+      // end (Nov 20 00:00) — before its final threshold
+      // (Nov 21 00:00), so it still owes a final re-read.
+      expect(await sync.captureInBackground(), isTrue);
+      expect(coverage.markFor('2026-11-19', 'restingHr'),
+          now.millisecondsSinceEpoch);
+      expect(
+        hcDueDays(
+            marks: coverage.marks,
+            type: 'restingHr',
+            now: DateTime(2026, 11, 21, 12),
+            sweepDays: 180),
+        contains('2026-11-19'),
+      );
+
+      // Pass B (Nov 21 noon): the final re-read lands ≥24h
+      // after Nov 19's end and closes it.
+      now = DateTime(2026, 11, 21, 12);
+      expect(await sync.captureInBackground(), isTrue);
+      expect(coverage.markFor('2026-11-19', 'restingHr'),
+          now.millisecondsSinceEpoch);
+
+      // Later that day Nov 19 is no longer due (Nov 20 still
+      // is — its own final threshold is Nov 22 00:00 — and
+      // today always is).
+      final dueLater = hcDueDays(
+          marks: coverage.marks,
+          type: 'restingHr',
+          now: DateTime(2026, 11, 21, 18),
+          sweepDays: 180);
+      expect(dueLater, isNot(contains('2026-11-19')));
+      expect(dueLater, containsAll(['2026-11-20', '2026-11-21']));
+
+      // Pass C counts only the two still-due days as due work
+      // for resting HR — the closed day is not re-read as due
+      // work again. (The read window keeps its legacy 31-day
+      // floor for score-baseline stability; due-ness, not the
+      // window, is the finality evidence.)
+      now = DateTime(2026, 11, 21, 18);
+      expect(await sync.captureInBackground(), isTrue);
+      expect(sync.lastPassDiagnostics!.perType['restingHr']!.due, 2);
+    });
+  });
+
+  group('app-open regression (DESIGN acceptance)', () {
+    test(
+        'app-open capture runs through the same pass; its 30-min '
+        'floor and the plain 6h throttle are unchanged', () async {
+      var now = DateTime(2026, 12, 1, 12);
+      final store = _historyOver(_Disk());
+      // Seed one stored day so the store is not first-ever (an
+      // empty store bypasses the plain throttle by design).
+      await store.mergeRefresh(const [
+        DailyBiometrics(date: '2026-11-30', sleepMinutes: 400),
+      ]);
+      final coverage = _coverageOver(_Disk());
+      final hc = _PassHc();
+      final sync = HealthHistorySync.withDeps(
+        hc: hc,
+        store: store,
+        now: () => now,
+        coverageStore: coverage,
+      );
+
+      expect(await sync.captureOnAppOpen(), isTrue);
+      expect(hc.calls['restingHr'], 1);
+      // The same pass ran: coverage marked + diagnostics
+      // recorded under the HC_DUE_PASS marker.
+      expect(coverage.markFor('2026-12-01', 'restingHr'),
+          now.millisecondsSinceEpoch);
+      expect(sync.lastPassDiagnostics, isNotNull);
+      expect(sync.lastPassDiagnostics!.perType['restingHr']!.read,
+          greaterThan(0));
+
+      // Ten minutes later: the app-open floor skips, and the
+      // plain door is inside its 6h throttle — both unchanged.
+      now = now.add(const Duration(minutes: 10));
+      expect(await sync.captureOnAppOpen(), isFalse);
+      expect(await sync.capture(), isFalse);
+      expect(hc.calls['restingHr'], 1);
+    });
+  });
+}
