@@ -26,6 +26,8 @@ import 'package:tabs_lab/src/data/weekly_notification.dart';
 import 'package:tabs_lab/src/data/weekly_production.dart';
 import 'package:tabs_lab/src/data/weekly_report.dart';
 import 'package:tabs_lab/src/data/weekly_report_v2.dart';
+import 'package:tabs_lab/src/data/report_focus_client.dart';
+import 'package:tabs_lab/src/features/settings/designed_report_view.dart';
 import 'package:tabs_lab/src/features/settings/report_share_flow.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
@@ -199,6 +201,12 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
   /// 7 days / 30 days / All Time / Custom. All Time is the
   /// DEFAULT selection.
   _RangeChoice _rangeChoice = _RangeChoice.allTime;
+
+  /// Designed Report package: the saved generation-time PDF
+  /// theme choice (Light default / Dark), loaded from the store
+  /// at open and used by every generation from this page —
+  /// including the weekly auto-generation this page triggers.
+  ReportPdfThemeChoice _pdfTheme = ReportPdfThemeChoice.light;
   DateTime? _customStart;
   DateTime? _customEnd;
 
@@ -360,6 +368,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
       saveToDownloads: widget.saveToDownloads ?? _defaultSaveToDownloads,
       otherServiceGenerating: () => _service.isGenerating,
       fallbackCategories: (_) => _selected,
+      pdfThemeLoader: () async => _pdfTheme,
     );
     // Weekly Report Package 2: the automation coordinator. Its
     // generation seam drives THIS page's weekly service (through
@@ -375,6 +384,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
     WidgetsBinding.instance.addObserver(this);
     _load();
     _loadWeekly();
+    _loadPdfTheme();
   }
 
   @override
@@ -544,7 +554,9 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
           renderPdf: (snapshot, aiSummary,
                   {required bool isRawFallback}) =>
               buildReportPdfBytes(snapshot,
-                  aiSummary: aiSummary, isRawFallback: isRawFallback),
+                  aiSummary: aiSummary,
+                  isRawFallback: isRawFallback,
+                  pdfTheme: _pdfTheme),
           savePdf: widget.savePdf ?? _defaultSave,
           saveToDownloads: widget.saveToDownloads ?? _defaultSaveToDownloads,
         );
@@ -714,7 +726,9 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
         renderPdf: (snapshot, aiSummary,
                 {required bool isRawFallback}) =>
             buildReportPdfBytes(snapshot,
-                aiSummary: aiSummary, isRawFallback: isRawFallback),
+                aiSummary: aiSummary,
+                isRawFallback: isRawFallback,
+                pdfTheme: _pdfTheme),
         savePdf: widget.savePdf ?? _defaultSave,
         saveToDownloads: widget.saveToDownloads ?? _defaultSaveToDownloads,
       ),
@@ -1258,9 +1272,59 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
     );
   }
 
+  Future<void> _loadPdfTheme() async {
+    final saved = await widget.store.getReportPdfTheme();
+    if (!mounted) return;
+    setState(() => _pdfTheme = ReportPdfThemeChoice.fromSaved(saved));
+    // Mason's preferences endpoint: the SERVER-saved theme is
+    // the governing preference (it also governs server-side
+    // generation), so it wins over the on-device copy when the
+    // fetch succeeds; the local copy is refreshed from it.
+    try {
+      final prefs = await fetchReportPreferences(_backend);
+      if (prefs == null || !mounted) return;
+      final serverTheme = ReportPdfThemeChoice.fromSaved(prefs.theme);
+      await widget.store.setReportPdfTheme(serverTheme.savedValue);
+      if (!mounted) return;
+      setState(() => _pdfTheme = serverTheme);
+    } catch (_) {
+      // The on-device copy already applied above stands.
+    }
+  }
+
+  Future<void> _pickPdfTheme(ReportPdfThemeChoice choice) async {
+    setState(() => _pdfTheme = choice);
+    await widget.store.setReportPdfTheme(choice.savedValue);
+    // The server preference is the governing copy (Mason's GET
+    // resolves it for every generation); the local write above
+    // is the offline copy. A failed PUT leaves the local choice
+    // in effect on this device.
+    await saveReportThemePreference(_backend, choice.savedValue);
+  }
+
+  /// Focus correction (ACCEPTANCE §5): the correction is saved
+  /// on-device immediately and sent to the server preference
+  /// endpoint through the client wrapper (see
+  /// report_focus_client.dart — the route slots in there when
+  /// Mason's server lane reports it). Copy here is DRAFT pending
+  /// Juno's pass (flagged in the package report).
+  Future<void> _saveFocusCorrection(List<String> labels) async {
+    await widget.store.setReportFocusLabels(labels);
+    final serverSaved = await saveReportFocusCorrection(_backend, labels);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(serverSaved
+          ? 'Focus saved. Later reports will use it.'
+          : 'Focus saved on this device. Later reports will use it.'),
+    ));
+  }
+
   void _viewReport(ComputedMetrics m) {
     Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => _ReportMirrorPage(metrics: m),
+      builder: (_) => DesignedReportPage(
+        metrics: m,
+        onFocusCorrection: _saveFocusCorrection,
+      ),
     ));
   }
 
@@ -1464,6 +1528,76 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
             key: const Key('progress_range_custom'),
             label: 'Custom',
             choice: _RangeChoice.custom),
+      ]),
+      const SizedBox(height: 10),
+      // Designed Report package: the generation-time PDF theme
+      // choice (Light default / Dark). Labels are DRAFT pending
+      // Juno's pass (flagged in the package report).
+      Row(children: [
+        Text('PDF theme',
+            style: TextStyle(
+                color: NotelColors.textSecondary,
+                fontSize: 12,
+                fontWeight: FontWeight.w600)),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Row(children: [
+            Expanded(
+              child: GestureDetector(
+                key: const Key('progress_pdf_theme_light'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _pickPdfTheme(ReportPdfThemeChoice.light),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 40),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: _pdfTheme == ReportPdfThemeChoice.light
+                        ? NotelColors.primary.withValues(alpha: 0.18)
+                        : NotelColors.surfaceHigh,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text('Light',
+                      style: TextStyle(
+                          color: _pdfTheme == ReportPdfThemeChoice.light
+                              ? NotelColors.primary
+                              : NotelColors.textSecondary,
+                          fontSize: 13,
+                          fontWeight:
+                              _pdfTheme == ReportPdfThemeChoice.light
+                                  ? FontWeight.bold
+                                  : FontWeight.w500)),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: GestureDetector(
+                key: const Key('progress_pdf_theme_dark'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _pickPdfTheme(ReportPdfThemeChoice.dark),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 40),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: _pdfTheme == ReportPdfThemeChoice.dark
+                        ? NotelColors.primary.withValues(alpha: 0.18)
+                        : NotelColors.surfaceHigh,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text('Dark',
+                      style: TextStyle(
+                          color: _pdfTheme == ReportPdfThemeChoice.dark
+                              ? NotelColors.primary
+                              : NotelColors.textSecondary,
+                          fontSize: 13,
+                          fontWeight: _pdfTheme == ReportPdfThemeChoice.dark
+                              ? FontWeight.bold
+                              : FontWeight.w500)),
+                ),
+              ),
+            ),
+          ]),
+        ),
       ]),
       if (_rangeChoice == _RangeChoice.custom && _customStart != null) ...[
         const SizedBox(height: 8),
@@ -2184,54 +2318,3 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
 /// The unified range choices of the "New report" section
 /// (founder order; All Time is the default).
 enum _RangeChoice { sevenDays, thirtyDays, allTime, custom }
-
-/// The in-app mirror: the report rendered from its own
-/// computedMetrics display strings (weekly_report_v2.dart) —
-/// the same sections, in the same order, as the unified PDF.
-class _ReportMirrorPage extends StatelessWidget {
-  final ComputedMetrics metrics;
-  const _ReportMirrorPage({required this.metrics});
-
-  @override
-  Widget build(BuildContext context) {
-    final sections = [
-      ...weeklyV2MirrorSections(metrics),
-      ...weeklyV2AppendixSections(metrics),
-    ];
-    return Scaffold(
-      backgroundColor: NotelColors.palette.background,
-      appBar: AppBar(
-        backgroundColor: NotelColors.palette.background,
-        title: Text(metrics.snapshotTitle,
-            style: TextStyle(color: NotelColors.textPrimary, fontSize: 15)),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text(metrics.rangeLabelText,
-              style: TextStyle(
-                  color: NotelColors.textSecondary, fontSize: 12)),
-          const SizedBox(height: 12),
-          for (final section in sections) ...[
-            Text(section.title,
-                style: TextStyle(
-                    color: NotelColors.textPrimary,
-                    fontSize: 15,
-                    fontWeight: FontWeight.bold)),
-            const SizedBox(height: 6),
-            for (final line in section.lines)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Text(line,
-                    style: TextStyle(
-                        color: NotelColors.textSecondary,
-                        fontSize: 13,
-                        height: 1.35)),
-              ),
-            const SizedBox(height: 16),
-          ],
-        ],
-      ),
-    );
-  }
-}

@@ -7,6 +7,7 @@ import 'health_connect_service.dart';
 import 'knowledge_documents.dart';
 import 'progress_report.dart';
 import 'progress_report_pdf.dart';
+import 'settings_store.dart';
 import 'quick_log_models.dart';
 import 'report_generation_journal.dart';
 import 'report_generation_service.dart';
@@ -85,6 +86,7 @@ class WeeklyGenerationExecutor {
     required this.saveToDownloads,
     this.otherServiceGenerating,
     this.fallbackCategories,
+    this.pdfThemeLoader,
   });
 
   /// The dedicated weekly service (silent notifier, in-memory
@@ -120,6 +122,12 @@ class WeeklyGenerationExecutor {
   /// background entry passes the full loaded list).
   final List<QuickLogCategory> Function(List<QuickLogCategory> all)?
   fallbackCategories;
+
+  /// Designed Report package: loads the saved PDF theme choice
+  /// for the weekly auto-generation (ACCEPTANCE A6 — the weekly
+  /// production path renders with the saved choice, default
+  /// Light). Null keeps the Light default.
+  final Future<ReportPdfThemeChoice> Function()? pdfThemeLoader;
 
   /// The coordinator's generation seam: drives the weekly
   /// service for the DUE week (Package 2's window — the current
@@ -177,6 +185,8 @@ class WeeklyGenerationExecutor {
     final profile = await profileLoader();
     final records = await recordsLoader();
     final pipeline = pipelineBuilder();
+    final pdfTheme =
+        await pdfThemeLoader?.call() ?? ReportPdfThemeChoice.light;
     await weeklyService.start(
       ({required onStage, required isCancelled}) => pipeline.generate(
         selectedCategories: selected,
@@ -209,6 +219,7 @@ class WeeklyGenerationExecutor {
                 aiSummary: aiSummary,
                 isRawFallback: isRawFallback,
                 weeklyLine: evaluation.pdfLine,
+                pdfTheme: pdfTheme,
               );
             },
         savePdf: savePdf,
@@ -294,4 +305,29 @@ Future<ReportProfileInput> loadWeeklyProfileFromPull(
 ) async {
   final pull = await backend.fetchSyncPull();
   return reportProfileInputFromSettings(SettingsProfileData.fromPull(pull));
+}
+
+/// The weekly path's saved-theme loader (ACCEPTANCE A6): the
+/// saved choice governs the weekly auto-generation's on-device
+/// render. Mason's preferences endpoint is the governing copy —
+/// when a [backend] is available its GET wins; the device store
+/// is the offline fallback; default Light.
+Future<ReportPdfThemeChoice> loadSavedReportPdfTheme(
+    [SettingsStore? store, TabsBackend? backend]) async {
+  if (backend != null) {
+    try {
+      final prefs = await backend.fetchReportPreferences();
+      if (prefs != null) {
+        return ReportPdfThemeChoice.fromSaved(prefs.theme);
+      }
+    } catch (_) {
+      // Fall through to the device copy.
+    }
+  }
+  try {
+    final saved = await (store ?? SettingsStore()).getReportPdfTheme();
+    return ReportPdfThemeChoice.fromSaved(saved);
+  } catch (_) {
+    return ReportPdfThemeChoice.light;
+  }
 }

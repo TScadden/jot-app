@@ -1,0 +1,564 @@
+// Designed Report package (trial package #3) — Bram's app lane.
+//
+// Covers: the ACCEPTANCE §1 current-medications defensive filter
+// (incl. cached-payload shapes), the new computed-section models
+// (§4/§5), grid granularity (§6), the designed PDF renderer
+// (structure, themes, no series text dumps), the saved theme
+// choice + weekly loader, and the designed in-app view in both
+// app modes.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:tabs_lab/src/data/progress_report.dart';
+import 'package:tabs_lab/src/data/progress_report_pdf.dart';
+import 'package:tabs_lab/src/data/settings_store.dart';
+import 'package:tabs_lab/src/data/weekly_production.dart';
+import 'package:tabs_lab/src/data/weekly_report_v2.dart';
+import 'package:tabs_lab/src/features/settings/designed_report_view.dart';
+
+Map<String, dynamic> cell(String display, Object? value) =>
+    {'value': value, 'n': 7, 'display': display};
+
+Map<String, dynamic> fixtureJson() => {
+      'range': {'start': '2026-11-24', 'end': '2026-11-30', 'days': 7},
+      'rangeClass': 'R7',
+      'labels': {
+        'snapshotTitle': 'Tyson · Weekly snapshot, Nov 24-30, 2026',
+        'rangeLabel': 'Weekly (7 Days)',
+        'periodColumnHeader': 'This period',
+        'priorColumnHeader': 'Prior period',
+        'changedSectionTitle': 'What medication changed',
+        'gridSectionTitle': 'Day by day',
+      },
+      'verdict': {
+        'headline': 'A mixed week against his usual.',
+        'supporting': 'His sleep averaged 6h19m.',
+        'tallySentence': 'Of the 10 measures on the scorecard, 5 are worse.',
+      },
+      'scorecard': [
+        {
+          'key': 'dailyScore',
+          'label': 'Daily Score (avg)',
+          'thisPeriod': cell('59', 59),
+          'priorPeriod': cell('42', 42),
+          'normal': cell('57', 57),
+          'trend': 'Better',
+        },
+        {
+          'key': 'hrv',
+          'label': 'HRV (RMSSD)',
+          'thisPeriod': cell('60 ms', 60),
+          'priorPeriod': cell('44 ms', 44),
+          'normal': cell('53 ms', 53),
+          'trend': 'Better',
+        },
+        {
+          'key': 'sleepVsNeed',
+          'label': 'Sleep vs his need',
+          'thisPeriod': cell('6h19m (59%)', 379),
+          'priorPeriod': cell('7h04m (65%)', 424),
+          'normal': cell('10h46m (his Sleep Need)', 646),
+          'trend': 'Worse',
+        },
+      ],
+      'tally': {'worse': 1, 'better': 2, 'same': 0, 'mixed': 0, 'noData': 0, 'total': 10},
+      'notableDays': [
+        {
+          'date': '2026-11-24',
+          'slots': ['hardest'],
+          'facts': {'score': 41, 'peakHr': 178},
+        },
+      ],
+      'medChanges': {
+        'inWindow': [
+          {
+            'drugName': 'Ivabradine',
+            'kind': 'doseChange',
+            'fromDose': '5mg',
+            'toDose': '7.5mg',
+            'changeDate': '2026-11-26',
+          },
+        ],
+        'latestPrior': [],
+        'currentMedications': [
+          {
+            'name': 'Desvenlafaxine ER',
+            'dose': '100 mg',
+            'frequency': 'Once daily',
+            'isPresent': true,
+            'endDate': 'present',
+            'updatedAt': 200,
+          },
+          // Closed duplicate of the same drug+dose — older, dropped
+          // by the same-drug latest-updatedAt rule only if the key
+          // matches; here the dose differs, so the endDate rule is
+          // what must drop it.
+          {
+            'name': 'Desvenlafaxine ER',
+            'dose': '50 mg',
+            'frequency': 'Once daily',
+            'isPresent': true,
+            'endDate': '2026-10-01',
+            'updatedAt': 100,
+          },
+          {
+            'name': 'KPV',
+            'dose': '500 mcg',
+            'frequency': '',
+            'isPresent': false,
+          },
+          {
+            'name': 'Thymosin Alpha',
+            'dose': '0.05',
+            'frequency': '',
+            'isPresent': 'false', // string flag, cached-payload shape
+          },
+          {
+            'name': 'Ivabradine',
+            'dose': '7.5mg',
+            'frequency': 'Twice daily',
+            'isPresent': true,
+            'endDate': 'present',
+          },
+          {
+            'name': 'Old Med',
+            'dose': '10 mg',
+            'frequency': 'Once daily',
+            // isPresent absent; past endDate must still drop it.
+            'endDate': '2026-01-15',
+          },
+          {
+            'name': 'Archived Med',
+            'dose': '5 mg',
+            'frequency': '',
+            'isArchived': true,
+            'isPresent': true,
+          },
+        ],
+      },
+      'grid': [
+        for (var d = 24; d <= 30; d++)
+          {
+            'date': '2026-11-$d',
+            'score': {'state': 'value', 'value': 50 + d},
+            'flare': {'state': 'value', 'value': true},
+            'feeling': {'state': 'value', 'value': 3},
+          },
+      ],
+      'questionAnchors': [],
+      'questions': ['Should the ivabradine dose continue?'],
+      'charts': {
+        'series': {
+          'hrv': [
+            for (var i = 0; i < 7; i++)
+              {
+                'date': '2026-11-${24 + i}',
+                'value': 55.123456789 + i,
+              },
+          ],
+          'spikeCount': [
+            for (var i = 0; i < 7; i++)
+              {'date': '2026-11-${24 + i}', 'value': i % 3},
+          ],
+          'calories': [
+            for (var i = 0; i < 7; i++)
+              {'date': '2026-11-${24 + i}', 'value': 2100 + i * 37},
+          ],
+          'bloodPressure': [
+            {'date': '2026-11-25', 'value': 122, 'systolic': 122, 'diastolic': 77},
+            {'date': '2026-11-28', 'value': 118, 'systolic': 118, 'diastolic': 75},
+          ],
+          'sleepMinutes': [
+            for (var i = 0; i < 7; i++)
+              {'date': '2026-11-${24 + i}', 'value': 380 + i * 5},
+          ],
+        },
+        'normalRef': {
+          'hrv': {'value': 53, 'display': '53 ms'},
+        },
+      },
+      'correlations': {'text': 'Sleep and Daily Score move together.'},
+      'patterns': {
+        'status': 'completed',
+        'findings': [
+          {'label': 'Sleep dip', 'evidence': 'Two short nights.', 'avenue': 'Discuss sleep.'},
+        ],
+      },
+      'focus': {
+        'labels': ['Sleep', 'HRV'],
+        'printedLine': 'Focus for this report: Sleep and HRV.',
+        'source': 'inferred',
+      },
+      'improvementsConcerns': {
+        'better': ['HRV 60 ms, above his normal of 53 ms'],
+        'worse': ['Sleep averaged 6h19m a night'],
+      },
+      'longTermTrends': [
+        {'metric': 'Daily Score', 'earlier': '58', 'recent': '56', 'direction': 'Same'},
+      ],
+      'medAnalysis': [
+        {
+          'name': 'Ivabradine',
+          'dose': '7.5mg',
+          'frequency': 'Twice daily',
+          'startedOrChanged': 'Dose increased on Nov 26, 2026.',
+          'picture': 'Resting HR averaged 61 bpm after the change.',
+          'overlap': '',
+        },
+      ],
+      'logData': [
+        {'label': 'Flare logs', 'evidence': 'Logged on 5 of 7 days.', 'avenue': ''},
+      ],
+      'dataAvailability': [
+        {'source': 'Health Connect', 'status': 'Available', 'latestDate': '2026-11-30'},
+        {'source': 'Manual BP logs', 'status': 'Available', 'latestDate': '2026-11-28'},
+      ],
+      'patientSummary': {
+        'conditions': ['POTS', 'MCAS'],
+        'keyFacts': 'Sleep Need: 10h46m',
+      },
+    };
+
+ComputedMetrics fixture() => ComputedMetrics.tryParse(fixtureJson())!;
+
+/// Inflates every FlateDecode stream in a PDF and returns the
+/// concatenated content-stream text (enough to assert what the
+/// renderer actually drew as text).
+String pdfText(List<int> bytes) {
+  final out = StringBuffer();
+  var i = 0;
+  while (true) {
+    final start = _indexOf(bytes, 'stream', i);
+    if (start < 0) break;
+    var dataStart = start + 6;
+    if (dataStart < bytes.length && bytes[dataStart] == 13) dataStart++;
+    if (dataStart < bytes.length && bytes[dataStart] == 10) dataStart++;
+    final end = _indexOf(bytes, 'endstream', dataStart);
+    if (end < 0) break;
+    try {
+      final decoded = ZLibDecoder().convert(bytes.sublist(dataStart, end));
+      final content = latin1.decode(decoded, allowInvalid: true);
+      // The pdf package emits one literal string per word
+      // fragment ([(Word)]TJ); join them with spaces so phrase
+      // assertions bind to the rendered text.
+      for (final m in RegExp(r'\((?:\\.|[^\\()])*\)').allMatches(content)) {
+        out
+          ..write(m
+              .group(0)!
+              .substring(1, m.group(0)!.length - 1)
+              .replaceAll(r'\(', '(')
+              .replaceAll(r'\)', ')'))
+          ..write(' ');
+      }
+    } catch (_) {
+      // Not a flate stream (e.g. an embedded font) — skip.
+    }
+    i = end + 9;
+  }
+  return out.toString();
+}
+
+int _indexOf(List<int> bytes, String needle, int from) {
+  final n = needle.codeUnits;
+  outer:
+  for (var i = from; i + n.length <= bytes.length; i++) {
+    for (var j = 0; j < n.length; j++) {
+      if (bytes[i + j] != n[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
+void main() {
+  group('current-medications defensive filter (ACCEPTANCE §1)', () {
+    test('drops isPresent false, string false, past endDate, archived', () {
+      final m = fixture();
+      final names = [for (final med in m.currentMedications) med.name];
+      expect(names, ['Desvenlafaxine ER', 'Ivabradine']);
+      expect(m.currentMedications.first.dose, '100 mg');
+    });
+
+    test('ivabradine prints dose and frequency exactly as stored', () {
+      final m = fixture();
+      final iva = m.currentMedications.firstWhere((e) => e.name == 'Ivabradine');
+      expect(iva.designedLine, 'Ivabradine 7.5mg · Twice daily');
+      expect(iva.isPresent, isTrue);
+    });
+
+    test('blank frequency prints nothing extra', () {
+      const med = ComputedMedication(name: 'BPC-157', dose: '0.05', frequency: '');
+      expect(med.designedLine, 'BPC-157 0.05');
+      expect(med.listLine, 'BPC-157 0.05');
+    });
+
+    test('same-drug duplicates keep the latest updatedAt', () {
+      final kept = filterCurrentMedications([
+        const ComputedMedication(
+            name: 'Drug', dose: '10 mg', frequency: 'Once daily', updatedAt: 5),
+        const ComputedMedication(
+            name: 'Drug', dose: '10 mg', frequency: 'Twice daily', updatedAt: 9),
+      ], asOf: DateTime(2026, 12, 1));
+      expect(kept, hasLength(1));
+      expect(kept.single.frequency, 'Twice daily');
+    });
+
+    test('sleep renders compact', () {
+      expect(formatSleepCompact(426), '7h6m');
+      expect(formatSleepCompact(45), '45m');
+    });
+  });
+
+  group('new computed sections (§4/§5/§6)', () {
+    test('focus, sections, availability freshness parse', () {
+      final m = fixture();
+      expect(m.focus.labels, ['Sleep', 'HRV']);
+      expect(m.focus.printedLine, 'Focus for this report: Sleep and HRV.');
+      expect(m.focus.source, 'inferred');
+      expect(m.improvementsConcerns.better, hasLength(1));
+      expect(m.longTermTrends.single.metric, 'Daily Score');
+      expect(m.medAnalysis.single.titleLine, 'Ivabradine 7.5mg · Twice daily');
+      expect(m.logData.single.label, 'Flare logs');
+      expect(m.dataAvailability.first.latestDate, '2026-11-30');
+      expect(m.dataAvailability.first.line, contains('Nov 30'));
+    });
+
+    test('chart series include spikeCount, calories, split BP', () {
+      final m = fixture();
+      final keys = [for (final s in m.chartSeriesList) s.key];
+      expect(
+          keys,
+          containsAll([
+            'hrv',
+            'spikeCount',
+            'calories',
+            'bloodPressureSystolic',
+            'bloodPressureDiastolic',
+            'sleepMinutes',
+          ]));
+      final sys =
+          m.chartSeriesList.firstWhere((s) => s.key == 'bloodPressureSystolic');
+      expect(sys.title, 'Blood pressure (systolic)');
+      expect(sys.points.map((p) => p.value), [122, 118]);
+      final dia = m.chartSeriesList
+          .firstWhere((s) => s.key == 'bloodPressureDiastolic');
+      expect(dia.points.map((p) => p.value), [77, 75]);
+      final sleep = m.chartSeriesList.firstWhere((s) => s.key == 'sleepMinutes');
+      expect(sleep.formatValue(426), '7h6m');
+    });
+
+    test('granularity derives day/week/month and honors the carried value', () {
+      expect(fixture().gridGranularity, 'day');
+      final monthJson = fixtureJson();
+      monthJson['range'] = {'start': '2025-11-24', 'end': '2026-11-30', 'days': 372};
+      monthJson['gridRollup'] = {
+        'granularity': 'month',
+        'buckets': [
+          {
+            'start': '2026-10-01',
+            'end': '2026-10-31',
+            'days': 31,
+            'cells': {
+              'dailyScore': {'state': 'value', 'value': 55, 'display': '55'},
+            },
+          },
+          {
+            'start': '2026-11-01',
+            'end': '2026-11-30',
+            'days': 30,
+            'cells': {
+              'dailyScore': {'state': 'value', 'value': 57, 'display': '57'},
+            },
+          },
+        ],
+      };
+      final mm = ComputedMetrics.tryParse(monthJson)!;
+      expect(mm.gridGranularity, 'month');
+      expect(mm.designedGridTitle, 'Month by month');
+    });
+
+    test('top-level gridGranularity wins over derivation', () {
+      final j = fixtureJson();
+      j['gridGranularity'] = 'week';
+      final m = ComputedMetrics.tryParse(j)!;
+      expect(m.gridGranularity, 'week');
+      expect(m.designedGridTitle, 'Week by week');
+    });
+
+    test('display-date endDate drops a discontinued med', () {
+      // Mason confirmed production endDate shapes: the literal
+      // 'present' or a display date like 'Nov 16, 2026'.
+      expect(parseMedEndDate('Nov 16, 2026'), DateTime(2026, 11, 16));
+      expect(parseMedEndDate('2026-11-16'), DateTime(2026, 11, 16));
+      const gone = ComputedMedication(
+        name: 'Stopped Med',
+        dose: '5 mg',
+        frequency: '',
+        isPresent: true,
+        endDate: 'Nov 16, 2026',
+      );
+      expect(gone.isCurrentAt(DateTime(2026, 12, 1)), isFalse);
+      const current = ComputedMedication(
+        name: 'Current Med',
+        dose: '5 mg',
+        frequency: '',
+        isPresent: true,
+        endDate: 'present',
+      );
+      expect(current.isCurrentAt(DateTime(2026, 12, 1)), isTrue);
+    });
+  });
+
+  group('designed PDF renderer', () {
+    test('marker string is the gate literal', () {
+      expect(designedReportPdfV1, 'designedReportPdfV1');
+    });
+
+    test('renders the ruled sections, no series text dumps', () async {
+      final bytes = await buildDesignedReportPdfBytes(
+        fixture(),
+        generatedAt: DateTime(2026, 11, 30),
+      );
+      expect(String.fromCharCodes(bytes.take(4)), '%PDF');
+      final text = pdfText(bytes);
+      for (final title in [
+        'PATIENT SUMMARY',
+        'VERDICT',
+        'SCORECARD',
+        'WHAT MEDICATION CHANGED',
+        'MEDICATION AND INTERVENTION ANALYSIS',
+        'LOG DATA',
+        'DATA AVAILABILITY AND SOURCE FRESHNESS',
+      ]) {
+        expect(text, contains(title), reason: title);
+      }
+      // No comma-serialized series and no raw float precision.
+      expect(text, isNot(contains('55.123456789')));
+      expect(text, isNot(contains('56.123456789')));
+      expect(text, isNot(matches(RegExp(r'\d+\.\d{4,}'))));
+      // The current-med truth: no dropped meds print as current.
+      expect(text, isNot(contains('KPV')));
+      expect(text, isNot(contains('Thymosin')));
+    });
+
+    test('dark theme renders a valid PDF', () async {
+      final bytes = await buildDesignedReportPdfBytes(
+        fixture(),
+        generatedAt: DateTime(2026, 11, 30),
+        theme: ReportPdfThemeChoice.dark,
+      );
+      expect(String.fromCharCodes(bytes.take(4)), '%PDF');
+      expect(bytes.length, greaterThan(2000));
+      expect(pdfText(bytes), contains('SCORECARD'));
+    });
+
+    test('buildReportPdfBytes routes v2 snapshots to the designed renderer',
+        () async {
+      const snap = ReportSnapshot(
+        last30Days: false,
+        generationTimestampMs: 0,
+        logEntries: [],
+        categoriesMap: {},
+      );
+      final bytes = await buildReportPdfBytes(
+        snap.withComputedMetrics(fixture()),
+        aiSummary: null,
+        isRawFallback: false,
+        pdfTheme: ReportPdfThemeChoice.dark,
+      );
+      expect(String.fromCharCodes(bytes.take(4)), '%PDF');
+      expect(pdfText(bytes), contains('SCORECARD'));
+    });
+
+    test('section titles follow the topical order', () {
+      final titles = designedReportSectionTitles(fixture());
+      expect(titles.first, 'Patient summary');
+      expect(titles.last, 'Disclaimer');
+      expect(titles.indexOf('Scorecard'),
+          lessThan(titles.indexOf('Charts')));
+      expect(titles.indexOf('Charts'),
+          lessThan(titles.indexOf('Day by day')));
+    });
+  });
+
+  group('theme choice persistence + weekly loader', () {
+    test('saved choice round-trips, default Light', () async {
+      final mem = <String, String>{};
+      final store = SettingsStore.withStorage(
+        read: (k) async => mem[k],
+        write: (k, v) async => mem[k] = v,
+        delete: (k) async => mem.remove(k),
+      );
+      expect(await store.getReportPdfTheme(), 'light');
+      expect(await loadSavedReportPdfTheme(store), ReportPdfThemeChoice.light);
+      await store.setReportPdfTheme('dark');
+      expect(await store.getReportPdfTheme(), 'dark');
+      expect(await loadSavedReportPdfTheme(store), ReportPdfThemeChoice.dark);
+    });
+
+    test('focus correction labels round-trip on device', () async {
+      final mem = <String, String>{};
+      final store = SettingsStore.withStorage(
+        read: (k) async => mem[k],
+        write: (k, v) async => mem[k] = v,
+        delete: (k) async => mem.remove(k),
+      );
+      expect(await store.getReportFocusLabels(), isNull);
+      await store.setReportFocusLabels(['Sleep', 'HRV']);
+      expect(await store.getReportFocusLabels(), ['Sleep', 'HRV']);
+    });
+  });
+
+  group('designed in-app view', () {
+    Future<void> pumpView(WidgetTester tester, Brightness brightness) async {
+      tester.view.physicalSize = const Size(800, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(brightness: brightness),
+        home: DesignedReportPage(metrics: fixture()),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('renders the designed sections in app Light mode',
+        (tester) async {
+      await pumpView(tester, Brightness.light);
+      expect(find.text('Patient summary'), findsOneWidget);
+      expect(find.text('Scorecard'), findsOneWidget);
+      expect(find.text('Focus for this report: Sleep and HRV.'),
+          findsOneWidget);
+      expect(find.text('Not right? Change focus'), findsNothing,
+          reason: 'no correction callback was wired in this pump');
+      // No comma-serialized chart text anywhere in the view.
+      expect(find.textContaining('55.123456789'), findsNothing);
+    });
+
+    testWidgets('renders in app Dark mode with the correction affordance',
+        (tester) async {
+      tester.view.physicalSize = const Size(800, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      List<String>? saved;
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(brightness: Brightness.dark),
+        home: DesignedReportPage(
+          metrics: fixture(),
+          onFocusCorrection: (labels) async => saved = labels,
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('Verdict'), findsOneWidget);
+      expect(find.text('Not right? Change focus'), findsOneWidget);
+      await tester.tap(find.text('Not right? Change focus'));
+      await tester.pumpAndSettle();
+      expect(find.text('Change focus'), findsOneWidget);
+      await tester.tap(find.text('Save focus'));
+      await tester.pumpAndSettle();
+      expect(saved, ['Sleep', 'HRV']);
+    });
+  });
+}

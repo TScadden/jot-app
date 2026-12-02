@@ -291,18 +291,42 @@ Future<List<int>> buildReportPdfBytes(
   /// Every number printed comes from the object's display
   /// strings, so this PDF cannot disagree with the server PDF.
   ComputedMetrics? computedMetrics,
+
+  /// Designed Report package: the generation-time PDF theme
+  /// choice (Light default / Dark), saved by the caller from the
+  /// user's preference (SettingsStore.reportPdfThemeKey). Only
+  /// the designed (v2) renderer consumes it.
+  ReportPdfThemeChoice pdfTheme = ReportPdfThemeChoice.light,
 }) async {
+  // Designed Report package: a computedMetrics object renders
+  // through the DESIGNED renderer (progress_report_pdf.dart,
+  // designedReportPdfV1) — real tables, drawn charts, one-box
+  // sections, flowing header, both themes. The mirror-markup
+  // text layout is retired from this surface.
+  final v2arly = computedMetrics ?? snapshot.computedMetrics;
+  if (v2arly != null) {
+    return buildDesignedReportPdfBytes(
+      v2arly,
+      generatedAt: DateTime.fromMillisecondsSinceEpoch(
+          snapshot.generationTimestampMs),
+      theme: pdfTheme,
+      weeklyLine: weeklyLine,
+      availability: [
+        for (final e in snapshot.sectionMetadata.entries)
+          ComputedAvailabilityEntry(
+            source: availabilityPdfLabel(e.key),
+            status: availabilityStatusText(e.value),
+          ),
+      ],
+    );
+  }
   final doc = pw.Document();
-  // Unified: a computedMetrics object renders the v2 layout at
-  // EVERY range (the v2-markup path generalized); the legacy
-  // narrative flow below serves only pre-unification held
-  // results, and no raw template exists on either path (A1).
-  final v2 = computedMetrics ?? snapshot.computedMetrics;
-  final blocks = v2 != null
-      ? parseSummaryBlocks(_v2Markup(v2))
-      : parseSummaryBlocks(effectiveSummaryText(snapshot,
-          aiSummary: aiSummary,
-          isRawFallback: isRawFallback));
+  // The legacy narrative flow serves only pre-unification held
+  // results (no computedMetrics object); v2 reports take the
+  // designed branch above, and no raw template exists on either
+  // path (A1).
+  final blocks = parseSummaryBlocks(effectiveSummaryText(snapshot,
+      aiSummary: aiSummary, isRawFallback: isRawFallback));
 
   // Manual flow layout over A4 pages. Native draws text by BASELINE
   // (title baseline at y=50, rule at 62, meta baseline at 82); the
@@ -327,14 +351,8 @@ Future<List<int>> buildReportPdfBytes(
     y += height;
   }
 
-  // Header (page 1 only in native). Weekly Report v2: the ruled
-  // snapshot title (Ruling 16.1) replaces the legacy title.
-  place(
-      pw.Text(
-          v2?.snapshotTitle.replaceAll('–', '-') ??
-              'Tabs Clinical Audit Report',
-          style: _titleStyle),
-      34);
+  // Header (page 1 only in native): the legacy title.
+  place(pw.Text('Tabs Clinical Audit Report', style: _titleStyle), 34);
   current.add(pw.Positioned(
     left: _margin,
     top: y,
@@ -346,15 +364,7 @@ Future<List<int>> buildReportPdfBytes(
   y += 11;
   place(
     pw.Text(
-      // Unified v2: the meta line is the object's own range label
-      // + generated stamp (Juno §1.2: `[rangeLabel] · Generated:
-      // [generatedAt]`, complete at every range — no second
-      // day-count parenthetical). Legacy reports keep the native
-      // meta line below.
-      v2 != null
-          ? '${v2.rangeLabelText.replaceAll('—', '-').replaceAll('–', '-')} · '
-              'Generated: ${formatPdfGenerated(snapshot.generationTimestampMs)}'
-          : reportMetaLine(snapshot),
+      reportMetaLine(snapshot),
       style: _metaStyle,
     ),
     25,
@@ -475,33 +485,6 @@ Future<List<int>> buildReportPdfBytes(
   return doc.save();
 }
 
-/// Weekly Report v2 markup for [parseSummaryBlocks]: the range
-/// label line, then each section as a `[SECTION]` header followed
-/// by its lines — the single rendering from weekly_report_v2.dart
-/// (mirror sections, then charts/appendix sections), so the PDF
-/// and the in-app mirror print identical strings.
-String _v2Markup(ComputedMetrics m) {
-  // The pdf package's core Helvetica has no glyphs for —, – or →
-  // (they render as notdef boxes — the same limit that made
-  // _spanFor substitute · for •). The PDF flow substitutes the
-  // closest core-font forms; the ruled byte-exact strings live in
-  // weekly_report_v2.dart and in the in-app rendering, and the
-  // server PDF (SPEC §5.3) is the typographic surface.
-  String pdfSafe(String s) =>
-      s.replaceAll('—', '-').replaceAll('–', '-').replaceAll('→', '->');
-  // Unified: the range label comes from the object's labels
-  // block at every range (Juno §1.2), never a hardcoded weekly
-  // label. The mirror sections already carry the generalized
-  // labels / rollup grid / Patterns section from the object.
-  final b = StringBuffer()..writeln(pdfSafe(m.rangeLabelText));
-  for (final s in [...weeklyV2MirrorSections(m), ...weeklyV2AppendixSections(m)]) {
-    b
-      ..writeln('[SECTION] ${s.title}')
-      ..writeln(pdfSafe(s.lines.join('\n')));
-  }
-  return b.toString();
-}
-
 /// Splits [text] into word-boundary chunks whose estimated height
 /// fits the space the caller reports: the first chunk gets
 /// [firstHeight] points, later chunks [laterHeight]. Inline toggle
@@ -578,4 +561,951 @@ int _measureLines(String text, pw.TextStyle style, double width) {
   }
   if (currentLen > 0 || lines == 0) lines++;
   return lines;
+}
+
+// ── Designed report renderer (Designed Report package) ──────────
+//
+// Renders computedMetrics DIRECTLY (never the mirror markup):
+// real scorecard table, drawn charts, real grids, finding cards,
+// the 16-section topical order of ACCEPTANCE, the ONE-BOX rule
+// (outer section box only, hairline dividers, no inner boxes),
+// a header that FLOWS (title, rule, and Generated line stack in
+// a Column — no fixed-Y offsets, so a title of any length wraps
+// without overlapping), and two generation-time themes.
+
+/// Marker string for the ship gate: the built AAB's libapp.so is
+/// grepped for this literal to prove the designed renderer is in
+/// the shipped binary.
+const String designedReportPdfV1 = 'designedReportPdfV1';
+
+/// The generation-time PDF theme choice (saved preference;
+/// Light is the default).
+enum ReportPdfThemeChoice {
+  light,
+  dark;
+
+  static ReportPdfThemeChoice fromSaved(String? v) =>
+      v == 'dark' ? ReportPdfThemeChoice.dark : ReportPdfThemeChoice.light;
+
+  String get savedValue => this == ReportPdfThemeChoice.dark ? 'dark' : 'light';
+}
+
+/// The designed renderer's palette (ACCEPTANCE Rendering
+/// Standard): Light = white page, #0B5FA5 accents; Dark =
+/// #080E1A page, #9D94FF accents, #101623 cards.
+class ReportPdfPalette {
+  final PdfColor page;
+  final PdfColor card;
+  final PdfColor accent;
+  final PdfColor text;
+  final PdfColor muted;
+  final PdfColor hairline;
+  final PdfColor better;
+  final PdfColor worse;
+  final PdfColor same;
+  const ReportPdfPalette({
+    required this.page,
+    required this.card,
+    required this.accent,
+    required this.text,
+    required this.muted,
+    required this.hairline,
+    required this.better,
+    required this.worse,
+    required this.same,
+  });
+
+  factory ReportPdfPalette.of(ReportPdfThemeChoice theme) =>
+      theme == ReportPdfThemeChoice.dark
+          ? ReportPdfPalette(
+              page: PdfColor.fromHex('#080E1A'),
+              card: PdfColor.fromHex('#101623'),
+              accent: PdfColor.fromHex('#9D94FF'),
+              text: PdfColor.fromHex('#F5F5F7'),
+              muted: PdfColor.fromHex('#9A9AA3'),
+              hairline: PdfColor.fromHex('#26314A'),
+              better: PdfColor.fromHex('#4CAF50'),
+              worse: PdfColor.fromHex('#FF6B6B'),
+              same: PdfColor.fromHex('#9A9AA3'),
+            )
+          : ReportPdfPalette(
+              page: PdfColor.fromHex('#FFFFFF'),
+              card: PdfColor.fromHex('#FFFFFF'),
+              accent: PdfColor.fromHex('#0B5FA5'),
+              text: PdfColor.fromHex('#1A1D21'),
+              muted: PdfColor.fromHex('#5B6672'),
+              hairline: PdfColor.fromHex('#D9E1EA'),
+              better: PdfColor.fromHex('#1E7B34'),
+              worse: PdfColor.fromHex('#B3261E'),
+              same: PdfColor.fromHex('#5B6672'),
+            );
+}
+
+/// The designed sections' titles in the ruled 16-section topical
+/// order (sections with no supporting data drop out at render).
+List<String> designedReportSectionTitles(
+  ComputedMetrics m, {
+  List<ComputedAvailabilityEntry> availability = const [],
+}) {
+  final titles = <String>[];
+  if (m.patientSummaryFacts.isNotEmpty ||
+      m.currentMedications.isNotEmpty ||
+      m.focus.isPresent) {
+    titles.add('Patient summary');
+  }
+  titles.add('Verdict');
+  if (!designedImprovements(m).isEmpty) {
+    titles.add('Improvements and areas of concern');
+  }
+  if (m.scorecard.isNotEmpty) titles.add('Scorecard');
+  if (m.longTermTrends.isNotEmpty) titles.add('Long-term trends');
+  if (m.chartSeriesList.isNotEmpty) titles.add('Charts');
+  if (m.grid.isNotEmpty || m.gridRollupBuckets.isNotEmpty) {
+    titles.add(m.designedGridTitle);
+  }
+  if (m.notableDays.isNotEmpty) titles.add('Notable days');
+  titles.add(m.changedSectionTitle);
+  if (m.currentMedications.isNotEmpty || m.medAnalysis.isNotEmpty) {
+    titles.add('Medication and intervention analysis');
+  }
+  if (m.patterns != null) titles.add(patternsSectionTitle);
+  if (m.logData.isNotEmpty) titles.add('Log data');
+  if (m.renderedQuestions.isNotEmpty) {
+    titles.add('Questions for the care team');
+  }
+  final corr = m.correlations;
+  if ((corr['text'] is String && (corr['text'] as String).isNotEmpty) ||
+      (corr['lines'] is List && (corr['lines'] as List).isNotEmpty)) {
+    titles.add('Appendix: Correlations');
+  }
+  if (availability.isNotEmpty || m.dataAvailability.isNotEmpty) {
+    titles.add('Data availability and source freshness');
+  }
+  titles.add('Disclaimer');
+  return titles;
+}
+
+String _pdfSafe(String s) =>
+    s.replaceAll('—', '-').replaceAll('–', '-').replaceAll('→', '->');
+
+/// Builds the designed report PDF bytes from [m] alone.
+Future<List<int>> buildDesignedReportPdfBytes(
+  ComputedMetrics m, {
+  required DateTime generatedAt,
+  ReportPdfThemeChoice theme = ReportPdfThemeChoice.light,
+  String? weeklyLine,
+  List<ComputedAvailabilityEntry> availability = const [],
+}) async {
+  final pal = ReportPdfPalette.of(theme);
+  final base = pw.Font.helvetica();
+  final bold = pw.Font.helveticaBold();
+  final italic = pw.Font.helveticaOblique();
+  pw.TextStyle st(double size,
+          {bool b = false, bool i = false, PdfColor? c, double? ls}) =>
+      pw.TextStyle(
+        font: b ? bold : (i ? italic : base),
+        fontSize: size,
+        color: c ?? pal.text,
+        letterSpacing: ls,
+      );
+  final titleStyle = st(22, b: true);
+  final sectionTitleStyle = st(12, b: true, c: pal.accent, ls: 1.2);
+  final body = st(10.5);
+  final bodySmall = st(9.5, c: pal.muted);
+  final cellStyle = st(9.5);
+  final cellBold = st(9.5, b: true);
+  final headCell = st(8.5, b: true, c: pal.accent);
+
+  pw.Widget divider() => pw.Container(
+        height: 0.7,
+        color: pal.hairline,
+        margin: const pw.EdgeInsets.symmetric(vertical: 7),
+      );
+
+  pw.Widget section(String title, List<pw.Widget> children) => pw.Container(
+        margin: const pw.EdgeInsets.only(bottom: 14),
+        padding: const pw.EdgeInsets.fromLTRB(14, 12, 14, 12),
+        decoration: pw.BoxDecoration(
+          color: pal.card,
+          border: pw.Border.all(color: pal.hairline, width: 0.8),
+          borderRadius: pw.BorderRadius.circular(10),
+        ),
+        child: pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.Text(_pdfSafe(title).toUpperCase(),
+                style: sectionTitleStyle),
+            pw.SizedBox(height: 8),
+            ...children,
+          ],
+        ),
+      );
+
+  pw.Widget findingCard(ComputedFindingItem f, {bool last = false}) =>
+      pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          if (f.label.isNotEmpty) pw.Text(_pdfSafe(f.label), style: cellBold),
+          if (f.evidence.isNotEmpty)
+            pw.Text(_pdfSafe('Evidence: ${f.evidence}'), style: body),
+          if (f.avenue.isNotEmpty)
+            pw.Text(_pdfSafe('Avenue: ${f.avenue}'), style: body),
+          if (!last) divider(),
+        ],
+      );
+
+  final widgets = <pw.Widget>[];
+
+  // 1 — Patient summary.
+  if (m.patientSummaryFacts.isNotEmpty ||
+      m.currentMedications.isNotEmpty ||
+      m.focus.isPresent) {
+    widgets.add(section('Patient summary', [
+      for (final (label, text) in m.patientSummaryFacts) ...[
+        pw.Text(label.toUpperCase(), style: headCell),
+        pw.Text(_pdfSafe(text), style: body),
+        pw.SizedBox(height: 8),
+      ],
+      if (m.currentMedications.isNotEmpty) ...[
+        pw.Text('CURRENT MEDICATIONS', style: headCell),
+        pw.SizedBox(height: 3),
+        for (final med in m.currentMedications)
+          pw.Text(_pdfSafe(med.designedLine), style: body),
+        pw.SizedBox(height: 8),
+      ],
+      if (m.focus.isPresent)
+        pw.Text(_pdfSafe(m.focus.printedLine), style: st(10.5, i: true)),
+    ]));
+  }
+
+  // 2 — Verdict.
+  widgets.add(section('Verdict', [
+    pw.Text(_pdfSafe(m.headline), style: st(15, b: true)),
+    if (m.supportingPassage.isNotEmpty) ...[
+      pw.SizedBox(height: 5),
+      pw.Text(_pdfSafe(m.supportingPassage), style: body),
+    ],
+    pw.SizedBox(height: 5),
+    pw.Text(_pdfSafe(m.tallySentence), style: body),
+  ]));
+
+  // 3 — Improvements and areas of concern.
+  final imp = designedImprovements(m);
+  if (!imp.isEmpty) {
+    widgets.add(section('Improvements and areas of concern', [
+      pw.Row(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
+        pw.Expanded(
+          child: pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                pw.Text('Improvements', style: cellBold),
+                pw.SizedBox(height: 4),
+                for (final line in imp.better)
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.only(bottom: 3),
+                    child: pw.Text(_pdfSafe('- $line'), style: body),
+                  ),
+                if (imp.better.isEmpty)
+                  pw.Text('Nothing stood out.', style: bodySmall),
+              ]),
+        ),
+        pw.SizedBox(width: 16),
+        pw.Expanded(
+          child: pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                pw.Text('Areas of concern', style: cellBold),
+                pw.SizedBox(height: 4),
+                for (final line in imp.worse)
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.only(bottom: 3),
+                    child: pw.Text(_pdfSafe('- $line'), style: body),
+                  ),
+                if (imp.worse.isEmpty)
+                  pw.Text('Nothing stood out.', style: bodySmall),
+              ]),
+        ),
+      ]),
+    ]));
+  }
+
+  // 4 — Scorecard: a real table with a visual trend indicator.
+  if (m.scorecard.isNotEmpty) {
+    pw.Widget trendCell(String trend) {
+      final color = trend == 'Better'
+          ? pal.better
+          : trend == 'Worse'
+              ? pal.worse
+              : pal.same;
+      final arrow = trend == 'Better'
+          ? 'up'
+          : trend == 'Worse'
+              ? 'down'
+              : 'flat';
+      return pw.Row(children: [
+        pw.Container(
+          width: 7,
+          height: 7,
+          decoration:
+              pw.BoxDecoration(shape: pw.BoxShape.circle, color: color),
+        ),
+        pw.SizedBox(width: 5),
+        pw.Text('$trend ($arrow)', style: st(9, c: color, b: true)),
+      ]);
+    }
+
+    widgets.add(section('Scorecard', [
+      pw.Table(
+        columnWidths: const {
+          0: pw.FlexColumnWidth(2.4),
+          1: pw.FlexColumnWidth(1.3),
+          2: pw.FlexColumnWidth(1.3),
+          3: pw.FlexColumnWidth(1.5),
+          4: pw.FlexColumnWidth(1.4),
+        },
+        children: [
+          pw.TableRow(
+            decoration: pw.BoxDecoration(
+                border: pw.Border(
+                    bottom: pw.BorderSide(color: pal.hairline, width: 1))),
+            children: [
+              for (final h in [
+                'Metric',
+                m.periodColumnHeader,
+                m.priorColumnHeader,
+                'His normal',
+                'Trend',
+              ])
+                pw.Padding(
+                  padding: const pw.EdgeInsets.only(bottom: 5),
+                  child: pw.Text(_pdfSafe(h), style: headCell),
+                ),
+            ],
+          ),
+          for (final def in weeklyV2ScorecardRows)
+            if (m.rowByKey(def.key) case final row?)
+              pw.TableRow(
+                decoration: pw.BoxDecoration(
+                    border: pw.Border(
+                        bottom:
+                            pw.BorderSide(color: pal.hairline, width: 0.5))),
+                children: [
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.symmetric(vertical: 5),
+                    child: pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          pw.Text(_pdfSafe(row.label), style: cellBold),
+                          pw.Text(_pdfSafe(def.betterWhen),
+                              style: st(7.5, c: pal.muted)),
+                        ]),
+                  ),
+                  for (final cell in [
+                    row.period.display,
+                    row.prior.display,
+                    row.displayNormal.display,
+                  ])
+                    pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(vertical: 5),
+                      child: pw.Text(_pdfSafe(cell), style: cellStyle),
+                    ),
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.symmetric(vertical: 5),
+                    child: trendCell(row.trend),
+                  ),
+                ],
+              ),
+        ],
+      ),
+      pw.SizedBox(height: 6),
+      pw.Text(_pdfSafe(m.normalNoteText ?? weeklyV2NormalNote),
+          style: bodySmall),
+      if (m.allTimeNoteText != null)
+        pw.Text(_pdfSafe(m.allTimeNoteText!), style: bodySmall),
+    ]));
+  }
+
+  // 5 — Long-term trends.
+  if (m.longTermTrends.isNotEmpty) {
+    widgets.add(section('Long-term trends', [
+      pw.Table(
+        columnWidths: const {
+          0: pw.FlexColumnWidth(2),
+          1: pw.FlexColumnWidth(1.4),
+          2: pw.FlexColumnWidth(1.4),
+          3: pw.FlexColumnWidth(1.2),
+        },
+        children: [
+          pw.TableRow(children: [
+            for (final h in ['Metric', 'Earlier', 'Last 30 days', 'Direction'])
+              pw.Padding(
+                padding: const pw.EdgeInsets.only(bottom: 5),
+                child: pw.Text(h, style: headCell),
+              ),
+          ]),
+          for (final r in m.longTermTrends)
+            pw.TableRow(
+              decoration: pw.BoxDecoration(
+                  border: pw.Border(
+                      bottom:
+                          pw.BorderSide(color: pal.hairline, width: 0.5))),
+              children: [
+                pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(vertical: 5),
+                  child: pw.Text(_pdfSafe(r.metric), style: cellBold),
+                ),
+                for (final v in [r.earlier, r.recent, r.direction])
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.symmetric(vertical: 5),
+                    child: pw.Text(_pdfSafe(v), style: cellStyle),
+                  ),
+              ],
+            ),
+        ],
+      ),
+    ]));
+  }
+
+  // 6 — Charts: drawn, never text. One chart per box segment,
+  // so a page break can never separate a chart from its title.
+  final seriesList = m.chartSeriesList;
+  for (var i = 0; i < seriesList.length; i++) {
+    final srs = seriesList[i];
+    widgets.add(section(i == 0 ? 'Charts' : 'Charts (continued)', [
+      pw.Text(srs.title, style: cellBold),
+      if (srs.normalDisplay.isNotEmpty || srs.normalRef != null)
+        pw.Text(
+            'His usual: ${_pdfSafe(srs.normalDisplay.isNotEmpty ? srs.normalDisplay : srs.formatValue(srs.normalRef!))}',
+            style: bodySmall),
+      pw.SizedBox(height: 4),
+      _chartWidget(srs, pal),
+    ]));
+  }
+
+  // 7 — Grid (Day by day / Week by week / Month by month): a real
+  // grid, columns chunked at 8, two-line headers.
+  final gridWidgets = _gridWidgets(m,
+      pal: pal,
+      section: section,
+      cellStyle: cellStyle,
+      cellBold: cellBold,
+      headCell: headCell,
+      bodySmall: bodySmall);
+  widgets.addAll(gridWidgets);
+
+  // 8 — Notable days.
+  if (m.notableDays.isNotEmpty) {
+    widgets.add(section('Notable days', [
+      for (var i = 0; i < m.notableDays.length; i++) ...[
+        if (i > 0) divider(),
+        pw.Text(_pdfSafe(m.notableDays[i].line), style: body),
+      ],
+    ]));
+  }
+
+  // 9 — What medication changed: a real grid.
+  {
+    final children = <pw.Widget>[];
+    if (m.medChangesInWindow.isEmpty) {
+      children.add(pw.Text(_pdfSafe(m.noChangesText), style: body));
+      final recent = m.mostRecentChangeLine;
+      if (recent != null) {
+        children.add(pw.SizedBox(height: 4));
+        children.add(pw.Text(_pdfSafe(recent), style: body));
+      }
+    } else {
+      final shown = m.medChangesInWindow.length > 12
+          ? m.medChangesInWindow.sublist(m.medChangesInWindow.length - 12)
+          : m.medChangesInWindow;
+      children.add(pw.Table(
+        columnWidths: const {
+          0: pw.FlexColumnWidth(1),
+          1: pw.FlexColumnWidth(3.4),
+          2: pw.FlexColumnWidth(1),
+        },
+        children: [
+          pw.TableRow(children: [
+            for (final h in ['Date', 'Change', 'Status'])
+              pw.Padding(
+                padding: const pw.EdgeInsets.only(bottom: 5),
+                child: pw.Text(h, style: headCell),
+              ),
+          ]),
+          for (final c in shown)
+            pw.TableRow(
+              decoration: pw.BoxDecoration(
+                  border: pw.Border(
+                      bottom:
+                          pw.BorderSide(color: pal.hairline, width: 0.5))),
+              children: [
+                pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(vertical: 5),
+                  child: pw.Text(shortDateLabel(c.changeDate),
+                      style: cellStyle),
+                ),
+                pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(vertical: 5),
+                  child: pw.Text(_pdfSafe(medChangePhrase(c)),
+                      style: cellStyle),
+                ),
+                pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(vertical: 5),
+                  child: pw.Text(
+                      c.kind == 'stop' ? 'Stopped' : 'Current',
+                      style: cellStyle),
+                ),
+              ],
+            ),
+        ],
+      ));
+      final unlisted = m.medChangesInWindow.length - shown.length;
+      if (unlisted > 0) {
+        final where = m.isAllTime ? 'on record' : 'in this period';
+        children.add(pw.SizedBox(height: 5));
+        children.add(pw.Text(
+            unlisted == 1
+                ? 'And 1 earlier change $where is not listed here.'
+                : 'And $unlisted earlier changes $where are not listed here.',
+            style: bodySmall));
+      }
+    }
+    final appt = m.nextAppointmentLine;
+    if (appt != null) {
+      children.add(pw.SizedBox(height: 5));
+      children.add(pw.Text(_pdfSafe(appt), style: body));
+    }
+    widgets.add(section(m.changedSectionTitle, children));
+  }
+
+  // 10 — Medication and intervention analysis.
+  if (m.currentMedications.isNotEmpty || m.medAnalysis.isNotEmpty) {
+    widgets.add(section('Medication and intervention analysis', [
+      if (m.currentMedications.isNotEmpty) ...[
+        pw.Text('CURRENT MEDICATIONS', style: headCell),
+        pw.SizedBox(height: 3),
+        for (final med in m.currentMedications)
+          pw.Text(_pdfSafe(med.designedLine), style: body),
+      ],
+      if (m.medAnalysis.isNotEmpty) ...[
+        if (m.currentMedications.isNotEmpty) divider(),
+        for (var i = 0; i < m.medAnalysis.length; i++) ...[
+          if (i > 0) divider(),
+          pw.Text(_pdfSafe(m.medAnalysis[i].titleLine), style: cellBold),
+          if (m.medAnalysis[i].startedOrChanged.isNotEmpty)
+            pw.Text(_pdfSafe(m.medAnalysis[i].startedOrChanged),
+                style: body),
+          if (m.medAnalysis[i].picture.isNotEmpty)
+            pw.Text(_pdfSafe(m.medAnalysis[i].picture), style: body),
+          if (m.medAnalysis[i].overlap.isNotEmpty)
+            pw.Text(_pdfSafe(m.medAnalysis[i].overlap), style: body),
+        ],
+      ],
+    ]));
+  }
+
+  // 11 — Patterns and avenues: finding cards.
+  if (m.patterns != null) {
+    final p = m.patterns!;
+    widgets.add(section(patternsSectionTitle, [
+      if (p.isUnavailable)
+        pw.Text(patternsUnavailableLine, style: body)
+      else ...[
+        pw.Text(patternsIntroLine, style: body),
+        if (p.findings.isEmpty)
+          pw.Text(patternsEmptyLine, style: body)
+        else
+          for (var i = 0; i < p.findings.length; i++)
+            findingCard(
+              ComputedFindingItem(
+                label: p.findings[i].label,
+                evidence: p.findings[i].evidence,
+                avenue: p.findings[i].avenue,
+              ),
+              last: i == p.findings.length - 1,
+            ),
+      ],
+    ]));
+  }
+
+  // 12 — Log data: finding cards.
+  if (m.logData.isNotEmpty) {
+    widgets.add(section('Log data', [
+      for (var i = 0; i < m.logData.length; i++)
+        findingCard(m.logData[i], last: i == m.logData.length - 1),
+    ]));
+  }
+
+  // 13 — Questions for the care team.
+  final questions = m.renderedQuestions;
+  if (questions.isNotEmpty) {
+    widgets.add(section('Questions for the care team', [
+      pw.Text(weeklyV2QuestionsForLine, style: bodySmall),
+      pw.SizedBox(height: 5),
+      for (var i = 0; i < questions.length; i++)
+        pw.Padding(
+          padding: const pw.EdgeInsets.only(bottom: 5),
+          child: pw.Text(_pdfSafe('${i + 1}. ${questions[i]}'),
+              style: body),
+        ),
+    ]));
+  }
+
+  // 14 — Appendix: Correlations.
+  {
+    final corrLines = <String>[];
+    final ct = m.correlations['text'];
+    if (ct is String && ct.isNotEmpty) corrLines.add(ct);
+    for (final e in _corrLineList(m.correlations['lines'])) {
+      corrLines.add(e);
+    }
+    if (corrLines.isNotEmpty) {
+      widgets.add(section('Appendix: Correlations', [
+        for (var i = 0; i < corrLines.length; i++) ...[
+          if (i > 0) divider(),
+          pw.Text(_pdfSafe(corrLines[i]), style: body),
+        ],
+      ]));
+    }
+  }
+
+  // 15 — Data availability and source freshness.
+  final avail = m.dataAvailability.isNotEmpty
+      ? m.dataAvailability
+      : availability;
+  if (avail.isNotEmpty) {
+    widgets.add(section('Data availability and source freshness', [
+      for (var i = 0; i < avail.length; i++) ...[
+        if (i > 0) divider(),
+        pw.Text(_pdfSafe(avail[i].line), style: body),
+      ],
+    ]));
+  }
+
+  // 16 — Disclaimer.
+  widgets.add(section('Disclaimer', [
+    pw.Text(
+        _pdfSafe((m.raw['disclaimer'] is String &&
+                (m.raw['disclaimer'] as String).isNotEmpty)
+            ? m.raw['disclaimer'] as String
+            : weeklyV2Disclaimer),
+        style: bodySmall),
+  ]));
+
+  final doc = pw.Document(
+    title: _pdfSafe(m.snapshotTitle),
+    keywords: designedReportPdfV1,
+  );
+  doc.addPage(pw.MultiPage(
+    maxPages: 60,
+    pageTheme: pw.PageTheme(
+      pageFormat: PdfPageFormat.a4,
+      margin: const pw.EdgeInsets.fromLTRB(40, 36, 40, 40),
+      theme: pw.ThemeData.withFont(
+        base: base,
+        bold: bold,
+        italic: italic,
+        boldItalic: bold,
+      ),
+      buildBackground: (_) => pw.Container(color: pal.page),
+    ),
+    header: (ctx) {
+      if (ctx.pageNumber != 1) return pw.SizedBox();
+      // Flowing header: title, rule, and Generated line stack in
+      // a Column and take the height the title actually needs —
+      // no fixed-Y stacking, so a long all-time title wraps
+      // without ever overlapping the rule or the Generated line.
+      return pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Text('TABS',
+              style: st(11, b: true, c: pal.accent, ls: 2)),
+          pw.Text(_pdfSafe(m.snapshotTitle), style: titleStyle),
+          pw.SizedBox(height: 4),
+          pw.Text(
+              '${_pdfSafe(m.rangeLabelText)} - Generated: '
+              '${formatPdfGenerated(generatedAt.millisecondsSinceEpoch)}',
+              style: st(9, c: pal.muted)),
+          if (weeklyLine != null) ...[
+            pw.SizedBox(height: 4),
+            pw.Text(_pdfSafe(weeklyLine), style: body),
+          ],
+          pw.SizedBox(height: 8),
+          pw.Container(height: 2, color: pal.accent),
+          pw.SizedBox(height: 14),
+        ],
+      );
+    },
+    footer: (ctx) => pw.Align(
+      alignment: pw.Alignment.centerRight,
+      child: pw.Text('Page ${ctx.pageNumber} of ${ctx.pagesCount}',
+          style: st(8, c: pal.muted)),
+    ),
+    build: (_) => widgets,
+  ));
+  return doc.save();
+}
+
+List<String> _corrLineList(Object? v) {
+  if (v is! List) return const [];
+  return [
+    for (final e in v)
+      if (e is String && e.trim().isNotEmpty)
+        e.trim()
+      else if (e is Map &&
+          ((e['label'] ?? e['text'])?.toString().isNotEmpty ?? false))
+        '${e['label'] ?? ''} ${e['text'] ?? ''}'.trim(),
+  ];
+}
+
+/// One drawn chart (package:pdf CustomPaint): line series with
+/// the his-usual dashed reference, null gaps broken, axis labels
+/// thinned at long range; bars for spike count; sparse paired
+/// points for blood pressure.
+pw.Widget _chartWidget(ComputedChartSeries s, ReportPdfPalette pal) {
+  const height = 104.0;
+  return pw.SizedBox(
+    height: height,
+    child: pw.CustomPaint(
+      size: const PdfPoint(487, height),
+      painter: (canvas, size) {
+        const left = 30.0;
+        const right = 6.0;
+        const top = 6.0;
+        const bottom = 16.0;
+        final w = size.x - left - right;
+        final h = size.y - top - bottom;
+        final values = <double>[
+          for (final p in s.points)
+            if (p.value != null) p.value!,
+          for (final p in s.points) ...[
+            if (p.systolic != null) p.systolic!,
+            if (p.diastolic != null) p.diastolic!,
+          ],
+          if (s.normalRef != null) s.normalRef!,
+        ];
+        if (values.isEmpty) return;
+        var minV = values.reduce((a, b) => a < b ? a : b);
+        var maxV = values.reduce((a, b) => a > b ? a : b);
+        if (s.isBars) minV = 0;
+        if (maxV == minV) {
+          maxV = minV + 1;
+        } else {
+          final pad = (maxV - minV) * 0.08;
+          minV -= pad;
+          maxV += pad;
+        }
+        double xFor(int i) =>
+            left + (s.points.length <= 1 ? w / 2 : w * i / (s.points.length - 1));
+        double yFor(double v) => bottom + h * (v - minV) / (maxV - minV);
+        final font = canvas.defaultFont;
+        void label(String t, double x, double y, PdfColor c) {
+          if (font == null) return;
+          canvas.setFillColor(c);
+          canvas.drawString(font, 6.5, t, x, y);
+        }
+
+        // Axes + y min/max labels.
+        canvas
+          ..setStrokeColor(pal.hairline)
+          ..setLineWidth(0.7)
+          ..drawLine(left, bottom, left, bottom + h)
+          ..drawLine(left, bottom, left + w, bottom)
+          ..strokePath();
+        void yLabel(String t, double y) =>
+            label(t, left - t.length * 3.8 - 3, y, pal.muted);
+        yLabel(s.formatValue(maxV), bottom + h - 3);
+        yLabel(s.formatValue(minV), bottom);
+        // Thinned x labels: at most 6 across the range.
+        final n = s.points.length;
+        final step = n <= 6 ? 1 : (n / 6).ceil();
+        for (var i = 0; i < n; i += step) {
+          final d = s.points[i].date;
+          if (d.length >= 10) {
+            label(d.substring(5), xFor(i) - 8, 4, pal.muted);
+          }
+        }
+        // His-usual dashed reference.
+        if (s.normalRef != null && !s.isBars) {
+          canvas
+            ..setStrokeColor(pal.muted)
+            ..setLineWidth(0.8)
+            ..setLineDashPattern(const [4, 3])
+            ..drawLine(left, yFor(s.normalRef!), left + w, yFor(s.normalRef!))
+            ..strokePath()
+            ..setLineDashPattern(const []);
+        }
+        void plotLine(double? Function(ComputedChartPoint) pick,
+            PdfColor color) {
+          canvas
+            ..setStrokeColor(color)
+            ..setLineWidth(1.4);
+          var pen = false;
+          for (var i = 0; i < n; i++) {
+            final v = pick(s.points[i]);
+            if (v == null) {
+              pen = false;
+              continue;
+            }
+            if (pen) {
+              canvas.drawLine(xFor(i - 1), yFor(pick(s.points[i - 1])!),
+                  xFor(i), yFor(v));
+            }
+            pen = true;
+          }
+          canvas.strokePath();
+          canvas.setFillColor(color);
+          for (var i = 0; i < n; i++) {
+            final v = pick(s.points[i]);
+            if (v == null) continue;
+            canvas
+              ..drawEllipse(xFor(i), yFor(v), 1.6, 1.6)
+              ..fillPath();
+          }
+        }
+
+        if (s.isBars) {
+          canvas.setFillColor(pal.accent);
+          final bw = (w / n) * 0.62;
+          for (var i = 0; i < n; i++) {
+            final v = s.points[i].value;
+            if (v == null) continue;
+            canvas
+              ..drawRect(xFor(i) - bw / 2, bottom, bw, yFor(v) - bottom)
+              ..fillPath();
+          }
+        } else if (s.isBloodPressure) {
+          plotLine((p) => p.systolic, pal.accent);
+          plotLine((p) => p.diastolic, pal.muted);
+        } else {
+          plotLine((p) => p.value, pal.accent);
+        }
+      },
+    ),
+  );
+}
+
+/// The grid section widgets: one box per column chunk (≤8
+/// columns), a real pw.Table inside, two-line headers (range +
+/// year), legend and coverage note on the first chunk.
+List<pw.Widget> _gridWidgets(
+  ComputedMetrics m, {
+  required ReportPdfPalette pal,
+  required pw.Widget Function(String, List<pw.Widget>) section,
+  required pw.TextStyle cellStyle,
+  required pw.TextStyle cellBold,
+  required pw.TextStyle headCell,
+  required pw.TextStyle bodySmall,
+}) {
+  pw.Widget headerCell(String topLine, String bottomLine) => pw.Padding(
+        padding: const pw.EdgeInsets.only(bottom: 5),
+        child: pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.center,
+            children: [
+              pw.Text(topLine, style: headCell),
+              if (bottomLine.isNotEmpty) pw.Text(bottomLine, style: headCell),
+            ]),
+      );
+
+  pw.Table tableFor(List<String> colTops, List<String> colBottoms,
+      List<(String, List<String>)> rows) {
+    return pw.Table(
+      columnWidths: {
+        0: const pw.FlexColumnWidth(2.2),
+        for (var i = 1; i <= colTops.length; i++)
+          i: const pw.FlexColumnWidth(1),
+      },
+      children: [
+        pw.TableRow(children: [
+          headerCell('Metric', ''),
+          for (var i = 0; i < colTops.length; i++)
+            headerCell(colTops[i], colBottoms[i]),
+        ]),
+        for (final (label, cells) in rows)
+          pw.TableRow(
+            decoration: pw.BoxDecoration(
+                border: pw.Border(
+                    bottom: pw.BorderSide(color: pal.hairline, width: 0.5))),
+            children: [
+              pw.Padding(
+                padding: const pw.EdgeInsets.symmetric(vertical: 4),
+                child: pw.Text(_pdfSafe(label), style: cellBold),
+              ),
+              for (final c in cells)
+                pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(vertical: 4),
+                  child: pw.Text(_pdfSafe(c),
+                      style: cellStyle, textAlign: pw.TextAlign.center),
+                ),
+            ],
+          ),
+      ],
+    );
+  }
+
+  final out = <pw.Widget>[];
+  const chunkSize = 8;
+  if (m.gridRollupBuckets.isNotEmpty) {
+    final buckets = m.gridRollupBuckets;
+    for (var c0 = 0; c0 < buckets.length; c0 += chunkSize) {
+      final chunk = buckets.skip(c0).take(chunkSize).toList();
+      final tops = [for (final b in chunk) b.header];
+      final bottoms = [
+        for (final b in chunk)
+          (DateTime.tryParse(b.start)?.year ?? '').toString(),
+      ];
+      final rows = <(String, List<String>)>[
+        for (final (key, label) in weeklyRollupGridRows)
+          (label, [for (final b in chunk) b.cellText(key)]),
+      ];
+      out.add(section(
+        c0 == 0 ? m.designedGridTitle : '${m.designedGridTitle} (continued)',
+        [
+          tableFor(tops, bottoms, rows),
+          if (c0 == 0) ...[
+            pw.SizedBox(height: 6),
+            pw.Text(
+                _pdfSafe(m.gridRollupLegend ??
+                    '- means nothing was logged for that period. '
+                        'n/a means the value is not in the source data.'),
+                style: bodySmall),
+            if (m.gridRollupCoverageNote != null)
+              pw.Text(_pdfSafe(m.gridRollupCoverageNote!),
+                  style: bodySmall),
+          ],
+        ],
+      ));
+    }
+  } else if (m.grid.isNotEmpty) {
+    final days = m.grid;
+    for (var c0 = 0; c0 < days.length; c0 += chunkSize) {
+      final chunk = days.skip(c0).take(chunkSize).toList();
+      final tops = [for (final d in chunk) shortDateLabel(d.date)];
+      final bottoms = [
+        for (final d in chunk)
+          (DateTime.tryParse(d.date)?.year ?? '').toString(),
+      ];
+      final rows = <(String, List<String>)>[
+        for (final (key, label) in weeklyV2GridRows)
+          (
+            label,
+            [
+              for (final d in chunk)
+                gridCellText(
+                    key, d.cells[key] ?? const ComputedGridCell()),
+            ],
+          ),
+      ];
+      out.add(section(
+        c0 == 0 ? m.designedGridTitle : '${m.designedGridTitle} (continued)',
+        [
+          tableFor(tops, bottoms, rows),
+          if (c0 == 0) ...[
+            pw.SizedBox(height: 6),
+            pw.Text(_pdfSafe(weeklyV2GridLegend), style: bodySmall),
+          ],
+        ],
+      ));
+    }
+  }
+  return out;
 }

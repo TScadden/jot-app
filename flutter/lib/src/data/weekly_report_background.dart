@@ -131,6 +131,7 @@ class WeeklyReportBackgroundRunner {
           savePdf: defaultWeeklySavePdf,
           saveToDownloads: defaultWeeklySaveToDownloads,
           fallbackCategories: (all) => all,
+          pdfThemeLoader: () => loadSavedReportPdfTheme(null, backend),
         );
         return WeeklyAutomationCoordinator(
           checkEntitlement: () => resolveWeeklyEntitlement(

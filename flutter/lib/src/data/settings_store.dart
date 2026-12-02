@@ -131,6 +131,8 @@ class SettingsStore extends ChangeNotifier {
   static const reportLastPdfPathKey = 'progress_report_last_pdf_path';
   static const reportLastPdfNameKey = 'progress_report_last_pdf_name';
   static const reportLastMetricsMsKey = 'progress_report_last_metrics_ms';
+  static const reportPdfThemeKey = 'progress_report_pdf_theme';
+  static const reportFocusLabelsKey = 'progress_report_focus_labels';
   static const reportAppointmentDateKey =
       'progress_report_appointment_date';
   static const reportAppointmentTypeKey =
@@ -446,6 +448,38 @@ class SettingsStore extends ChangeNotifier {
 
   Future<void> setReportLastMetricsMs(int ms) =>
       _write(reportLastMetricsMsKey, '$ms');
+
+  /// The designed report's saved PDF theme choice (Designed
+  /// Report package, ACCEPTANCE Rendering Standard): 'light'
+  /// (the default) or 'dark'. Generation reads this; the weekly
+  /// auto-generation uses the same saved choice.
+  Future<String> getReportPdfTheme() async {
+    try {
+      final v = await _read(reportPdfThemeKey);
+      if (v == 'dark') return 'dark';
+    } catch (_) {}
+    return 'light';
+  }
+
+  Future<void> setReportPdfTheme(String v) =>
+      _write(reportPdfThemeKey, v == 'dark' ? 'dark' : 'light');
+
+  /// The user's saved report-focus correction (labels joined by
+  /// '|'), or null when no correction has been saved. This is the
+  /// on-device copy; the server preference (Mason's endpoint, see
+  /// report_focus_client.dart) outranks inference once it lands.
+  Future<List<String>?> getReportFocusLabels() async {
+    try {
+      final v = await _read(reportFocusLabelsKey);
+      if (v == null || v.isEmpty) return null;
+      return v.split('|').where((e) => e.isNotEmpty).toList();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> setReportFocusLabels(List<String> labels) =>
+      _write(reportFocusLabelsKey, labels.join('|'));
 
   /// Saved appointment date as ISO `yyyy-MM-dd`, or null when none.
   Future<String?> getReportAppointmentDate() async {
