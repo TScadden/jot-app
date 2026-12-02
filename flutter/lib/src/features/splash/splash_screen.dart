@@ -12,21 +12,21 @@ import 'package:tabs_lab/src/theme/animations.dart';
 /// the approved stage render (tabs_splash_shift_anim_v9, scenes.shift,
 /// D=4.5) into a 540×960 stage space, scaled to the real screen by
 /// fraction. The stage pivots scale/rotation about the logo's own
-/// center, so the logo center is exactly (118 + tx(t), 440) at all
+/// center, so the logo center is exactly (118 + tx(t), 480) at all
 /// times:
 ///
 /// - Background fixed #080E1A (branded opening, both themes).
 /// - The note logo (120 stage-px) blooms in at stage center
-///   (270, 440): opacity seg(t, 0, 0.40) linear in, scale 0.70→1.00
+///   (270, 480): opacity seg(t, 0, 0.40) linear in, scale 0.70→1.00
 ///   easeOutBack over 0–0.55s; then glides left to the side position
-///   (118, 440) over 0.55–1.05s (gl = easeInOutCubic).
+///   (118, 480) over 0.55–1.05s (gl = easeInOutCubic).
 /// - An ECG trace draws out of the logo's right edge across the
 ///   screen over 1.10–2.30s (easeInOutCubic along the path length),
 ///   then fades ALL the way out over 2.30–2.75s — gone.
 /// - 2.60–3.20s the logo SPINS back to center: ret =
 ///   easeInOutCubic(seg(t, 2.60, 3.20)); center x = 118 + 152·ret,
 ///   rotation = 360°·ret about its own center (clockwise); y stays
-///   440, scale stays 1.00.
+///   480, scale stays 1.00.
 /// - 3.30–3.80s the logo fades out at center (opacity ×=
 ///   1 − seg(t, 3.30, 3.80), linear) until it disappears.
 /// - At 3.90s AppFlow slides the now-empty splash up and off (its
@@ -42,7 +42,7 @@ import 'package:tabs_lab/src/theme/animations.dart';
 ///
 /// Reduced motion (Audit 6c convention, coordinator ruling for the
 /// revised ending): the COMPLETE composition renders statically —
-/// logo at center (270, 440) full opacity, trace fully drawn at full
+/// logo at center (270, 480) full opacity, trace fully drawn at full
 /// opacity, no Opacity/Transform animation wrappers, no controller,
 /// no sound — and AppFlow removes it instantly at 3900ms.
 ///
@@ -103,10 +103,10 @@ double openingLogoOpacityAt(int ms) =>
 double openingLogoScaleAt(int ms) => 0.70 + 0.30 * _easeOutBack(_seg(ms, 0, 550));
 
 /// Logo center in stage coordinates: x = 118 + tx(t) with
-/// tx(t) = 152·(1 − gl(t)) + 152·ret(t); y is 440 at all times (the
+/// tx(t) = 152·(1 − gl(t)) + 152·ret(t); y is 480 at all times (the
 /// stage pivots about the logo's own center — no y drift).
 Offset openingLogoCenterAt(int ms) =>
-    Offset(118 + 152 * (1 - _glideAt(ms)) + 152 * _returnAt(ms), 440);
+    Offset(118 + 152 * (1 - _glideAt(ms)) + 152 * _returnAt(ms), 480);
 
 /// Logo rotation in degrees: one full clockwise turn driven by the
 /// spin-return factor, 360·ret(t) — 0 before 2600ms, 360 from
@@ -291,7 +291,7 @@ class _SplashScreenState extends State<SplashScreen>
       backgroundColor: const Color(0xFF080E1A),
       body: _reducedMotion
           ? const _OpeningFrame(
-              logoCenterStage: Offset(270, 440),
+              logoCenterStage: Offset(270, 480),
               logoOpacity: 1.0,
               logoScale: 1.0,
               logoRotationDeg: 0.0,
@@ -395,7 +395,7 @@ class _OpeningFrame extends StatelessWidget {
 }
 
 /// The ECG trace, authored in stage coordinates:
-/// M186 440 H385 l10 −14 l9 26 l12 −88 l12 108 l9 −22 H556 —
+/// M186 480 H385 l10 −14 l9 26 l12 −88 l12 108 l9 −22 H556 —
 /// flat, a small P-wave, ONE tall QRS spike ~62% across, flat out.
 /// Drawn up to [progress] of the total path length, stroked in
 /// 0xFF8B7FFF at 5 stage-px with round caps/joins over a soft
@@ -407,14 +407,14 @@ class _OpeningTracePainter extends CustomPainter {
   final double opacity;
 
   static const _points = <Offset>[
-    Offset(186, 440),
-    Offset(385, 440),
-    Offset(395, 426),
-    Offset(404, 452),
-    Offset(416, 364),
-    Offset(428, 472),
-    Offset(437, 450),
-    Offset(556, 450),
+    Offset(186, 480),
+    Offset(385, 480),
+    Offset(395, 466),
+    Offset(404, 492),
+    Offset(416, 404),
+    Offset(428, 512),
+    Offset(437, 490),
+    Offset(556, 490),
   ];
 
   @override
