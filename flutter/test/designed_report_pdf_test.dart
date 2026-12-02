@@ -273,6 +273,230 @@ int _indexOf(List<int> bytes, String needle, int from) {
   return -1;
 }
 
+/// One painted card fragment (a `cardPiece` fill) recovered
+/// from a page content stream: the piece's clip box in page
+/// space, and the painted rounded rect's vertical extent in
+/// piece-local coordinates (clip = [0, 0, w, h], y bottom-up —
+/// the pdf package's canvas convention).
+class _CardFragment {
+  _CardFragment(
+      this.pageBottom, this.width, this.height, this.rectMinY, this.rectMaxY);
+
+  /// Clip bottom edge in page coordinates (bottom-up).
+  final double pageBottom;
+
+  /// Clip width (the piece's width).
+  final double width;
+
+  /// Clip height (the piece's height).
+  final double height;
+
+  /// Painted rect's lowest y in piece-local coordinates.
+  final double rectMinY;
+
+  /// Painted rect's highest y in piece-local coordinates.
+  final double rectMaxY;
+
+  double get pageTop => pageBottom + height;
+}
+
+/// Decompressed page content streams (the streams carrying
+/// path operators), in file order — the pdf package writes
+/// pages sequentially, so stream order is page order.
+List<String> pdfPageStreams(List<int> bytes) {
+  final pages = <String>[];
+  var i = 0;
+  while (true) {
+    final start = _indexOf(bytes, 'stream', i);
+    if (start < 0) break;
+    var dataStart = start + 6;
+    if (dataStart < bytes.length && bytes[dataStart] == 13) dataStart++;
+    if (dataStart < bytes.length && bytes[dataStart] == 10) dataStart++;
+    final end = _indexOf(bytes, 'endstream', dataStart);
+    if (end < 0) break;
+    try {
+      final content = latin1.decode(
+          ZLibDecoder().convert(bytes.sublist(dataStart, end)),
+          allowInvalid: true);
+      if (content.contains(' re') && content.contains(' W')) {
+        pages.add(content);
+      }
+    } catch (_) {
+      // Not a flate stream (e.g. an embedded font) — skip.
+    }
+    i = end + 9;
+  }
+  return pages;
+}
+
+/// Recovers every card-fragment FILL from one page stream.
+///
+/// A fragment paints as: nested translations `cm` placing the
+/// piece on the page (the last piece's 13.5pt bottom margin
+/// rides as an extra translation inside the chain), then
+/// `0 0 w h re W n` (clip to the piece), then the rounded-rect
+/// path closed by `f` (the stroke pass repeats the clip but
+/// closes with `S` and is skipped). Piece positions are
+/// recovered by walking the stream's operators with a
+/// graphics-state stack (q/Q) and accumulating translations —
+/// the only way to locate a piece exactly, since its slot
+/// position and its painted position differ by the margin.
+/// The path's bbox in piece-local coordinates tells which
+/// ends are closed (rect edge coincides with the clip edge)
+/// and which are open (rect extends 12pt past the clip edge).
+List<_CardFragment> _cardFragments(String stream) {
+  // Blank literal-string contents (length-preserving) so
+  // prose cannot fake operators in the walk below.
+  final stripped = stream.replaceAllMapped(
+    RegExp(r'\((?:\\.|[^\\()])*\)'),
+    (m) => '(${''.padRight(m.group(0)!.length - 2)})',
+  );
+  // Pass 1: locate every card-width clip and its page-space
+  // origin.
+  final tokenRe = RegExp(r'\S+');
+  final tokens = tokenRe.allMatches(stripped).toList();
+  final clips = <(double, double, double, int)>[]; // y, w, h, endOffset
+  var cx = 0.0;
+  var cy = 0.0;
+  final stateStack = <(double, double)>[];
+  var operands = <double>[];
+  // Index of a clip candidate recorded at `re`, confirmed
+  // only when `W n` follows it directly; any other operator
+  // in between drops it (a plain rect path is not a clip).
+  var pendingClip = -1;
+  void dropPending() {
+    if (pendingClip >= 0) {
+      clips.removeAt(pendingClip);
+      pendingClip = -1;
+    }
+  }
+
+  for (final tok in tokens) {
+    final t = tok.group(0)!;
+    final v = double.tryParse(t);
+    if (v != null) {
+      operands.add(v);
+      if (operands.length > 8) operands.removeAt(0);
+      continue;
+    }
+    switch (t) {
+      case 'q':
+        stateStack.add((cx, cy));
+      case 'Q':
+        if (stateStack.isNotEmpty) {
+          final s = stateStack.removeLast();
+          cx = s.$1;
+          cy = s.$2;
+        }
+      case 'cm':
+        if (operands.length >= 6) {
+          final m = operands.sublist(operands.length - 6);
+          if (m[0] == 1 && m[1] == 0 && m[2] == 0 && m[3] == 1) {
+            cx += m[4];
+            cy += m[5];
+          }
+        }
+        operands = [];
+      case 're':
+        dropPending();
+        if (operands.length >= 4 &&
+            operands[operands.length - 4] == 0 &&
+            operands[operands.length - 3] == 0) {
+          clips.add((
+            cy,
+            operands[operands.length - 2],
+            operands[operands.length - 1],
+            tok.end,
+          ));
+          pendingClip = clips.length - 1;
+        }
+        operands = [];
+      case 'W':
+        operands = [];
+      case 'n':
+        pendingClip = -1; // `W n` seen: the candidate is a clip.
+        operands = [];
+      default:
+        dropPending();
+        operands = [];
+    }
+  }
+  dropPending();
+  // Pass 2: for each confirmed card clip, parse the fill path
+  // that follows it in the original stream.
+  final frags = <_CardFragment>[];
+  for (final clip in clips) {
+    final pageBottom = clip.$1;
+    final w = clip.$2;
+    final h = clip.$3;
+    // Card pieces are wide (the content column is 523.28pt
+    // on A4; a piece narrower than its card is itself a
+    // defect the caller asserts on) — chart cells, pills and
+    // the page background fall outside this band.
+    if (w < 300 || w > 540) continue;
+    // The fill path follows the clip and closes with ` f`;
+    // if an ` S` (stroke) closes first, this clip belongs to
+    // the stroke pass — skip it.
+    final rest = stream.substring(clip.$4);
+    final fIdx = rest.indexOf(' f');
+    final sIdx = rest.indexOf(' S');
+    if (fIdx < 0 || fIdx > 1200) continue;
+    if (sIdx >= 0 && sIdx < fIdx) continue;
+    final pathTokens = rest
+        .substring(0, fIdx)
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList();
+    var minY = double.infinity;
+    var maxY = double.negativeInfinity;
+    var minX = double.infinity;
+    var maxX = double.negativeInfinity;
+    var curves = 0;
+    var nums = <double>[];
+    void eatPair() {
+      if (nums.length < 2) return;
+      final x = nums[nums.length - 2];
+      final y = nums[nums.length - 1];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+
+    for (final t in pathTokens) {
+      final v = double.tryParse(t);
+      if (v != null) {
+        nums.add(v);
+        continue;
+      }
+      if (t == 'm' || t == 'l') {
+        eatPair();
+      } else if (t == 'c') {
+        curves++;
+        // Three (x, y) pairs: two control points + endpoint.
+        final all = nums;
+        nums = [];
+        for (var k = 0; k + 1 < all.length; k += 2) {
+          nums = [all[k], all[k + 1]];
+          eatPair();
+        }
+      }
+      nums = [];
+    }
+    // A card fragment's rounded rect has exactly 4 corner
+    // curves and spans the clip's full width.
+    if (curves != 4) continue;
+    if ((maxX - minX - w).abs() > 1.5) continue;
+    // One entry per piece (the fill); a duplicate clip box
+    // would mean a second pass slipped through.
+    if (frags.any((f) => f.pageBottom == pageBottom && f.height == h)) {
+      continue;
+    }
+    frags.add(_CardFragment(pageBottom, w, h, minY, maxY));
+  }
+  return frags;
+}
+
 void main() {
   group('current-medications defensive filter (ACCEPTANCE §1)', () {
     test('drops isPresent false, string false, past endDate, archived', () {
@@ -545,6 +769,134 @@ void main() {
       final text = pdfText(bytes);
       expect(text, contains('Log item 0'));
       expect(text, contains('Log item 59'));
+    });
+
+    test('sections running to many pages still generate: the '
+        'fallback-chain guarantee is that a long section whose '
+        'chunks each fit a page never crashes generation '
+        '(Vera round-2 Finding 2)', () async {
+      final j = fixtureJson();
+      // Patterns with 60 findings: a section several pages
+      // tall, every chunk a bounded paragraph. The
+      // keep-together arrangement cannot hold it; the flow
+      // build renders it (and the spanning last resort stands
+      // behind the flow build for the same shape). A single
+      // chunk taller than a page is beyond every build in
+      // pdf 3.12.0 (measured in the fix round: nested prose
+      // never splits) — no builder emits one, and the
+      // guarantee is not claimed for it.
+      j['patterns'] = {
+        'status': 'completed',
+        'findings': [
+          for (var i = 0; i < 60; i++)
+            {
+              'label': 'Finding $i',
+              'evidence': 'Evidence sentence for finding $i. ' * 6,
+              'avenue': '',
+            },
+        ],
+      };
+      final m = ComputedMetrics.tryParse(j)!;
+      final bytes = await buildDesignedReportPdfBytes(
+        m,
+        generatedAt: DateTime(2026, 11, 30),
+      );
+      expect(String.fromCharCodes(bytes.take(4)), '%PDF');
+      final text = pdfText(bytes);
+      expect(text, contains('Finding 0'));
+      expect(text, contains('Finding 59'));
+      expect(pdfPageStreams(bytes).length, greaterThanOrEqualTo(4));
+    });
+
+    test('card fragments cap the correct ends: a head piece '
+        'closes at the top and runs open at the bottom, a last '
+        'piece the reverse (Vera round-2 Finding 1)', () async {
+      // Rendered-geometry regression test: the first round-2
+      // build anchored the fragment rect's shift to the wrong
+      // side (the painter assumed a top-down canvas; the pdf
+      // canvas is bottom-up), so every head piece rendered
+      // closed at the BOTTOM and every last piece open at the
+      // bottom. Text and coverage checks cannot see which end
+      // of a fragment is rounded — this test parses the drawn
+      // geometry out of the generated PDF and asserts the caps
+      // directly.
+      final bytes = await buildDesignedReportPdfBytes(
+        fixture(),
+        generatedAt: DateTime(2026, 11, 30),
+      );
+      final pages = pdfPageStreams(bytes);
+      expect(pages, isNotEmpty);
+      var heads = 0;
+      var lasts = 0;
+      for (final page in pages) {
+        final frags = _cardFragments(page)
+          ..sort((a, b) => b.pageBottom.compareTo(a.pageBottom));
+        // Every piece of every card spans the full card
+        // width (coordinator Finding 3: a piece whose content
+        // is one short Text — the scorecard/LT footnote pieces
+        // measured 415.128 / 404.679pt against the card's
+        // 523.28pt in the round-2 evidence PDFs — painted its
+        // fill and border at the text's width, so the card's
+        // closing fragment stepped in from the right edge).
+        if (frags.isNotEmpty) {
+          final cardWidth =
+              frags.map((f) => f.width).reduce((a, b) => a > b ? a : b);
+          for (final f in frags) {
+            expect(f.width, closeTo(cardWidth, 0.6),
+                reason: 'every card fragment spans the full '
+                    'card width');
+          }
+        }
+        // Group contiguous fragments into card stacks: pieces
+        // of one card touch (the next piece's top is the
+        // previous piece's bottom); separate cards are divided
+        // by the 13.5pt card gap.
+        final stacks = <List<_CardFragment>>[];
+        for (final f in frags) {
+          if (stacks.isNotEmpty) {
+            final above = stacks.last.last;
+            if ((above.pageBottom - f.pageTop).abs() <= 0.6) {
+              stacks.last.add(f);
+              continue;
+            }
+          }
+          stacks.add([f]);
+        }
+        for (var s = 0; s < stacks.length; s++) {
+          final stack = stacks[s];
+          if (stack.length < 2) continue;
+          // The first stack on a page may be the continuation
+          // of a card from the previous page — its top piece
+          // is not necessarily a head, so it is not asserted.
+          // Every later stack begins a new card on this page,
+          // so its top piece IS a head: closed at the top
+          // (rect reaches the clip's top edge), open at the
+          // bottom (rect runs 12pt past the clip's bottom).
+          if (s > 0) {
+            final head = stack.first;
+            heads++;
+            expect(head.rectMaxY, closeTo(head.height, 0.6),
+                reason: 'head piece must close at the top');
+            expect(head.rectMinY, closeTo(-12, 0.6),
+                reason: 'head piece must run open at the bottom');
+          }
+          // A stack followed by another stack on the same page
+          // ends on this page: its bottom piece is the card's
+          // last piece — open at the top, closed at the bottom.
+          if (s < stacks.length - 1) {
+            final last = stack.last;
+            lasts++;
+            expect(last.rectMaxY, closeTo(last.height + 12, 0.6),
+                reason: 'last piece must run open at the top');
+            expect(last.rectMinY, closeTo(0, 0.6),
+                reason: 'last piece must close at the bottom');
+          }
+        }
+      }
+      // Non-vacuity: the fixture's flowed sections must have
+      // exercised both caps.
+      expect(heads, greaterThanOrEqualTo(2));
+      expect(lasts, greaterThanOrEqualTo(2));
     });
 
     test('disclaimer prints as the final-page footer, never as '

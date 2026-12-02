@@ -835,11 +835,30 @@ String _pdfSafe(String s) => _glyphsAvailable
 /// pack at the mock's density instead of jumping whole to a
 /// fresh page. Sections whose content is one indivisible
 /// chunk (Verdict, the two-column Rows) stay single closed
-/// cards in both builds. If the flow build ever fails to
-/// save, the document is rebuilt with every section kept
-/// together whole (the round-1 primary) — generation never
-/// crashes on a long section, and a section box never renders
-/// without content either way.
+/// cards in the flow build.
+///
+/// Fallback chain (Vera round-2 Finding 2): if the flow build
+/// fails to save, the document is rebuilt with every section
+/// kept together whole (the round-1 primary); if THAT fails
+/// (a whole section taller than a page), the last resort is
+/// the spanning build (the round-1 fallback form), whose
+/// sections span pages with every chunk in the flow — the
+/// Inseparable head carries the title only, since a head
+/// bundling chunks cannot be placed when the first chunk is
+/// the tall one. The true guarantee, stated exactly:
+/// generation never crashes on a long section whose
+/// individual chunks each fit a page. A single chunk taller
+/// than a page remains beyond every build — an engine
+/// limitation measured in the round-2 fix round (in pdf
+/// 3.12.0 a prose Text splits only as a direct MultiPage
+/// child with TextOverflow.span, never nested inside a
+/// card; no builder emits such a chunk — prose chunks are
+/// bounded paragraphs, the largest observed ≈400 chars
+/// against a ≈4,700-char page). The spanning tier re-opens
+/// the C5 fragment hazard in theory, which is why it runs
+/// only when both atomic builds have already failed. A
+/// section box never renders without content in the flow
+/// and keep-together builds.
 Future<List<int>> buildDesignedReportPdfBytes(
   ComputedMetrics m, {
   required DateTime generatedAt,
@@ -860,14 +879,26 @@ Future<List<int>> buildDesignedReportPdfBytes(
       keepTogetherSections: false,
     ).save();
   } catch (_) {
-    return _buildDesignedDocument(
-      m,
-      generatedAt: generatedAt,
-      theme: theme,
-      weeklyLine: weeklyLine,
-      availability: availability,
-      keepTogetherSections: true,
-    ).save();
+    try {
+      return await _buildDesignedDocument(
+        m,
+        generatedAt: generatedAt,
+        theme: theme,
+        weeklyLine: weeklyLine,
+        availability: availability,
+        keepTogetherSections: true,
+      ).save();
+    } catch (_) {
+      return _buildDesignedDocument(
+        m,
+        generatedAt: generatedAt,
+        theme: theme,
+        weeklyLine: weeklyLine,
+        availability: availability,
+        keepTogetherSections: false,
+        spanningSections: true,
+      ).save();
+    }
   }
 }
 
@@ -878,6 +909,7 @@ pw.Document _buildDesignedDocument(
   String? weeklyLine,
   List<ComputedAvailabilityEntry> availability = const [],
   required bool keepTogetherSections,
+  bool spanningSections = false,
 }) {
   final pal = ReportPdfPalette.of(theme);
   final base = pw.Font.helvetica();
@@ -1038,9 +1070,22 @@ pw.Document _buildDesignedDocument(
     // and fill running to the piece's edge (the card visibly
     // continues), while a closed side keeps the mock's 10pt
     // corners and full border.
+    //
+    // CANVAS GEOMETRY (Vera round-2 Finding 1): the pdf
+    // package's CustomPaint canvas is BOTTOM-UP — y = 0 is
+    // the piece's BOTTOM edge and y grows upward (the same
+    // convention _chartWidget and the pill painter use). The
+    // rect's bottom edge (dy) is therefore anchored to the
+    // piece's BOTTOM side: dy = 0 when the bottom is closed,
+    // −12 when it is open; the rect's height extends it 12pt
+    // past the top whenever the top is open. The first
+    // round-2 build anchored dy to `top` instead and painted
+    // every fragment's caps inverted (head pieces closed at
+    // the bottom, last pieces open at the bottom) — measured
+    // on 200-dpi border scans in VERA-app-r2.md.
     void paintFragment(PdfGraphics canvas, PdfPoint size,
         {required bool stroke}) {
-      final dy = top ? 0.0 : -12.0;
+      final dy = bottom ? 0.0 : -12.0;
       final dh = size.y + (top ? 0.0 : 12.0) + (bottom ? 0.0 : 12.0);
       canvas
         ..saveContext()
@@ -1064,6 +1109,15 @@ pw.Document _buildDesignedDocument(
 
     return pw.Inseparable(
       child: pw.Container(
+        // Full card width always (coordinator Finding 3,
+        // round-2 fix round): a piece sizes to its widest
+        // child, so a piece whose content is one short Text
+        // (the scorecard/LT footnote pieces) painted its fill
+        // and border at the TEXT's width (415.128 / 404.679pt
+        // measured in the round-2 evidence PDFs) instead of
+        // the card's 523.28pt — the closing fragment visibly
+        // stepped in from the card's right edge.
+        width: double.infinity,
         margin: bottom ? const pw.EdgeInsets.only(bottom: 13.5) : null,
         child: pw.CustomPaint(
           painter: (canvas, size) =>
@@ -1082,6 +1136,49 @@ pw.Document _buildDesignedDocument(
 
   List<pw.Widget> section(String title, List<pw.Widget> chunks,
       {int headChunks = 1, bool keepTogether = false}) {
+    if (spanningSections && !keepTogether) {
+      // Last-resort spanning form (the round-1 fallback,
+      // reached only when both atomic builds failed): the
+      // decorated box spans pages and every chunk flows inside
+      // it, splitting between chunks. The Inseparable head
+      // carries the title ONLY: bundling the first chunk(s)
+      // into the head (the round-1 form) re-creates a
+      // won't-fit failure when the first chunk is the tall
+      // one — the head can never be placed and the build dies
+      // with TooManyPagesException. The box's vertical
+      // padding rides inside the flow — top pad first, bottom
+      // pad last. Sections that pass keepTogether (Verdict)
+      // stay atomic here too, as they did in round 1's builds.
+      final box = pw.Container(
+        width: double.infinity,
+        margin: const pw.EdgeInsets.only(bottom: 13.5),
+        padding: const pw.EdgeInsets.symmetric(horizontal: 15),
+        decoration: pw.BoxDecoration(
+          color: pal.card,
+          border: pw.Border.all(color: pal.border, width: 0.75),
+          borderRadius: pw.BorderRadius.circular(10),
+        ),
+        child: pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.Inseparable(
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.SizedBox(height: 13.5),
+                  pw.Text(_pdfSafe(title).toUpperCase(),
+                      style: sectionTitleStyle),
+                  pw.SizedBox(height: 9),
+                ],
+              ),
+            ),
+            ...chunks,
+            pw.SizedBox(height: 13.5),
+          ],
+        ),
+      );
+      return [box];
+    }
     if (keepTogetherSections || keepTogether || chunks.length <= headChunks) {
       // Single closed card (round-1 form, geometry unchanged).
       final box = pw.Container(
