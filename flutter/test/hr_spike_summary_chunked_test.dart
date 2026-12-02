@@ -112,11 +112,20 @@ void main() {
     );
     expect(await _sync(hc, store).capture(force: true), isTrue);
 
-    // The window was read in bounded chunks, none over 7 days.
+    // The window was read in bounded chunks, none over 7
+    // calendar days. (Spans are counted in calendar days,
+    // not elapsed milliseconds: a 7-calendar-day chunk
+    // crossing the fall-back transition spans 7 days + 1
+    // hour of elapsed time by design — its boundaries are
+    // local midnights.)
     expect(hc.rangeCalls, hasLength(5));
     for (final c in hc.rangeCalls) {
-      expect(c.endMs - c.startMs,
-          lessThanOrEqualTo(const Duration(days: 7).inMilliseconds));
+      final s = DateTime.fromMillisecondsSinceEpoch(c.startMs);
+      final e = DateTime.fromMillisecondsSinceEpoch(c.endMs);
+      final spanDays = DateTime.utc(e.year, e.month, e.day)
+          .difference(DateTime.utc(s.year, s.month, s.day))
+          .inDays;
+      expect(spanDays, lessThanOrEqualTo(7));
     }
 
     final all = await store.readAll();
@@ -199,7 +208,11 @@ void main() {
     final samples = <HrSample>[];
     final start = DateTime(2026, 10, 21);
     for (var d = 0; d < 31; d++) {
-      final day = start.add(Duration(days: d));
+      // Calendar stepping: elapsed 24 h steps across the
+      // Nov 1 fall-back land on Nov 1 twice and never on
+      // Nov 20, silently shrinking the fixture to 30
+      // distinct days in a DST zone.
+      final day = DateTime(start.year, start.month, start.day + d);
       for (var i = 0; i < 3600; i++) {
         samples.add(HrSample(
           timeMs: _ms(_midnight(day)) + i * 2000,
@@ -213,7 +226,8 @@ void main() {
     expect(hc.rangeCalls, hasLength(5));
     final all = await store.readAll();
     for (var d = 0; d < 31; d++) {
-      final date = _dateStr(start.add(Duration(days: d)));
+      final date =
+          _dateStr(DateTime(start.year, start.month, start.day + d));
       expect(all[date]!.maxHrBpm, 119, reason: date);
     }
     final diag = store.lastCaptureDiagnostics['spikeSummary'];

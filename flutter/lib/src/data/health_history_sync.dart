@@ -1443,13 +1443,20 @@ class HealthHistorySync {
       // failed chunk leaves only its own days due.
       final spikeSummaryCleanDates = <String>{};
       {
-        final windowEnd =
-            DateTime(now.year, now.month, now.day).add(const Duration(days: 1));
+        // Calendar construction for every anchor (the
+        // hc_coverage pattern): elapsed-time Duration
+        // arithmetic on local midnights lands at 01:00 /
+        // 23:00 across a DST transition, silently shifting
+        // chunk boundaries off the local midnights this
+        // leg's contract requires (the fall-back window
+        // skipped the first day's 00:00–01:00 samples).
+        final windowEnd = DateTime(now.year, now.month, now.day + 1);
         final ranges = <({int startMs, int endMs})>[];
-        var chunkStart =
-            windowEnd.subtract(Duration(days: spikeSummaryWindowDays));
+        var chunkStart = DateTime(windowEnd.year, windowEnd.month,
+            windowEnd.day - spikeSummaryWindowDays);
         while (chunkStart.isBefore(windowEnd)) {
-          var chunkEnd = chunkStart.add(const Duration(days: 7));
+          var chunkEnd =
+              DateTime(chunkStart.year, chunkStart.month, chunkStart.day + 7);
           if (chunkEnd.isAfter(windowEnd)) chunkEnd = windowEnd;
           ranges.add((
             startMs: chunkStart.millisecondsSinceEpoch,
