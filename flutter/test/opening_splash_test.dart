@@ -50,20 +50,32 @@ void main() {
       expect(openingLogoScaleAt(3900), 1.0);
     });
 
-    test('logo center: center → side → spin back to center, y=440', () {
-      expect(openingLogoCenterAt(0), const Offset(270, 440));
-      expect(openingLogoCenterAt(400), const Offset(270, 440));
-      expect(openingLogoCenterAt(550), const Offset(270, 440));
-      expect(openingLogoCenterAt(1050), const Offset(118, 440));
-      expect(openingLogoCenterAt(1100), const Offset(118, 440));
-      expect(openingLogoCenterAt(1800), const Offset(118, 440));
-      expect(openingLogoCenterAt(2300), const Offset(118, 440));
+    test('logo center: center → side → spin back to center, y=480', () {
+      expect(openingLogoCenterAt(0), const Offset(270, 480));
+      expect(openingLogoCenterAt(400), const Offset(270, 480));
+      expect(openingLogoCenterAt(550), const Offset(270, 480));
+      expect(openingLogoCenterAt(1050), const Offset(118, 480));
+      expect(openingLogoCenterAt(1100), const Offset(118, 480));
+      expect(openingLogoCenterAt(1800), const Offset(118, 480));
+      expect(openingLogoCenterAt(2300), const Offset(118, 480));
       expect(openingLogoCenterAt(2750).dx, inInclusiveRange(118, 194));
-      expect(openingLogoCenterAt(2750).dy, 440);
+      expect(openingLogoCenterAt(2750).dy, 480);
       // Mid-spin (seg 0.5 → easeInOutCubic 0.5): exactly halfway.
-      expect(openingLogoCenterAt(2900), const Offset(194, 440));
-      expect(openingLogoCenterAt(3200), const Offset(270, 440));
-      expect(openingLogoCenterAt(3900), const Offset(270, 440));
+      expect(openingLogoCenterAt(2900), const Offset(194, 480));
+      expect(openingLogoCenterAt(3200), const Offset(270, 480));
+      expect(openingLogoCenterAt(3900), const Offset(270, 480));
+    });
+
+    test('logo center pinned to exact stage center Y (270, 480)', () {
+      expect(openingLogoCenterAt(0), const Offset(270, 480));
+      expect(openingLogoCenterAt(3200), const Offset(270, 480));
+      expect(openingLogoCenterAt(3900), const Offset(270, 480));
+      for (var ms = 0; ms <= 3900; ms += 250) {
+        expect(openingLogoCenterAt(ms).dy, 480, reason: 'ms=$ms');
+      }
+      expect(openingStageWidth, 540);
+      expect(openingStageHeight, 960);
+      expect(480, openingStageHeight / 2);
     });
 
     test('logo rotation: one full clockwise turn over 2600–3200', () {
@@ -165,6 +177,22 @@ void main() {
       ));
       await tester.pump(const Duration(milliseconds: 3000));
       expect(calls, 0);
+    });
+  });
+
+  group('A2b vertical centering (reduced-motion static frame)', () {
+    testWidgets('logo sits at the exact vertical center of the screen',
+        (tester) async {
+      await tester.pumpWidget(_wrap(
+        const SplashScreen(),
+        disableAnimations: true,
+      ));
+      await tester.pump();
+      final height = tester.getSize(find.byType(Scaffold)).height;
+      expect(
+        tester.getCenter(find.byType(Image)).dy / height,
+        closeTo(0.5, 0.001),
+      );
     });
   });
 
