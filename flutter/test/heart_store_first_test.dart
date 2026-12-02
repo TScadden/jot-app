@@ -171,8 +171,10 @@ void main() {
       expect(hc.readDates, contains(yStr));
 
       // Drain the screen's 30 s caller-side timeout timer so the
-      // test does not end with a pending timer.
-      await tester.pump(const Duration(seconds: 31));
+      // test does not end with a pending timer. Heart fix F4: the
+      // timed-out load now retries once through the range reader,
+      // whose own in-service bound is a second 30 s — drain both.
+      await tester.pump(const Duration(seconds: 62));
       await tester.pump();
     });
 
@@ -203,7 +205,12 @@ void main() {
 
       // Advance past the screen's 30 s bound; the fake's 60 s read
       // has still not answered — the timeout resolves the load.
-      await tester.pump(const Duration(seconds: 31));
+      // Heart fix F4: the timed-out load retries once through the
+      // range reader (unmocked channel here, so it answers only
+      // via its own in-service 30 s bound) — advance past both
+      // bounds; the retry comes back empty and the original
+      // timeout's semantics stand, exactly as asserted below.
+      await tester.pump(const Duration(seconds: 62));
       await tester.pump();
       await tester.pump();
 
@@ -236,7 +243,10 @@ void main() {
       );
 
       await pumpHeart(tester, hc: hc, store: store, initialDate: today);
-      await tester.pump(const Duration(seconds: 31));
+      // Heart fix F4: advance past the screen's bound AND the
+      // retry's in-service bound (see 2a) — the retry comes back
+      // empty and the original timeout's semantics stand.
+      await tester.pump(const Duration(seconds: 62));
       await tester.pump();
       await tester.pump();
 
@@ -553,8 +563,11 @@ void main() {
       expect(find.text('Normal load'), findsNothing);
       expect(find.text(heartNoReadingsTitle), findsNothing);
 
-      // Drain the screen's 30 s caller-side timeout timer.
-      await tester.pump(const Duration(seconds: 31));
+      // Drain the screen's 30 s caller-side timeout timer. Heart
+      // fix F4: the timed-out load retries once through the range
+      // reader, whose in-service bound is a second 30 s — drain
+      // both so the test does not end with a pending timer.
+      await tester.pump(const Duration(seconds: 62));
       await tester.pump();
     });
 
@@ -593,6 +606,12 @@ void main() {
       final hc = _PartialEmptyOutcomeHc();
 
       await pumpHeart(tester, hc: hc, store: store, initialDate: today);
+      // Heart fix F4: a partial-empty read retries once through
+      // the range reader; on this fake's unmocked channel the
+      // retry answers only via its in-service 30 s bound and
+      // comes back empty, so the original partial-empty semantics
+      // asserted below stand — advance past the bound first.
+      await tester.pump(const Duration(seconds: 31));
       await tester.pump();
       await tester.pump();
 
@@ -626,6 +645,10 @@ void main() {
       final hc = _PartialEmptyOutcomeHc();
 
       await pumpHeart(tester, hc: hc, store: store, initialDate: today);
+      // Heart fix F4: advance past the retry's in-service bound
+      // (see the no-data sibling above) — the retry comes back
+      // empty and the partial-empty semantics stand.
+      await tester.pump(const Duration(seconds: 31));
       await tester.pump();
       await tester.pump();
 

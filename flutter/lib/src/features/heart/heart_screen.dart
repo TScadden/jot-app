@@ -17,10 +17,14 @@ import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
 
-/// Dark ink on a primary fill (native LegacyDarkChipInk) — the in-app
-/// passing precedent for text on Tabs purple: 5.21:1 vs white's 3.80:1
-/// (R49 audit S1/HE5).
-final _chipInk = NotelColors.onPrimary;
+/// Ink on the Connect CTAs' primary fill (Heart fix F2). The
+/// full-width Connect buttons are LARGE bold primary buttons, and
+/// the NotelColors.onPrimary doc reserves its dark ink for "chips,
+/// pills, and small labels" — "large bold primary button labels
+/// keep white per the founder exception". These buttons previously
+/// used the chip ink and rendered near-black on Tabs purple (the
+/// founder's blank-button screenshot, Dec 2, 2026).
+const _connectCtaInk = Colors.white;
 
 // ── Juno copy ruling (JUNO-COPY.md, BINDING, Nov 24, 2026) ──────
 // Every new user-facing string in this package is a named constant
@@ -237,6 +241,9 @@ class _HeartScreenState extends State<HeartScreen> {
       minutesOver100: row.minutesOver100,
       minutesOver120: row.minutesOver120,
       restingHrBpm: row.restingHrBpm,
+      // Heart fix F5: the row's saved spike events ride through
+      // so Spike Review can list them for a summary-only day.
+      storedSpikeEvents: row.spikeEvents,
     );
   }
 
@@ -391,19 +398,18 @@ class _HeartScreenState extends State<HeartScreen> {
     // Heart read wedge): a stalled HC platform call used to leave
     // _connected null forever — no date pill, no load, all "--".
     // The bound uses the shared readTimeout; expiry synthesizes
-    // an unknown snapshot, which falls through to the persisted
-    // fallback exactly like any other failure.
+    // an unknown snapshot, which takes the attempt-the-load branch
+    // below (Heart fix F1) exactly like any other unknown probe.
     HcAvailability snapshot;
     try {
       snapshot = await _service.probeAvailability().timeout(
         HealthConnectService.readTimeout,
       );
     } catch (_) {
-      // Timeout or throw: an unknown snapshot, which falls
-      // through to the persisted fallback exactly like the old
-      // check's catch-all did. (The real probe never throws by
-      // contract; the catch-all keeps that parity for any
-      // platform-channel surprise underneath it.)
+      // Timeout or throw: an unknown snapshot, which takes the
+      // attempt-the-load branch below (Heart fix F1). (The real
+      // probe never throws by contract; the catch-all keeps that
+      // parity for any platform-channel surprise underneath it.)
       snapshot = const HcAvailability(
         serviceAvailable: false,
         grantedPermissions: null,
@@ -421,18 +427,23 @@ class _HeartScreenState extends State<HeartScreen> {
           hcGrantStateFor(heartPermissions, snapshot.missingIfKnown) !=
           HcGrantState.none;
     } else {
-      // Grant layer unknown (bridge error): fall back to persisted
-      // state, like the connections screen. The fallback only
-      // PAINTS the connected layout: the load below is the real
-      // proof, and its error surfaces even over cached data (see
-      // _load) — persisted state can no longer silently mask dead
-      // reads (hardening #6, Vera F8: the behavior lives in _load's
-      // error path, no separate flag).
-      try {
-        connected = await _service.hasPersistedConnection();
-      } catch (_) {
-        connected = false;
-      }
+      // Grant layer unknown (bridge error / probe timeout). Heart
+      // fix F1: this branch used to fall back to
+      // hasPersistedConnection() and paint its verdict — but that
+      // check judged the persisted set against a permission no
+      // grant can ever contain (see F2 in
+      // health_connect_service.dart), so it was constant-false and
+      // ANY unknown probe painted the Connect view and blocked the
+      // day's load for a fully connected user. The doctrine is the
+      // app's own (hcShouldAttemptRead): unknown ⇒ attempt. Paint
+      // the connected body and let _load be the proof — its error
+      // path surfaces dead reads honestly over the stored seed
+      // (hardening #6), so a genuinely broken read still shows its
+      // failure, just never as a false "not connected" verdict.
+      // The Connect view now paints only on a verified-missing
+      // READ_HEART_RATE (the grantKnown branch above) or a true
+      // unavailable status.
+      connected = true;
     }
     if (!mounted) return;
     setState(() {
@@ -543,6 +554,49 @@ class _HeartScreenState extends State<HeartScreen> {
       errDetails = outcome.errorDetails;
     } catch (_) {
       threw = true;
+    }
+    // Heart fix F4 — the single-day read above is the one HR read
+    // with no second path: when it fails outright or partial-
+    // empties with zero samples (the bridge starved by the capture
+    // pipeline is the documented cause), retry ONCE through the
+    // range reader — the read the spike-summary leg runs
+    // successfully on the same device — over this date's exact
+    // local window [midnight, next midnight), built by calendar
+    // construction (DST-safe; the gate rider's pattern). A
+    // non-empty retry replaces the failed outcome wholesale: its
+    // samples are the day's series and the load classifies by the
+    // retry's own signals (a partial retry keeps its partial
+    // banner). An empty or failed retry changes nothing — the
+    // original outcome's failure semantics stand exactly as
+    // before, and an honestly-empty day (no error, no partial)
+    // never pays for a second read.
+    if (raw.isEmpty && (threw || errCode != null || partialCode != null)) {
+      try {
+        final parts = dateStr.split('-');
+        final dayStart = DateTime(
+            int.parse(parts[0]), int.parse(parts[1]), int.parse(parts[2]));
+        final dayEnd =
+            DateTime(dayStart.year, dayStart.month, dayStart.day + 1);
+        // No caller-side timeout here (the store-first lesson):
+        // a Future.timeout Timer outlives a wedged call and fails
+        // widget-test teardown; the range outcome path carries
+        // its bound INSIDE the service, exactly like the
+        // single-day outcome path above.
+        final retry = await _service.readHrSamplesRangeWithOutcome(
+          startMs: dayStart.millisecondsSinceEpoch,
+          endMs: dayEnd.millisecondsSinceEpoch,
+        );
+        if (retry.value.isNotEmpty) {
+          raw = retry.value;
+          threw = false;
+          errCode = retry.errorCode;
+          partialCode = retry.partialCode;
+          errDetails = retry.errorDetails;
+        }
+      } catch (_) {
+        // The retry is a second chance, never a new failure mode:
+        // any surprise leaves the original outcome untouched.
+      }
     }
     // A hard failure must NOT stamp the cache's lastSyncAt —
     // "Synced just now" over a failed load is founder defect #3 —
@@ -718,16 +772,19 @@ class _HeartScreenState extends State<HeartScreen> {
       try {
         await _service.requestPermissions();
       } on HealthConnectException catch (e) {
-        if (mounted) {
-          setState(() {
-            _requesting = false;
-            _error = e.message;
-          });
-        }
+        if (mounted) setState(() => _error = e.message);
         return;
+      } catch (_) {
+        // Heart fix F3: a non-HealthConnectException escape used
+        // to strand _requesting (and its spinner) forever. No new
+        // copy here — Juno §2.1 allows only the service's approved
+        // iOS strings in this slot; the finally below still
+        // un-wedges the button, and the re-probe is skipped.
+        return;
+      } finally {
+        if (mounted) setState(() => _requesting = false);
       }
       if (!mounted) return;
-      setState(() => _requesting = false);
       await _checkConnectionAndLoad(forceLoad: true);
       return;
     }
@@ -769,12 +826,19 @@ class _HeartScreenState extends State<HeartScreen> {
         await _load(force: true);
       }
     } on HealthConnectException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (_) {
+      // Heart fix F3: any other escape (a platform surprise the
+      // service did not translate into a HealthConnectException)
+      // used to strand _requesting forever — the invisible-spinner
+      // hang of D3. Surface it through the existing error line with
+      // the repair flow's generic failure wording; the finally
+      // below resets the flag on every path.
       if (mounted) {
-        setState(() {
-          _requesting = false;
-          _error = e.message;
-        });
+        setState(() => _error = 'Health Connect request failed.');
       }
+    } finally {
+      if (mounted) setState(() => _requesting = false);
     }
   }
 
@@ -1098,7 +1162,7 @@ class _HeartScreenState extends State<HeartScreen> {
                         height: 20,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
-                          color: _chipInk,
+                          color: _connectCtaInk,
                         ),
                       )
                     : Padding(
@@ -1106,7 +1170,7 @@ class _HeartScreenState extends State<HeartScreen> {
                         child: Text(
                           buttonLabel,
                           style: TextStyle(
-                            color: _chipInk,
+                            color: _connectCtaInk,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
@@ -1241,7 +1305,7 @@ class _HeartScreenState extends State<HeartScreen> {
                       height: 20,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        color: _chipInk,
+                        color: _connectCtaInk,
                       ),
                     )
                   : Padding(
@@ -1249,7 +1313,7 @@ class _HeartScreenState extends State<HeartScreen> {
                       child: Text(
                         'Link Health Connect',
                         style: TextStyle(
-                          color: _chipInk,
+                          color: _connectCtaInk,
                           fontWeight: FontWeight.bold,
                         ),
                       ),

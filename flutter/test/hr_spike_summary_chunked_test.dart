@@ -200,6 +200,40 @@ void main() {
     expect(diag.dayCount, 1);
   });
 
+  test('F6 REGRESSION: the monolithic counts read yields nothing '
+      '(the post-PR-#215 background regime) — the summary leg\'s '
+      'own count still lands for its clean days', () async {
+    final values = <String, String>{};
+    final store = await _memStore(values);
+    final nov5 = DateTime(2026, 11, 5);
+    final nov19 = DateTime(2026, 11, 19);
+    final hc = _CountsDownHc(
+      samples: [
+        // Nov 5: two distinct events (the second ≥100 reading is
+        // past the first event's +5 min reach).
+        _s(nov5, 0, 110), _s(nov5, 1, 70),
+        _s(nov5, 20, 118), _s(nov5, 21, 70),
+        // Nov 19: one event.
+        _s(nov19, 0, 125), _s(nov19, 1, 90), _s(nov19, 2, 70),
+      ],
+    );
+    expect(await _sync(hc, store).capture(force: true), isTrue);
+
+    final all = await store.readAll();
+    // The counts leg recorded its failure…
+    final spikesDiag = store.lastCaptureDiagnostics['spikes'];
+    expect(spikesDiag, isNotNull);
+    expect(spikesDiag!.errorCode, 'READ_TIMEOUT');
+    // …but the stored counts are the Dart walk's, written by the
+    // summary leg — the Nov 30 – Dec 2 production signature
+    // (summary fields present, spikeCount null) cannot recur from
+    // a counts-leg failure alone.
+    expect(all['2026-11-05']!.spikeCount, 2);
+    expect(all['2026-11-19']!.spikeCount, 1);
+    expect(all['2026-11-05']!.maxHrBpm, 118);
+    expect(all['2026-11-19']!.maxHrBpm, 125);
+  });
+
   test('large dataset: ≥100k samples across the window complete '
       'through the chunked path', () async {
     final values = <String, String>{};
@@ -305,4 +339,24 @@ class _ChunkedHc extends HealthConnectService {
           .toList(),
     ));
   }
+}
+
+/// Heart fix F6 fake: the chunked range reads behave exactly like
+/// [_ChunkedHc]'s, but the monolithic bridge counts read yields
+/// nothing — a READ_TIMEOUT outcome with an empty value, the
+/// production failure shape under the post-PR-#215 background
+/// capture regime (one window-wide call, one 30 s bound, native
+/// side paging every raw HR record before returning anything).
+class _CountsDownHc extends _ChunkedHc {
+  _CountsDownHc({required super.samples});
+
+  @override
+  Future<HcReadOutcome<List<({String date, int count})>>>
+      readSpikeCountsWithOutcome(int days) async =>
+          HcReadOutcome<List<({String date, int count})>>(
+            value: const [],
+            errorCode: 'READ_TIMEOUT',
+            errorDetails:
+                'Health Connect did not respond in time. Please try again.',
+          );
 }
