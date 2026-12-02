@@ -461,7 +461,13 @@ void main() {
 
   group('What changed (Ruling 6)', () {
     test('no-changes row + most-recent line + appointment line', () {
-      final lines = section('What changed this week').lines;
+      // SUPERSEDED (Dec 1, 2026, Juno copy ruling — Vera C6): the
+      // changed-section fallback title is now the ruled
+      // 'What medication changed this week' (Juno pass, app
+      // 4e92c78c); the mirror section carries that title, so the
+      // lookup follows it. The mirror functions themselves are
+      // unchanged apart from that already-landed constant.
+      final lines = section('What medication changed this week').lines;
       expect(lines[0], 'Date | Change | Status');
       expect(lines[1], '— | No medication changes this week. | —');
       expect(

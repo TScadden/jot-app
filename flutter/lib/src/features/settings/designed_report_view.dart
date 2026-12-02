@@ -186,7 +186,8 @@ class DesignedReportView extends StatelessWidget {
       ]));
     }
 
-    // 2 — Verdict.
+    // 2 — Verdict. The disclaimer prints exactly once, inside
+    // this block (Ruling 1.4 — Juno F1), matching the server.
     out.add(_section(pal, 'Verdict', [
       Text(m.headline,
           style: TextStyle(
@@ -197,6 +198,8 @@ class DesignedReportView extends StatelessWidget {
       ],
       const SizedBox(height: 5),
       _body(pal, m.tallySentence),
+      const SizedBox(height: 7),
+      _muted(pal, m.disclaimerText),
     ]));
 
     // 3 — Improvements and areas of concern.
@@ -219,11 +222,14 @@ class DesignedReportView extends StatelessWidget {
     if (m.scorecard.isNotEmpty) {
       out.add(_section(pal, 'Scorecard', [
         Table(
+          // Mirrors the PDF scorecard (Vera C5): His normal gets
+          // the widest data column so its long strings wrap
+          // inside the cell.
           columnWidths: const {
-            0: FlexColumnWidth(2.2),
+            0: FlexColumnWidth(2.0),
             1: FlexColumnWidth(1.2),
             2: FlexColumnWidth(1.2),
-            3: FlexColumnWidth(1.4),
+            3: FlexColumnWidth(1.8),
             4: FlexColumnWidth(1.3),
           },
           children: [
@@ -303,7 +309,12 @@ class DesignedReportView extends StatelessWidget {
           },
           children: [
             TableRow(children: [
-              for (final h in ['Metric', 'Earlier', 'Last 30 days', 'Direction'])
+              for (final h in [
+                'Metric',
+                m.longTermEarlierLabel,
+                m.longTermRecentLabel,
+                'Direction',
+              ])
                 Padding(
                   padding: const EdgeInsets.only(bottom: 6),
                   child: Text(h,
@@ -464,6 +475,12 @@ class DesignedReportView extends StatelessWidget {
             if (m.medAnalysis[i].overlap.isNotEmpty)
               _body(pal, m.medAnalysis[i].overlap),
           ],
+          // The server's top-level overlap statement prints
+          // once, after the rows.
+          if (m.medAnalysisOverlap.isNotEmpty) ...[
+            _divider(pal),
+            _body(pal, m.medAnalysisOverlap),
+          ],
         ],
       ]));
     }
@@ -549,15 +566,8 @@ class DesignedReportView extends StatelessWidget {
       ]));
     }
 
-    // 16 — Disclaimer.
-    out.add(_section(pal, 'Disclaimer', [
-      _muted(
-          pal,
-          (m.raw['disclaimer'] is String &&
-                  (m.raw['disclaimer'] as String).isNotEmpty)
-              ? m.raw['disclaimer'] as String
-              : weeklyV2Disclaimer),
-    ]));
+    // 16 — Disclaimer: printed exactly once, inside the Verdict
+    // block (Ruling 1.4 — Juno F1); no standalone section here.
 
     return out;
   }

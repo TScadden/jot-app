@@ -158,11 +158,17 @@ String availabilityStatusText(SectionMetadata meta) => switch (meta.status) {
 
 /// The PDF availability label: the section key with ONLY its first
 /// character upper-cased (native `replaceFirstChar uppercase` —
-/// `bloodPressure` → "BloodPressure", `hrv` → "Hrv").
-/// Exception: `dailyScore` is ruled as "Daily Score" to match
-/// clinicianHeadingDailyScore (the mechanical rule produces "DailyScore").
+/// `hrv` → "Hrv").
+/// Exceptions: `dailyScore` is ruled as "Daily Score" to match
+/// clinicianHeadingDailyScore (the mechanical rule produces "DailyScore"),
+/// and `bloodPressure` is ruled as "Blood pressure" (Juno delta
+/// ruling D2, Dec 1, 2026 — the camelCase source key never prints
+/// as a display label; the server's availabilityPdfLabel carries
+/// the same explicit case, and the designed path's
+/// ComputedAvailabilityEntry mapping already matched).
 String availabilityPdfLabel(String key) {
   if (key == 'dailyScore') return 'Daily Score';
+  if (key == 'bloodPressure') return 'Blood pressure';
   return key.isEmpty ? key : key[0].toUpperCase() + key.substring(1);
 }
 
@@ -681,7 +687,8 @@ List<String> designedReportSectionTitles(
   if (availability.isNotEmpty || m.dataAvailability.isNotEmpty) {
     titles.add('Data availability and source freshness');
   }
-  titles.add('Disclaimer');
+  // No 'Disclaimer' title: the disclaimer lives inside the
+  // Verdict block (Ruling 1.4 — Juno F1).
   return titles;
 }
 
@@ -689,6 +696,16 @@ String _pdfSafe(String s) =>
     s.replaceAll('—', '-').replaceAll('–', '-').replaceAll('→', '->');
 
 /// Builds the designed report PDF bytes from [m] alone.
+///
+/// Vera C5 layout strategy: every section is built keep-together
+/// (an Inseparable box — it moves to the next page whole rather
+/// than stranding an empty box or a lone title). A section taller
+/// than a full page cannot be kept together (the pdf engine
+/// throws), so if the keep-together build fails to save, the
+/// document is rebuilt with spanning sections whose title + first
+/// content still travel together. Either way a section box never
+/// renders without content, and generation never crashes on a
+/// long section.
 Future<List<int>> buildDesignedReportPdfBytes(
   ComputedMetrics m, {
   required DateTime generatedAt,
@@ -696,6 +713,35 @@ Future<List<int>> buildDesignedReportPdfBytes(
   String? weeklyLine,
   List<ComputedAvailabilityEntry> availability = const [],
 }) async {
+  try {
+    return await _buildDesignedDocument(
+      m,
+      generatedAt: generatedAt,
+      theme: theme,
+      weeklyLine: weeklyLine,
+      availability: availability,
+      keepTogetherSections: true,
+    ).save();
+  } catch (_) {
+    return _buildDesignedDocument(
+      m,
+      generatedAt: generatedAt,
+      theme: theme,
+      weeklyLine: weeklyLine,
+      availability: availability,
+      keepTogetherSections: false,
+    ).save();
+  }
+}
+
+pw.Document _buildDesignedDocument(
+  ComputedMetrics m, {
+  required DateTime generatedAt,
+  required ReportPdfThemeChoice theme,
+  String? weeklyLine,
+  List<ComputedAvailabilityEntry> availability = const [],
+  required bool keepTogetherSections,
+}) {
   final pal = ReportPdfPalette.of(theme);
   final base = pw.Font.helvetica();
   final bold = pw.Font.helveticaBold();
@@ -722,24 +768,52 @@ Future<List<int>> buildDesignedReportPdfBytes(
         margin: const pw.EdgeInsets.symmetric(vertical: 7),
       );
 
-  pw.Widget section(String title, List<pw.Widget> children) => pw.Container(
-        margin: const pw.EdgeInsets.only(bottom: 14),
-        padding: const pw.EdgeInsets.fromLTRB(14, 12, 14, 12),
-        decoration: pw.BoxDecoration(
-          color: pal.card,
-          border: pw.Border.all(color: pal.hairline, width: 0.8),
-          borderRadius: pw.BorderRadius.circular(10),
-        ),
-        child: pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
-          children: [
-            pw.Text(_pdfSafe(title).toUpperCase(),
-                style: sectionTitleStyle),
-            pw.SizedBox(height: 8),
-            ...children,
-          ],
-        ),
-      );
+  // Vera C5: a section box must never render without its
+  // content. In the primary build (keepTogetherSections) every
+  // section is one Inseparable box: it moves to the next page
+  // whole rather than stranding an empty box or a lone title —
+  // a spanning Container whose first content defers still
+  // paints a full-height empty fragment (bisected against the
+  // pdf engine during the fix round), so head-only keep-together
+  // inside a spanning box is NOT sufficient. In the fallback
+  // build (a section taller than a page exists) sections span,
+  // with the title plus the first [headCount] children kept
+  // together as an Inseparable head. Sections that pass
+  // keepTogether themselves (Verdict, Charts) stay atomic in
+  // both builds. The box's vertical padding rides inside the
+  // flow — top pad first, bottom pad last — so fragments carry
+  // no padding-only height.
+  pw.Widget section(String title, List<pw.Widget> children,
+      {int headCount = 1, bool keepTogether = false}) {
+    final atomic = keepTogetherSections || keepTogether;
+    final head = pw.Column(
+      crossAxisAlignment: pw.CrossAxisAlignment.start,
+      children: [
+        pw.SizedBox(height: 12),
+        pw.Text(_pdfSafe(title).toUpperCase(), style: sectionTitleStyle),
+        pw.SizedBox(height: 8),
+        ...(atomic ? children : children.take(headCount)),
+      ],
+    );
+    final box = pw.Container(
+      margin: const pw.EdgeInsets.only(bottom: 14),
+      padding: const pw.EdgeInsets.symmetric(horizontal: 14),
+      decoration: pw.BoxDecoration(
+        color: pal.card,
+        border: pw.Border.all(color: pal.hairline, width: 0.8),
+        borderRadius: pw.BorderRadius.circular(10),
+      ),
+      child: pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          if (atomic) head else pw.Inseparable(child: head),
+          if (!atomic) ...children.skip(headCount),
+          pw.SizedBox(height: 12),
+        ],
+      ),
+    );
+    return atomic ? pw.Inseparable(child: box) : box;
+  }
 
   pw.Widget findingCard(ComputedFindingItem f, {bool last = false}) =>
       pw.Column(
@@ -775,10 +849,11 @@ Future<List<int>> buildDesignedReportPdfBytes(
       ],
       if (m.focus.isPresent)
         pw.Text(_pdfSafe(m.focus.printedLine), style: st(10.5, i: true)),
-    ]));
+    ], headCount: 2));
   }
 
-  // 2 — Verdict.
+  // 2 — Verdict. The disclaimer prints exactly once, inside
+  // this block (Ruling 1.4 — Juno F1), matching the server.
   widgets.add(section('Verdict', [
     pw.Text(_pdfSafe(m.headline), style: st(15, b: true)),
     if (m.supportingPassage.isNotEmpty) ...[
@@ -787,7 +862,9 @@ Future<List<int>> buildDesignedReportPdfBytes(
     ],
     pw.SizedBox(height: 5),
     pw.Text(_pdfSafe(m.tallySentence), style: body),
-  ]));
+    pw.SizedBox(height: 7),
+    pw.Text(_pdfSafe(m.disclaimerText), style: bodySmall),
+  ], keepTogether: true));
 
   // 3 — Improvements and areas of concern.
   final imp = designedImprovements(m);
@@ -850,18 +927,26 @@ Future<List<int>> buildDesignedReportPdfBytes(
               pw.BoxDecoration(shape: pw.BoxShape.circle, color: color),
         ),
         pw.SizedBox(width: 5),
-        pw.Text('$trend ($arrow)', style: st(9, c: color, b: true)),
+        // Vera C5: the trend text wraps inside its own column —
+        // it can never spill left over the His-normal text.
+        pw.Expanded(
+          child: pw.Text('$trend ($arrow)', style: st(9, c: color, b: true)),
+        ),
       ]);
     }
 
     widgets.add(section('Scorecard', [
       pw.Table(
+        // Vera C5: His normal carries the longest strings in the
+        // table ("0.0 days (30-day avg, per week)") — it gets the
+        // widest data column so its text wraps inside the cell
+        // instead of running under the Trend dot.
         columnWidths: const {
-          0: pw.FlexColumnWidth(2.4),
-          1: pw.FlexColumnWidth(1.3),
-          2: pw.FlexColumnWidth(1.3),
-          3: pw.FlexColumnWidth(1.5),
-          4: pw.FlexColumnWidth(1.4),
+          0: pw.FlexColumnWidth(2.0),
+          1: pw.FlexColumnWidth(1.25),
+          2: pw.FlexColumnWidth(1.25),
+          3: pw.FlexColumnWidth(1.9),
+          4: pw.FlexColumnWidth(1.35),
         },
         children: [
           pw.TableRow(
@@ -937,10 +1022,15 @@ Future<List<int>> buildDesignedReportPdfBytes(
         },
         children: [
           pw.TableRow(children: [
-            for (final h in ['Metric', 'Earlier', 'Last 30 days', 'Direction'])
+            for (final h in [
+              'Metric',
+              m.longTermEarlierLabel,
+              m.longTermRecentLabel,
+              'Direction',
+            ])
               pw.Padding(
                 padding: const pw.EdgeInsets.only(bottom: 5),
-                child: pw.Text(h, style: headCell),
+                child: pw.Text(_pdfSafe(h), style: headCell),
               ),
           ]),
           for (final r in m.longTermTrends)
@@ -979,7 +1069,7 @@ Future<List<int>> buildDesignedReportPdfBytes(
             style: bodySmall),
       pw.SizedBox(height: 4),
       _chartWidget(srs, pal),
-    ]));
+    ], keepTogether: true));
   }
 
   // 7 — Grid (Day by day / Week by week / Month by month): a real
@@ -1028,7 +1118,7 @@ Future<List<int>> buildDesignedReportPdfBytes(
             for (final h in ['Date', 'Change', 'Status'])
               pw.Padding(
                 padding: const pw.EdgeInsets.only(bottom: 5),
-                child: pw.Text(h, style: headCell),
+                child: pw.Text(_pdfSafe(h), style: headCell),
               ),
           ]),
           for (final c in shown)
@@ -1099,8 +1189,14 @@ Future<List<int>> buildDesignedReportPdfBytes(
           if (m.medAnalysis[i].overlap.isNotEmpty)
             pw.Text(_pdfSafe(m.medAnalysis[i].overlap), style: body),
         ],
+        // The server's top-level overlap statement prints once,
+        // after the rows (pdfReport.js §10).
+        if (m.medAnalysisOverlap.isNotEmpty) ...[
+          divider(),
+          pw.Text(_pdfSafe(m.medAnalysisOverlap), style: body),
+        ],
       ],
-    ]));
+    ], headCount: 2));
   }
 
   // 11 — Patterns and avenues: finding cards.
@@ -1124,7 +1220,7 @@ Future<List<int>> buildDesignedReportPdfBytes(
               last: i == p.findings.length - 1,
             ),
       ],
-    ]));
+    ], headCount: 2));
   }
 
   // 12 — Log data: finding cards.
@@ -1147,7 +1243,7 @@ Future<List<int>> buildDesignedReportPdfBytes(
           child: pw.Text(_pdfSafe('${i + 1}. ${questions[i]}'),
               style: body),
         ),
-    ]));
+    ], headCount: 2));
   }
 
   // 14 — Appendix: Correlations.
@@ -1181,15 +1277,8 @@ Future<List<int>> buildDesignedReportPdfBytes(
     ]));
   }
 
-  // 16 — Disclaimer.
-  widgets.add(section('Disclaimer', [
-    pw.Text(
-        _pdfSafe((m.raw['disclaimer'] is String &&
-                (m.raw['disclaimer'] as String).isNotEmpty)
-            ? m.raw['disclaimer'] as String
-            : weeklyV2Disclaimer),
-        style: bodySmall),
-  ]));
+  // 16 — Disclaimer: printed exactly once, inside the Verdict
+  // block (Ruling 1.4 — Juno F1); no standalone section here.
 
   final doc = pw.Document(
     title: _pdfSafe(m.snapshotTitle),
@@ -1206,7 +1295,13 @@ Future<List<int>> buildDesignedReportPdfBytes(
         italic: italic,
         boldItalic: bold,
       ),
-      buildBackground: (_) => pw.Container(color: pal.page),
+      // Vera C7: the page background bleeds to the paper edge
+      // (FullPage ignores the content margins), like the
+      // server's dark PDF — no white frame on dark pages.
+      buildBackground: (_) => pw.FullPage(
+        ignoreMargins: true,
+        child: pw.Container(color: pal.page),
+      ),
     ),
     header: (ctx) {
       if (ctx.pageNumber != 1) return pw.SizedBox();
@@ -1242,7 +1337,7 @@ Future<List<int>> buildDesignedReportPdfBytes(
     ),
     build: (_) => widgets,
   ));
-  return doc.save();
+  return doc;
 }
 
 List<String> _corrLineList(Object? v) {
@@ -1401,8 +1496,13 @@ List<pw.Widget> _gridWidgets(
         child: pw.Column(
             crossAxisAlignment: pw.CrossAxisAlignment.center,
             children: [
-              pw.Text(topLine, style: headCell),
-              if (bottomLine.isNotEmpty) pw.Text(bottomLine, style: headCell),
+              // Vera C4: header text takes the same _pdfSafe path
+              // as every other string — the en-dash in a bucket
+              // range ("Nov 1–7") must not reach Helvetica raw,
+              // where it renders as a mangled glyph.
+              pw.Text(_pdfSafe(topLine), style: headCell),
+              if (bottomLine.isNotEmpty)
+                pw.Text(_pdfSafe(bottomLine), style: headCell),
             ]),
       );
 

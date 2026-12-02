@@ -310,6 +310,44 @@ void main() {
       expect(formatSleepCompact(426), '7h6m');
       expect(formatSleepCompact(45), '45m');
     });
+
+    test('dedupe collapses dose spacing and leading-zero spellings '
+        '(server parity, Vera C8)', () {
+      final kept = filterCurrentMedications([
+        const ComputedMedication(
+            name: 'Drug', dose: '10mg', frequency: 'Once daily', updatedAt: 5),
+        const ComputedMedication(
+            name: 'Drug', dose: '10 mg', frequency: 'Twice daily', updatedAt: 9),
+        const ComputedMedication(
+            name: 'Peptide', dose: '.05', frequency: '', updatedAt: 5),
+        const ComputedMedication(
+            name: 'Peptide', dose: '0.05', frequency: '', updatedAt: 9),
+      ], asOf: DateTime(2026, 12, 1));
+      expect(kept, hasLength(2));
+      expect(
+          kept.firstWhere((m) => m.name == 'Drug').frequency, 'Twice daily');
+      expect(kept.firstWhere((m) => m.name == 'Peptide').dose, '0.05');
+    });
+
+    test('tryParse judges currency as of the range end, not device-now '
+        '(Vera C8)', () {
+      final j = fixtureJson();
+      j['range'] = {'start': '2026-10-25', 'end': '2026-10-31', 'days': 7};
+      (j['medChanges'] as Map<String, dynamic>)['currentMedications'] = [
+        {
+          'name': 'Kept Med',
+          'dose': '5 mg',
+          'frequency': 'Once daily',
+          // Ends Nov 16: after the range end (Oct 31) but before
+          // any plausible device "now" for this test — only the
+          // range-end asOf keeps it.
+          'endDate': '2026-11-16',
+        },
+      ];
+      final m = ComputedMetrics.tryParse(j)!;
+      expect([for (final med in m.currentMedications) med.name],
+          contains('Kept Med'));
+    });
   });
 
   group('new computed sections (§4/§5/§6)', () {
@@ -323,7 +361,8 @@ void main() {
       expect(m.medAnalysis.single.titleLine, 'Ivabradine 7.5mg · Twice daily');
       expect(m.logData.single.label, 'Flare logs');
       expect(m.dataAvailability.first.latestDate, '2026-11-30');
-      expect(m.dataAvailability.first.line, contains('Nov 30'));
+      expect(m.dataAvailability.first.line,
+          contains('Latest: November 30, 2026'));
     });
 
     test('chart series include spikeCount, calories, split BP', () {
@@ -476,11 +515,49 @@ void main() {
     test('section titles follow the topical order', () {
       final titles = designedReportSectionTitles(fixture());
       expect(titles.first, 'Patient summary');
-      expect(titles.last, 'Disclaimer');
+      // Juno F1 (Ruling 1.4): the disclaimer lives inside the
+      // Verdict block — there is no Disclaimer section title.
+      expect(titles, isNot(contains('Disclaimer')));
+      expect(titles.last, 'Data availability and source freshness');
       expect(titles.indexOf('Scorecard'),
           lessThan(titles.indexOf('Charts')));
       expect(titles.indexOf('Charts'),
           lessThan(titles.indexOf('Day by day')));
+    });
+
+    test('a section taller than a page falls back to spanning and '
+        'still generates (Vera C5)', () async {
+      final j = fixtureJson();
+      j['logData'] = [
+        for (var i = 0; i < 60; i++)
+          {
+            'label': 'Log item $i',
+            'evidence': 'Evidence line for item $i.',
+            'avenue': '',
+          },
+      ];
+      final m = ComputedMetrics.tryParse(j)!;
+      final bytes = await buildDesignedReportPdfBytes(
+        m,
+        generatedAt: DateTime(2026, 11, 30),
+      );
+      expect(String.fromCharCodes(bytes.take(4)), '%PDF');
+      final text = pdfText(bytes);
+      expect(text, contains('Log item 0'));
+      expect(text, contains('Log item 59'));
+    });
+
+    test('disclaimer prints inside the Verdict, never as a section',
+        () async {
+      final bytes = await buildDesignedReportPdfBytes(
+        fixture(),
+        generatedAt: DateTime(2026, 11, 30),
+      );
+      final text = pdfText(bytes);
+      // The ruled disclaimer text is present (in the Verdict)…
+      expect(text, contains('not a diagnosis'));
+      // …and no DISCLAIMER section title exists anywhere.
+      expect(text, isNot(contains('DISCLAIMER')));
     });
   });
 
@@ -559,6 +636,112 @@ void main() {
       await tester.tap(find.text('Save focus'));
       await tester.pumpAndSettle();
       expect(saved, ['Sleep', 'HRV']);
+    });
+  });
+
+  // Vera C2 regression net: REAL server output shape end-to-end.
+  // The fixture is Vera's capture of Mason's buildComputedMetrics
+  // JSON (vera/cm_7d.json, Dec 1, 2026) — the server's own key
+  // names, not shapes invented in this repo. Its two medAnalysis
+  // 'Daily Score NaN' strings (Mason's C1 bug, fixed server-side)
+  // are replaced with the same display form carrying the
+  // fixture's own score, so the assertions below bind the app's
+  // parsing of the post-fix shape. If a server field is renamed,
+  // THIS group fails — that is its job.
+  group('cross-lane: real server computedMetrics shape (Vera C2)', () {
+    Map<String, dynamic> serverJson() => jsonDecode(
+        File('test/fixtures/server_computed_metrics_7d.json')
+            .readAsStringSync()) as Map<String, dynamic>;
+
+    test('long-term trends read earlierDisplay/recentDisplay + labels',
+        () {
+      final m = ComputedMetrics.tryParse(serverJson())!;
+      expect(m.longTermTrends, hasLength(5));
+      for (final r in m.longTermTrends) {
+        expect(r.earlier, isNotEmpty, reason: r.metric);
+        expect(r.recent, isNotEmpty, reason: r.metric);
+      }
+      expect(
+          m.longTermTrends
+              .firstWhere((r) => r.metric == 'Resting heart rate')
+              .earlier,
+          '62 bpm');
+      expect(m.longTermEarlierLabel, 'Earlier (about 90 days)');
+      expect(m.longTermRecentLabel, 'Last 30 days');
+    });
+
+    test('med analysis composes Before/After from the display pair', () {
+      final m = ComputedMetrics.tryParse(serverJson())!;
+      final iva =
+          m.medAnalysis.firstWhere((r) => r.name == 'Ivabradine');
+      expect(iva.picture,
+          'Before: Daily Score 71 (14 days before) · '
+          'After: Daily Score 71 (14 days after)');
+      final des = m.medAnalysis
+          .firstWhere((r) => r.name == 'Desvenlafaxine Succinate ER');
+      expect(des.picture, 'Before: — · After: —');
+    });
+
+    test('top-level overlapStatement parses and renders', () async {
+      final j = serverJson();
+      (j['medAnalysis'] as Map<String, dynamic>)['overlapStatement'] =
+          'OVERLAPX and OVERLAPY fall in overlapping comparison '
+          'windows. The records cannot separate them.';
+      final m = ComputedMetrics.tryParse(j)!;
+      expect(m.medAnalysisOverlap, contains('OVERLAPX'));
+      final bytes = await buildDesignedReportPdfBytes(
+        m,
+        generatedAt: DateTime(2026, 11, 30),
+      );
+      expect(pdfText(bytes), contains('OVERLAPX'));
+    });
+
+    test('improvements/concerns keep the server display values', () {
+      final m = ComputedMetrics.tryParse(serverJson())!;
+      expect(m.improvementsConcerns.worse.single,
+          'Sleep vs his need: 7h23m (92% of his need) '
+          '(his normal: 8h00m (his Sleep Need))');
+    });
+
+    test('availability parses from the server key with freshness', () {
+      final m = ComputedMetrics.tryParse(serverJson())!;
+      expect(m.dataAvailability, hasLength(3));
+      final bp = m.dataAvailability
+          .firstWhere((e) => e.source == 'Blood pressure');
+      expect(bp.status, 'Available (2 records)');
+      expect(bp.latestDate, '2026-11-27');
+      expect(bp.line,
+          'Blood pressure: Available (2 records) · '
+          'Latest: November 27, 2026');
+      expect(m.dataAvailability.first.source, 'Logs');
+    });
+
+    test('rendered PDF carries the server values in every section',
+        () async {
+      final m = ComputedMetrics.tryParse(serverJson())!;
+      expect(
+          [for (final med in m.currentMedications) med.name],
+          containsAll(
+              ['Desvenlafaxine Succinate ER', 'Ivabradine', 'BPC-157 Peptide']));
+      final bytes = await buildDesignedReportPdfBytes(
+        m,
+        generatedAt: DateTime(2026, 11, 30),
+      );
+      final text = pdfText(bytes);
+      // Long-term trends values + the server's own column label.
+      expect(text, contains('Earlier (about 90 days)'));
+      // Med-analysis before/after picture.
+      expect(text, contains('Daily Score 71 (14 days before)'));
+      // Improvements line with its values.
+      expect(text, contains('Sleep vs his need: 7h23m'));
+      // Availability with §4 freshness.
+      expect(text, contains('Blood pressure: Available (2 records)'));
+      expect(text, contains('Latest: November 27, 2026'));
+      // Disclaimer inside the Verdict; no Disclaimer section.
+      expect(text, contains('not a diagnosis'));
+      expect(text, isNot(contains('DISCLAIMER')));
+      expect(designedReportSectionTitles(m),
+          isNot(contains('Disclaimer')));
     });
   });
 }

@@ -562,6 +562,23 @@ DateTime? parseMedEndDate(String raw) {
   return DateTime(int.parse(m.group(3)!), month, int.parse(m.group(2)!));
 }
 
+/// The dedupe key, mirroring the server's medDedupeKey
+/// (reportV2.js) EXACTLY (Vera C8): the name is trimmed,
+/// lower-cased, and its internal whitespace collapsed; the dose
+/// is trimmed, lower-cased, stripped of ALL spaces ('10mg' and
+/// '10 mg' collide), and a leading decimal point gains its zero
+/// ('.05' and '0.05' collide — the server's /^(\d*\.)/ → '0.'
+/// rewrite, mirrored verbatim).
+String _medDedupeKey(String name, String dose) {
+  final n = name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+  final d = dose
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'\s+'), '')
+      .replaceFirst(RegExp(r'^\d*\.'), '0.');
+  return '$n|$d';
+}
+
 /// The ACCEPTANCE §1 current-medications filter, applied to a
 /// parsed list: drops non-current entries (see
 /// [ComputedMedication.isCurrentAt]), then collapses same-drug
@@ -577,8 +594,7 @@ List<ComputedMedication> filterCurrentMedications(
   final bestByKey = <String, int>{};
   for (var i = 0; i < survivors.length; i++) {
     final m = survivors[i];
-    final key =
-        '${m.name.trim().toLowerCase()}|${m.dose.trim().toLowerCase()}';
+    final key = _medDedupeKey(m.name, m.dose);
     final prev = bestByKey[key];
     if (prev == null || m.updatedAt >= survivors[prev].updatedAt) {
       bestByKey[key] = i;
@@ -1042,11 +1058,21 @@ class ComputedImprovementsConcerns {
         for (final e in _asList(v))
           if (e is String && e.trim().isNotEmpty)
             e.trim()
-          else if (_asMap(e) != null &&
-              _asString(_asMap(e)!['label'] ?? _asMap(e)!['text'])
-                  .isNotEmpty)
-            _asString(_asMap(e)!['label'] ?? _asMap(e)!['text']),
+          else if (_asMap(e) != null && _lineOf(_asMap(e)!).isNotEmpty)
+            _lineOf(_asMap(e)!),
       ];
+
+  /// One server improvements/concerns item: `{label, display}`
+  /// (reportV2.js buildImprovementsConcerns) prints in the
+  /// server's own line form `label: display` — the values ride
+  /// along, never dropped (Vera C2). Bare label/display/text
+  /// shapes degrade to whichever field they carry.
+  static String _lineOf(Map<String, dynamic> m) {
+    final label = _asString(m['label']);
+    final display = _asString(m['display'] ?? m['text']);
+    if (label.isNotEmpty && display.isNotEmpty) return '$label: $display';
+    return display.isNotEmpty ? display : label;
+  }
 
   factory ComputedImprovementsConcerns.fromJson(
           Map<String, dynamic> j) =>
@@ -1072,8 +1098,14 @@ class ComputedTrendRow {
   factory ComputedTrendRow.fromJson(Map<String, dynamic> j) =>
       ComputedTrendRow(
         metric: _asString(j['metric'] ?? j['label']),
-        earlier: _asString(j['earlier'] ?? j['prior'] ?? j['before']),
-        recent: _asString(j['recent'] ?? j['current'] ?? j['after']),
+        // The server's emitted names are earlierDisplay /
+        // recentDisplay (reportV2.js buildLongTermTrends) — they
+        // win; the earlier invented aliases stay as fallbacks
+        // (Vera C2).
+        earlier: _asString(
+            j['earlierDisplay'] ?? j['earlier'] ?? j['prior'] ?? j['before']),
+        recent: _asString(
+            j['recentDisplay'] ?? j['recent'] ?? j['current'] ?? j['after']),
         direction: _asString(j['direction'] ?? j['trend']),
       );
 }
@@ -1109,10 +1141,24 @@ class ComputedMedAnalysisRow {
         frequency: _asString(j['frequency']),
         startedOrChanged:
             _asString(j['startedOrChanged'] ?? j['change'] ?? j['when']),
-        picture: _asString(
-            j['picture'] ?? j['beforeAfter'] ?? j['summary'] ?? j['text']),
-        overlap: _asString(j['overlap']),
+        picture: _pictureOf(j),
+        overlap: _asString(j['overlap'] ?? j['overlapStatement']),
       );
+
+  /// The before/after picture line. The server emits the pair as
+  /// beforeDisplay / afterDisplay (reportV2.js buildMedAnalysis)
+  /// and its PDF prints `Before: X · After: Y` — the app composes
+  /// the identical line from the pair (Vera C2). A legacy
+  /// single-string picture, when carried, wins verbatim.
+  static String _pictureOf(Map<String, dynamic> j) {
+    final legacy =
+        _asString(j['picture'] ?? j['beforeAfter'] ?? j['summary'] ?? j['text']);
+    if (legacy.isNotEmpty) return legacy;
+    final before = j['beforeDisplay'];
+    final after = j['afterDisplay'];
+    if (before == null && after == null) return '';
+    return 'Before: ${_asString(before)} · After: ${_asString(after)}';
+  }
 }
 
 /// One finding-card item (Patterns and Log data share this shape):
@@ -1143,18 +1189,40 @@ class ComputedAvailabilityEntry {
 
   factory ComputedAvailabilityEntry.fromJson(Map<String, dynamic> j) =>
       ComputedAvailabilityEntry(
-        source: _asString(j['source'] ?? j['label'] ?? j['name']),
-        status: _asString(j['status'] ?? j['display']),
+        // The server emits {key, statusText, latestDate} under
+        // the top-level `availability` key (reportService.js) —
+        // the key is labeled with the server's availabilityPdfLabel
+        // rule (Vera C2). Legacy {source, status} shapes still
+        // parse.
+        source: _asString(j['source'] ??
+            _availabilityLabel(j['key']) ??
+            j['label'] ??
+            j['name']),
+        status: _asString(j['statusText'] ?? j['status'] ?? j['display']),
         latestDate: _asString(j['latestDate'] ?? j['latest']),
       );
 
+  /// The server's availabilityPdfLabel (pdfReport.js): dailyScore
+  /// and bloodPressure carry ruled display forms; any other key
+  /// capitalizes its first letter.
+  static String? _availabilityLabel(Object? key) {
+    final k = _asString(key);
+    if (k.isEmpty) return null;
+    if (k == 'dailyScore') return 'Daily Score';
+    if (k == 'bloodPressure') return 'Blood pressure';
+    return k[0].toUpperCase() + k.substring(1);
+  }
+
+  /// The server's printed line form (pdfReport.js §15):
+  /// `Source: status · Latest: {full date}` — the §4 freshness
+  /// date rides every entry that carries one.
   String get line {
-    final parts = <String>[
-      if (source.isNotEmpty) source,
-      if (status.isNotEmpty) status,
-      if (latestDate.isNotEmpty) 'latest ${shortDateLabel(latestDate)}',
-    ];
-    return parts.join(' · ');
+    final head = status.isEmpty
+        ? source
+        : (source.isEmpty ? status : '$source: $status');
+    if (latestDate.isEmpty) return head;
+    final fresh = 'Latest: ${fullDateLabel(latestDate)}';
+    return head.isEmpty ? fresh : '$head · $fresh';
   }
 }
 
@@ -1269,7 +1337,18 @@ class ComputedMetrics {
   final ComputedFocus focus;
   final ComputedImprovementsConcerns improvementsConcerns;
   final List<ComputedTrendRow> longTermTrends;
+
+  /// The long-term trends column headers the server carries
+  /// (`earlierLabel` / `recentLabel` on its longTermTrends
+  /// object); the shipped forms are the fallbacks.
+  final String longTermEarlierLabel;
+  final String longTermRecentLabel;
   final List<ComputedMedAnalysisRow> medAnalysis;
+
+  /// The medAnalysis object's top-level same-day overlap
+  /// statement (reportV2.js buildMedAnalysis), printed once
+  /// after the analysis rows; '' when the server carries none.
+  final String medAnalysisOverlap;
   final List<ComputedFindingItem> logData;
   final List<ComputedAvailabilityEntry> dataAvailability;
   final Map<String, dynamic> patientSummary;
@@ -1301,7 +1380,10 @@ class ComputedMetrics {
     this.focus = const ComputedFocus(),
     this.improvementsConcerns = const ComputedImprovementsConcerns(),
     this.longTermTrends = const [],
+    this.longTermEarlierLabel = 'Earlier',
+    this.longTermRecentLabel = 'Last 30 days',
     this.medAnalysis = const [],
+    this.medAnalysisOverlap = '',
     this.logData = const [],
     this.dataAvailability = const [],
     this.patientSummary = const {},
@@ -1391,17 +1473,23 @@ class ComputedMetrics {
       medChangesLatestPriorNamed: _asMap(med['latestPriorNamed']) == null
           ? null
           : ComputedMedChange.fromJson(_asMap(med['latestPriorNamed'])!),
-      currentMedications: filterCurrentMedications([
-        for (final r in _asList(med['currentMedications']))
-          if (_asMap(r) != null) ComputedMedication.fromJson(_asMap(r)!),
-        // Mason's medAnalysis object carries the filtered
-        // current-med list at its top; it is the fallback source
-        // when medChanges carries none.
-        if (_asList(med['currentMedications']).isEmpty)
-          for (final r in _asList(
-              _asMap(j['medAnalysis'])?['currentMedications']))
+      currentMedications: filterCurrentMedications(
+        [
+          for (final r in _asList(med['currentMedications']))
             if (_asMap(r) != null) ComputedMedication.fromJson(_asMap(r)!),
-      ]),
+          // Mason's medAnalysis object carries the filtered
+          // current-med list at its top; it is the fallback source
+          // when medChanges carries none.
+          if (_asList(med['currentMedications']).isEmpty)
+            for (final r in _asList(
+                _asMap(j['medAnalysis'])?['currentMedications']))
+              if (_asMap(r) != null) ComputedMedication.fromJson(_asMap(r)!),
+        ],
+        // Vera C8: the defensive filter's asOf is the report's
+        // own range end (the server's rule), never device-now —
+        // a past-range report must judge currency as of its end.
+        asOf: DateTime.tryParse(_asString(range['end'])),
+      ),
       grid: [
         for (final r in _asList(j['grid']))
           if (_asMap(r) != null) ComputedGridDay.fromJson(_asMap(r)!),
@@ -1450,11 +1538,21 @@ class ComputedMetrics {
             j['longTermTrends']))
           if (_asMap(r) != null) ComputedTrendRow.fromJson(_asMap(r)!),
       ],
+      longTermEarlierLabel:
+          _asString(_asMap(j['longTermTrends'])?['earlierLabel']).isNotEmpty
+              ? _asString(_asMap(j['longTermTrends'])?['earlierLabel'])
+              : 'Earlier',
+      longTermRecentLabel:
+          _asString(_asMap(j['longTermTrends'])?['recentLabel']).isNotEmpty
+              ? _asString(_asMap(j['longTermTrends'])?['recentLabel'])
+              : 'Last 30 days',
       medAnalysis: [
         for (final r in _asList(
             _asMap(j['medAnalysis'])?['rows'] ?? j['medAnalysis']))
           if (_asMap(r) != null) ComputedMedAnalysisRow.fromJson(_asMap(r)!),
       ],
+      medAnalysisOverlap:
+          _asString(_asMap(j['medAnalysis'])?['overlapStatement']),
       logData: [
         for (final r in _asList(
             _asMap(j['logData'])?['items'] ?? j['logData']))
@@ -1463,7 +1561,10 @@ class ComputedMetrics {
             ComputedFindingItem(label: r.trim()),
       ],
       dataAvailability: [
-        for (final r in _asList(j['dataAvailability']))
+        // The server's key is `availability` (reportService.js);
+        // the invented `dataAvailability` key stays as a fallback
+        // for cached objects (Vera C2).
+        for (final r in _asList(j['availability'] ?? j['dataAvailability']))
           if (_asMap(r) != null)
             ComputedAvailabilityEntry.fromJson(_asMap(r)!),
       ],
@@ -1637,6 +1738,16 @@ class ComputedMetrics {
 
   /// Juno §1.7 no-changes line, from the labels block.
   String get noChangesText => _label('noChangesLine') ?? weeklyV2NoChangesText;
+
+  /// The report's disclaimer text: the server-carried string
+  /// wins, the ruled verbatim fallback otherwise. Printed
+  /// exactly once, inside the Verdict block (Ruling 1.4 — Juno
+  /// F1); no renderer prints a standalone Disclaimer section.
+  String get disclaimerText =>
+      (raw['disclaimer'] is String &&
+              (raw['disclaimer'] as String).isNotEmpty)
+          ? raw['disclaimer'] as String
+          : weeklyV2Disclaimer;
 
   /// Juno §3a grid section title (`Day by day` ≤14 days,
   /// `Week by week` past it), from the labels block when carried.
