@@ -49,6 +49,32 @@ class HealthConnectService {
     'android.permission.health.READ_HEALTH_DATA_HISTORY',
   };
 
+  /// Required permissions the Health Connect permission controller
+  /// CANNOT grant, because they are absent from the requestable
+  /// array (android/app/src/main/res/values/health_permissions.xml —
+  /// the meta-data array the controller honours when deciding what
+  /// an app may request; it lists 14 items). READ_HEALTH_DATA_HISTORY
+  /// is declared in the manifest and stays in [requiredPermissions]
+  /// and in the Kotlin request set (the app asks for history
+  /// access), but no grant result can ever contain it — so a
+  /// persisted grant set, which [_persist] writes from real grant
+  /// results, can never contain it either. (Heart fix F2: the
+  /// persisted-connection fallback required ALL of
+  /// [requiredPermissions], so it was constant-false on every
+  /// install and any unknown availability probe flipped a fully
+  /// connected user to the Connect view.) The static consistency
+  /// test (T1) fails the day a permission is in [requiredPermissions]
+  /// but in neither the requestable array nor this constant.
+  static const Set<String> nonRequestablePermissions = {
+    'android.permission.health.READ_HEALTH_DATA_HISTORY',
+  };
+
+  /// [requiredPermissions] minus [nonRequestablePermissions] — the
+  /// set a complete real-world grant actually contains, and the set
+  /// persisted-grant checks judge against.
+  static final Set<String> requestableRequiredPermissions =
+      requiredPermissions.difference(nonRequestablePermissions);
+
   /// Plain-language label for every required permission (HRV grant
   /// visibility fix): a partial grant must be able to NAME the data
   /// type that is not shared, in words the founder recognizes —
@@ -597,11 +623,18 @@ class HealthConnectService {
 
   /// Fast storage-only read — for first paint before the live check lands.
   /// Shared with onboarding: a connection persisted there reads true here.
+  ///
+  /// Heart fix F2: judged against [requestableRequiredPermissions],
+  /// not [requiredPermissions] — the persisted set is written from
+  /// real grant results and can never contain a non-requestable
+  /// permission (see [nonRequestablePermissions]), so the old check
+  /// was constant-false. An empty/absent persisted set still reads
+  /// false: genuinely-unconnected installs are unchanged.
   Future<bool> hasPersistedConnection() async {
     final raw = await _store.read(_kGrantedKey);
     if (raw == null || raw.isEmpty) return false;
     final persisted = raw.split(',').toSet();
-    return persisted.containsAll(requiredPermissions);
+    return persisted.containsAll(requestableRequiredPermissions);
   }
 
   /// Launches the Health Connect permission UI. Returns the granted set
@@ -631,6 +664,20 @@ class HealthConnectService {
   Future<Set<String>> requestPermissionsGrantOnly() =>
       _requestPermissionsImpl(skipProbe: true);
 
+  /// Bounded best-effort cancel of a wedged native permission
+  /// request (Heart fix F3): the cancel is housekeeping so a retry
+  /// is never wedged by a stale pending request — it must never
+  /// itself become the hang, so it carries a short bound and every
+  /// failure is swallowed (the caller throws REQUEST_TIMEOUT
+  /// regardless of how the cancel lands).
+  Future<void> _cancelRequestBounded() async {
+    try {
+      await _channel
+          .invokeMethod('cancelRequest')
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {}
+  }
+
   Future<Set<String>> _requestPermissionsImpl(
       {required bool skipProbe}) async {
     if (isIOS) return _requestIosAuthorization();
@@ -656,9 +703,7 @@ class HealthConnectService {
       return set;
     } on TimeoutException {
       // Keep native + Dart in sync so a retry is never wedged.
-      try {
-        await _channel.invokeMethod('cancelRequest');
-      } catch (_) {}
+      await _cancelRequestBounded();
       throw const HealthConnectException('REQUEST_TIMEOUT',
           'The permission request timed out. Please try again.');
     } on PlatformException catch (e) {
@@ -704,9 +749,7 @@ class HealthConnectService {
       return const <String>{};
     } on TimeoutException {
       // Keep native + Dart in sync so a retry is never wedged.
-      try {
-        await _channel.invokeMethod('cancelRequest');
-      } catch (_) {}
+      await _cancelRequestBounded();
       throw const HealthConnectException('REQUEST_TIMEOUT',
           'The permission request timed out. Please try again.');
     } on PlatformException catch (e) {
@@ -1994,8 +2037,18 @@ class HealthConnectService {
   Future<HcReadOutcome<List<HrSample>>> _readHrSamplesRangeCore(
       {required int startMs, required int endMs}) async {
     try {
-      final raw = await _channel.invokeMethod<dynamic>(
-          'readHrSamplesRange', {'startMs': startMs, 'endMs': endMs});
+      // Bounded INSIDE the service (Heart fix F4), mirroring the
+      // single-day outcome path: this read previously carried no
+      // bound of its own and its one caller wrapped it in a
+      // Future.timeout — a Timer that outlives a wedged channel
+      // call (the store-first lesson). On expiry the read fails
+      // closed as READ_TIMEOUT, in the outcome and the slots,
+      // exactly like _readHrSamplesCore. The capture leg's own
+      // boundedRead wrapper now simply receives this outcome.
+      final raw = await _channel
+          .invokeMethod<dynamic>(
+              'readHrSamplesRange', {'startMs': startMs, 'endMs': endMs})
+          .timeout(_readTimeout);
       List<dynamic> items = const [];
       String? partialCode;
       String? partialDetails;
@@ -2027,6 +2080,14 @@ class HealthConnectService {
       out.sort((a, b) => a.timeMs.compareTo(b.timeMs));
       return HcReadOutcome(
           value: out, errorDetails: partialDetails, partialCode: partialCode);
+    } on TimeoutException {
+      _noteReadError('READ_TIMEOUT',
+          'Health Connect did not respond in time. Please try again.');
+      return HcReadOutcome(
+        value: const [],
+        errorCode: 'READ_TIMEOUT',
+        errorDetails: lastReadErrorDetails,
+      );
     } on PlatformException catch (e) {
       _notePlatformError(e);
       return HcReadOutcome(

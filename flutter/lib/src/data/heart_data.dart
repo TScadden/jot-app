@@ -1,5 +1,10 @@
 import 'package:tabs_lab/src/data/health_data.dart';
 
+/// Ship marker (Heart screen fix, Dec 2, 2026) — the string the
+/// ship gate greps for in every ABI's libapp.so to prove this fix
+/// is in the built AAB (the appointmentPrepAutoV1 pattern).
+const String heartScreenFixMarker = 'heartScreenFixV1';
+
 /// Round 25 — pure logic for the Heart screen, ported from the native
 /// Heart screen's OWN code paths (not the weekly-snapshot summary):
 ///
@@ -439,10 +444,26 @@ class HeartDayData {
     int? minutesOver100,
     int? minutesOver120,
     int? restingHrBpm,
+    List<HrSpikeEvent>? storedSpikeEvents,
   }) {
     final maxBpm = maxHrBpm ?? 0;
     final baseline = restingHrBpm ?? 0;
     final delta = maxBpm > baseline ? maxBpm - baseline : 0;
+    // Heart fix F5 — the store row's saved spike events ride
+    // through as review events instead of being discarded: the
+    // end is the stored event's own extent (start + duration),
+    // and the jump is peak − resting baseline floored at 0,
+    // matching this summary path's own card arithmetic above.
+    // Sorted by peak descending, like detectSpikeEvents' output.
+    final events = <SpikeEvent>[
+      for (final e in storedSpikeEvents ?? const <HrSpikeEvent>[])
+        SpikeEvent(
+          startTimeMs: e.startMs,
+          endTimeMs: e.startMs + e.durationMinutes * 60000,
+          peakBpm: e.peakBpm,
+          jumpDelta: e.peakBpm > baseline ? e.peakBpm - baseline : 0,
+        ),
+    ]..sort((a, b) => b.peakBpm.compareTo(a.peakBpm));
     return HeartDayData(
       samples: const [],
       awakeAvg: null,
@@ -455,7 +476,7 @@ class HeartDayData {
         maxDelta: delta,
         baselineP10: baseline,
       ),
-      spikeEvents: const [],
+      spikeEvents: events,
       storedSummaryOnly: true,
       storedSpikeCount: spikeCount,
       storedMaxHrBpm: maxHrBpm,
