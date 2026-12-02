@@ -1630,7 +1630,7 @@ class ComputedMetrics {
 
   /// Juno §1.6 changed-section title, from the labels block.
   String get changedSectionTitle =>
-      _label('changedSectionTitle') ?? 'What changed this week';
+      _label('changedSectionTitle') ?? 'What medication changed this week';
 
   /// Juno §1.7 no-changes line, from the labels block.
   String get noChangesText => _label('noChangesLine') ?? weeklyV2NoChangesText;

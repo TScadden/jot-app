@@ -160,7 +160,7 @@ class DesignedReportView extends StatelessWidget {
           const SizedBox(height: 8),
         ],
         if (m.currentMedications.isNotEmpty) ...[
-          _muted(pal, 'Current medications'),
+          _muted(pal, 'Current medications and supplements'),
           const SizedBox(height: 3),
           for (final med in m.currentMedications) _body(pal, med.designedLine),
           const SizedBox(height: 8),
@@ -448,7 +448,7 @@ class DesignedReportView extends StatelessWidget {
     if (m.currentMedications.isNotEmpty || m.medAnalysis.isNotEmpty) {
       out.add(_section(pal, 'Medication and intervention analysis', [
         if (m.currentMedications.isNotEmpty) ...[
-          _muted(pal, 'Current medications'),
+          _muted(pal, 'Current medications and supplements'),
           const SizedBox(height: 3),
           for (final med in m.currentMedications) _body(pal, med.designedLine),
         ],
@@ -728,8 +728,7 @@ class DesignedReportView extends StatelessWidget {
     final m = metrics;
     // Candidate labels: the focus labels the report used, plus
     // the scorecard's metric labels (the metrics a focus can
-    // name). Copy is DRAFT pending Juno's pass (flagged in the
-    // package report).
+    // name). Copy Juno-ruled Dec 1, 2026 (approved as drafted).
     final candidates = <String>{
       ...m.focus.labels,
       for (final r in m.scorecard) r.label,

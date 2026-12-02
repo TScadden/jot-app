@@ -767,7 +767,7 @@ Future<List<int>> buildDesignedReportPdfBytes(
         pw.SizedBox(height: 8),
       ],
       if (m.currentMedications.isNotEmpty) ...[
-        pw.Text('CURRENT MEDICATIONS', style: headCell),
+        pw.Text('CURRENT MEDICATIONS AND SUPPLEMENTS', style: headCell),
         pw.SizedBox(height: 3),
         for (final med in m.currentMedications)
           pw.Text(_pdfSafe(med.designedLine), style: body),
@@ -1081,7 +1081,7 @@ Future<List<int>> buildDesignedReportPdfBytes(
   if (m.currentMedications.isNotEmpty || m.medAnalysis.isNotEmpty) {
     widgets.add(section('Medication and intervention analysis', [
       if (m.currentMedications.isNotEmpty) ...[
-        pw.Text('CURRENT MEDICATIONS', style: headCell),
+        pw.Text('CURRENT MEDICATIONS AND SUPPLEMENTS', style: headCell),
         pw.SizedBox(height: 3),
         for (final med in m.currentMedications)
           pw.Text(_pdfSafe(med.designedLine), style: body),

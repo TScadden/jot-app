@@ -1306,8 +1306,8 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
   /// on-device immediately and sent to the server preference
   /// endpoint through the client wrapper (see
   /// report_focus_client.dart — the route slots in there when
-  /// Mason's server lane reports it). Copy here is DRAFT pending
-  /// Juno's pass (flagged in the package report).
+  /// Mason's server lane reports it). Copy Juno-ruled Dec 1, 2026
+  /// (approved as drafted).
   Future<void> _saveFocusCorrection(List<String> labels) async {
     await widget.store.setReportFocusLabels(labels);
     final serverSaved = await saveReportFocusCorrection(_backend, labels);
@@ -1531,8 +1531,8 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
       ]),
       const SizedBox(height: 10),
       // Designed Report package: the generation-time PDF theme
-      // choice (Light default / Dark). Labels are DRAFT pending
-      // Juno's pass (flagged in the package report).
+      // choice (Light default / Dark). Labels Juno-ruled Dec 1,
+      // 2026 (approved as drafted).
       Row(children: [
         Text('PDF theme',
             style: TextStyle(
