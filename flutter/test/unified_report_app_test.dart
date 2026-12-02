@@ -826,7 +826,7 @@ void main() {
       expect(find.textContaining('Generate Raw Data Report'), findsNothing);
       // The appointment is ONE row with Juno's exact sublabel.
       expect(find.text('Prepare for an appointment'), findsOneWidget);
-      expect(find.text('Get a reminder the day before'), findsOneWidget);
+      expect(find.text('Set a date to prepare your report'), findsOneWidget);
     });
 
     testWidgets('range pills: founder order, All Time is the '

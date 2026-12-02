@@ -82,6 +82,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:workmanager/workmanager.dart';
 
+import 'appointment_prep_background.dart';
 import 'correlation_refresh.dart';
 import 'daily_score.dart';
 import 'hc_coverage_store.dart';
@@ -233,6 +234,18 @@ void dailyScoreBackgroundDispatcher() {
       // so a weekly failure can never fail the background task.
       try {
         await WeeklyReportBackgroundRunner.production().run();
+      } catch (_) {}
+      // Appointment Prep Automation (Package B, Dec 2026): the
+      // appointment-prep due check piggybacks on this same
+      // dispatcher — NO new task registration. Each wake
+      // re-projects the armed entries' due window (day-before
+      // 09:00 local through the appointment day); the first
+      // wake inside the window generates the prepared report
+      // under the per-entry claim. The runner never throws by
+      // construction; the guard is belt-and-braces so an
+      // appointment-prep failure can never fail the task.
+      try {
+        await AppointmentPrepBackgroundRunner.production().run();
       } catch (_) {}
     }
     return true;
