@@ -1611,7 +1611,9 @@ class ComputedChartSeries {
   static const titles = <String, String>{
     'dailyScore': 'Daily Score',
     'restingHr': 'Resting heart rate',
-    'hrv': 'HRV',
+    // Round-2 parity audit: the server composer and the mock
+    // print the RMSSD suffix; the app title did not.
+    'hrv': 'HRV (RMSSD)',
     'sleepMinutes': 'Sleep',
     'minutesOver100': 'Minutes over 100 bpm',
     'peakHr': 'Peak heart rate',
