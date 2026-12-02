@@ -158,17 +158,25 @@ String availabilityStatusText(SectionMetadata meta) => switch (meta.status) {
 
 /// The PDF availability label: the section key with ONLY its first
 /// character upper-cased (native `replaceFirstChar uppercase` —
-/// `hrv` → "Hrv").
-/// Exceptions: `dailyScore` is ruled as "Daily Score" to match
-/// clinicianHeadingDailyScore (the mechanical rule produces "DailyScore"),
-/// and `bloodPressure` is ruled as "Blood pressure" (Juno delta
-/// ruling D2, Dec 1, 2026 — the camelCase source key never prints
-/// as a display label; the server's availabilityPdfLabel carries
-/// the same explicit case, and the designed path's
-/// ComputedAvailabilityEntry mapping already matched).
+/// `bloodPressure` → "BloodPressure", `hrv` → "Hrv").
+/// Exception: `dailyScore` is ruled as "Daily Score" to match
+/// clinicianHeadingDailyScore (the mechanical rule produces "DailyScore").
+///
+/// `bloodPressure` deliberately keeps the mechanical form here.
+/// This legacy label feeds the legacy PDF availability list, which
+/// the VC 100132 A-C3 contract binds byte-identically to the AI
+/// payload's availability segment (buildDataAvailability derives
+/// the same form from the key; report_accuracy_vc100132_test P3
+/// pins the agreement). Juno's delta ruling D2 (Dec 1, 2026) —
+/// display label "Blood pressure" — governs the DESIGNED surfaces:
+/// the designed path's ComputedAvailabilityEntry mapping carries
+/// it, as does the server PDF's availabilityPdfLabel; the server
+/// payload string likewise keeps 'BloodPressure:'. An earlier F4
+/// change special-cased this function to "Blood pressure" and
+/// broke the A-C3 agreement at the merged head (+4896 −3, P3);
+/// reverted by the package coordinator the same day.
 String availabilityPdfLabel(String key) {
   if (key == 'dailyScore') return 'Daily Score';
-  if (key == 'bloodPressure') return 'Blood pressure';
   return key.isEmpty ? key : key[0].toUpperCase() + key.substring(1);
 }
 
