@@ -1,3 +1,6 @@
+import 'dart:typed_data';
+
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
@@ -744,8 +747,77 @@ List<String> designedReportSectionTitles(
   return titles;
 }
 
-String _pdfSafe(String s) =>
-    s.replaceAll('—', '-').replaceAll('–', '-').replaceAll('→', '->');
+/// Glyph fallback fonts for the designed PDF (fix round R1,
+/// Juno app): the pdf package's Type1 Helvetica supports only
+/// runes U+0000–U+00FF and THROWS on the em dash (—), en dash
+/// (–), and arrow (→) the ruled strings carry — the old
+/// `_pdfSafe` silently rewrote them to `-` / `->`, breaking
+/// byte-parity with the server PDFs. Liberation Sans (OFL,
+/// app assets) covers all three glyphs; every designed-PDF
+/// text style carries it as `fontFallback`, so Helvetica stays
+/// the primary face and only the uncovered glyphs render in
+/// the fallback. When the assets cannot be loaded (a hermetic
+/// test environment), [_pdfSafe] falls back to the old
+/// substitutions so generation never crashes.
+class DesignedPdfGlyphFonts {
+  final pw.Font regular;
+  final pw.Font bold;
+  final pw.Font italic;
+  const DesignedPdfGlyphFonts(this.regular, this.bold, this.italic);
+}
+
+/// Builds the glyph-font set from raw TTF bytes (test seam,
+/// mirroring clinicianPdfFontsFromBytes).
+DesignedPdfGlyphFonts designedPdfGlyphFontsFromBytes(
+        Uint8List regularBytes, Uint8List boldBytes, Uint8List italicBytes) =>
+    DesignedPdfGlyphFonts(
+      pw.Font.ttf(ByteData.sublistView(regularBytes)),
+      pw.Font.ttf(ByteData.sublistView(boldBytes)),
+      pw.Font.ttf(ByteData.sublistView(italicBytes)),
+    );
+
+DesignedPdfGlyphFonts? _loadedGlyphFonts;
+bool _glyphFontsLoadAttempted = false;
+
+/// Test seam: installs (or clears, with null) the glyph fonts
+/// the designed renderer uses, without touching rootBundle.
+void debugSetDesignedPdfGlyphFonts(DesignedPdfGlyphFonts? fonts) {
+  _loadedGlyphFonts = fonts;
+  _glyphFontsLoadAttempted = fonts != null;
+}
+
+/// Production glyph-font load: Liberation Sans from the app
+/// assets, cached. Returns null when the assets cannot be read.
+Future<DesignedPdfGlyphFonts?> loadDesignedPdfGlyphFonts() async {
+  if (_glyphFontsLoadAttempted) return _loadedGlyphFonts;
+  _glyphFontsLoadAttempted = true;
+  try {
+    final regular =
+        await rootBundle.load('assets/fonts/LiberationSans-Regular.ttf');
+    final bold =
+        await rootBundle.load('assets/fonts/LiberationSans-Bold.ttf');
+    final italic =
+        await rootBundle.load('assets/fonts/LiberationSans-Italic.ttf');
+    _loadedGlyphFonts = DesignedPdfGlyphFonts(
+      pw.Font.ttf(regular),
+      pw.Font.ttf(bold),
+      pw.Font.ttf(italic),
+    );
+  } catch (_) {
+    _loadedGlyphFonts = null;
+  }
+  return _loadedGlyphFonts;
+}
+
+bool get _glyphsAvailable => _loadedGlyphFonts != null;
+
+/// With glyph fonts loaded this is the identity — the real
+/// glyphs reach the page through the styles' fontFallback.
+/// Without them (asset load failed) it applies the legacy
+/// substitutions rather than crashing the Type1 layout.
+String _pdfSafe(String s) => _glyphsAvailable
+    ? s
+    : s.replaceAll('—', '-').replaceAll('–', '-').replaceAll('→', '->');
 
 /// Builds the designed report PDF bytes from [m] alone.
 ///
@@ -765,6 +837,9 @@ Future<List<int>> buildDesignedReportPdfBytes(
   String? weeklyLine,
   List<ComputedAvailabilityEntry> availability = const [],
 }) async {
+  // R1: the glyph fallback fonts must be resolved before any
+  // _pdfSafe call decides between real glyphs and substitutions.
+  await loadDesignedPdfGlyphFonts();
   try {
     return await _buildDesignedDocument(
       m,
@@ -802,6 +877,17 @@ pw.Document _buildDesignedDocument(
           {bool b = false, bool i = false, PdfColor? c, double? ls}) =>
       pw.TextStyle(
         font: b ? bold : (i ? italic : base),
+        // R1: glyph fallback — Helvetica cannot encode —, –, →;
+        // the matching Liberation weight supplies those glyphs.
+        fontFallback: _loadedGlyphFonts == null
+            ? const []
+            : [
+                b
+                    ? _loadedGlyphFonts!.bold
+                    : (i
+                        ? _loadedGlyphFonts!.italic
+                        : _loadedGlyphFonts!.regular),
+              ],
         fontSize: size,
         color: c ?? pal.text,
         letterSpacing: ls,
@@ -997,14 +1083,19 @@ pw.Document _buildDesignedDocument(
   if (m.patientSummaryFacts.isNotEmpty ||
       m.currentMedications.isNotEmpty ||
       m.focus.isPresent) {
-    pw.Widget summaryColumn(String head, List<String> lines) =>
+    // C5/R2: the CONDITIONS column's empty form is the
+    // server's `None listed` (a known-empty list, not an
+    // unavailable value — the disclaimer reserves the dash for
+    // the latter); other columns keep the dash.
+    pw.Widget summaryColumn(String head, List<String> lines,
+            {String emptyText = '—'}) =>
         pw.Column(
           crossAxisAlignment: pw.CrossAxisAlignment.start,
           children: [
             pw.Text(head, style: colHead),
             pw.SizedBox(height: 3),
             if (lines.isEmpty)
-              pw.Text(_pdfSafe('—'), style: body)
+              pw.Text(_pdfSafe(emptyText), style: body)
             else
               for (final line in lines) pw.Text(_pdfSafe(line), style: body),
           ],
@@ -1020,7 +1111,7 @@ pw.Document _buildDesignedDocument(
           pw.Expanded(
               child: summaryColumn('CONDITIONS', [
             if (m.conditionsText.isNotEmpty) m.conditionsText,
-          ])),
+          ], emptyText: 'None listed')),
           pw.SizedBox(width: 14),
           pw.Expanded(
               child: summaryColumn('CURRENT MEDICATIONS', [
@@ -1164,10 +1255,10 @@ pw.Document _buildDesignedDocument(
   }
 
   // 5 — Long-term trends: boxed, same table furniture as the
-  // scorecard — shaded header band, pill directions (spec §5).
-  // (The mock's in-card footnote is a server-composed string the
-  // Dart object does not carry; none is printed rather than an
-  // invented one — see LANE-app.md.)
+  // scorecard — shaded header band, pill directions (spec §5),
+  // and the in-card footnote (C3/R3: the server composes the
+  // identical sentence renderer-side; the Dart renderers print
+  // the weeklyV2LongTermNote constant verbatim).
   if (m.longTermTrends.isNotEmpty) {
     widgets.add(section('Long-term trends', [
       pw.Table(
@@ -1221,6 +1312,8 @@ pw.Document _buildDesignedDocument(
             ),
         ],
       ),
+      pw.SizedBox(height: 6),
+      pw.Text(_pdfSafe(weeklyV2LongTermNote), style: footnote),
     ]));
   }
 
@@ -1247,10 +1340,11 @@ pw.Document _buildDesignedDocument(
           crossAxisAlignment: pw.CrossAxisAlignment.start,
           children: [
             pw.Text(_pdfSafe(srs.title).toUpperCase(), style: chartTitle),
-            if (srs.normalRef != null)
-              pw.Text(
-                  'Dashed line: his usual (${_pdfSafe(srs.normalDisplay.isNotEmpty ? srs.normalDisplay : srs.formatValue(srs.normalRef!))})',
-                  style: chartNote),
+            // R5: the server's chart note verbatim — dashed-line
+            // usual WITH unit, or the fixed sub-note (HR spikes /
+            // combined BP readings count / Calories).
+            if (srs.chartNote.isNotEmpty)
+              pw.Text(_pdfSafe(srs.chartNote), style: chartNote),
             pw.SizedBox(height: 3),
             _chartWidget(srs, pal, width: 238),
           ],
@@ -1365,7 +1459,10 @@ pw.Document _buildDesignedDocument(
               borderRadius: pw.BorderRadius.circular(6),
             ),
             children: [
-              for (final h in ['DATE', 'CHANGE', 'STATUS'])
+              // C6: §9 Title Case header, matching the server
+              // (Vera's §9 precedent) — this one table's header
+              // is NOT uppercased like the band heads elsewhere.
+              for (final h in ['Date', 'Change', 'Status'])
                 pw.Padding(
                   padding: const pw.EdgeInsets.symmetric(
                       horizontal: 4, vertical: 5),
@@ -1429,13 +1526,15 @@ pw.Document _buildDesignedDocument(
       if (m.currentMedications.isNotEmpty)
         pw.Text(
             _pdfSafe(
-                'Current medications: ${m.currentMedicationsParenLine}'),
+                'Current medications: ${m.currentMedicationsAnalysisLine}'),
             style: body),
       if (m.medAnalysis.isNotEmpty) ...[
         if (m.currentMedications.isNotEmpty) divider(),
         for (var i = 0; i < m.medAnalysis.length; i++) ...[
           if (i > 0) divider(),
-          pw.Text(_pdfSafe(m.medAnalysis[i].designedSubhead),
+          // R4f: analysis-section subheads carry the spaced
+          // dose form (the summary list forms stay as stored).
+          pw.Text(_pdfSafe(m.medAnalysis[i].analysisSubhead),
               style: cellBold),
           pw.Text(_pdfSafe(m.medAnalysis[i].narrativeParagraph),
               style: body),
@@ -1824,10 +1923,10 @@ List<pw.Widget> _gridWidgets(
         child: pw.Column(
             crossAxisAlignment: pw.CrossAxisAlignment.center,
             children: [
-              // Vera C4: header text takes the same _pdfSafe path
-              // as every other string — the en-dash in a bucket
-              // range ("Nov 1–7") must not reach Helvetica raw,
-              // where it renders as a mangled glyph.
+              // Header text takes the same _pdfSafe path as
+              // every other string — the en-dash in a bucket
+              // range ("Nov 1–7") prints as the real glyph via
+              // the styles' fontFallback (fix round R1).
               pw.Text(_pdfSafe(topLine), style: bandHead),
               if (bottomLine.isNotEmpty)
                 pw.Text(_pdfSafe(bottomLine), style: bandHead),
@@ -1898,12 +1997,15 @@ List<pw.Widget> _gridWidgets(
             pw.SizedBox(height: 6),
             pw.Text(
                 _pdfSafe(m.gridRollupLegend ??
-                    '- means nothing was logged for that period. '
+                    '— means nothing was logged for that period. '
                         'n/a means the value is not in the source data.'),
                 style: bodySmall),
             if (m.gridRollupCoverageNote != null)
               pw.Text(_pdfSafe(m.gridRollupCoverageNote!),
                   style: bodySmall),
+            // The server prints the feeling gloss as the rollup
+            // card's third footnote (Juno app observation).
+            pw.Text(_pdfSafe(m.feelingGlossText), style: bodySmall),
           ],
         ],
       ));

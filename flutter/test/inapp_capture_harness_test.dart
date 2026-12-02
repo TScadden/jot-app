@@ -1,7 +1,8 @@
 // In-app view capture harness (re-furniture package, Bram lane).
 //
 // Pumps DesignedReportPage with the founder 7-day payload
-// (../../result_7day.json computed_metrics) in Light and Dark app
+// (../../result_7day_refreshed.json computed_metrics — the
+// refreshed payload the preview sets share, fix round) in Light and Dark app
 // modes and writes one tall RepaintBoundary PNG per mode, so the
 // view's furniture can be eyeballed against the mock — the
 // addendum flags this view as never sampled. (flutter_test's font
@@ -24,7 +25,7 @@ import 'package:tabs_lab/src/features/settings/designed_report_view.dart';
 const _set = String.fromEnvironment('CAPTURE_SET', defaultValue: 'before');
 
 ComputedMetrics founderMetrics() {
-  final raw = File('../../result_7day.json').readAsStringSync();
+  final raw = File('../../result_7day_refreshed.json').readAsStringSync();
   final doc = jsonDecode(raw) as Map<String, dynamic>;
   final m = ComputedMetrics.tryParse(doc['computed_metrics']);
   if (m == null) throw StateError('founder payload did not parse');

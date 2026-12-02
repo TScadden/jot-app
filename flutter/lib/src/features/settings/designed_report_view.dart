@@ -268,20 +268,24 @@ class DesignedReportView extends StatelessWidget {
     if (m.patientSummaryFacts.isNotEmpty ||
         m.currentMedications.isNotEmpty ||
         m.focus.isPresent) {
-      Widget summaryColumn(String head, List<String> lines) => Column(
+      // C5/R2: CONDITIONS empty form is the server's
+      // `None listed`; other columns keep the dash.
+      Widget summaryColumn(String head, List<String> lines,
+              {String emptyText = '—'}) =>
+          Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _colHead(pal, head),
               const SizedBox(height: 3),
               if (lines.isEmpty)
-                _body(pal, '—')
+                _body(pal, emptyText)
               else
                 for (final line in lines) _body(pal, line),
             ],
           );
       final conditions = summaryColumn('CONDITIONS', [
         if (m.conditionsText.isNotEmpty) m.conditionsText,
-      ]);
+      ], emptyText: 'None listed');
       final meds = summaryColumn('CURRENT MEDICATIONS', [
         for (final med in m.currentMedications) med.designedLine,
       ]);
@@ -521,6 +525,15 @@ class DesignedReportView extends StatelessWidget {
               ),
           ],
         ),
+        // C3/R3: the in-card footnote, verbatim, as the server
+        // PDF and the app PDF print it.
+        const SizedBox(height: 6),
+        Text(weeklyV2LongTermNote,
+            style: TextStyle(
+                color: pal.muted,
+                fontSize: 12,
+                fontStyle: FontStyle.italic,
+                height: 1.4)),
       ]));
     }
 
@@ -554,9 +567,9 @@ class DesignedReportView extends StatelessWidget {
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
                       letterSpacing: 0.9)),
-              if (srs.normalRef != null)
-                _muted(pal,
-                    'Dashed line: his usual (${srs.normalDisplay.isNotEmpty ? srs.normalDisplay : srs.formatValue(srs.normalRef!)})'),
+              // R5: the server's chart note verbatim (usual
+              // with unit, or the fixed sub-note).
+              if (srs.chartNote.isNotEmpty) _muted(pal, srs.chartNote),
               const SizedBox(height: 3),
               SizedBox(
                 height: 95,
@@ -710,7 +723,8 @@ class DesignedReportView extends StatelessWidget {
                 borderRadius: BorderRadius.circular(6),
               ),
               children: [
-                for (final h in ['DATE', 'CHANGE', 'STATUS'])
+                // C6: §9 Title Case header, matching the server.
+                for (final h in ['Date', 'Change', 'Status'])
                   _bandHead(pal, h),
               ],
             ),
@@ -764,12 +778,14 @@ class DesignedReportView extends StatelessWidget {
     if (m.currentMedications.isNotEmpty || m.medAnalysis.isNotEmpty) {
       out.add(_section(pal, 'Medication and intervention analysis', [
         if (m.currentMedications.isNotEmpty)
-          _body(pal, 'Current medications: ${m.currentMedicationsParenLine}'),
+          _body(pal,
+              'Current medications: ${m.currentMedicationsAnalysisLine}'),
         if (m.medAnalysis.isNotEmpty) ...[
           if (m.currentMedications.isNotEmpty) _divider(pal),
           for (var i = 0; i < m.medAnalysis.length; i++) ...[
             if (i > 0) _divider(pal),
-            _body(pal, m.medAnalysis[i].designedSubhead, bold: true),
+            // R4f: analysis subheads carry the spaced dose form.
+            _body(pal, m.medAnalysis[i].analysisSubhead, bold: true),
             _body(pal, m.medAnalysis[i].narrativeParagraph),
             if (m.medAnalysis[i].overlap.isNotEmpty)
               Text(m.medAnalysis[i].overlap,
@@ -1064,10 +1080,11 @@ class DesignedReportView extends StatelessWidget {
               _muted(
                   pal,
                   m.gridRollupLegend ??
-                      '- means nothing was logged for that period. '
+                      '— means nothing was logged for that period. '
                           'n/a means the value is not in the source data.'),
               if (m.gridRollupCoverageNote != null)
                 _muted(pal, m.gridRollupCoverageNote!),
+              _muted(pal, m.feelingGlossText),
             ],
           ],
         ));
