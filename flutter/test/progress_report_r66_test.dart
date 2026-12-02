@@ -421,15 +421,16 @@ void main() {
       }
     });
     test('PDF labels uppercase only the first char (specimen)', () {
-      // SUPERSEDED (Dec 1, 2026, Juno delta ruling D2 — flag F4):
-      // the bloodPressure pin below previously expected
-      // 'BloodPressure' (the first-char-capitalize fallthrough).
-      // Juno ruled the display label "Blood pressure" — the
-      // camelCase source key never prints as a label — matching
-      // the server's availabilityPdfLabel explicit case (server
-      // 7c21776) and the designed path's C2 mapping. The other
+      // RECONCILED (Dec 1, 2026, package coordinator): the
+      // bloodPressure pin expects the mechanical 'BloodPressure'.
+      // Juno's delta ruling D2 ("Blood pressure") governs the
+      // DESIGNED surfaces (ComputedAvailabilityEntry mapping +
+      // server PDF); this legacy label is bound byte-identically
+      // to the AI payload by the VC 100132 A-C3 contract
+      // (report_accuracy_vc100132_test P3), so the F4 special case
+      // that changed it was reverted the same day. The other
       // specimen keys keep the mechanical rule.
-      expect(availabilityPdfLabel('bloodPressure'), 'Blood pressure');
+      expect(availabilityPdfLabel('bloodPressure'), 'BloodPressure');
       expect(availabilityPdfLabel('deepSleep'), 'DeepSleep');
       expect(availabilityPdfLabel('heartRate'), 'HeartRate');
       expect(availabilityPdfLabel('hrSpikes'), 'HrSpikes');
