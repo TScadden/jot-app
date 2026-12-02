@@ -502,10 +502,13 @@ class ComputedMedication {
             0,
       );
 
-  /// The appendix list line: `Name dose` plus ` (frequency)` only
-  /// when the record carries a frequency string.
-  String get listLine =>
-      frequency.trim().isEmpty ? '$name $dose' : '$name $dose ($frequency)';
+  /// The appendix list line: the ONE ruled current-med form,
+  /// identical to [designedLine] — `Name dose · frequency`, blank
+  /// frequency prints nothing extra (Juno delta ruling, Dec 1,
+  /// 2026: the appendix paren form `(frequency)` is retired, so
+  /// every current-med list — Patient summary, Med analysis top
+  /// list, Appendix — prints the same A2 form on every surface).
+  String get listLine => designedLine;
 
   /// The designed-report line: `Name dose · frequency` — the
   /// frequency prints EXACTLY as stored; a blank frequency prints

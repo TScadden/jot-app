@@ -567,7 +567,10 @@ void main() {
               'Nov 11: Desvenlafaxine dose 50 mg → 100 mg + MOTS-c started'));
       final app = appendix.firstWhere((s) => s.title == 'Appendix');
       expect(app.lines.first, 'Current Medications and Supplements');
-      expect(app.lines, contains('Desvenlafaxine 100 mg (once daily)'));
+      // Superseded (Juno delta ruling, Dec 1, 2026): the appendix
+      // med list now prints the one ruled form `Name dose ·
+      // frequency`; the old paren form expectation is retired.
+      expect(app.lines, contains('Desvenlafaxine 100 mg · once daily'));
       expect(app.lines, contains('MOTS-c 10 mg'));
     });
   });
