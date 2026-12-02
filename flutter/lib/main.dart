@@ -2280,11 +2280,13 @@ class _AppFlowState extends State<AppFlow>
     try {
       await _migraineController.initialize();
       // Opening hold (Dec 2, 2026): consuming the launch tap
-      // raises the details-form signal, and Home would present
-      // the form over the opening splash. While the splash is
-      // up, the consumption waits for _onOpeningFinished — the
-      // attack itself was already ended by the tap, and the
-      // one-shot signal simply raises a few seconds later.
+      // ends the attack (inside consumeLaunchTap) and raises
+      // the details-form signal, and Home would present the
+      // form over the opening splash. While the splash is up,
+      // the consumption waits for _onOpeningFinished — the
+      // recorded attack end shifts by up to the splash length
+      // (~4.5s), and the one-shot signal raises a few seconds
+      // later, onto Home.
       if (_splashVisible) {
         _pendingMigraineLaunchTap = true;
       } else {
