@@ -3,6 +3,10 @@ import 'package:tabs_lab/src/data/health_data.dart';
 /// Ship marker (Heart screen fix, Dec 2, 2026) — the string the
 /// ship gate greps for in every ABI's libapp.so to prove this fix
 /// is in the built AAB (the appointmentPrepAutoV1 pattern).
+/// REFERENCED from reachable code — spike_report_pdf.dart passes
+/// it as the export document's keywords (the designedReportPdfV1
+/// pattern); an unreferenced const is tree-shaken out of the AOT
+/// binary and the gate would miss (Vera F-2).
 const String heartScreenFixMarker = 'heartScreenFixV1';
 
 /// Round 25 — pure logic for the Heart screen, ported from the native
@@ -454,7 +458,10 @@ class HeartDayData {
     // end is the stored event's own extent (start + duration),
     // and the jump is peak − resting baseline floored at 0,
     // matching this summary path's own card arithmetic above.
-    // Sorted by peak descending, like detectSpikeEvents' output.
+    // STORED ORDER IS PRESERVED VERBATIM (Juno F5 ruling §2:
+    // "Do not re-sort") — storage already ranks the saved top
+    // list by peak descending, ties by earlier start, and the
+    // review renders the list exactly as persisted.
     final events = <SpikeEvent>[
       for (final e in storedSpikeEvents ?? const <HrSpikeEvent>[])
         SpikeEvent(
@@ -463,7 +470,7 @@ class HeartDayData {
           peakBpm: e.peakBpm,
           jumpDelta: e.peakBpm > baseline ? e.peakBpm - baseline : 0,
         ),
-    ]..sort((a, b) => b.peakBpm.compareTo(a.peakBpm));
+    ];
     return HeartDayData(
       samples: const [],
       awakeAvg: null,

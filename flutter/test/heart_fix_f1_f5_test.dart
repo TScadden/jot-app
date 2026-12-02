@@ -435,26 +435,31 @@ void main() {
 
   group('F5 — stored spike events survive fromStoredSummary', () {
     test('conversion: extent, jump vs resting baseline floored at '
-        '0, sorted by peak descending', () {
+        '0, STORED ORDER PRESERVED VERBATIM (Juno F5 ruling §2 — '
+        'no re-sort)', () {
       final day = HeartDayData.fromStoredSummary(
-        spikeCount: 3,
+        spikeCount: 4,
         maxHrBpm: 150,
         restingHrBpm: 60,
+        // Deliberately NOT peak-ordered, with an equal-peak pair:
+        // the conversion must return the list exactly as stored.
         storedSpikeEvents: const [
           HrSpikeEvent(startMs: 1000000, peakBpm: 120, durationMinutes: 4),
           HrSpikeEvent(startMs: 2000000, peakBpm: 150, durationMinutes: 2),
-          HrSpikeEvent(startMs: 3000000, peakBpm: 55, durationMinutes: 1),
+          HrSpikeEvent(startMs: 3000000, peakBpm: 120, durationMinutes: 3),
+          HrSpikeEvent(startMs: 4000000, peakBpm: 55, durationMinutes: 1),
         ],
       );
 
-      expect(day.spikeEvents, hasLength(3));
-      expect(day.spikeEvents.map((e) => e.peakBpm), [150, 120, 55]);
-      final mid = day.spikeEvents[1];
-      expect(mid.startTimeMs, 1000000);
-      expect(mid.endTimeMs, 1000000 + 4 * 60000);
-      expect(mid.durationMins, 4);
-      expect(mid.jumpDelta, 60); // 120 − 60 resting
-      expect(day.spikeEvents[2].jumpDelta, 0); // 55 < resting → floored
+      expect(day.spikeEvents, hasLength(4));
+      expect(day.spikeEvents.map((e) => e.peakBpm), [120, 150, 120, 55]);
+      expect(day.spikeEvents.map((e) => e.startTimeMs),
+          [1000000, 2000000, 3000000, 4000000]);
+      final first = day.spikeEvents[0];
+      expect(first.endTimeMs, 1000000 + 4 * 60000);
+      expect(first.durationMins, 4);
+      expect(first.jumpDelta, 60); // 120 − 60 resting
+      expect(day.spikeEvents[3].jumpDelta, 0); // 55 < resting → floored
     });
 
     test('no stored events — the list stays empty, as before', () {
