@@ -1,3 +1,4 @@
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/features/splash/splash_screen.dart';
@@ -131,13 +132,22 @@ void main() {
         calls++;
       }
 
-      await tester.pumpWidget(_wrap(SplashScreen(heartbeatPlayer: fake)));
+      // The Opening sound reader is injected ON: the default
+      // (store) read goes through the secure-storage platform
+      // channel, whose replies never land under fake async.
+      await tester.pumpWidget(_wrap(SplashScreen(
+        heartbeatPlayer: fake,
+        openingSoundEnabled: () async => true,
+      )));
       await tester.pump(const Duration(milliseconds: 1549));
       expect(calls, 0);
       await tester.pump(const Duration(milliseconds: 2));
       expect(calls, 1);
       // Rebuild (same type/position) + more time: still exactly once.
-      await tester.pumpWidget(_wrap(SplashScreen(heartbeatPlayer: fake)));
+      await tester.pumpWidget(_wrap(SplashScreen(
+        heartbeatPlayer: fake,
+        openingSoundEnabled: () async => true,
+      )));
       await tester.pump(const Duration(milliseconds: 2000));
       expect(calls, 1);
     });
@@ -155,6 +165,57 @@ void main() {
       ));
       await tester.pump(const Duration(milliseconds: 3000));
       expect(calls, 0);
+    });
+  });
+
+  group('A4 audio focus (Dec 2, 2026 fix)', () {
+    test('the heartbeat context never requests audio focus, and '
+        'every other field keeps the plugin default', () {
+      final android = openingHeartbeatAudioContext.android;
+      // The fix: no focus request — other apps' music is never
+      // paused or ducked by the opening.
+      expect(android.audioFocus, AndroidAudioFocus.none);
+      // The heartbeat's own routing is unchanged.
+      expect(android.contentType, AndroidContentType.music);
+      expect(android.usageType, AndroidUsageType.media);
+      expect(android.isSpeakerphoneOn, isFalse);
+      expect(android.stayAwake, isFalse);
+    });
+  });
+
+  group('A5 Opening sound setting (Dec 2, 2026)', () {
+    testWidgets('OFF: the player is never invoked, however long '
+        'the opening runs', (tester) async {
+      var calls = 0;
+      Future<void> fake() async {
+        calls++;
+      }
+
+      await tester.pumpWidget(_wrap(SplashScreen(
+        heartbeatPlayer: fake,
+        openingSoundEnabled: () async => false,
+      )));
+      await tester.pump(const Duration(milliseconds: 1549));
+      expect(calls, 0);
+      await tester.pump(const Duration(milliseconds: 2000));
+      expect(calls, 0);
+    });
+
+    testWidgets('a failing setting read resolves to ON (the '
+        'shipped default is never silenced by a broken store)',
+        (tester) async {
+      var calls = 0;
+      Future<void> fake() async {
+        calls++;
+      }
+
+      await tester.pumpWidget(_wrap(SplashScreen(
+        heartbeatPlayer: fake,
+        openingSoundEnabled: () async =>
+            throw StateError('store unavailable'),
+      )));
+      await tester.pump(const Duration(milliseconds: 1600));
+      expect(calls, 1);
     });
   });
 }

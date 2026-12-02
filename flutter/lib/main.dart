@@ -2162,6 +2162,13 @@ class _AppFlowState extends State<AppFlow>
   @override
   void initState() {
     super.initState();
+    // Opening-splash presentation hold (Dec 2, 2026): while the
+    // opening is on screen, nothing presents over it. The report
+    // generation service parks every presentation trigger until
+    // _onOpeningFinished releases the hold onto the Home screen;
+    // this flow's own tap destinations gate on _splashVisible in
+    // their deliver methods below.
+    ReportGenerationService.instance.setPresentationHeld(true);
     // Round 31 — wire the backend's session-expired callback and
     // kick off the cold-start restore (async; never blocks splash).
     _sessionStore = widget.sessionStore ?? SessionStore();
@@ -2218,13 +2225,41 @@ class _AppFlowState extends State<AppFlow>
         if (!mounted) return;
         if (animationsDisabled(context)) {
           setState(() => _splashVisible = false);
+          _onOpeningFinished();
           return;
         }
         _exitController.forward().whenComplete(() {
-          if (mounted) setState(() => _splashVisible = false);
+          if (!mounted) return;
+          setState(() => _splashVisible = false);
+          _onOpeningFinished();
         });
       },
     );
+  }
+
+  /// The opening has finished and the Home screen is up
+  /// (Dec 2, 2026): everything that arrived during the splash
+  /// and was held now lands — the report generation service
+  /// replays its parked presentations, this flow's stashed tap
+  /// destinations deliver, and the deferred migraine launch tap
+  /// is consumed. Destinations are unchanged; only their timing
+  /// moved behind the opening.
+  void _onOpeningFinished() {
+    ReportGenerationService.instance.setPresentationHeld(false);
+    _deliverPendingScoreTap();
+    _deliverPendingDailySummaryOpen();
+    if (_pendingMigraineLaunchTap) {
+      _pendingMigraineLaunchTap = false;
+      unawaited(_consumeMigraineLaunchTap());
+    }
+  }
+
+  Future<void> _consumeMigraineLaunchTap() async {
+    try {
+      await _migraineController.consumeLaunchTap();
+    } catch (_) {
+      // Silent by design (see _initMigraine).
+    }
   }
 
   // ── Migraine timer (founder spec, Oct 26, 2026) ───────────────
@@ -2237,10 +2272,26 @@ class _AppFlowState extends State<AppFlow>
   // attack first; Home then presents the details form once via the
   // controller's one-shot signal). Best-effort and silent: the
   // timer is an enhancement and must never break app start.
+  /// A cold-start migraine launch tap whose consumption is
+  /// deferred behind the opening splash (see _initMigraine).
+  bool _pendingMigraineLaunchTap = false;
+
   Future<void> _initMigraine() async {
     try {
       await _migraineController.initialize();
-      await _migraineController.consumeLaunchTap();
+      // Opening hold (Dec 2, 2026): consuming the launch tap
+      // ends the attack (inside consumeLaunchTap) and raises
+      // the details-form signal, and Home would present the
+      // form over the opening splash. While the splash is up,
+      // the consumption waits for _onOpeningFinished — the
+      // recorded attack end shifts by up to the splash length
+      // (~4.5s), and the one-shot signal raises a few seconds
+      // later, onto Home.
+      if (_splashVisible) {
+        _pendingMigraineLaunchTap = true;
+      } else {
+        await _migraineController.consumeLaunchTap();
+      }
     } catch (_) {
       // Silent by design (see above).
     }
@@ -2305,6 +2356,11 @@ class _AppFlowState extends State<AppFlow>
   void _deliverPendingScoreTap() {
     final date = _pendingScoreTapDate;
     if (date == null || !mounted || _stage != _FlowStage.home) return;
+    // Opening hold (Dec 2, 2026): the stage is already home
+    // under the splash, but the route push waits until the
+    // opening finishes — the stash survives and
+    // _onOpeningFinished delivers it.
+    if (_splashVisible) return;
     _pendingScoreTapDate = null;
     unawaited(Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -2360,6 +2416,10 @@ class _AppFlowState extends State<AppFlow>
     if (!_pendingDailySummaryOpen || !mounted || _stage != _FlowStage.home) {
       return;
     }
+    // Opening hold (Dec 2, 2026): raising the signal would open
+    // the Today Summary sheet over the opening splash. The
+    // stash survives; _onOpeningFinished delivers it.
+    if (_splashVisible) return;
     _pendingDailySummaryOpen = false;
     DailySummaryOpenSignal.instance.requestOpen();
   }
@@ -2466,6 +2526,12 @@ class _AppFlowState extends State<AppFlow>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    // Opening hold teardown (Dec 2, 2026): never leave the
+    // shared generation service held by a dead flow. No replay —
+    // parked outcomes stay parked for the next launch rather
+    // than presenting into a dying tree.
+    ReportGenerationService.instance
+        .setPresentationHeld(false, replay: false);
     if (_ownsMigraineController) _migraineController.dispose();
     // Ownership of the single billing service ends here (see
     // _startBillingSync): this is the only dispose of it.

@@ -343,6 +343,11 @@ class _SettingsScreenState extends State<SettingsScreen>
   // _load (default ON). The toggle state is never sent as an
   // analytics property.
   bool _usageAnalytics = true;
+  // Opening sound (Dec 2, 2026): the Customize toggle for the
+  // opening splash's heartbeat, seeded from SettingsStore in
+  // _load (default ON). The splash reads the same store at the
+  // next cold start; there is no live consumer to refresh.
+  bool _openingSound = true;
   int _lastSyncMs = 0;
 
   // Round 30 — notification scheduling state. _notifError carries the
@@ -646,6 +651,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       _store.getNavBarStyle(),
       _store.getUsageAnalyticsEnabled(),
       _store.getThemeMode(),
+      _store.getOpeningSoundEnabled(),
     ]);
     if (!mounted) return;
     final body = results[0] as Map<String, dynamic>?;
@@ -681,6 +687,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       _navBarStyle = results[5] as NavBarStyle;
       _usageAnalytics = results[6] as bool;
       _themeMode = results[7] as String;
+      _openingSound = results[8] as bool;
       _loaded = true;
       if (!_contextSeeded) {
         _contextController.text = data.userContext;
@@ -4865,6 +4872,25 @@ class _SettingsScreenState extends State<SettingsScreen>
             'Light is always light, Dark is always dark, and System follows your device setting.',
             style:
                 TextStyle(color: NotelColors.textSecondary, fontSize: 11)),
+      ]),
+      const SizedBox(height: 12),
+      _card([
+        // Opening sound (Dec 2, 2026): the opening splash's one
+        // heartbeat. Default ON; OFF persists through the store
+        // and the splash reads it at the next cold start — the
+        // animation is identical, only the sound is gone. (Label
+        // and subtitle are the working shape; Juno gives the
+        // final wording on her pass.)
+        _toggleRow(
+          'Opening sound',
+          'Play the heartbeat sound when the app opens',
+          _openingSound,
+          (v) async {
+            setState(() => _openingSound = v);
+            await _store.setOpeningSoundEnabled(v);
+          },
+          key: const ValueKey('opening_sound_toggle'),
+        ),
       ]),
     ];
   }
