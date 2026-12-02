@@ -164,6 +164,13 @@ class ReportGenerationService extends ChangeNotifier {
 
   int _lastExportMs = 0;
 
+  /// Opening-splash presentation hold (Dec 2, 2026): while the
+  /// opening is on screen, AppFlow holds presentation through
+  /// [setPresentationHeld] and every presentation trigger parks
+  /// its outcome in the reveal-pending flags above instead of
+  /// presenting over the opening. See [setPresentationHeld].
+  bool _presentationHeld = false;
+
   ReportCompletionPresenter? _pagePresenter;
   ReportCompletionPresenter? _rootPresenter;
   ReportCompletionPresenter? _rootFailurePresenter;
@@ -817,8 +824,15 @@ class ReportGenerationService extends ChangeNotifier {
     _pagePresenter = presenter;
     // Returning to the page with a held share is a reveal
     // opportunity (PR #55's resume semantics, generalized): if a
-    // backgrounded completion is waiting, present it now.
-    if (_shareRevealPending && _pendingShare != null && userIsPresent) {
+    // backgrounded completion is waiting, present it now. While
+    // the opening-splash hold is up the reveal stays parked —
+    // the hold release replays it through _presentShare, which
+    // prefers this page presenter exactly as the direct call
+    // would have.
+    if (_shareRevealPending &&
+        _pendingShare != null &&
+        userIsPresent &&
+        !_presentationHeld) {
       _shareRevealPending = false;
       presenter();
     }
@@ -833,6 +847,30 @@ class ReportGenerationService extends ChangeNotifier {
 
   void unregisterPagePresenter(ReportCompletionPresenter presenter) {
     if (_pagePresenter == presenter) _pagePresenter = null;
+  }
+
+  /// Holds or releases ALL presentation routing while the
+  /// opening splash is on screen (founder report, Dec 2, 2026:
+  /// the share confirmation "came up while the opening screen
+  /// was still showing — that should wait until we get into the
+  /// home screen"). AppFlow sets the hold when the splash mounts
+  /// and releases it when the opening finishes. While held, every
+  /// presentation trigger — a completion, a resume reveal, a
+  /// notification tap, a page-presenter registration — parks its
+  /// outcome in the reveal-pending state instead of presenting:
+  /// the outcome is never dropped, and a completion that arrives
+  /// while the user is looking at the opening is never diverted
+  /// to a notification either. Releasing the hold replays the
+  /// parked reveals through [handleResumed], the same machinery
+  /// a foreground return uses, so the destination and its
+  /// arbitration are exactly the pre-hold ones — only the timing
+  /// moves. [replay] is false only for teardown (AppFlow's
+  /// dispose), where parked outcomes stay parked for the next
+  /// launch instead of presenting into a dying tree.
+  void setPresentationHeld(bool held, {bool replay = true}) {
+    if (_presentationHeld == held) return;
+    _presentationHeld = held;
+    if (!held && replay) handleResumed();
   }
 
   /// The app-root presenter registers for the app's lifetime: it
@@ -1229,12 +1267,25 @@ class ReportGenerationService extends ChangeNotifier {
 
   void _presentShare() {
     if (_pendingShare == null || _shareDialogVisible) return;
+    if (_presentationHeld) {
+      // The opening splash is on screen: park the reveal. The
+      // hold release replays it onto the Home screen — the
+      // outcome waits, it is never dropped.
+      _shareRevealPending = true;
+      return;
+    }
     final presenter = _pagePresenter ?? _rootPresenter;
     presenter?.call();
   }
 
   void _surfaceFailure() {
     if (_pendingFailure == null) return;
+    if (_presentationHeld) {
+      // Same hold as _presentShare: the failure surface waits
+      // for the Home screen too.
+      _failureRevealPending = true;
+      return;
+    }
     _rootFailurePresenter?.call();
   }
 
@@ -1291,6 +1342,10 @@ class ReportGenerationService extends ChangeNotifier {
   /// observer may call this; it is idempotent): reveal what a
   /// backgrounded completion held.
   void handleResumed() {
+    // While the opening-splash hold is up, a resume is not a
+    // reveal opportunity: everything stays parked until the
+    // hold release replays through here.
+    if (_presentationHeld) return;
     if (!userIsPresent) return;
     // F5: a held decision encountered again on resume is being
     // rendered later than it was produced.
@@ -1355,6 +1410,7 @@ class ReportGenerationService extends ChangeNotifier {
     _pendingShare = null;
     _pendingFailure = null;
     _shareDialogVisible = false;
+    _presentationHeld = false;
     _shareRevealPending = false;
     _failureRevealPending = false;
     _lastExportMs = 0;

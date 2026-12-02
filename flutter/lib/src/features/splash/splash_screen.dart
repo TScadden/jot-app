@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 
 /// Opening splash replacement (founder-directed Dec 1, 2026; trial
@@ -44,6 +45,14 @@ import 'package:tabs_lab/src/theme/animations.dart';
 /// logo at center (270, 440) full opacity, trace fully drawn at full
 /// opacity, no Opacity/Transform animation wrappers, no controller,
 /// no sound — and AppFlow removes it instantly at 3900ms.
+///
+/// Audio behavior (Dec 2, 2026): the heartbeat plays through
+/// [openingHeartbeatAudioContext], which never requests Android
+/// audio focus — it mixes over music playing in other apps instead
+/// of stopping it (the plugin default took focus and paused the
+/// user's music). The Opening sound setting (Settings → Customize,
+/// default ON) suppresses the heartbeat entirely when OFF: no
+/// player is invoked and the animation is unchanged.
 
 // ── Stage geometry ─────────────────────────────────────────────────
 
@@ -113,16 +122,43 @@ double openingTraceProgressAt(int ms) =>
 /// 2750ms — all the way into the background, gone.
 double openingTraceOpacityAt(int ms) => 1.0 - _seg(ms, 2300, 2750);
 
+/// The heartbeat's audio context (founder fix, Dec 2, 2026: "the
+/// opening screen stops my music"). Every field sits at the
+/// audioplayers default EXCEPT the Android audio focus, which is
+/// [AndroidAudioFocus.none]: the player never requests audio
+/// focus, so Android never delivers AUDIOFOCUS_LOSS to whatever
+/// else is playing (Spotify, Scadify, …) — the heartbeat mixes
+/// over the user's music at full volume, no pause, no duck. With
+/// the plugin default (`AndroidAudioFocus.gain`) the heartbeat's
+/// play request took focus for itself and stopped the music.
+final AudioContext openingHeartbeatAudioContext = AudioContext(
+  android: const AudioContextAndroid(
+    audioFocus: AndroidAudioFocus.none,
+  ),
+);
+
 /// Injectable heartbeat playback for tests. The default (null) is
 /// the real audioplayers implementation.
 typedef OpeningHeartbeatPlayer = Future<void> Function();
 
+/// Injectable read of the Opening sound setting for tests. The
+/// default (null) reads [SettingsStore.getOpeningSoundEnabled].
+typedef OpeningSoundSettingReader = Future<bool> Function();
+
 class SplashScreen extends StatefulWidget {
-  const SplashScreen({super.key, this.heartbeatPlayer});
+  const SplashScreen({super.key, this.heartbeatPlayer, this.openingSoundEnabled});
 
   /// Test seam for the one-shot heartbeat at t = 1550ms. When null,
   /// the bundled `assets/audio/heartbeat.wav` plays via audioplayers.
   final OpeningHeartbeatPlayer? heartbeatPlayer;
+
+  /// Test seam for the Opening sound setting (Settings →
+  /// Customize, default ON). When the resolved value is false,
+  /// the heartbeat is never played at all — no player is invoked;
+  /// the animation is identical. A read failure resolves to ON:
+  /// the sound is the shipped default and a broken store must
+  /// never silence it.
+  final OpeningSoundSettingReader? openingSoundEnabled;
 
   @override
   State<SplashScreen> createState() => _SplashScreenState();
@@ -136,6 +172,11 @@ class _SplashScreenState extends State<SplashScreen>
   bool _started = false;
   bool _reducedMotion = false;
   bool _heartbeatFired = false;
+
+  /// The Opening sound setting, resolved once when the opening
+  /// starts so the read overlaps the 1550ms runway instead of
+  /// delaying the heartbeat at fire time.
+  Future<bool>? _openingSoundFuture;
 
   @override
   void didChangeDependencies() {
@@ -153,21 +194,44 @@ class _SplashScreenState extends State<SplashScreen>
       vsync: this,
       duration: const Duration(milliseconds: openingDurationMs),
     )..forward();
+    _openingSoundFuture = _resolveOpeningSound();
     _heartbeatTimer = Timer(
       const Duration(milliseconds: openingHeartbeatAtMs),
       _fireHeartbeat,
     );
   }
 
+  /// The Opening sound setting through the injected seam or the
+  /// store. Never throws: any failure resolves to ON (see
+  /// [SplashScreen.openingSoundEnabled]).
+  Future<bool> _resolveOpeningSound() async {
+    try {
+      final reader = widget.openingSoundEnabled;
+      if (reader != null) return await reader();
+      return await SettingsStore().getOpeningSoundEnabled();
+    } catch (_) {
+      return true;
+    }
+  }
+
   void _fireHeartbeat() {
     if (!mounted || _heartbeatFired) return;
     _heartbeatFired = true;
+    unawaited(_fireHeartbeatGated());
+  }
+
+  Future<void> _fireHeartbeatGated() async {
+    // Opening sound OFF: the heartbeat is never played — no
+    // player is constructed or invoked at all. The animation
+    // above is untouched either way.
+    final enabled = await (_openingSoundFuture ?? _resolveOpeningSound());
+    if (!enabled || !mounted) return;
     final player = widget.heartbeatPlayer;
     try {
       if (player != null) {
-        unawaited(player());
+        await player();
       } else {
-        unawaited(_playRealHeartbeat());
+        await _playRealHeartbeat();
       }
     } catch (_) {
       // Audio failure can never break app start.
@@ -189,6 +253,10 @@ class _SplashScreenState extends State<SplashScreen>
       await const MethodChannel('xyz.luan/audioplayers.global')
           .invokeMethod<void>('init');
       final player = _audioPlayer ??= AudioPlayer();
+      // No audio focus, ever (see openingHeartbeatAudioContext):
+      // the heartbeat mixes over the user's other audio instead
+      // of stopping it.
+      await player.setAudioContext(openingHeartbeatAudioContext);
       await player.play(AssetSource('audio/heartbeat.wav'));
     } catch (_) {
       // Plugin absent or audio failure: never break app start.
