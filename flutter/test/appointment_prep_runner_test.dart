@@ -129,13 +129,18 @@ void main() {
       // Two coordinators (the two engines) over one shared list
       // and the same claim directory, run concurrently. Real
       // clock throughout: claim staleness is judged on
-      // filesystem mtimes, and the due window is computed
-      // against tomorrow so the entry is due right now.
+      // filesystem mtimes. The appointment is TODAY: its due
+      // window opened yesterday at 09:00 local and runs
+      // through the end of today, so the entry is due at
+      // every time of day. (A tomorrow appointment is only
+      // due from 09:00 today — before that it is correctly
+      // NOT due, which made this test fail in the small
+      // hours whenever the suite ran under a local TZ.)
       final realNow = DateTime.now();
-      final tomorrow = DateTime(realNow.year, realNow.month, realNow.day + 1);
+      final today = DateTime(realNow.year, realNow.month, realNow.day);
       final sharedEntry = AppointmentPrepEntry(
           id: 'e1',
-          dateIso: appointmentIsoDay(tomorrow),
+          dateIso: appointmentIsoDay(today),
           identity: dueEntry().identity,
           eventCounterId: null,
           state: AppointmentPrepEntry.stateArmed,

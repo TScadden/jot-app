@@ -679,7 +679,12 @@ class HealthHistoryQueries {
     final last = DateTime(e.year, e.month, e.day);
     while (!d.isAfter(last)) {
       out.add(historyDateStr(d));
-      d = d.add(const Duration(days: 1));
+      // Calendar step (the hc_coverage pattern): a 24 h
+      // Duration step across the fall-back transition
+      // lands at 01:00 on the end date, which reads as
+      // after `last` (00:00) and silently drops the
+      // final day from the range.
+      d = DateTime(d.year, d.month, d.day + 1);
     }
     return out;
   }
