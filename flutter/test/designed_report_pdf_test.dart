@@ -547,14 +547,14 @@ void main() {
       expect(text, contains('Log item 59'));
     });
 
-    test('disclaimer prints inside the Verdict, never as a section',
-        () async {
+    test('disclaimer prints as the final-page footer, never as '
+        'a section', () async {
       final bytes = await buildDesignedReportPdfBytes(
         fixture(),
         generatedAt: DateTime(2026, 11, 30),
       );
       final text = pdfText(bytes);
-      // The ruled disclaimer text is present (in the Verdict)…
+      // The ruled disclaimer text is present (final-page footer)…
       expect(text, contains('not a diagnosis'));
       // …and no DISCLAIMER section title exists anywhere.
       expect(text, isNot(contains('DISCLAIMER')));
@@ -604,8 +604,9 @@ void main() {
     testWidgets('renders the designed sections in app Light mode',
         (tester) async {
       await pumpView(tester, Brightness.light);
-      expect(find.text('Patient summary'), findsOneWidget);
-      expect(find.text('Scorecard'), findsOneWidget);
+      // Re-furniture: section labels print small-caps uppercase.
+      expect(find.text('PATIENT SUMMARY'), findsOneWidget);
+      expect(find.text('SCORECARD'), findsOneWidget);
       expect(find.text('Focus for this report: Sleep and HRV.'),
           findsOneWidget);
       expect(find.text('Not right? Change focus'), findsNothing,
@@ -628,7 +629,7 @@ void main() {
         ),
       ));
       await tester.pumpAndSettle();
-      expect(find.text('Verdict'), findsOneWidget);
+      expect(find.text('VERDICT'), findsOneWidget);
       expect(find.text('Not right? Change focus'), findsOneWidget);
       await tester.tap(find.text('Not right? Change focus'));
       await tester.pumpAndSettle();
@@ -728,16 +729,21 @@ void main() {
         generatedAt: DateTime(2026, 11, 30),
       );
       final text = pdfText(bytes);
-      // Long-term trends values + the server's own column label.
-      expect(text, contains('Earlier (about 90 days)'));
-      // Med-analysis before/after picture.
-      expect(text, contains('Daily Score 71 (14 days before)'));
+      // Long-term trends values + the server's own column label
+      // (re-furniture: band headers print uppercase).
+      expect(text, contains('EARLIER (ABOUT 90 DAYS)'));
+      // Med-analysis before/after as a narrative sentence
+      // (re-furniture: composed from the row's display pair).
+      expect(text,
+          contains('Daily Score averaged 71 in the 14 days before'));
       // Improvements line with its values.
       expect(text, contains('Sleep vs his need: 7h23m'));
-      // Availability with §4 freshness.
-      expect(text, contains('Blood pressure: Available (2 records)'));
-      expect(text, contains('Latest: November 27, 2026'));
-      // Disclaimer inside the Verdict; no Disclaimer section.
+      // Availability in the compact humanized form
+      // (re-furniture: `Name · N records, latest Mon D`).
+      expect(text, contains('Blood pressure · 2 records'));
+      expect(text, contains('latest Nov 27'));
+      // Disclaimer as the final-page footer line; no Disclaimer
+      // section and none inside the Verdict.
       expect(text, contains('not a diagnosis'));
       expect(text, isNot(contains('DISCLAIMER')));
       expect(designedReportSectionTitles(m),

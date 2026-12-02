@@ -363,8 +363,9 @@ void main() {
       expect(ComputedMetrics.tryParse('nope'), isNull);
     });
 
-    test('title is the Ruling 16.1 snapshot form', () {
-      expect(metrics.snapshotTitle, 'Tyson · Weekly snapshot, Nov 16–22, 2026');
+    test('title is the snapshot form WITHOUT the Tyson prefix '
+        '(re-furniture spec)', () {
+      expect(metrics.snapshotTitle, 'Weekly snapshot, Nov 16–22, 2026');
     });
   });
 
@@ -461,13 +462,11 @@ void main() {
 
   group('What changed (Ruling 6)', () {
     test('no-changes row + most-recent line + appointment line', () {
-      // SUPERSEDED (Dec 1, 2026, Juno copy ruling — Vera C6): the
-      // changed-section fallback title is now the ruled
-      // 'What medication changed this week' (Juno pass, app
-      // 4e92c78c); the mirror section carries that title, so the
-      // lookup follows it. The mirror functions themselves are
-      // unchanged apart from that already-landed constant.
-      final lines = section('What medication changed this week').lines;
+      // SUPERSEDED again (Dec 2, 2026, re-furniture spec): the
+      // changed-section title is exactly 'What medication
+      // changed' for every range class — the mock carries no
+      // range suffix — so the lookup follows the new constant.
+      final lines = section('What medication changed').lines;
       expect(lines[0], 'Date | Change | Status');
       expect(lines[1], '— | No medication changes this week. | —');
       expect(

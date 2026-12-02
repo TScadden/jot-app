@@ -13,27 +13,42 @@ import 'package:tabs_lab/src/data/weekly_report_v2.dart';
 /// #9D94FF accents, #101623 cards). This replaces the plain-text
 /// mirror page (_ReportMirrorPage), which is retired.
 
-/// The designed view's palette for one brightness.
+/// The designed view's palette for one brightness
+/// (FURNITURE-SPEC palettes, mirroring the PDF palette).
 class DesignedReportPalette {
   final Color page;
   final Color card;
+  final Color border;
   final Color accent;
   final Color text;
   final Color muted;
   final Color hairline;
+  final Color headerBand;
+  final Color headerText;
+  final Color gridLine;
   final Color better;
   final Color worse;
   final Color same;
+  final Color betterBg;
+  final Color worseBg;
+  final Color sameBg;
   const DesignedReportPalette({
     required this.page,
     required this.card,
+    required this.border,
     required this.accent,
     required this.text,
     required this.muted,
     required this.hairline,
+    required this.headerBand,
+    required this.headerText,
+    required this.gridLine,
     required this.better,
     required this.worse,
     required this.same,
+    required this.betterBg,
+    required this.worseBg,
+    required this.sameBg,
   });
 
   factory DesignedReportPalette.of(Brightness brightness) =>
@@ -41,25 +56,46 @@ class DesignedReportPalette {
           ? const DesignedReportPalette(
               page: Color(0xFFFFFFFF),
               card: Color(0xFFFFFFFF),
+              border: Color(0xFFD9E1EA),
               accent: Color(0xFF0B5FA5),
               text: Color(0xFF1A1D21),
               muted: Color(0xFF5B6672),
               hairline: Color(0xFFD9E1EA),
+              headerBand: Color(0xFFEAF1F9),
+              headerText: Color(0xFF0B5FA5),
+              gridLine: Color(0xFFE6EBF2),
               better: Color(0xFF1E7B34),
               worse: Color(0xFFB3261E),
               same: Color(0xFF5B6672),
+              betterBg: Color(0xFFE2F3E5),
+              worseBg: Color(0xFFFBE7E7),
+              sameBg: Color(0xFFEDF0F4),
             )
           : const DesignedReportPalette(
               page: Color(0xFF080E1A),
               card: Color(0xFF101623),
+              border: Color(0xFF2E2F60),
               accent: Color(0xFF9D94FF),
-              text: Color(0xFFF5F5F7),
-              muted: Color(0xFF9A9AA3),
-              hairline: Color(0xFF26314A),
-              better: Color(0xFF4CAF50),
-              worse: Color(0xFFFF6B6B),
+              text: Color(0xFFCED3E0),
+              muted: Color(0xFF9498AC),
+              hairline: Color(0xFF2A3350),
+              headerBand: Color(0xFF1A2138),
+              headerText: Color(0xFFC9C2FF),
+              gridLine: Color(0xFF232B45),
+              better: Color(0xFF4CC38A),
+              worse: Color(0xFFFF9D94),
               same: Color(0xFF9A9AA3),
+              betterBg: Color(0xFF16322E),
+              worseBg: Color(0xFF351D28),
+              sameBg: Color(0xFF1A2138),
             );
+
+  /// The trend pill's (fill, text) pair for one trend word.
+  (Color, Color) pillColors(String trend) => switch (trend) {
+        'Better' => (betterBg, better),
+        'Worse' => (worseBg, worse),
+        _ => (sameBg, same),
+      };
 }
 
 /// The designed report as a scrollable column of section boxes.
@@ -87,14 +123,23 @@ class DesignedReportView extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        // Title block (spec): TABS eyebrow, the unprefixed
+        // snapshot title, the Prepared-for subtitle. (The PDF's
+        // right-aligned Generated date has no in-app source —
+        // the view carries no generation timestamp.)
+        Text('TABS',
+            style: TextStyle(
+                color: pal.accent,
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 1.5)),
+        const SizedBox(height: 6),
         Text(m.snapshotTitle,
             style: TextStyle(
                 color: pal.text, fontSize: 20, fontWeight: FontWeight.w800)),
-        const SizedBox(height: 4),
-        Text(m.rangeLabelText,
-            style: TextStyle(color: pal.muted, fontSize: 12)),
-        const SizedBox(height: 8),
-        Container(height: 2, color: pal.accent),
+        const SizedBox(height: 3),
+        Text('Tyson Scadden · Prepared for Brad Richards',
+            style: TextStyle(color: pal.muted, fontSize: 13)),
         const SizedBox(height: 16),
         ..._sections(context, pal),
       ],
@@ -104,28 +149,96 @@ class DesignedReportView extends StatelessWidget {
   Widget _section(
       DesignedReportPalette pal, String title, List<Widget> children) {
     return Container(
-      margin: const EdgeInsets.only(bottom: 14),
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      margin: const EdgeInsets.only(bottom: 13.5),
+      padding: const EdgeInsets.fromLTRB(15, 13.5, 15, 13.5),
       decoration: BoxDecoration(
         color: pal.card,
-        border: Border.all(color: pal.hairline),
-        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: pal.border, width: 0.75),
+        borderRadius: BorderRadius.circular(10),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title,
+          Text(title.toUpperCase(),
               style: TextStyle(
                   color: pal.accent,
-                  fontSize: 13,
+                  fontSize: 12,
                   fontWeight: FontWeight.w800,
-                  letterSpacing: 0.6)),
-          const SizedBox(height: 8),
+                  letterSpacing: 1.2)),
+          const SizedBox(height: 9),
           ...children,
         ],
       ),
     );
   }
+
+  /// Trend pill badge (spec §4): rounded-full fill, a small
+  /// triangle glyph for Better/Worse, bold word.
+  Widget _pill(DesignedReportPalette pal, String trend) {
+    final (bg, fg) = pal.pillColors(trend);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (trend == 'Better' || trend == 'Worse') ...[
+            Icon(
+              trend == 'Better'
+                  ? Icons.arrow_drop_up
+                  : Icons.arrow_drop_down,
+              size: 15,
+              color: fg,
+            ),
+          ],
+          Text(trend,
+              style: TextStyle(
+                  color: fg, fontSize: 11.5, fontWeight: FontWeight.w700)),
+        ],
+      ),
+    );
+  }
+
+  /// One bulleted line: drawn dot + wrapped text.
+  Widget _bullet(DesignedReportPalette pal, String text) => Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Container(
+              width: 4,
+              height: 4,
+              decoration:
+                  BoxDecoration(shape: BoxShape.circle, color: pal.text),
+            ),
+          ),
+          const SizedBox(width: 7),
+          Expanded(child: _body(pal, text)),
+        ],
+      );
+
+  /// Small-caps gray column head (Patient summary, spec §1).
+  Widget _colHead(DesignedReportPalette pal, String text) => Text(
+        text,
+        style: TextStyle(
+            color: pal.muted,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.75),
+      );
+
+  /// Shaded-band table header text (spec §4).
+  Widget _bandHead(DesignedReportPalette pal, String text) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+        child: Text(text,
+            style: TextStyle(
+                color: pal.headerText,
+                fontSize: 11,
+                fontWeight: FontWeight.w800)),
+      );
 
   Widget _divider(DesignedReportPalette pal) => Container(
         height: 0.7,
@@ -148,23 +261,32 @@ class DesignedReportView extends StatelessWidget {
     final m = metrics;
     final out = <Widget>[];
 
-    // 1 — Patient summary (+ the printed focus line and its
-    // correction affordance).
+    // 1 — Patient summary: focus line first (founder-directed,
+    // stays, with its correction affordance), then THREE
+    // columns — CONDITIONS / CURRENT MEDICATIONS / KEY FACTS
+    // (spec §1); the columns stack on narrow widths.
     if (m.patientSummaryFacts.isNotEmpty ||
         m.currentMedications.isNotEmpty ||
         m.focus.isPresent) {
+      Widget summaryColumn(String head, List<String> lines) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _colHead(pal, head),
+              const SizedBox(height: 3),
+              if (lines.isEmpty)
+                _body(pal, '—')
+              else
+                for (final line in lines) _body(pal, line),
+            ],
+          );
+      final conditions = summaryColumn('CONDITIONS', [
+        if (m.conditionsText.isNotEmpty) m.conditionsText,
+      ]);
+      final meds = summaryColumn('CURRENT MEDICATIONS', [
+        for (final med in m.currentMedications) med.designedLine,
+      ]);
+      final facts = summaryColumn('KEY FACTS', m.keyFactLines);
       out.add(_section(pal, 'Patient summary', [
-        for (final (label, text) in m.patientSummaryFacts) ...[
-          _muted(pal, label.toUpperCase()),
-          _body(pal, text),
-          const SizedBox(height: 8),
-        ],
-        if (m.currentMedications.isNotEmpty) ...[
-          _muted(pal, 'Current medications and supplements'),
-          const SizedBox(height: 3),
-          for (final med in m.currentMedications) _body(pal, med.designedLine),
-          const SizedBox(height: 8),
-        ],
         if (m.focus.isPresent) ...[
           Text(m.focus.printedLine,
               style: TextStyle(
@@ -182,39 +304,88 @@ class DesignedReportView extends StatelessWidget {
                     style: TextStyle(color: pal.accent, fontSize: 13)),
               ),
             ),
+          const SizedBox(height: 8),
         ],
+        LayoutBuilder(builder: (context, constraints) {
+          if (constraints.maxWidth < 560) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                conditions,
+                const SizedBox(height: 10),
+                meds,
+                const SizedBox(height: 10),
+                facts,
+              ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: conditions),
+              const SizedBox(width: 14),
+              Expanded(child: meds),
+              const SizedBox(width: 14),
+              Expanded(child: facts),
+            ],
+          );
+        }),
       ]));
     }
 
-    // 2 — Verdict. The disclaimer prints exactly once, inside
-    // this block (Ruling 1.4 — Juno F1), matching the server.
+    // 2 — Verdict: bold lead + ONE flowing narrative paragraph
+    // (supporting + tally). NO disclaimer here — it is the
+    // report's closing line (added after the last section).
     out.add(_section(pal, 'Verdict', [
       Text(m.headline,
           style: TextStyle(
               color: pal.text, fontSize: 16, fontWeight: FontWeight.w800)),
-      if (m.supportingPassage.isNotEmpty) ...[
-        const SizedBox(height: 5),
-        _body(pal, m.supportingPassage),
-      ],
       const SizedBox(height: 5),
-      _body(pal, m.tallySentence),
-      const SizedBox(height: 7),
-      _muted(pal, m.disclaimerText),
+      _body(
+          pal,
+          m.supportingPassage.isNotEmpty
+              ? '${m.supportingPassage} ${m.tallySentence}'
+              : m.tallySentence),
     ]));
 
-    // 3 — Improvements and areas of concern.
+    // 3 — Improvements and areas of concern: two side-by-side
+    // bulleted columns (stacked on narrow widths).
     final imp = designedImprovements(m);
     if (!imp.isEmpty) {
+      Widget impColumn(String head, List<String> lines) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _body(pal, head, bold: true),
+              const SizedBox(height: 4),
+              for (final line in lines)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 3),
+                  child: _bullet(pal, line),
+                ),
+              if (lines.isEmpty) _muted(pal, 'Nothing stood out.'),
+            ],
+          );
       out.add(_section(pal, 'Improvements and areas of concern', [
-        _body(pal, 'Improvements', bold: true),
-        const SizedBox(height: 4),
-        for (final line in imp.better) _body(pal, '- $line'),
-        if (imp.better.isEmpty) _muted(pal, 'Nothing stood out.'),
-        const SizedBox(height: 10),
-        _body(pal, 'Areas of concern', bold: true),
-        const SizedBox(height: 4),
-        for (final line in imp.worse) _body(pal, '- $line'),
-        if (imp.worse.isEmpty) _muted(pal, 'Nothing stood out.'),
+        LayoutBuilder(builder: (context, constraints) {
+          if (constraints.maxWidth < 560) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                impColumn('Improvements', imp.better),
+                const SizedBox(height: 10),
+                impColumn('Areas of concern', imp.worse),
+              ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: impColumn('Improvements', imp.better)),
+              const SizedBox(width: 16),
+              Expanded(child: impColumn('Areas of concern', imp.worse)),
+            ],
+          );
+        }),
       ]));
     }
 
@@ -233,23 +404,22 @@ class DesignedReportView extends StatelessWidget {
             4: FlexColumnWidth(1.3),
           },
           children: [
-            TableRow(children: [
-              for (final h in [
-                'Metric',
-                m.periodColumnHeader,
-                m.priorColumnHeader,
-                'His normal',
-                'Trend',
-              ])
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Text(h,
-                      style: TextStyle(
-                          color: pal.accent,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800)),
-                ),
-            ]),
+            TableRow(
+              decoration: BoxDecoration(
+                color: pal.headerBand,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              children: [
+                for (final h in [
+                  'METRIC',
+                  m.periodColumnHeader.toUpperCase(),
+                  m.priorColumnHeader.toUpperCase(),
+                  'HIS NORMAL',
+                  'TREND',
+                ])
+                  _bandHead(pal, h),
+              ],
+            ),
             for (final def in weeklyV2ScorecardRows)
               if (m.rowByKey(def.key) case final row?)
                 TableRow(
@@ -260,23 +430,19 @@ class DesignedReportView extends StatelessWidget {
                   children: [
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(row.label,
-                                style: TextStyle(
-                                    color: pal.text,
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w700)),
-                            Text(def.betterWhen,
-                                style:
-                                    TextStyle(color: pal.muted, fontSize: 10)),
-                          ]),
+                      child: Text(row.label,
+                          style: TextStyle(
+                              color: pal.text,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700)),
                     ),
                     for (final cell in [
-                      row.period.display,
-                      row.prior.display,
-                      row.displayNormal.display,
+                      // Spec §4: plain values in cells (server
+                      // cleanCellDisplay parity).
+                      cleanCellDisplay(row, row.period, isNormal: false),
+                      cleanCellDisplay(row, row.prior, isNormal: false),
+                      cleanCellDisplay(row, row.displayNormal,
+                          isNormal: true),
                     ])
                       Padding(
                         padding: const EdgeInsets.symmetric(vertical: 6),
@@ -285,7 +451,10 @@ class DesignedReportView extends StatelessWidget {
                       ),
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: _trendChip(pal, row.trend),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: _pill(pal, row.trend),
+                      ),
                     ),
                   ],
                 ),
@@ -297,7 +466,8 @@ class DesignedReportView extends StatelessWidget {
       ]));
     }
 
-    // 5 — Long-term trends.
+    // 5 — Long-term trends: shaded header band + pill
+    // directions (spec §5).
     if (m.longTermTrends.isNotEmpty) {
       out.add(_section(pal, 'Long-term trends', [
         Table(
@@ -308,34 +478,45 @@ class DesignedReportView extends StatelessWidget {
             3: FlexColumnWidth(1.1),
           },
           children: [
-            TableRow(children: [
-              for (final h in [
-                'Metric',
-                m.longTermEarlierLabel,
-                m.longTermRecentLabel,
-                'Direction',
-              ])
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Text(h,
-                      style: TextStyle(
-                          color: pal.accent,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800)),
-                ),
-            ]),
+            TableRow(
+              decoration: BoxDecoration(
+                color: pal.headerBand,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              children: [
+                for (final h in [
+                  'METRIC',
+                  m.longTermEarlierLabel.toUpperCase(),
+                  m.longTermRecentLabel.toUpperCase(),
+                  'DIRECTION',
+                ])
+                  _bandHead(pal, h),
+              ],
+            ),
             for (final r in m.longTermTrends)
               TableRow(
                 decoration: BoxDecoration(
                     border: Border(
                         bottom: BorderSide(color: pal.hairline, width: 0.5))),
                 children: [
-                  for (final v in [r.metric, r.earlier, r.recent, r.direction])
+                  for (final v in [r.metric, r.earlier, r.recent])
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 6),
                       child: Text(v,
-                          style: TextStyle(color: pal.text, fontSize: 12.5)),
+                          style: TextStyle(
+                              color: pal.text,
+                              fontSize: 12.5,
+                              fontWeight: v == r.metric
+                                  ? FontWeight.w700
+                                  : FontWeight.normal)),
                     ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: _pill(pal, r.direction),
+                    ),
+                  ),
                 ],
               ),
           ],
@@ -343,39 +524,145 @@ class DesignedReportView extends StatelessWidget {
       ]));
     }
 
-    // 6 — Charts: drawn, never text.
-    final seriesList = m.chartSeriesList;
-    if (seriesList.isNotEmpty) {
-      out.add(_section(pal, 'Charts', [
-        for (var i = 0; i < seriesList.length; i++) ...[
-          if (i > 0) _divider(pal),
-          _body(pal, seriesList[i].title, bold: true),
-          if (seriesList[i].normalDisplay.isNotEmpty ||
-              seriesList[i].normalRef != null)
-            _muted(pal,
-                'His usual: ${seriesList[i].normalDisplay.isNotEmpty ? seriesList[i].normalDisplay : seriesList[i].formatValue(seriesList[i].normalRef!)}'),
-          const SizedBox(height: 4),
-          SizedBox(
-            height: 104,
-            child: CustomPaint(
-              painter: _ReportChartPainter(seriesList[i], pal),
-              size: const Size(double.infinity, 104),
-            ),
-          ),
-        ],
-      ]));
+    // 6 — Charts: small multiples inside two Charts cards
+    // (spec §6), mirroring the PDF: card 1 Daily Score /
+    // Minutes over 100 / HR spikes / Resting heart rate; card 2
+    // HRV / Sleep / Peak heart rate / combined Blood pressure /
+    // Calories. Two columns on wide surfaces, one on phones.
+    {
+      final display = m.designedChartSeries;
+      const card1Keys = [
+        'dailyScore',
+        'minutesOver100',
+        'spikeCount',
+        'restingHr',
+      ];
+      final card1 = [
+        for (final s in display)
+          if (card1Keys.contains(s.key)) s,
+      ];
+      final card2 = [
+        for (final s in display)
+          if (!card1Keys.contains(s.key)) s,
+      ];
+      Widget chartCell(ComputedChartSeries srs) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(srs.title.toUpperCase(),
+                  style: TextStyle(
+                      color: pal.muted,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.9)),
+              if (srs.normalRef != null)
+                _muted(pal,
+                    'Dashed line: his usual (${srs.normalDisplay.isNotEmpty ? srs.normalDisplay : srs.formatValue(srs.normalRef!)})'),
+              const SizedBox(height: 3),
+              SizedBox(
+                height: 95,
+                child: CustomPaint(
+                  painter: _ReportChartPainter(srs, pal),
+                  size: const Size(double.infinity, 95),
+                ),
+              ),
+            ],
+          );
+      Widget multiples(List<ComputedChartSeries> list) =>
+          LayoutBuilder(builder: (context, constraints) {
+            if (constraints.maxWidth < 560) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (var i = 0; i < list.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 12),
+                    chartCell(list[i]),
+                  ],
+                ],
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var i = 0; i < list.length; i += 2) ...[
+                  if (i > 0) const SizedBox(height: 12),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: chartCell(list[i])),
+                      const SizedBox(width: 17),
+                      Expanded(
+                          child: i + 1 < list.length
+                              ? chartCell(list[i + 1])
+                              : const SizedBox()),
+                    ],
+                  ),
+                ],
+              ],
+            );
+          });
+      if (card1.isNotEmpty) {
+        out.add(_section(pal, 'Charts', [multiples(card1)]));
+      }
+      if (card2.isNotEmpty) {
+        out.add(_section(pal, 'Charts, continued', [multiples(card2)]));
+      }
     }
 
     // 7 — Grid.
     out.addAll(_gridSections(pal));
 
-    // 8 — Notable days.
+    // 8 — Notable days: two-column entries (mock p4) — bold
+    // date with `Score NN` at the right, stats as one wrapped
+    // prose line beneath; stacked on narrow widths.
     if (m.notableDays.isNotEmpty) {
+      Widget notableEntry(ComputedNotableDay d) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  _body(pal, shortDateLabel(d.date), bold: true),
+                  const Spacer(),
+                  if (d.scoreText != null)
+                    _body(pal, d.scoreText!, bold: true),
+                ],
+              ),
+              const SizedBox(height: 2),
+              _body(pal, d.statsProse),
+            ],
+          );
       out.add(_section(pal, 'Notable days', [
-        for (var i = 0; i < m.notableDays.length; i++) ...[
-          if (i > 0) _divider(pal),
-          _body(pal, m.notableDays[i].line),
-        ],
+        LayoutBuilder(builder: (context, constraints) {
+          if (constraints.maxWidth < 560) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var i = 0; i < m.notableDays.length; i++) ...[
+                  if (i > 0) _divider(pal),
+                  notableEntry(m.notableDays[i]),
+                ],
+              ],
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (var i = 0; i < m.notableDays.length; i += 2) ...[
+                if (i > 0) _divider(pal),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: notableEntry(m.notableDays[i])),
+                    const SizedBox(width: 16),
+                    Expanded(
+                        child: i + 1 < m.notableDays.length
+                            ? notableEntry(m.notableDays[i + 1])
+                            : const SizedBox()),
+                  ],
+                ),
+              ],
+            ],
+          );
+        }),
       ]));
     }
 
@@ -383,11 +670,28 @@ class DesignedReportView extends StatelessWidget {
     {
       final children = <Widget>[];
       if (m.medChangesInWindow.isEmpty) {
+        // Statement form (spec §9): no-changes line + the prior
+        // change under a bold `Most recent change:` lead.
         children.add(_body(pal, m.noChangesText));
-        final recent = m.mostRecentChangeLine;
+        final recent = m.mostRecentChangeSummary;
         if (recent != null) {
           children.add(const SizedBox(height: 4));
-          children.add(_body(pal, recent));
+          children.add(Text.rich(
+            TextSpan(children: [
+              TextSpan(
+                text: 'Most recent change: ',
+                style: TextStyle(
+                    color: pal.text,
+                    fontSize: 13.5,
+                    height: 1.4,
+                    fontWeight: FontWeight.w700),
+              ),
+              TextSpan(
+                text: recent,
+                style: TextStyle(color: pal.text, fontSize: 13.5, height: 1.4),
+              ),
+            ]),
+          ));
         }
       } else {
         final shown = m.medChangesInWindow.length > 12
@@ -400,17 +704,16 @@ class DesignedReportView extends StatelessWidget {
             2: FlexColumnWidth(1),
           },
           children: [
-            TableRow(children: [
-              for (final h in ['Date', 'Change', 'Status'])
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Text(h,
-                      style: TextStyle(
-                          color: pal.accent,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800)),
-                ),
-            ]),
+            TableRow(
+              decoration: BoxDecoration(
+                color: pal.headerBand,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              children: [
+                for (final h in ['DATE', 'CHANGE', 'STATUS'])
+                  _bandHead(pal, h),
+              ],
+            ),
             for (final c in shown)
               TableRow(
                 decoration: BoxDecoration(
@@ -455,76 +758,106 @@ class DesignedReportView extends StatelessWidget {
       out.add(_section(pal, m.changedSectionTitle, children));
     }
 
-    // 10 — Medication and intervention analysis.
+    // 10 — Medication and intervention analysis (mock p4):
+    // one-line paren-form med list, bold `Name dose` subheads,
+    // narrative paragraphs, overlap as the closing footnote.
     if (m.currentMedications.isNotEmpty || m.medAnalysis.isNotEmpty) {
       out.add(_section(pal, 'Medication and intervention analysis', [
-        if (m.currentMedications.isNotEmpty) ...[
-          _muted(pal, 'Current medications and supplements'),
-          const SizedBox(height: 3),
-          for (final med in m.currentMedications) _body(pal, med.designedLine),
-        ],
+        if (m.currentMedications.isNotEmpty)
+          _body(pal, 'Current medications: ${m.currentMedicationsParenLine}'),
         if (m.medAnalysis.isNotEmpty) ...[
           if (m.currentMedications.isNotEmpty) _divider(pal),
           for (var i = 0; i < m.medAnalysis.length; i++) ...[
             if (i > 0) _divider(pal),
-            _body(pal, m.medAnalysis[i].titleLine, bold: true),
-            if (m.medAnalysis[i].startedOrChanged.isNotEmpty)
-              _body(pal, m.medAnalysis[i].startedOrChanged),
-            if (m.medAnalysis[i].picture.isNotEmpty)
-              _body(pal, m.medAnalysis[i].picture),
+            _body(pal, m.medAnalysis[i].designedSubhead, bold: true),
+            _body(pal, m.medAnalysis[i].narrativeParagraph),
             if (m.medAnalysis[i].overlap.isNotEmpty)
-              _body(pal, m.medAnalysis[i].overlap),
+              Text(m.medAnalysis[i].overlap,
+                  style: TextStyle(
+                      color: pal.muted,
+                      fontSize: 12,
+                      fontStyle: FontStyle.italic,
+                      height: 1.4)),
           ],
           // The server's top-level overlap statement prints
-          // once, after the rows.
+          // once, after the rows, as the closing footnote.
           if (m.medAnalysisOverlap.isNotEmpty) ...[
             _divider(pal),
-            _body(pal, m.medAnalysisOverlap),
+            Text(m.medAnalysisOverlap,
+                style: TextStyle(
+                    color: pal.muted,
+                    fontSize: 12,
+                    fontStyle: FontStyle.italic,
+                    height: 1.4)),
           ],
         ],
       ]));
     }
 
-    // 11 — Patterns and avenues: finding cards.
+    // 11 — Patterns and avenues (spec §11): bold title,
+    // narrative paragraph, AVENUE pill at the START of the
+    // avenue line. No intro line, no Evidence:/Avenue: labels.
     if (m.patterns != null) {
       final p = m.patterns!;
       out.add(_section(pal, patternsSectionTitle, [
         if (p.isUnavailable)
           _body(pal, patternsUnavailableLine)
-        else ...[
-          _body(pal, patternsIntroLine),
-          if (p.findings.isEmpty)
-            _body(pal, patternsEmptyLine)
-          else
-            for (var i = 0; i < p.findings.length; i++) ...[
-              if (i > 0) _divider(pal),
-              _body(pal, p.findings[i].label, bold: true),
-              _body(pal, 'Evidence: ${p.findings[i].evidence}'),
-              _body(pal, 'Avenue: ${p.findings[i].avenue}'),
-            ],
-        ],
+        else if (p.findings.isEmpty)
+          _body(pal, patternsEmptyLine)
+        else
+          for (var i = 0; i < p.findings.length; i++) ...[
+            if (i > 0) _divider(pal),
+            _body(pal, p.findings[i].label, bold: true),
+            _body(pal, p.findings[i].evidence),
+            const SizedBox(height: 3),
+            Text.rich(
+              TextSpan(children: [
+                WidgetSpan(
+                  alignment: PlaceholderAlignment.middle,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      border: Border.all(color: pal.accent, width: 0.8),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text('AVENUE',
+                        style: TextStyle(
+                            color: pal.accent,
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700)),
+                  ),
+                ),
+                const TextSpan(text: '  '),
+                TextSpan(
+                  text: p.findings[i].avenue,
+                  style: TextStyle(
+                      color: pal.text, fontSize: 13.5, height: 1.4),
+                ),
+              ]),
+            ),
+          ],
       ]));
     }
 
-    // 12 — Log data: finding cards.
+    // 12 — Log data: narrative subsections (spec §12) — the
+    // designed form composed by ComputedMetrics.designedLogData.
     if (m.logData.isNotEmpty) {
+      final items = m.designedLogData;
       out.add(_section(pal, 'Log data', [
-        for (var i = 0; i < m.logData.length; i++) ...[
+        for (var i = 0; i < items.length; i++) ...[
           if (i > 0) _divider(pal),
-          if (m.logData[i].label.isNotEmpty)
-            _body(pal, m.logData[i].label, bold: true),
-          if (m.logData[i].evidence.isNotEmpty)
-            _body(pal, m.logData[i].evidence),
-          if (m.logData[i].avenue.isNotEmpty)
-            _body(pal, 'Avenue: ${m.logData[i].avenue}'),
+          if (items[i].label.isNotEmpty)
+            _body(pal, items[i].label, bold: true),
+          if (items[i].evidence.isNotEmpty) _body(pal, items[i].evidence),
         ],
       ]));
     }
 
-    // 13 — Questions for the care team.
+    // 13 — Questions for Brad (section name exactly, spec §13).
     final questions = m.renderedQuestions;
     if (questions.isNotEmpty) {
-      out.add(_section(pal, 'Questions for the care team', [
+      out.add(_section(pal, 'Questions for Brad', [
         _muted(pal, weeklyV2QuestionsForLine),
         const SizedBox(height: 5),
         for (var i = 0; i < questions.length; i++)
@@ -535,63 +868,107 @@ class DesignedReportView extends StatelessWidget {
       ]));
     }
 
-    // 14 — Appendix: Correlations.
+    // 14 — Appendix · Correlations (spec §14): scope line, bold
+    // entry titles with stat lines in two columns on wide
+    // surfaces, caveat as the closing footnote.
     {
-      final lines = <String>[];
-      final ct = m.correlations['text'];
-      if (ct is String && ct.isNotEmpty) lines.add(ct);
-      final rawLines = m.correlations['lines'];
-      if (rawLines is List) {
-        for (final e in rawLines) {
-          if (e is String && e.trim().isNotEmpty) lines.add(e.trim());
-        }
-      }
-      if (lines.isNotEmpty) {
-        out.add(_section(pal, 'Appendix: Correlations', [
-          for (var i = 0; i < lines.length; i++) ...[
+      final entries = m.appendixEntries;
+      if (entries.isNotEmpty) {
+        out.add(_section(pal, 'Appendix · Correlations', [
+          if (m.appendixScope.isNotEmpty) ...[
+            _body(pal, m.appendixScope),
+            _divider(pal),
+          ],
+          for (var i = 0; i < entries.length; i++) ...[
             if (i > 0) _divider(pal),
-            _body(pal, lines[i]),
+            if (entries[i].title != null)
+              _body(pal, entries[i].title!, bold: true),
+            if (entries[i].stats.length >= 2)
+              LayoutBuilder(builder: (context, constraints) {
+                if (constraints.maxWidth < 560) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final s in entries[i].stats) _body(pal, s),
+                    ],
+                  );
+                }
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: _body(pal, entries[i].stats[0])),
+                    const SizedBox(width: 16),
+                    Expanded(
+                        child:
+                            _body(pal, entries[i].stats.sublist(1).join(' '))),
+                  ],
+                );
+              })
+            else if (entries[i].stats.isNotEmpty)
+              _body(pal, entries[i].stats.first),
+          ],
+          if (m.appendixCaveat.isNotEmpty) ...[
+            _divider(pal),
+            Text(m.appendixCaveat,
+                style: TextStyle(
+                    color: pal.muted,
+                    fontSize: 12,
+                    fontStyle: FontStyle.italic,
+                    height: 1.4)),
           ],
         ]));
       }
     }
 
-    // 15 — Data availability and source freshness.
+    // 15 — Data availability and source freshness: compact
+    // humanized lines in columns (spec §15) — three on wide
+    // surfaces, two on phones; raw source keys never print.
     if (m.dataAvailability.isNotEmpty) {
+      final lines = [for (final e in m.dataAvailability) e.compactLine];
       out.add(_section(pal, 'Data availability and source freshness', [
-        for (var i = 0; i < m.dataAvailability.length; i++) ...[
-          if (i > 0) _divider(pal),
-          _body(pal, m.dataAvailability[i].line),
-        ],
+        LayoutBuilder(builder: (context, constraints) {
+          final cols = constraints.maxWidth >= 560 ? 3 : 2;
+          final perCol = (lines.length / cols).ceil();
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (var c = 0; c < cols; c++) ...[
+                if (c > 0) const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final line in lines.skip(c * perCol).take(perCol))
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 3),
+                          child: Text(line,
+                              style: TextStyle(
+                                  color: pal.text, fontSize: 12, height: 1.4)),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          );
+        }),
       ]));
     }
 
-    // 16 — Disclaimer: printed exactly once, inside the Verdict
-    // block (Ruling 1.4 — Juno F1); no standalone section here.
+    // 16 — Disclaimer: printed exactly once, as the report's
+    // closing line (the in-app form of the PDF's final-page
+    // footer line) — never inside the Verdict card.
+    out.add(Padding(
+      padding: const EdgeInsets.only(top: 2, bottom: 8),
+      child: Text(m.disclaimerText,
+          style: TextStyle(
+              color: pal.muted,
+              fontSize: 12,
+              fontStyle: FontStyle.italic,
+              height: 1.4)),
+    ));
 
     return out;
-  }
-
-  Widget _trendChip(DesignedReportPalette pal, String trend) {
-    final color = trend == 'Better'
-        ? pal.better
-        : trend == 'Worse'
-            ? pal.worse
-            : pal.same;
-    final icon = trend == 'Better'
-        ? Icons.arrow_upward
-        : trend == 'Worse'
-            ? Icons.arrow_downward
-            : Icons.remove;
-    return Row(children: [
-      Icon(icon, size: 13, color: color),
-      const SizedBox(width: 3),
-      Flexible(
-        child: Text(trend,
-            style: TextStyle(
-                color: color, fontSize: 12, fontWeight: FontWeight.w700)),
-      ),
-    ]);
   }
 
   List<Widget> _gridSections(DesignedReportPalette pal) {
@@ -607,33 +984,32 @@ class DesignedReportView extends StatelessWidget {
           defaultColumnWidth: const FixedColumnWidth(64),
           columnWidths: const {0: FixedColumnWidth(130)},
           children: [
-            TableRow(children: [
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Text('Metric',
-                    style: TextStyle(
-                        color: pal.accent,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800)),
+            TableRow(
+              decoration: BoxDecoration(
+                color: pal.headerBand,
+                borderRadius: BorderRadius.circular(6),
               ),
-              for (var i = 0; i < colHeaders.length; i++)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Column(children: [
-                    Text(colHeaders[i],
-                        style: TextStyle(
-                            color: pal.accent,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800)),
-                    if (colYears[i].isNotEmpty)
-                      Text(colYears[i],
+              children: [
+                _bandHead(pal, 'METRIC'),
+                for (var i = 0; i < colHeaders.length; i++)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Column(children: [
+                      Text(colHeaders[i],
                           style: TextStyle(
-                              color: pal.accent,
+                              color: pal.headerText,
                               fontSize: 11,
                               fontWeight: FontWeight.w800)),
-                  ]),
-                ),
-            ]),
+                      if (colYears[i].isNotEmpty)
+                        Text(colYears[i],
+                            style: TextStyle(
+                                color: pal.headerText,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800)),
+                    ]),
+                  ),
+              ],
+            ),
             for (final (label, cells) in rows)
               TableRow(
                 decoration: BoxDecoration(
@@ -866,7 +1242,7 @@ class _ReportChartPainter extends CustomPainter {
     if (values.isEmpty) return;
     var minV = values.reduce((a, b) => a < b ? a : b);
     var maxV = values.reduce((a, b) => a > b ? a : b);
-    if (series.isBars) minV = 0;
+    if (series.isBars || series.key == 'calories') minV = 0;
     if (maxV == minV) {
       maxV = minV + 1;
     } else {
@@ -880,6 +1256,14 @@ class _ReportChartPainter extends CustomPainter {
             : w * i / (series.points.length - 1));
     double yFor(double v) => top + h * (1 - (v - minV) / (maxV - minV));
 
+    // Hairline grid lines, then axes.
+    final grid = Paint()
+      ..color = pal.gridLine
+      ..strokeWidth = 0.5;
+    for (final f in [0.0, 0.25, 0.5, 0.75]) {
+      canvas.drawLine(Offset(left, top + h * f),
+          Offset(left + w, top + h * f), grid);
+    }
     final axis = Paint()
       ..color = pal.hairline
       ..strokeWidth = 0.7;
@@ -904,7 +1288,11 @@ class _ReportChartPainter extends CustomPainter {
     for (var i = 0; i < n; i += step) {
       final d = series.points[i].date;
       if (d.length >= 10) {
-        label(d.substring(5), Offset(xFor(i) - 8, top + h + 3));
+        // Day numbers for ≤31-day ranges; MM-DD beyond.
+        final text = n <= 31
+            ? '${int.tryParse(d.substring(8, 10)) ?? d.substring(8, 10)}'
+            : d.substring(5);
+        label(text, Offset(xFor(i) - 8, top + h + 3));
       }
     }
 
@@ -918,28 +1306,53 @@ class _ReportChartPainter extends CustomPainter {
       }
     }
 
-    void plotLine(double? Function(ComputedChartPoint) pick, Color color) {
+    void plotLine(double? Function(ComputedChartPoint) pick, Color color,
+        {bool dashed = false}) {
       final line = Paint()
         ..color = color
         ..strokeWidth = 1.4
         ..style = PaintingStyle.stroke;
-      final path = Path();
-      var pen = false;
-      for (var i = 0; i < n; i++) {
-        final v = pick(series.points[i]);
-        if (v == null) {
-          pen = false;
-          continue;
+      if (!dashed) {
+        final path = Path();
+        var pen = false;
+        for (var i = 0; i < n; i++) {
+          final v = pick(series.points[i]);
+          if (v == null) {
+            pen = false;
+            continue;
+          }
+          final o = Offset(xFor(i), yFor(v));
+          if (!pen) {
+            path.moveTo(o.dx, o.dy);
+          } else {
+            path.lineTo(o.dx, o.dy);
+          }
+          pen = true;
         }
-        final o = Offset(xFor(i), yFor(v));
-        if (!pen) {
-          path.moveTo(o.dx, o.dy);
-        } else {
-          path.lineTo(o.dx, o.dy);
+        canvas.drawPath(path, line);
+      } else {
+        // Dashed stroke: short segments along each leg.
+        for (var i = 1; i < n; i++) {
+          final a = pick(series.points[i - 1]);
+          final b = pick(series.points[i]);
+          if (a == null || b == null) continue;
+          final p0 = Offset(xFor(i - 1), yFor(a));
+          final p1 = Offset(xFor(i), yFor(b));
+          final dist = (p1 - p0).distance;
+          var t = 0.0;
+          while (t < dist) {
+            final t2 = (t + 4) > dist ? dist : t + 4;
+            canvas.drawLine(
+              Offset(p0.dx + (p1.dx - p0.dx) * t / dist,
+                  p0.dy + (p1.dy - p0.dy) * t / dist),
+              Offset(p0.dx + (p1.dx - p0.dx) * t2 / dist,
+                  p0.dy + (p1.dy - p0.dy) * t2 / dist),
+              line,
+            );
+            t += 7;
+          }
         }
-        pen = true;
       }
-      canvas.drawPath(path, line);
       final dot = Paint()..color = color;
       for (var i = 0; i < n; i++) {
         final v = pick(series.points[i]);
@@ -948,7 +1361,7 @@ class _ReportChartPainter extends CustomPainter {
       }
     }
 
-    if (series.isBars) {
+    if (series.isBars || series.key == 'calories') {
       final bar = Paint()..color = pal.accent;
       final bw = (w / n) * 0.62;
       for (var i = 0; i < n; i++) {
@@ -961,8 +1374,10 @@ class _ReportChartPainter extends CustomPainter {
         );
       }
     } else if (series.isBloodPressure) {
+      // Combined plot (spec §6): systolic solid accent,
+      // diastolic dashed accent on the same axes.
       plotLine((p) => p.systolic, pal.accent);
-      plotLine((p) => p.diastolic, pal.muted);
+      plotLine((p) => p.diastolic, pal.accent, dashed: true);
     } else {
       plotLine((p) => p.value, pal.accent);
     }
