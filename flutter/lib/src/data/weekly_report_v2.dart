@@ -201,6 +201,30 @@ List<dynamic> _asList(Object? v) => v is List ? v : const [];
 
 String _asString(Object? v) => v?.toString() ?? '';
 
+/// Loose boolean read, mirroring the server's `looseBool`
+/// (dailySummary.js precedent, ACCEPTANCE §1): booleans pass
+/// through, the strings 'true'/'false' (any case) parse, numbers
+/// are true when non-zero, everything else is null (absent).
+bool? reportLooseBool(Object? v) {
+  if (v is bool) return v;
+  if (v is num) return v != 0;
+  if (v is String) {
+    final t = v.trim().toLowerCase();
+    if (t == 'true') return true;
+    if (t == 'false') return false;
+  }
+  return null;
+}
+
+/// Compact sleep duration (standing format rule): whole hours
+/// and minutes with no padding or spaces — `7h6m`. Zero hours
+/// prints minutes only (`45m`); zero minutes prints `7h0m`.
+String formatSleepCompact(int minutes) {
+  final h = minutes ~/ 60;
+  final m = minutes % 60;
+  return h == 0 ? '${m}m' : '${h}h${m}m';
+}
+
 /// One scorecard cell: the server's value + n + its `display`
 /// string. Renderers print [display] verbatim and never re-round.
 class ComputedCell {
@@ -431,24 +455,156 @@ ComputedMedChange? selectLatestPriorChange(List<ComputedMedChange> latestPrior) 
 /// exactly as recorded; frequency verbatim or ABSENT — never
 /// inferred (Ruling 7.4: ivabradine prints dose with no frequency
 /// segment when the record's frequency is blank).
+///
+/// Designed-report package (ACCEPTANCE §1): the entry now also
+/// carries [isPresent] and [endDate] (plus the deleted/archived
+/// flags and [updatedAt]) so the app can apply the SAME
+/// current-medications filter the server applies at emit —
+/// protecting device-cached payloads generated before the server
+/// fix from printing discontinued medications as current.
 class ComputedMedication {
   final String name;
   final String dose;
   final String frequency;
-  const ComputedMedication(
-      {required this.name, required this.dose, required this.frequency});
+  final bool? isPresent;
+  final String endDate;
+  final String startDate;
+  final bool isDeleted;
+  final bool isArchived;
+  final int updatedAt;
+  const ComputedMedication({
+    required this.name,
+    required this.dose,
+    required this.frequency,
+    this.isPresent,
+    this.endDate = '',
+    this.startDate = '',
+    this.isDeleted = false,
+    this.isArchived = false,
+    this.updatedAt = 0,
+  });
 
   factory ComputedMedication.fromJson(Map<String, dynamic> j) =>
       ComputedMedication(
         name: _asString(j['name']),
         dose: _asString(j['dose']),
         frequency: _asString(j['frequency']),
+        isPresent: reportLooseBool(j['isPresent']),
+        endDate: _asString(j['endDate']),
+        startDate: _asString(j['startDate']),
+        isDeleted: reportLooseBool(j['isDeleted']) == true ||
+            reportLooseBool(j['deleted']) == true,
+        isArchived: reportLooseBool(j['isArchived']) == true ||
+            reportLooseBool(j['archived']) == true,
+        updatedAt: (j['updatedAt'] as num?)?.toInt() ??
+            DateTime.tryParse(_asString(j['updatedAt']))
+                    ?.millisecondsSinceEpoch ??
+            0,
       );
 
-  /// The appendix list line: `Name dose` plus ` (frequency)` only
-  /// when the record carries a frequency string.
-  String get listLine =>
-      frequency.trim().isEmpty ? '$name $dose' : '$name $dose ($frequency)';
+  /// The appendix list line: the ONE ruled current-med form,
+  /// identical to [designedLine] — `Name dose · frequency`, blank
+  /// frequency prints nothing extra (Juno delta ruling, Dec 1,
+  /// 2026: the appendix paren form `(frequency)` is retired, so
+  /// every current-med list — Patient summary, Med analysis top
+  /// list, Appendix — prints the same A2 form on every surface).
+  String get listLine => designedLine;
+
+  /// The designed-report line: `Name dose · frequency` — the
+  /// frequency prints EXACTLY as stored; a blank frequency prints
+  /// nothing extra (no separator, no placeholder).
+  String get designedLine => frequency.trim().isEmpty
+      ? '$name $dose'.trim()
+      : '${'$name $dose'.trim()} · ${frequency.trim()}';
+
+  /// Whether this entry is a CURRENT medication at [asOf]
+  /// (ACCEPTANCE §1 semantics, the dailySummary.js precedent):
+  /// deleted/archived entries are out; `isPresent == false` is
+  /// out; a past [endDate] is out regardless; when [isPresent]
+  /// is absent, a non-empty endDate other than 'present' that
+  /// has passed is out.
+  bool isCurrentAt(DateTime asOf) {
+    if (isDeleted || isArchived) return false;
+    if (isPresent == false) return false;
+    final end = endDate.trim();
+    if (end.isNotEmpty && end.toLowerCase() != 'present') {
+      final endDay = parseMedEndDate(end);
+      if (endDay != null) {
+        final endDateOnly = DateTime(endDay.year, endDay.month, endDay.day);
+        final asOfDay = DateTime(asOf.year, asOf.month, asOf.day);
+        if (endDateOnly.isBefore(asOfDay)) return false;
+      } else if (isPresent == null) {
+        return false;
+      }
+    }
+    return true;
+  }
+}
+
+/// Parses a medication endDate in any shape production carries:
+/// ISO (`2026-11-16`), or the display form (`Nov 16, 2026` —
+/// Mason's server lane confirmed production rows carry display
+/// dates). 'present' and empty are handled by the caller as
+/// no-end; an unparseable value returns null.
+DateTime? parseMedEndDate(String raw) {
+  final t = raw.trim();
+  if (t.isEmpty) return null;
+  final iso = DateTime.tryParse(t);
+  if (iso != null) return iso;
+  final m = RegExp(r'^([A-Za-z]+)\.?\s+(\d{1,2}),\s*(\d{4})$').firstMatch(t);
+  if (m == null) return null;
+  final name = m.group(1)!.toLowerCase();
+  var month = _monthShort.indexWhere((e) => e.toLowerCase() == name) + 1;
+  if (month == 0) {
+    month = _monthFull.indexWhere((e) => e.toLowerCase() == name) + 1;
+  }
+  if (month == 0) return null;
+  return DateTime(int.parse(m.group(3)!), month, int.parse(m.group(2)!));
+}
+
+/// The dedupe key, mirroring the server's medDedupeKey
+/// (reportV2.js) EXACTLY (Vera C8): the name is trimmed,
+/// lower-cased, and its internal whitespace collapsed; the dose
+/// is trimmed, lower-cased, stripped of ALL spaces ('10mg' and
+/// '10 mg' collide), and a leading decimal point gains its zero
+/// ('.05' and '0.05' collide — the server's /^(\d*\.)/ → '0.'
+/// rewrite, mirrored verbatim).
+String _medDedupeKey(String name, String dose) {
+  final n = name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+  final d = dose
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'\s+'), '')
+      .replaceFirst(RegExp(r'^\d*\.'), '0.');
+  return '$n|$d';
+}
+
+/// The ACCEPTANCE §1 current-medications filter, applied to a
+/// parsed list: drops non-current entries (see
+/// [ComputedMedication.isCurrentAt]), then collapses same-drug
+/// duplicates (name+dose, normalized) keeping the entry with the
+/// latest [ComputedMedication.updatedAt]. Survivors keep their
+/// original list order.
+List<ComputedMedication> filterCurrentMedications(
+  List<ComputedMedication> meds, {
+  DateTime? asOf,
+}) {
+  final now = asOf ?? DateTime.now();
+  final survivors = [for (final m in meds) if (m.isCurrentAt(now)) m];
+  final bestByKey = <String, int>{};
+  for (var i = 0; i < survivors.length; i++) {
+    final m = survivors[i];
+    final key = _medDedupeKey(m.name, m.dose);
+    final prev = bestByKey[key];
+    if (prev == null || m.updatedAt >= survivors[prev].updatedAt) {
+      bestByKey[key] = i;
+    }
+  }
+  final keep = bestByKey.values.toSet();
+  return [
+    for (var i = 0; i < survivors.length; i++)
+      if (keep.contains(i)) survivors[i],
+  ];
 }
 
 /// One notable day (SPEC §1.3): date, selecting slots, grid facts.
@@ -859,6 +1015,288 @@ class ComputedRollupBucket {
   }
 }
 
+
+// ── Designed-report computed sections (ACCEPTANCE §4/§5) ────────
+//
+// Models for the sections the designed renderer (PDF + in-app)
+// consumes directly from computedMetrics. All parse tolerantly:
+// the server (Mason's lane) emits these blocks; older objects
+// without them parse to empty and the sections drop out.
+
+/// The report's resolved focus (ACCEPTANCE §5): the labels it
+/// used, the exact line it prints, and where the focus came from
+/// ('inferred' | 'saved').
+class ComputedFocus {
+  final List<String> labels;
+  final String printedLine;
+  final String source;
+  const ComputedFocus(
+      {this.labels = const [], this.printedLine = '', this.source = ''});
+
+  bool get isPresent => printedLine.isNotEmpty || labels.isNotEmpty;
+
+  factory ComputedFocus.fromJson(Map<String, dynamic> j) => ComputedFocus(
+        labels: [for (final v in _asList(j['labels'])) _asString(v)]
+          ..removeWhere((v) => v.isEmpty),
+        printedLine: _asString(j['printedLine']),
+        source: _asString(j['source']),
+      );
+}
+
+/// Improvements and areas of concern (ACCEPTANCE §4): two plain
+/// lists derived from the scorecard trends. Entries may arrive as
+/// strings or as maps carrying a label/text line.
+class ComputedImprovementsConcerns {
+  final List<String> better;
+  final List<String> worse;
+  const ComputedImprovementsConcerns(
+      {this.better = const [], this.worse = const []});
+
+  bool get isEmpty => better.isEmpty && worse.isEmpty;
+
+  static List<String> _lines(Object? v) => [
+        for (final e in _asList(v))
+          if (e is String && e.trim().isNotEmpty)
+            e.trim()
+          else if (_asMap(e) != null && _lineOf(_asMap(e)!).isNotEmpty)
+            _lineOf(_asMap(e)!),
+      ];
+
+  /// One server improvements/concerns item: `{label, display}`
+  /// (reportV2.js buildImprovementsConcerns) prints in the
+  /// server's own line form `label: display` — the values ride
+  /// along, never dropped (Vera C2). Bare label/display/text
+  /// shapes degrade to whichever field they carry.
+  static String _lineOf(Map<String, dynamic> m) {
+    final label = _asString(m['label']);
+    final display = _asString(m['display'] ?? m['text']);
+    if (label.isNotEmpty && display.isNotEmpty) return '$label: $display';
+    return display.isNotEmpty ? display : label;
+  }
+
+  factory ComputedImprovementsConcerns.fromJson(
+          Map<String, dynamic> j) =>
+      ComputedImprovementsConcerns(
+        better: _lines(j['better'] ?? j['improvements']),
+        worse: _lines(j['worse'] ?? j['concerns']),
+      );
+}
+
+/// One long-term trends row (ACCEPTANCE §4): an earlier ~90-day
+/// window against the last 30 days, as display strings.
+class ComputedTrendRow {
+  final String metric;
+  final String earlier;
+  final String recent;
+  final String direction;
+  const ComputedTrendRow(
+      {this.metric = '',
+      this.earlier = '',
+      this.recent = '',
+      this.direction = ''});
+
+  factory ComputedTrendRow.fromJson(Map<String, dynamic> j) =>
+      ComputedTrendRow(
+        metric: _asString(j['metric'] ?? j['label']),
+        // The server's emitted names are earlierDisplay /
+        // recentDisplay (reportV2.js buildLongTermTrends) — they
+        // win; the earlier invented aliases stay as fallbacks
+        // (Vera C2).
+        earlier: _asString(
+            j['earlierDisplay'] ?? j['earlier'] ?? j['prior'] ?? j['before']),
+        recent: _asString(
+            j['recentDisplay'] ?? j['recent'] ?? j['current'] ?? j['after']),
+        direction: _asString(j['direction'] ?? j['trend']),
+      );
+}
+
+/// One medication-and-intervention analysis row (ACCEPTANCE §4):
+/// one per CURRENT medication — when it started/changed and the
+/// before/after picture, plus the same-day overlap statement
+/// where the server carries one.
+class ComputedMedAnalysisRow {
+  final String name;
+  final String dose;
+  final String frequency;
+  final String startedOrChanged;
+  final String picture;
+  final String overlap;
+  const ComputedMedAnalysisRow(
+      {this.name = '',
+      this.dose = '',
+      this.frequency = '',
+      this.startedOrChanged = '',
+      this.picture = '',
+      this.overlap = ''});
+
+  String get titleLine {
+    final head = '$name $dose'.trim();
+    return frequency.trim().isEmpty ? head : '$head · ${frequency.trim()}';
+  }
+
+  factory ComputedMedAnalysisRow.fromJson(Map<String, dynamic> j) =>
+      ComputedMedAnalysisRow(
+        name: _asString(j['name'] ?? j['drugName']),
+        dose: _asString(j['dose']),
+        frequency: _asString(j['frequency']),
+        startedOrChanged:
+            _asString(j['startedOrChanged'] ?? j['change'] ?? j['when']),
+        picture: _pictureOf(j),
+        overlap: _asString(j['overlap'] ?? j['overlapStatement']),
+      );
+
+  /// The before/after picture line. The server emits the pair as
+  /// beforeDisplay / afterDisplay (reportV2.js buildMedAnalysis)
+  /// and its PDF prints `Before: X · After: Y` — the app composes
+  /// the identical line from the pair (Vera C2). A legacy
+  /// single-string picture, when carried, wins verbatim.
+  static String _pictureOf(Map<String, dynamic> j) {
+    final legacy =
+        _asString(j['picture'] ?? j['beforeAfter'] ?? j['summary'] ?? j['text']);
+    if (legacy.isNotEmpty) return legacy;
+    final before = j['beforeDisplay'];
+    final after = j['afterDisplay'];
+    if (before == null && after == null) return '';
+    return 'Before: ${_asString(before)} · After: ${_asString(after)}';
+  }
+}
+
+/// One finding-card item (Patterns and Log data share this shape):
+/// a label, its evidence, and an avenue where one applies.
+class ComputedFindingItem {
+  final String label;
+  final String evidence;
+  final String avenue;
+  const ComputedFindingItem(
+      {this.label = '', this.evidence = '', this.avenue = ''});
+
+  factory ComputedFindingItem.fromJson(Map<String, dynamic> j) =>
+      ComputedFindingItem(
+        label: _asString(j['label'] ?? j['title']),
+        evidence: _asString(j['evidence'] ?? j['detail'] ?? j['text']),
+        avenue: _asString(j['avenue']),
+      );
+}
+
+/// One data-availability entry (ACCEPTANCE §4): a source, its
+/// status line, and its freshness — the latest date it carries.
+class ComputedAvailabilityEntry {
+  final String source;
+  final String status;
+  final String latestDate;
+  const ComputedAvailabilityEntry(
+      {this.source = '', this.status = '', this.latestDate = ''});
+
+  factory ComputedAvailabilityEntry.fromJson(Map<String, dynamic> j) =>
+      ComputedAvailabilityEntry(
+        // The server emits {key, statusText, latestDate} under
+        // the top-level `availability` key (reportService.js) —
+        // the key is labeled with the server's availabilityPdfLabel
+        // rule (Vera C2). Legacy {source, status} shapes still
+        // parse.
+        source: _asString(j['source'] ??
+            _availabilityLabel(j['key']) ??
+            j['label'] ??
+            j['name']),
+        status: _asString(j['statusText'] ?? j['status'] ?? j['display']),
+        latestDate: _asString(j['latestDate'] ?? j['latest']),
+      );
+
+  /// The server's availabilityPdfLabel (pdfReport.js): dailyScore
+  /// and bloodPressure carry ruled display forms; any other key
+  /// capitalizes its first letter.
+  static String? _availabilityLabel(Object? key) {
+    final k = _asString(key);
+    if (k.isEmpty) return null;
+    if (k == 'dailyScore') return 'Daily Score';
+    if (k == 'bloodPressure') return 'Blood pressure';
+    return k[0].toUpperCase() + k.substring(1);
+  }
+
+  /// The server's printed line form (pdfReport.js §15):
+  /// `Source: status · Latest: {full date}` — the §4 freshness
+  /// date rides every entry that carries one.
+  String get line {
+    final head = status.isEmpty
+        ? source
+        : (source.isEmpty ? status : '$source: $status');
+    if (latestDate.isEmpty) return head;
+    final fresh = 'Latest: ${fullDateLabel(latestDate)}';
+    return head.isEmpty ? fresh : '$head · $fresh';
+  }
+}
+
+/// One chart point: a date plus a value, or a blood-pressure pair.
+class ComputedChartPoint {
+  final String date;
+  final double? value;
+  final double? systolic;
+  final double? diastolic;
+  const ComputedChartPoint(
+      {this.date = '', this.value, this.systolic, this.diastolic});
+
+  bool get hasValue => value != null || systolic != null;
+
+  factory ComputedChartPoint.fromJson(Object? raw) {
+    final m = _asMap(raw);
+    if (m == null) {
+      return ComputedChartPoint(
+          value: raw is num ? raw.toDouble() : null);
+    }
+    final v = m['value'];
+    final vm = _asMap(v);
+    double? numOf(Object? x) => x is num ? x.toDouble() : null;
+    return ComputedChartPoint(
+      date: _asString(m['date']),
+      value: vm == null ? numOf(v) : null,
+      systolic: numOf(m['systolic'] ?? vm?['systolic'] ?? vm?['sys']),
+      diastolic: numOf(m['diastolic'] ?? vm?['diastolic'] ?? vm?['dia']),
+    );
+  }
+}
+
+/// One drawn-chart series (ACCEPTANCE §3): the unified six plus
+/// spikeCount, calories, and bloodPressure where data supports.
+/// Values are display-rounded at parse (whole numbers for the
+/// biometric series) so no renderer can print a raw float.
+class ComputedChartSeries {
+  final String key;
+  final String title;
+  final List<ComputedChartPoint> points;
+  final double? normalRef;
+  final String normalDisplay;
+  const ComputedChartSeries(
+      {required this.key,
+      required this.title,
+      required this.points,
+      this.normalRef,
+      this.normalDisplay = ''});
+
+  bool get isBloodPressure => key == 'bloodPressure';
+  bool get isBars => key == 'spikeCount';
+
+  /// Non-null plotted values (BP counts a point when either
+  /// component exists).
+  int get plottedCount => points.where((p) => p.hasValue).length;
+
+  static const titles = <String, String>{
+    'dailyScore': 'Daily Score',
+    'restingHr': 'Resting heart rate',
+    'hrv': 'HRV',
+    'sleepMinutes': 'Sleep',
+    'minutesOver100': 'Minutes over 100 bpm',
+    'peakHr': 'Peak heart rate',
+    'spikeCount': 'HR spikes (count)',
+    'calories': 'Calories',
+    'bloodPressure': 'Blood pressure',
+  };
+
+  /// Display form for one value of this series: sleep renders in
+  /// the compact standing format; everything else is whole.
+  String formatValue(double v) =>
+      key == 'sleepMinutes' ? formatSleepCompact(v.round()) : '${v.round()}';
+}
+
 /// The server computed-metrics object (SPEC §1.3), parsed
 /// tolerantly: unknown/missing sub-objects degrade to empty, a
 /// missing object parses to null (legacy reports keep their v1
@@ -893,6 +1331,27 @@ class ComputedMetrics {
   /// legacy (pre-unification) objects, whose renderers fall back
   /// to the shipped 7-day forms.
   final Map<String, dynamic> labels;
+
+  /// Designed-report blocks (ACCEPTANCE §4/§5), parsed tolerantly
+  /// — empty on objects that predate them.
+  final ComputedFocus focus;
+  final ComputedImprovementsConcerns improvementsConcerns;
+  final List<ComputedTrendRow> longTermTrends;
+
+  /// The long-term trends column headers the server carries
+  /// (`earlierLabel` / `recentLabel` on its longTermTrends
+  /// object); the shipped forms are the fallbacks.
+  final String longTermEarlierLabel;
+  final String longTermRecentLabel;
+  final List<ComputedMedAnalysisRow> medAnalysis;
+
+  /// The medAnalysis object's top-level same-day overlap
+  /// statement (reportV2.js buildMedAnalysis), printed once
+  /// after the analysis rows; '' when the server carries none.
+  final String medAnalysisOverlap;
+  final List<ComputedFindingItem> logData;
+  final List<ComputedAvailabilityEntry> dataAvailability;
+  final Map<String, dynamic> patientSummary;
   final String? normalNoteText;
   final String? allTimeNoteText;
   final ComputedPatterns? patterns;
@@ -918,6 +1377,16 @@ class ComputedMetrics {
     required this.correlations,
     required this.raw,
     this.labels = const {},
+    this.focus = const ComputedFocus(),
+    this.improvementsConcerns = const ComputedImprovementsConcerns(),
+    this.longTermTrends = const [],
+    this.longTermEarlierLabel = 'Earlier',
+    this.longTermRecentLabel = 'Last 30 days',
+    this.medAnalysis = const [],
+    this.medAnalysisOverlap = '',
+    this.logData = const [],
+    this.dataAvailability = const [],
+    this.patientSummary = const {},
     this.normalNoteText,
     this.allTimeNoteText,
     this.patterns,
@@ -1004,10 +1473,23 @@ class ComputedMetrics {
       medChangesLatestPriorNamed: _asMap(med['latestPriorNamed']) == null
           ? null
           : ComputedMedChange.fromJson(_asMap(med['latestPriorNamed'])!),
-      currentMedications: [
-        for (final r in _asList(med['currentMedications']))
-          if (_asMap(r) != null) ComputedMedication.fromJson(_asMap(r)!),
-      ],
+      currentMedications: filterCurrentMedications(
+        [
+          for (final r in _asList(med['currentMedications']))
+            if (_asMap(r) != null) ComputedMedication.fromJson(_asMap(r)!),
+          // Mason's medAnalysis object carries the filtered
+          // current-med list at its top; it is the fallback source
+          // when medChanges carries none.
+          if (_asList(med['currentMedications']).isEmpty)
+            for (final r in _asList(
+                _asMap(j['medAnalysis'])?['currentMedications']))
+              if (_asMap(r) != null) ComputedMedication.fromJson(_asMap(r)!),
+        ],
+        // Vera C8: the defensive filter's asOf is the report's
+        // own range end (the server's rule), never device-now —
+        // a past-range report must judge currency as of its end.
+        asOf: DateTime.tryParse(_asString(range['end'])),
+      ),
       grid: [
         for (final r in _asList(j['grid']))
           if (_asMap(r) != null) ComputedGridDay.fromJson(_asMap(r)!),
@@ -1044,7 +1526,165 @@ class ComputedMetrics {
       gridRollupLegend: rollup == null ? null : rollup['legend'] as String?,
       gridRollupCoverageNote:
           rollup == null ? null : rollup['coverageNote'] as String?,
+      focus: _asMap(j['focus']) == null
+          ? const ComputedFocus()
+          : ComputedFocus.fromJson(_asMap(j['focus'])!),
+      improvementsConcerns: _asMap(j['improvementsConcerns']) == null
+          ? const ComputedImprovementsConcerns()
+          : ComputedImprovementsConcerns.fromJson(
+              _asMap(j['improvementsConcerns'])!),
+      longTermTrends: [
+        for (final r in _asList(_asMap(j['longTermTrends'])?['rows'] ??
+            j['longTermTrends']))
+          if (_asMap(r) != null) ComputedTrendRow.fromJson(_asMap(r)!),
+      ],
+      longTermEarlierLabel:
+          _asString(_asMap(j['longTermTrends'])?['earlierLabel']).isNotEmpty
+              ? _asString(_asMap(j['longTermTrends'])?['earlierLabel'])
+              : 'Earlier',
+      longTermRecentLabel:
+          _asString(_asMap(j['longTermTrends'])?['recentLabel']).isNotEmpty
+              ? _asString(_asMap(j['longTermTrends'])?['recentLabel'])
+              : 'Last 30 days',
+      medAnalysis: [
+        for (final r in _asList(
+            _asMap(j['medAnalysis'])?['rows'] ?? j['medAnalysis']))
+          if (_asMap(r) != null) ComputedMedAnalysisRow.fromJson(_asMap(r)!),
+      ],
+      medAnalysisOverlap:
+          _asString(_asMap(j['medAnalysis'])?['overlapStatement']),
+      logData: [
+        for (final r in _asList(
+            _asMap(j['logData'])?['items'] ?? j['logData']))
+          if (_asMap(r) != null) ComputedFindingItem.fromJson(_asMap(r)!)
+          else if (r is String && r.trim().isNotEmpty)
+            ComputedFindingItem(label: r.trim()),
+      ],
+      dataAvailability: [
+        // The server's key is `availability` (reportService.js);
+        // the invented `dataAvailability` key stays as a fallback
+        // for cached objects (Vera C2).
+        for (final r in _asList(j['availability'] ?? j['dataAvailability']))
+          if (_asMap(r) != null)
+            ComputedAvailabilityEntry.fromJson(_asMap(r)!),
+      ],
+      patientSummary:
+          _asMap(j['patientSummary']) ?? _asMap(j['summary']) ?? const {},
     );
+  }
+
+  /// The drawn-chart series in ruled order (ACCEPTANCE §3): the
+  /// unified six, then spikeCount, calories, bloodPressure —
+  /// only series with at least two plotted points survive (an
+  /// absent or thin series drops out; never an empty chart).
+  List<ComputedChartSeries> get chartSeriesList {
+    final series = _asMap(charts['series']) ?? const {};
+    final normalRef = _asMap(charts['normalRef']) ?? const {};
+    const order = [
+      'dailyScore', 'restingHr', 'hrv', 'sleepMinutes',
+      'minutesOver100', 'peakHr', 'spikeCount', 'calories',
+      'bloodPressure',
+    ];
+    final out = <ComputedChartSeries>[];
+    for (final key in order) {
+      final rawPoints = _asList(series[key]);
+      if (rawPoints.isEmpty) continue;
+      final points = [
+        for (final p in rawPoints) ComputedChartPoint.fromJson(p),
+      ];
+      final refRaw = normalRef[key];
+      final refMap = _asMap(refRaw);
+      final normalRefValue = refMap != null
+          ? (refMap['value'] as num?)?.toDouble()
+          : (refRaw as num?)?.toDouble();
+      final normalDisplay =
+          refMap == null ? '' : _asString(refMap['display']);
+      if (key == 'bloodPressure') {
+        // Mason's server PDF renders BP as TWO charts (Systolic
+        // and Diastolic); the app mirrors that. Server points
+        // carry value = systolic plus systolic/diastolic fields.
+        for (final (suffix, title, pick) in <(String, String, double? Function(ComputedChartPoint))>[
+          ('Systolic', 'Blood pressure (systolic)', (pt) => pt.systolic ?? pt.value),
+          ('Diastolic', 'Blood pressure (diastolic)', (pt) => pt.diastolic),
+        ]) {
+          final split = ComputedChartSeries(
+            key: 'bloodPressure$suffix',
+            title: title,
+            points: [
+              for (final pt in points)
+                ComputedChartPoint(date: pt.date, value: pick(pt)),
+            ],
+          );
+          if (split.plottedCount >= 2) out.add(split);
+        }
+        continue;
+      }
+      final built = ComputedChartSeries(
+        key: key,
+        title: ComputedChartSeries.titles[key] ?? key,
+        points: points,
+        normalRef: normalRefValue,
+        normalDisplay: normalDisplay,
+      );
+      if (built.plottedCount >= 2) out.add(built);
+    }
+    return out;
+  }
+
+  /// Grid granularity (ACCEPTANCE §6): the server's carried
+  /// value wins; otherwise derived from the range length —
+  /// day (≤14d) | week (15–98d) | month (>98d).
+  String get gridGranularity {
+    // Mason's server lane emits the top-level `gridGranularity`
+    // (mirrored in labels) — it wins over every other source.
+    final top = raw['gridGranularity'];
+    if (top is String && top.isNotEmpty) return top;
+    final fromLabels = _label('gridGranularity');
+    if (fromLabels != null) return fromLabels;
+    final carried = _asMap(raw['gridRollup'])?['granularity'];
+    if (carried is String && carried.isNotEmpty) return carried;
+    if (rangeDays <= 14) return 'day';
+    if (rangeDays <= 98) return 'week';
+    return 'month';
+  }
+
+  /// The grid section's title for the active granularity.
+  String get designedGridTitle => switch (gridGranularity) {
+        'month' => 'Month by month',
+        'week' => 'Week by week',
+        _ => gridSectionTitle,
+      };
+
+  /// The report's rendered care-team questions (server-carried
+  /// strings win; anchors fill otherwise) — the single list both
+  /// designed surfaces number and print.
+  List<String> get renderedQuestions {
+    final fromAnchors = <String>[
+      for (final a in questionAnchors)
+        if (a.question.isNotEmpty) a.question,
+    ];
+    if (fromAnchors.isNotEmpty) return fromAnchors;
+    return [
+      for (final q in _asList(raw['questions']))
+        if (_asString(q).isNotEmpty) _asString(q),
+    ];
+  }
+
+  /// Patient-summary lines the object carries (conditions, key
+  /// facts) as (label, text) pairs, tolerantly read.
+  List<(String, String)> get patientSummaryFacts {
+    final out = <(String, String)>[];
+    void add(String label, Object? v) {
+      if (v is List && v.isNotEmpty) {
+        out.add((label, [for (final e in v) _asString(e)].join(' · ')));
+      } else if (v is String && v.trim().isNotEmpty) {
+        out.add((label, v.trim()));
+      }
+    }
+
+    add('Conditions', patientSummary['conditions'] ?? raw['conditions']);
+    add('Key facts', patientSummary['keyFacts']);
+    return out;
   }
 
   ComputedScorecardRow? rowByKey(String key) {
@@ -1094,10 +1734,20 @@ class ComputedMetrics {
 
   /// Juno §1.6 changed-section title, from the labels block.
   String get changedSectionTitle =>
-      _label('changedSectionTitle') ?? 'What changed this week';
+      _label('changedSectionTitle') ?? 'What medication changed this week';
 
   /// Juno §1.7 no-changes line, from the labels block.
   String get noChangesText => _label('noChangesLine') ?? weeklyV2NoChangesText;
+
+  /// The report's disclaimer text: the server-carried string
+  /// wins, the ruled verbatim fallback otherwise. Printed
+  /// exactly once, inside the Verdict block (Ruling 1.4 — Juno
+  /// F1); no renderer prints a standalone Disclaimer section.
+  String get disclaimerText =>
+      (raw['disclaimer'] is String &&
+              (raw['disclaimer'] as String).isNotEmpty)
+          ? raw['disclaimer'] as String
+          : weeklyV2Disclaimer;
 
   /// Juno §3a grid section title (`Day by day` ≤14 days,
   /// `Week by week` past it), from the labels block when carried.
@@ -1709,4 +2359,25 @@ String buildWeeklyReportV2Text(ComputedMetrics m) {
     }
   }
   return b.toString();
+}
+
+/// The improvements/concerns block the designed surfaces print:
+/// the server's computed block when carried, else a deterministic
+/// derivation from the scorecard trends (ACCEPTANCE §4 — Better
+/// rows list under Improvements, Worse rows under Areas of
+/// concern, each as `Label: this period (normal …)`).
+ComputedImprovementsConcerns designedImprovements(ComputedMetrics m) {
+  if (!m.improvementsConcerns.isEmpty) return m.improvementsConcerns;
+  String line(ComputedScorecardRow r) =>
+      '${r.label}: ${r.period.display} (his normal ${r.displayNormal.display})';
+  return ComputedImprovementsConcerns(
+    better: [
+      for (final r in m.scorecard)
+        if (r.trend == 'Better') line(r),
+    ],
+    worse: [
+      for (final r in m.scorecard)
+        if (r.trend == 'Worse') line(r),
+    ],
+  );
 }

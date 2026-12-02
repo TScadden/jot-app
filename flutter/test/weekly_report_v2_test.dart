@@ -461,7 +461,13 @@ void main() {
 
   group('What changed (Ruling 6)', () {
     test('no-changes row + most-recent line + appointment line', () {
-      final lines = section('What changed this week').lines;
+      // SUPERSEDED (Dec 1, 2026, Juno copy ruling — Vera C6): the
+      // changed-section fallback title is now the ruled
+      // 'What medication changed this week' (Juno pass, app
+      // 4e92c78c); the mirror section carries that title, so the
+      // lookup follows it. The mirror functions themselves are
+      // unchanged apart from that already-landed constant.
+      final lines = section('What medication changed this week').lines;
       expect(lines[0], 'Date | Change | Status');
       expect(lines[1], '— | No medication changes this week. | —');
       expect(
@@ -567,7 +573,10 @@ void main() {
               'Nov 11: Desvenlafaxine dose 50 mg → 100 mg + MOTS-c started'));
       final app = appendix.firstWhere((s) => s.title == 'Appendix');
       expect(app.lines.first, 'Current Medications and Supplements');
-      expect(app.lines, contains('Desvenlafaxine 100 mg (once daily)'));
+      // Superseded (Juno delta ruling, Dec 1, 2026): the appendix
+      // med list now prints the one ruled form `Name dose ·
+      // frequency`; the old paren form expectation is retired.
+      expect(app.lines, contains('Desvenlafaxine 100 mg · once daily'));
       expect(app.lines, contains('MOTS-c 10 mg'));
     });
   });

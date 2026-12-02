@@ -1555,6 +1555,51 @@ class TabsBackend {
   /// body → decoded JSON object, or null on any failure. Used by the
   /// AI-backed tools (food checker, tips, coach). The token is used
   /// only in the header; never logged.
+  /// Designed Report package (Mason's server lane, Dec 1,
+  /// 2026): the report-preferences endpoints.
+  /// `GET /api/report-preferences` →
+  /// `{focusLabels: string[]|null, theme: 'light'|'dark'}`.
+  /// Null on any failure.
+  Future<({List<String>? focusLabels, String theme})?>
+      fetchReportPreferences() async {
+    final body = await _getJson('/api/report-preferences');
+    if (body == null) return null;
+    final rawLabels = body['focusLabels'];
+    return (
+      focusLabels: rawLabels is List
+          ? [for (final e in rawLabels) e.toString()]
+          : null,
+      theme: body['theme'] == 'dark' ? 'dark' : 'light',
+    );
+  }
+
+  /// `PUT /api/report-preferences` with either field optional:
+  /// focusLabels null/[] clears the saved focus (inference
+  /// resumes); theme saves the PDF theme choice. True on HTTP
+  /// 200.
+  Future<bool> saveReportPreferences({
+    List<String>? focusLabels,
+    bool clearFocus = false,
+    String? theme,
+  }) async {
+    final payload = <String, dynamic>{};
+    if (clearFocus) {
+      payload['focusLabels'] = null;
+    } else if (focusLabels != null) {
+      payload['focusLabels'] = focusLabels;
+    }
+    if (theme != null) payload['theme'] = theme;
+    final response = await _sendAuthed((token) => _client.put(
+          Uri.parse('$_baseUrl/api/report-preferences'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode(payload),
+        ));
+    return response?.statusCode == 200;
+  }
+
   Future<Map<String, dynamic>?> postAi(
       String path, Map<String, dynamic> body) async {
     final response = await _sendAuthed((token) => _client.post(
