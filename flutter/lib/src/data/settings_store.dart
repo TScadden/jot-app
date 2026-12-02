@@ -137,6 +137,13 @@ class SettingsStore extends ChangeNotifier {
       'progress_report_appointment_date';
   static const reportAppointmentTypeKey =
       'progress_report_appointment_type';
+  // Appointment Prep Automation (Package B, Dec 2026): the armed
+  // appointment-prep list (JSON) that supersedes the legacy
+  // single-date keys above. The legacy keys remain only as the
+  // migration source (see appointment_prep.dart). Device-only,
+  // account-bound like the legacy keys: wiped by [clear] and by
+  // the account-identity wipe.
+  static const reportAppointmentsV1Key = 'progress_report_appointments_v1';
   // Background Generation package (2026-11-24, Juno Flag BG-4):
   // the epoch-ms instant the user last tapped "Not now" on the
   // weekly background-access ask. The ask is suppressed for
@@ -506,6 +513,35 @@ class SettingsStore extends ChangeNotifier {
   Future<void> setReportAppointmentType(String v) =>
       _write(reportAppointmentTypeKey, v);
 
+  /// The armed appointment-prep list as a raw JSON string, or
+  /// null when the key was never written (the migration signal —
+  /// see appointment_prep.dart). A storage failure reads as null;
+  /// the migration then re-runs on a later load, and it is
+  /// idempotent, so a re-run is harmless.
+  Future<String?> getReportAppointmentsV1() async {
+    try {
+      final v = await _read(reportAppointmentsV1Key);
+      return (v == null || v.isEmpty) ? null : v;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> setReportAppointmentsV1(String? json) => json == null
+      ? _delete(reportAppointmentsV1Key)
+      : _write(reportAppointmentsV1Key, json);
+
+  /// Deletes BOTH legacy single-appointment keys (the Package B
+  /// migration's cleanup step). Never throws.
+  Future<void> clearReportAppointmentLegacy() async {
+    try {
+      await _delete(reportAppointmentDateKey);
+    } catch (_) {}
+    try {
+      await _delete(reportAppointmentTypeKey);
+    } catch (_) {}
+  }
+
   /// The background-access ask's dismissal stamp (epoch ms), or
   /// null when the ask was never dismissed. A storage failure
   /// reads as never-dismissed (the ask may show; it can never be
@@ -729,6 +765,7 @@ class SettingsStore extends ChangeNotifier {
     appleAccountEmailKey,
     reportAppointmentDateKey,
     reportAppointmentTypeKey,
+    reportAppointmentsV1Key,
   ];
 
   /// Wipes ONLY the account-identity keys (+ their owner stamp),
@@ -796,6 +833,7 @@ class SettingsStore extends ChangeNotifier {
       reportLastExportKey,
       reportAppointmentDateKey,
       reportAppointmentTypeKey,
+      reportAppointmentsV1Key,
       weeklyBgAskDismissedAtKey,
       deletedCounterIdsKey,
       deletedCounterOwnerKey,
