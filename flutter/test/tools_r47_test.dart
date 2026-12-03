@@ -1040,6 +1040,10 @@ void main() {
       await tester.pump();
       expect(server.logs, hasLength(1)); // no out-of-order second write
       expect(server.deletes, isEmpty);
+      // Dex C12: the long-press during the pending log must not
+      // have opened the edit sheet at all (its rows stay absent).
+      expect(find.text('Delete habit'), findsNothing);
+      expect(find.text('Pick a time'), findsNothing);
 
       gate.complete();
       server.logGate = null;
