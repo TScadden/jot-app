@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'package:tabs_lab/src/data/chest_service.dart';
-import 'package:tabs_lab/src/features/home/chest_drop_presenter.dart';
 import 'package:tabs_lab/src/features/home/chest_open_flow.dart';
 import 'package:tabs_lab/src/theme/lab_black_colors.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -27,7 +26,7 @@ import 'package:tabs_lab/src/theme/notel_colors.dart';
 /// real gem balance, or the network — Vera verifies the fence
 /// and the A10-style isolation test snapshots persistence, the
 /// profile-side records, and the real gem balance around a full
-/// simulated run (open flow plus drop-prompt preview).
+/// simulated run.
 ///
 /// Placement: the entry renders ONLY when the caller gates it on
 /// the signed-in account's pulled `dev_access` flag (the same
@@ -96,9 +95,13 @@ class _ChestSimEntryState extends State<ChestSimEntry> {
     _simBalance = widget.initialBalance;
   }
 
-  /// Play the shipped open flow with the composed script. The
-  /// fabricated opener returns the scripted result for any id;
-  /// the balance sink lands on the simulated balance only.
+  /// Play the shipped open flow with the composed script, the
+  /// way a fresh drop now reaches the user: the AUTO path
+  /// (deferred start — the flow presents on the chest stage and
+  /// the fabricated opener fires on the first chance tap, not on
+  /// entry). The fabricated opener returns the scripted result
+  /// for any id; the balance sink lands on the simulated balance
+  /// only.
   Future<void> _play() async {
     final result = ChestSimEntry.buildSimResult(
       startTier: _tier,
@@ -112,22 +115,8 @@ class _ChestSimEntryState extends State<ChestSimEntry> {
       onBalance: (newBalance) {
         if (mounted) setState(() => _simBalance = newBalance);
       },
+      deferredStart: true,
     );
-  }
-
-  /// Preview the shipped drop prompt with a fabricated drop of
-  /// the chosen tier. The prompt is shown directly as a dialog —
-  /// no drop service, no presenter. "Open now" chains into the
-  /// simulated open flow with the panel's current tier/script
-  /// settings; "Later" just dismisses.
-  Future<void> _previewDrop() async {
-    final openNow = await showDialog<bool>(
-      context: context,
-      builder: (_) => ChestDropPrompt(
-        drop: ChestDrop(id: ChestSimEntry.simChestId, tier: _tier),
-      ),
-    );
-    if (openNow == true && mounted) await _play();
   }
 
   @override
@@ -236,15 +225,6 @@ class _ChestSimEntryState extends State<ChestSimEntry> {
             ),
             onPressed: () => unawaited(_play()),
             child: const Text('Play chest popup'),
-          ),
-        ),
-        const SizedBox(height: 8),
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton(
-            key: const Key('chestSimDropPreviewButton'),
-            onPressed: () => unawaited(_previewDrop()),
-            child: const Text('Preview drop prompt'),
           ),
         ),
       ],
