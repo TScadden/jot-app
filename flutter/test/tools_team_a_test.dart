@@ -32,6 +32,21 @@ Future<void> _pumpScreen(WidgetTester tester, Widget screen) async {
   await tester.pumpAndSettle();
 }
 
+/// Habits mosaic package (§2.3/§2.6): the Habits screen renders
+/// the app's StreakFlame, whose lit flicker ticker repeats forever
+/// by design — even under reduced motion the controller runs, so
+/// `pumpAndSettle` can NEVER return while a streak is alive (the
+/// streak suites pump bounded durations for the same reason).
+/// Habits widget tests therefore settle through a bounded
+/// fake-time window: long enough for the mock fetch to flush and
+/// any sheet/dialog animation (~250ms) to finish.
+Future<void> _pumpHabitsScreen(WidgetTester tester, Widget screen) async {
+  await tester.pumpWidget(MaterialApp(home: screen));
+  for (var i = 0; i < 10; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
+
 void main() {
   // Oct 26, 2026 perf package: the sync-pull/habits caches are STATIC
   // and session-keyed, and every case here reuses the token 'tok' —
@@ -177,7 +192,7 @@ void main() {
   });
 
   group('habits: widget states', () {
-    testWidgets('renders habits with DONE pill and week dots', (tester) async {
+    testWidgets('renders habits with DONE pill and mosaic', (tester) async {
       final today = _dayStr(_today());
       final backend = _backendWith(
         MockClient((_) async => http.Response(
@@ -191,11 +206,15 @@ void main() {
             )),
         token: 'tok',
       );
-      await _pumpScreen(tester, HabitsScreen(backend: backend));
-      expect(find.text('Daily Habits'), findsOneWidget);
+      await _pumpHabitsScreen(tester, HabitsScreen(backend: backend));
+      // §2.6: the AppBar title is "Habits" (was "Daily Habits").
+      expect(find.text('Habits'), findsOneWidget);
       expect(find.text('Drink water'), findsOneWidget);
       expect(find.text('Walk'), findsOneWidget);
       expect(find.text('1/2 DONE'), findsOneWidget);
+      // §2.2: each card carries the mosaic (ship marker key).
+      expect(find.byKey(const ValueKey('habits_mosaic_v1')),
+          findsNWidgets(2));
     });
 
     testWidgets('empty payload → honest empty state', (tester) async {

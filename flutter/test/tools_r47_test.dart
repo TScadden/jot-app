@@ -112,8 +112,13 @@ class _FlakyRefreshBackend extends TabsBackend {
 
   @override
   Future<HabitDto?> createHabit(String title,
-          {String targetTime = 'Anytime'}) async =>
-      HabitDto(id: 'h2', title: title, logs: const [], targetTime: targetTime);
+          {String targetTime = 'Anytime', String? color}) async =>
+      HabitDto(
+          id: 'h2',
+          title: title,
+          logs: const [],
+          targetTime: targetTime,
+          color: color);
 }
 
 /// In-memory stand-in for the habits endpoints.
@@ -168,6 +173,18 @@ class _HabitServer {
 Future<void> _pump(WidgetTester tester, Widget screen) async {
   await tester.pumpWidget(MaterialApp(home: screen));
   await tester.pumpAndSettle();
+}
+
+/// Habits mosaic package (§2.3/§2.6): once a toggle lights a
+/// card's StreakFlame, its flicker ticker repeats forever by
+/// design (even under reduced motion), so `pumpAndSettle` can
+/// never return. Settles that follow a habit toggle use this
+/// bounded fake-time window instead — long enough for mock
+/// writes and sheet/dialog animations (~250ms) to finish.
+Future<void> _settleBounded(WidgetTester tester) async {
+  for (var i = 0; i < 10; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
 }
 
 Map<String, dynamic> _medsRow() => {
@@ -622,7 +639,10 @@ void main() {
     Widget screen(_HabitServer server) => HabitsScreen(
         backend: _backendWith(server.client(), token: 'tok'));
 
-    testWidgets('add via the inline field posts and refreshes the list',
+    // Habits mosaic package (§2.5): creation moved from the inline
+    // top field to the dashed button's creation sheet; the sheet
+    // sends the default picked color with the create.
+    testWidgets('add via the creation sheet posts and refreshes the list',
         (tester) async {
       final server = _HabitServer([
         {'id': 'h1', 'title': 'Drink water', 'logs': <String>[]},
@@ -630,33 +650,44 @@ void main() {
       await _pump(tester, screen(server));
       expect(find.text('Drink water'), findsOneWidget);
 
+      await tester.tap(find.text('+ Add new routine habit...'));
+      await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '  Meditate  ');
-      await tester.tap(find.byIcon(Icons.add_circle));
+      await tester.tap(find.text('Add habit'));
       await tester.pumpAndSettle();
 
       expect(server.posts, hasLength(1));
-      expect(jsonDecode(server.posts.single.body),
-          {'title': 'Meditate', 'target_time': 'Anytime'});
+      expect(jsonDecode(server.posts.single.body), {
+        'title': 'Meditate',
+        'target_time': 'Anytime',
+        'color': '#A566FF',
+      });
       expect(find.text('Meditate'), findsOneWidget);
     });
 
     testWidgets('blank add is rejected (no POST)', (tester) async {
       final server = _HabitServer([]);
       await _pump(tester, screen(server));
+      await tester.tap(find.text('+ Add new routine habit...'));
+      await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '   ');
-      await tester.tap(find.byIcon(Icons.add_circle));
+      await tester.tap(find.text('Add habit'));
       await tester.pumpAndSettle();
       expect(server.posts, isEmpty);
     });
 
-    testWidgets('delete ✕ hits DELETE and the card disappears',
-        (tester) async {
+    // Habits mosaic package (§2.3/§2.4, D4): the card's ✕ button is
+    // gone; delete lives in the long-press edit sheet.
+    testWidgets('delete via the long-press sheet hits DELETE and the '
+        'card disappears', (tester) async {
       final server = _HabitServer([
         {'id': 'h1', 'title': 'Drink water', 'logs': <String>[]},
         {'id': 'h2', 'title': 'Walk', 'logs': <String>[]},
       ]);
       await _pump(tester, screen(server));
-      await tester.tap(find.byIcon(Icons.close).first);
+      await tester.longPress(find.text('Drink water'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete habit'));
       await tester.pumpAndSettle();
 
       expect(server.deletes, hasLength(1));
@@ -674,7 +705,7 @@ void main() {
       expect(find.text('0/1 DONE'), findsOneWidget);
 
       await tester.tap(find.text('Drink water'));
-      await tester.pumpAndSettle();
+      await _settleBounded(tester);
 
       expect(server.logs, hasLength(1));
       expect(jsonDecode(server.logs.single.body), {
@@ -686,7 +717,7 @@ void main() {
 
       // Tap again → un-log.
       await tester.tap(find.text('Drink water'));
-      await tester.pumpAndSettle();
+      await _settleBounded(tester);
       expect(jsonDecode(server.logs.last.body), {
         'habit_id': 'h1',
         'completed_date': _todayStr(),
@@ -1002,19 +1033,22 @@ void main() {
 
       await tester.tap(find.text('Walk'));
       await tester.pump();
-      await tester.tap(find.byIcon(Icons.close).last);
+      // Mosaic package (§2.3/§2.4): the ✕ button is gone — a delete
+      // attempt now goes through the long-press edit sheet, whose
+      // gesture is disabled while a write is in flight.
+      await tester.longPress(find.text('Walk'));
       await tester.pump();
       expect(server.logs, hasLength(1)); // no out-of-order second write
       expect(server.deletes, isEmpty);
 
       gate.complete();
       server.logGate = null;
-      await tester.pumpAndSettle();
+      await _settleBounded(tester);
       expect(server.logs, hasLength(1));
 
       // Released: the next toggle goes through.
       await tester.tap(find.text('Walk'));
-      await tester.pumpAndSettle();
+      await _settleBounded(tester);
       expect(server.logs, hasLength(2));
     });
   });
@@ -1152,8 +1186,11 @@ void main() {
       await _pump(tester, HabitsScreen(backend: backend));
       expect(find.text('Drink water'), findsOneWidget);
 
+      // Mosaic package (§2.5): creation goes through the sheet.
+      await tester.tap(find.text('+ Add new routine habit...'));
+      await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'Meditate');
-      await tester.tap(find.byIcon(Icons.add_circle));
+      await tester.tap(find.text('Add habit'));
       await tester.pumpAndSettle();
 
       expect(
