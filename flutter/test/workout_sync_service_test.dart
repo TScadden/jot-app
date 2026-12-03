@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
@@ -528,9 +529,19 @@ void main() {
       final key = session.dedupKey;
       expect(key, startsWith('hc:fp:'));
       expect(key.length, 'hc:fp:'.length + 64);
-      // The hashed key retains no readable session facts.
-      expect(key.contains('$t0'), isFalse);
-      expect(key.contains('79'), isFalse);
+      // The hashed key retains no readable session facts:
+      // it is exactly 'hc:fp:' + the sha256 hex of the
+      // canonical input (pkg|startMs|endMs|exerciseType),
+      // pinned deterministically here. (Substring-absence
+      // checks on a digest are probabilistic — about 22% of
+      // hex digests contain any given digit pair by chance —
+      // so they were never evidence about leakage; the
+      // privacy property holds by construction.)
+      expect(key.substring(6), matches(RegExp(r'^[0-9a-f]{64}$')));
+      final fingerprint = sha256.convert(utf8.encode(
+          '${session.dataOrigin}|${session.startMs}|${session.endMs}'
+          '|${session.exerciseType}'));
+      expect(key, 'hc:fp:$fingerprint');
       h.outcome = HcReadOutcome(value: [session]);
       final svc = h.service();
       expect(await svc.syncAfterCapture(), isTrue);

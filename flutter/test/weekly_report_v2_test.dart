@@ -363,8 +363,9 @@ void main() {
       expect(ComputedMetrics.tryParse('nope'), isNull);
     });
 
-    test('title is the Ruling 16.1 snapshot form', () {
-      expect(metrics.snapshotTitle, 'Tyson · Weekly snapshot, Nov 16–22, 2026');
+    test('title is the snapshot form WITHOUT the Tyson prefix '
+        '(re-furniture spec)', () {
+      expect(metrics.snapshotTitle, 'Weekly snapshot, Nov 16–22, 2026');
     });
   });
 
@@ -419,7 +420,13 @@ void main() {
   group('Scorecard (Rulings 2, 15, P3)', () {
     test('headers and all 10 rows render with server displays', () {
       final lines = section('Scorecard').lines;
-      expect(lines.first, 'Metric | This week | Last week | His normal | Trend');
+      // Round-3 adjudication item 5 (Dex P1, Juno r3): this
+      // fixture carries no labels block, so the header line
+      // renders the getters' fallback — hardened from the
+      // weekly literals to the range-neutral pair the server
+      // itself falls back to ('This period' / 'Prior period').
+      expect(lines.first,
+          'Metric | This period | Prior period | His normal | Trend');
       expect(lines.length, 1 + 10 + 1);
       expect(lines[1],
           'Daily Score (avg) (Better when: higher) | 45 | 66 | 58 (89-day avg) | Worse');
@@ -461,7 +468,11 @@ void main() {
 
   group('What changed (Ruling 6)', () {
     test('no-changes row + most-recent line + appointment line', () {
-      final lines = section('What changed this week').lines;
+      // SUPERSEDED again (Dec 2, 2026, re-furniture spec): the
+      // changed-section title is exactly 'What medication
+      // changed' for every range class — the mock carries no
+      // range suffix — so the lookup follows the new constant.
+      final lines = section('What medication changed').lines;
       expect(lines[0], 'Date | Change | Status');
       expect(lines[1], '— | No medication changes this week. | —');
       expect(
@@ -567,7 +578,10 @@ void main() {
               'Nov 11: Desvenlafaxine dose 50 mg → 100 mg + MOTS-c started'));
       final app = appendix.firstWhere((s) => s.title == 'Appendix');
       expect(app.lines.first, 'Current Medications and Supplements');
-      expect(app.lines, contains('Desvenlafaxine 100 mg (once daily)'));
+      // Superseded (Juno delta ruling, Dec 1, 2026): the appendix
+      // med list now prints the one ruled form `Name dose ·
+      // frequency`; the old paren form expectation is retired.
+      expect(app.lines, contains('Desvenlafaxine 100 mg · once daily'));
       expect(app.lines, contains('MOTS-c 10 mg'));
     });
   });

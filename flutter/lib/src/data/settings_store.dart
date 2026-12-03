@@ -94,6 +94,12 @@ class SettingsStore extends ChangeNotifier {
   // analytics property. OFF closes the Analytics wrapper gate and
   // calls the SDK opt-out (see analytics.dart).
   static const usageAnalyticsKey = 'settings_usage_analytics_enabled';
+  // Opening sound (Dec 2, 2026): the Settings → Customize
+  // "Opening sound" toggle for the opening splash's one
+  // heartbeat. Default ON (the shipped behavior). Device-only
+  // like every key in this store; read by the splash at fire
+  // time — OFF means the heartbeat player is never invoked.
+  static const openingSoundKey = 'settings_opening_sound_enabled';
   static const userContextHiddenKey = 'settings_user_context_hidden';
   static const checkInReminderKey = 'settings_checkin_reminder_enabled';
   static const lastSyncTimeKey = 'settings_last_sync_time';
@@ -131,10 +137,19 @@ class SettingsStore extends ChangeNotifier {
   static const reportLastPdfPathKey = 'progress_report_last_pdf_path';
   static const reportLastPdfNameKey = 'progress_report_last_pdf_name';
   static const reportLastMetricsMsKey = 'progress_report_last_metrics_ms';
+  static const reportPdfThemeKey = 'progress_report_pdf_theme';
+  static const reportFocusLabelsKey = 'progress_report_focus_labels';
   static const reportAppointmentDateKey =
       'progress_report_appointment_date';
   static const reportAppointmentTypeKey =
       'progress_report_appointment_type';
+  // Appointment Prep Automation (Package B, Dec 2026): the armed
+  // appointment-prep list (JSON) that supersedes the legacy
+  // single-date keys above. The legacy keys remain only as the
+  // migration source (see appointment_prep.dart). Device-only,
+  // account-bound like the legacy keys: wiped by [clear] and by
+  // the account-identity wipe.
+  static const reportAppointmentsV1Key = 'progress_report_appointments_v1';
   // Background Generation package (2026-11-24, Juno Flag BG-4):
   // the epoch-ms instant the user last tapped "Not now" on the
   // weekly background-access ask. The ask is suppressed for
@@ -277,6 +292,16 @@ class SettingsStore extends ChangeNotifier {
     await _writeBool(usageAnalyticsKey, v);
     notifyListeners();
   }
+
+  /// Opening sound: default ON (an unset, unreadable, or
+  /// garbage value all read as ON — the sound is the shipped
+  /// behavior and a broken read must never silence it). No
+  /// notification: the only consumer is the splash at the next
+  /// cold start, which re-reads the key then.
+  Future<bool> getOpeningSoundEnabled() =>
+      _readBool(openingSoundKey, true);
+  Future<void> setOpeningSoundEnabled(bool v) =>
+      _writeBool(openingSoundKey, v);
 
   /// The dev-only app background override as a '#RRGGBB' string,
   /// or null when unset (the resolved background is then the
@@ -447,6 +472,38 @@ class SettingsStore extends ChangeNotifier {
   Future<void> setReportLastMetricsMs(int ms) =>
       _write(reportLastMetricsMsKey, '$ms');
 
+  /// The designed report's saved PDF theme choice (Designed
+  /// Report package, ACCEPTANCE Rendering Standard): 'light'
+  /// (the default) or 'dark'. Generation reads this; the weekly
+  /// auto-generation uses the same saved choice.
+  Future<String> getReportPdfTheme() async {
+    try {
+      final v = await _read(reportPdfThemeKey);
+      if (v == 'dark') return 'dark';
+    } catch (_) {}
+    return 'light';
+  }
+
+  Future<void> setReportPdfTheme(String v) =>
+      _write(reportPdfThemeKey, v == 'dark' ? 'dark' : 'light');
+
+  /// The user's saved report-focus correction (labels joined by
+  /// '|'), or null when no correction has been saved. This is the
+  /// on-device copy; the server preference (Mason's endpoint, see
+  /// report_focus_client.dart) outranks inference once it lands.
+  Future<List<String>?> getReportFocusLabels() async {
+    try {
+      final v = await _read(reportFocusLabelsKey);
+      if (v == null || v.isEmpty) return null;
+      return v.split('|').where((e) => e.isNotEmpty).toList();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> setReportFocusLabels(List<String> labels) =>
+      _write(reportFocusLabelsKey, labels.join('|'));
+
   /// Saved appointment date as ISO `yyyy-MM-dd`, or null when none.
   Future<String?> getReportAppointmentDate() async {
     try {
@@ -471,6 +528,35 @@ class SettingsStore extends ChangeNotifier {
 
   Future<void> setReportAppointmentType(String v) =>
       _write(reportAppointmentTypeKey, v);
+
+  /// The armed appointment-prep list as a raw JSON string, or
+  /// null when the key was never written (the migration signal —
+  /// see appointment_prep.dart). A storage failure reads as null;
+  /// the migration then re-runs on a later load, and it is
+  /// idempotent, so a re-run is harmless.
+  Future<String?> getReportAppointmentsV1() async {
+    try {
+      final v = await _read(reportAppointmentsV1Key);
+      return (v == null || v.isEmpty) ? null : v;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> setReportAppointmentsV1(String? json) => json == null
+      ? _delete(reportAppointmentsV1Key)
+      : _write(reportAppointmentsV1Key, json);
+
+  /// Deletes BOTH legacy single-appointment keys (the Package B
+  /// migration's cleanup step). Never throws.
+  Future<void> clearReportAppointmentLegacy() async {
+    try {
+      await _delete(reportAppointmentDateKey);
+    } catch (_) {}
+    try {
+      await _delete(reportAppointmentTypeKey);
+    } catch (_) {}
+  }
 
   /// The background-access ask's dismissal stamp (epoch ms), or
   /// null when the ask was never dismissed. A storage failure
@@ -695,6 +781,7 @@ class SettingsStore extends ChangeNotifier {
     appleAccountEmailKey,
     reportAppointmentDateKey,
     reportAppointmentTypeKey,
+    reportAppointmentsV1Key,
   ];
 
   /// Wipes ONLY the account-identity keys (+ their owner stamp),
@@ -748,6 +835,7 @@ class SettingsStore extends ChangeNotifier {
       navBarStyleKey,
       themeModeKey,
       usageAnalyticsKey,
+      openingSoundKey,
       userContextHiddenKey,
       checkInReminderKey,
       lastSyncTimeKey,
@@ -762,6 +850,7 @@ class SettingsStore extends ChangeNotifier {
       reportLastExportKey,
       reportAppointmentDateKey,
       reportAppointmentTypeKey,
+      reportAppointmentsV1Key,
       weeklyBgAskDismissedAtKey,
       deletedCounterIdsKey,
       deletedCounterOwnerKey,

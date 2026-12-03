@@ -112,11 +112,20 @@ void main() {
     );
     expect(await _sync(hc, store).capture(force: true), isTrue);
 
-    // The window was read in bounded chunks, none over 7 days.
+    // The window was read in bounded chunks, none over 7
+    // calendar days. (Spans are counted in calendar days,
+    // not elapsed milliseconds: a 7-calendar-day chunk
+    // crossing the fall-back transition spans 7 days + 1
+    // hour of elapsed time by design — its boundaries are
+    // local midnights.)
     expect(hc.rangeCalls, hasLength(5));
     for (final c in hc.rangeCalls) {
-      expect(c.endMs - c.startMs,
-          lessThanOrEqualTo(const Duration(days: 7).inMilliseconds));
+      final s = DateTime.fromMillisecondsSinceEpoch(c.startMs);
+      final e = DateTime.fromMillisecondsSinceEpoch(c.endMs);
+      final spanDays = DateTime.utc(e.year, e.month, e.day)
+          .difference(DateTime.utc(s.year, s.month, s.day))
+          .inDays;
+      expect(spanDays, lessThanOrEqualTo(7));
     }
 
     final all = await store.readAll();
@@ -191,6 +200,40 @@ void main() {
     expect(diag.dayCount, 1);
   });
 
+  test('F6 REGRESSION: the monolithic counts read yields nothing '
+      '(the post-PR-#215 background regime) — the summary leg\'s '
+      'own count still lands for its clean days', () async {
+    final values = <String, String>{};
+    final store = await _memStore(values);
+    final nov5 = DateTime(2026, 11, 5);
+    final nov19 = DateTime(2026, 11, 19);
+    final hc = _CountsDownHc(
+      samples: [
+        // Nov 5: two distinct events (the second ≥100 reading is
+        // past the first event's +5 min reach).
+        _s(nov5, 0, 110), _s(nov5, 1, 70),
+        _s(nov5, 20, 118), _s(nov5, 21, 70),
+        // Nov 19: one event.
+        _s(nov19, 0, 125), _s(nov19, 1, 90), _s(nov19, 2, 70),
+      ],
+    );
+    expect(await _sync(hc, store).capture(force: true), isTrue);
+
+    final all = await store.readAll();
+    // The counts leg recorded its failure…
+    final spikesDiag = store.lastCaptureDiagnostics['spikes'];
+    expect(spikesDiag, isNotNull);
+    expect(spikesDiag!.errorCode, 'READ_TIMEOUT');
+    // …but the stored counts are the Dart walk's, written by the
+    // summary leg — the Nov 30 – Dec 2 production signature
+    // (summary fields present, spikeCount null) cannot recur from
+    // a counts-leg failure alone.
+    expect(all['2026-11-05']!.spikeCount, 2);
+    expect(all['2026-11-19']!.spikeCount, 1);
+    expect(all['2026-11-05']!.maxHrBpm, 118);
+    expect(all['2026-11-19']!.maxHrBpm, 125);
+  });
+
   test('large dataset: ≥100k samples across the window complete '
       'through the chunked path', () async {
     final values = <String, String>{};
@@ -199,7 +242,11 @@ void main() {
     final samples = <HrSample>[];
     final start = DateTime(2026, 10, 21);
     for (var d = 0; d < 31; d++) {
-      final day = start.add(Duration(days: d));
+      // Calendar stepping: elapsed 24 h steps across the
+      // Nov 1 fall-back land on Nov 1 twice and never on
+      // Nov 20, silently shrinking the fixture to 30
+      // distinct days in a DST zone.
+      final day = DateTime(start.year, start.month, start.day + d);
       for (var i = 0; i < 3600; i++) {
         samples.add(HrSample(
           timeMs: _ms(_midnight(day)) + i * 2000,
@@ -213,7 +260,8 @@ void main() {
     expect(hc.rangeCalls, hasLength(5));
     final all = await store.readAll();
     for (var d = 0; d < 31; d++) {
-      final date = _dateStr(start.add(Duration(days: d)));
+      final date =
+          _dateStr(DateTime(start.year, start.month, start.day + d));
       expect(all[date]!.maxHrBpm, 119, reason: date);
     }
     final diag = store.lastCaptureDiagnostics['spikeSummary'];
@@ -291,4 +339,24 @@ class _ChunkedHc extends HealthConnectService {
           .toList(),
     ));
   }
+}
+
+/// Heart fix F6 fake: the chunked range reads behave exactly like
+/// [_ChunkedHc]'s, but the monolithic bridge counts read yields
+/// nothing — a READ_TIMEOUT outcome with an empty value, the
+/// production failure shape under the post-PR-#215 background
+/// capture regime (one window-wide call, one 30 s bound, native
+/// side paging every raw HR record before returning anything).
+class _CountsDownHc extends _ChunkedHc {
+  _CountsDownHc({required super.samples});
+
+  @override
+  Future<HcReadOutcome<List<({String date, int count})>>>
+      readSpikeCountsWithOutcome(int days) async =>
+          HcReadOutcome<List<({String date, int count})>>(
+            value: const [],
+            errorCode: 'READ_TIMEOUT',
+            errorDetails:
+                'Health Connect did not respond in time. Please try again.',
+          );
 }

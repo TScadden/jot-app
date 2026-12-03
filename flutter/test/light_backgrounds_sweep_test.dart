@@ -191,7 +191,10 @@ void main() {
       'ToolPlaceholder': () => const ToolPlaceholderScreen(
           tile: ToolTile('habits', 'Habits', Icons.check_circle, 'x')),
       'Welcome': () => WelcomeScreen(onRegister: () {}, onLogin: () {}),
-      'Splash': () => const SplashScreen(),
+      // 'Splash' is NOT a palette case: the opening splash
+      // replacement (Dec 1, 2026) fixes its background at the
+      // branded #080E1A in BOTH themes (founder render). It is
+      // pinned by the dedicated Splash tests below instead.
       // Injected loaders: the defaults reach for the backend /
       // cache and leave a pending retry timer at teardown.
       'Patterns': () => PatternsScreen(
@@ -217,6 +220,24 @@ void main() {
         expect(scaffold.backgroundColor, _darkBg);
       });
     }
+
+    // Opening splash replacement (Dec 1, 2026): fixed branded
+    // background #080E1A regardless of palette / override.
+    testWidgets('Splash: Light + dark override still paints the '
+        'fixed branded #080E1A', (tester) async {
+      NotelColors.backgroundOverride = NotelColors.defaultBackground;
+      await pumpScreen(tester, const SplashScreen(), Brightness.light);
+      final scaffold = tester.widget<Scaffold>(find.byType(Scaffold).first);
+      expect(scaffold.backgroundColor, const Color(0xFF080E1A));
+    });
+
+    testWidgets('Splash: Dark + no override still paints the fixed '
+        'branded #080E1A', (tester) async {
+      NotelColors.clearBackgroundOverride();
+      await pumpScreen(tester, const SplashScreen(), Brightness.dark);
+      final scaffold = tester.widget<Scaffold>(find.byType(Scaffold).first);
+      expect(scaffold.backgroundColor, const Color(0xFF080E1A));
+    });
 
     testWidgets(
         'Settings (incl. the Customize page): Light + dark override '

@@ -8,6 +8,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:printing/printing.dart';
 
 import 'package:tabs_lab/src/data/analytics.dart';
+import 'package:tabs_lab/src/data/appointment_prep.dart';
+import 'package:tabs_lab/src/data/appointment_prep_background.dart';
+import 'package:tabs_lab/src/data/appointment_prep_notification.dart';
 import 'package:tabs_lab/src/data/clinician_report.dart';
 import 'package:tabs_lab/src/data/clinician_report_pdf.dart';
 import 'package:tabs_lab/src/data/downloads_saver.dart';
@@ -26,6 +29,8 @@ import 'package:tabs_lab/src/data/weekly_notification.dart';
 import 'package:tabs_lab/src/data/weekly_production.dart';
 import 'package:tabs_lab/src/data/weekly_report.dart';
 import 'package:tabs_lab/src/data/weekly_report_v2.dart';
+import 'package:tabs_lab/src/data/report_focus_client.dart';
+import 'package:tabs_lab/src/features/settings/designed_report_view.dart';
 import 'package:tabs_lab/src/features/settings/report_share_flow.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
@@ -199,6 +204,12 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
   /// 7 days / 30 days / All Time / Custom. All Time is the
   /// DEFAULT selection.
   _RangeChoice _rangeChoice = _RangeChoice.allTime;
+
+  /// Designed Report package: the saved generation-time PDF
+  /// theme choice (Light default / Dark), loaded from the store
+  /// at open and used by every generation from this page —
+  /// including the weekly auto-generation this page triggers.
+  ReportPdfThemeChoice _pdfTheme = ReportPdfThemeChoice.light;
   DateTime? _customStart;
   DateTime? _customEnd;
 
@@ -228,10 +239,12 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
   String? get _failureMessage => _service.pendingFailure?.message;
 
   int _lastExportMs = 0;
-  String? _appointmentDateIso;
-  String _appointmentTypeKey = 'health';
-  String? _pickedDateIso;
-  ReportFocus _appointmentFocus = ReportFocus.health;
+
+  /// Appointment Prep Automation (Package B): the armed
+  /// appointment-prep entries, loaded (migration + prune ride
+  /// along) on page load and refreshed after every arm/delete
+  /// and every catch-up run.
+  List<AppointmentPrepEntry> _appointments = const [];
 
   /// The unified screen's single disclaimer line (Juno §6,
   /// byte-exact).
@@ -360,6 +373,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
       saveToDownloads: widget.saveToDownloads ?? _defaultSaveToDownloads,
       otherServiceGenerating: () => _service.isGenerating,
       fallbackCategories: (_) => _selected,
+      pdfThemeLoader: () async => _pdfTheme,
     );
     // Weekly Report Package 2: the automation coordinator. Its
     // generation seam drives THIS page's weekly service (through
@@ -375,6 +389,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
     WidgetsBinding.instance.addObserver(this);
     _load();
     _loadWeekly();
+    _loadPdfTheme();
   }
 
   @override
@@ -454,15 +469,14 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
       _backend.fetchLogCategories(),
       _backend.fetchLogEntryDtos(),
       widget.store.getReportLastExportMs(),
-      widget.store.getReportAppointmentDate(),
-      widget.store.getReportAppointmentType(),
+      _loadAppointments(),
       widget.store.getReportLastMetricsJson(),
       widget.store.getReportLastPdfPath(),
       widget.store.getReportLastPdfName(),
     ]);
     if (!mounted) return;
     ComputedMetrics? latest;
-    final metricsJson = results[5] as String?;
+    final metricsJson = results[4] as String?;
     if (metricsJson != null) {
       try {
         final decoded = jsonDecode(metricsJson);
@@ -477,12 +491,10 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
       _categories = results[0] as List<QuickLogCategory>;
       _entries = results[1] as List<QuickLogEntry>;
       _lastExportMs = results[2] as int;
-      _appointmentDateIso = results[3] as String?;
-      _appointmentTypeKey = results[4] as String;
-      _appointmentFocus = ReportFocus.fromKey(_appointmentTypeKey);
+      _appointments = results[3] as List<AppointmentPrepEntry>;
       _latestMetrics = latest;
-      _latestPdfPath = results[6] as String?;
-      _latestPdfName = results[7] as String?;
+      _latestPdfPath = results[5] as String?;
+      _latestPdfName = results[6] as String?;
       _loaded = true;
     });
     // VC 100129 (R5-9): a generation interrupted by process
@@ -500,6 +512,11 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
     // _loadWeekly fires the same check, and whichever lands
     // second finds the coordinator's guards already settled.
     unawaited(_maybeAutoWeekly());
+    // Appointment Prep Automation (Package B): the page-open
+    // catch-up checkpoint, beside the weekly one — a due armed
+    // entry whose background wake never landed (or landed
+    // without generating) generates here instead.
+    unawaited(_maybeAutoAppointmentPrep());
   }
 
   /// Builds the service run for a persisted request identity
@@ -544,7 +561,9 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
           renderPdf: (snapshot, aiSummary,
                   {required bool isRawFallback}) =>
               buildReportPdfBytes(snapshot,
-                  aiSummary: aiSummary, isRawFallback: isRawFallback),
+                  aiSummary: aiSummary,
+                  isRawFallback: isRawFallback,
+                  pdfTheme: _pdfTheme),
           savePdf: widget.savePdf ?? _defaultSave,
           saveToDownloads: widget.saveToDownloads ?? _defaultSaveToDownloads,
         );
@@ -714,7 +733,9 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
         renderPdf: (snapshot, aiSummary,
                 {required bool isRawFallback}) =>
             buildReportPdfBytes(snapshot,
-                aiSummary: aiSummary, isRawFallback: isRawFallback),
+                aiSummary: aiSummary,
+                isRawFallback: isRawFallback,
+                pdfTheme: _pdfTheme),
         savePdf: widget.savePdf ?? _defaultSave,
         saveToDownloads: widget.saveToDownloads ?? _defaultSaveToDownloads,
       ),
@@ -971,79 +992,162 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
   // cancelled and failed outcomes notify nothing, and a failure
   // renders inline below from the service's held outcome.
 
-  // ── Appointment ─────────────────────────────────────────────────
+  // ── Appointment prep (Package B) ──────────────────────────────
 
-  Future<void> _saveAppointment() async {
-    final date = _pickedDateIso;
-    if (date == null) return;
-    await widget.store.setReportAppointmentDate(date);
-    await widget.store.setReportAppointmentType(_appointmentFocus.key);
-    if (mounted) {
-      setState(() {
-        _appointmentDateIso = date;
-        _appointmentTypeKey = _appointmentFocus.key;
-        _pickedDateIso = null;
-      });
-    }
-    await _syncAppointmentReminder();
-  }
+  /// The prep store over the page's settings store.
+  AppointmentPrepStore get _prepStore => AppointmentPrepStore(widget.store);
 
-  Future<void> _clearAppointment() async {
-    await widget.store.setReportAppointmentDate(null);
-    if (mounted) setState(() => _appointmentDateIso = null);
+  /// The Events linker over the page's backend + store (the
+  /// fresh-transform push discipline — see appointment_prep.dart).
+  AppointmentEventLinker get _prepLinker =>
+      AppointmentEventLinker(backend: _backend, settings: widget.store);
+
+  /// Notification cancellation for prep: the page's reminder
+  /// service when one is wired (tests), else the prep notifier
+  /// itself. Cancels are best-effort in both worlds.
+  Future<void> _cancelPrepNotification(int id) async {
     final notifs = widget.notificationService;
     if (notifs != null) {
       try {
-        await notifs.cancel(appointmentReminderId);
-      } catch (_) {
-        // Visible failure rule: the clear itself already landed;
-        // a stale one-shot reminder is the worst case.
-      }
+        await notifs.cancel(id);
+      } catch (_) {}
+      return;
     }
+    await LocalAppointmentPrepNotifier().cancel(id);
   }
 
-  /// Day-before 9:00 AM local reminder through the existing
-  /// notification machinery (native AppointmentReminderScheduler),
-  /// id 770002 — native's id (inside the event-counter hash range;
-  /// see the note on [appointmentReminderId]).
-  Future<void> _syncAppointmentReminder() async {
-    final notifs = widget.notificationService;
-    final iso = _appointmentDateIso;
-    if (notifs == null || iso == null) return;
-    final date = DateTime.tryParse(iso);
-    if (date == null) return;
-    final fire = DateTime(date.year, date.month, date.day - 1, 9);
+  /// Loads the armed list (migration + prune ride along inside
+  /// the store load; the migration's Events link and the legacy
+  /// 770002 cancel are wired here).
+  Future<List<AppointmentPrepEntry>> _loadAppointments() =>
+      _prepStore.load(
+        now: DateTime.now(),
+        linkEvent: _prepLinker.link,
+        cancelNotification: _cancelPrepNotification,
+      );
+
+  /// The identity snapshotted at pick time: the page's current
+  /// New Report state (range choice + health selection), exactly
+  /// the identity a manual generation would run with right now.
+  ReportRequestIdentity _identityForCurrentPageState() {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    DateTime? rangeStart;
+    DateTime? rangeEnd;
+    var rangeAllTime = false;
+    switch (_rangeChoice) {
+      case _RangeChoice.sevenDays:
+        rangeEnd = today;
+        rangeStart = DateTime(today.year, today.month, today.day - 6);
+      case _RangeChoice.thirtyDays:
+        break;
+      case _RangeChoice.allTime:
+        rangeAllTime = true;
+      case _RangeChoice.custom:
+        rangeStart = _customStart;
+        rangeEnd = _customEnd;
+    }
+    return _identityFor(
+      kind: 'standard',
+      rangeStart: rangeStart,
+      rangeEnd: rangeEnd,
+      rangeAllTime: rangeAllTime,
+    );
+  }
+
+  /// Picking a date ARMS it immediately (no confirm step): the
+  /// entry persists with the current page state's identity
+  /// snapshot, and the Events link runs. Re-picking an armed
+  /// day updates that entry in place.
+  Future<void> _armAppointment(DateTime picked) async {
     try {
-      if (fire.isAfter(DateTime.now())) {
-        final typeLabel =
-            ReportFocus.fromKey(_appointmentTypeKey).label;
-        final dateLabel =
-            '${_monthNames[date.month - 1]} ${date.day}';
-        await notifs.scheduleOnce(
-          id: appointmentReminderId,
-          title: 'Appointment tomorrow',
-          body:
-              'Your visit is on $dateLabel. Export your $typeLabel report so it is ready.',
-          channelId: 'appointment_reminder',
-          channelName: 'Appointment reminders',
-          when: fire,
-          highImportance: true,
-        );
-      } else {
-        await notifs.cancel(appointmentReminderId);
-      }
-    } on NotificationServiceException {
+      final entries = await _prepStore.arm(
+        day: DateTime(picked.year, picked.month, picked.day),
+        identity: _identityForCurrentPageState(),
+        now: DateTime.now(),
+        linkEvent: _prepLinker.link,
+        cancelNotification: _cancelPrepNotification,
+      );
+      if (mounted) setState(() => _appointments = entries);
+    } catch (_) {
+      // A store save failure must surface (Juno §5 flag 5): link
+      // failures are swallowed inside arm() by design, so a throw
+      // reaching here is the save itself. Juno-approved text.
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Could not schedule the appointment reminder')));
+            content:
+                Text('Could not save that appointment date. Try again.')));
       }
     }
   }
 
-  static const _monthNames = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-  ];
+  /// Per-day delete: removes the entry and cancels its
+  /// notification. The linked Event Counter is NEVER touched.
+  Future<void> _deleteAppointment(AppointmentPrepEntry entry) async {
+    final entries = await _prepStore.remove(
+      entry.id,
+      now: DateTime.now(),
+      cancelNotification: _cancelPrepNotification,
+    );
+    if (mounted) setState(() => _appointments = entries);
+  }
+
+  /// The page-open catch-up: runs the production coordinator
+  /// (the same seams as the background runner) over the armed
+  /// list. The session verdict comes from the backend's stored
+  /// session email — unresolvable ⇒ fail closed, nothing posts.
+  Future<void> _maybeAutoAppointmentPrep() async {
+    if (!_loaded) return;
+    try {
+      final email = await _backend.readEmail();
+      final coordinator = AppointmentPrepCoordinator.production(
+        backend: _backend,
+        store: widget.store,
+        healthConnectService: widget.healthConnectService,
+      );
+      final outcome = await coordinator.runDue(
+        now: DateTime.now(),
+        sessionResolved: email != null && email.trim().isNotEmpty,
+      );
+      if (!mounted) return;
+      if (outcome.entries.isNotEmpty) {
+        final entries = await _loadAppointments();
+        if (mounted) setState(() => _appointments = entries);
+      }
+    } catch (_) {
+      // The catch-up is best-effort: the background runner and
+      // the next open are the retry surfaces.
+    }
+  }
+
+  /// The human date label for an armed day (Juno §5 flag 2):
+  /// `{Mon D}` — e.g. `Dec 10` — with the year appended when it
+  /// differs from the current year. Falls back to the raw ISO
+  /// day when it does not parse.
+  String _appointmentDateLabel(String dateIso) {
+    final day = parseAppointmentDay(dateIso);
+    if (day == null) return dateIso;
+    final base = shortDateLabel(dateIso);
+    return day.year != DateTime.now().year ? '$base, ${day.year}' : base;
+  }
+
+  /// The armed row's focus/range summary, from the entry's
+  /// snapshotted identity.
+  String _appointmentSummary(AppointmentPrepEntry entry) {
+    final identity = entry.identity;
+    final focus = ReportFocus.fromKey(identity.focusKey).label;
+    final String range;
+    if (identity.rangeAllTime) {
+      range = 'All time';
+    } else if (identity.rangeStart != null && identity.rangeEnd != null) {
+      range = rangeShortLabel(identity.rangeStart!, identity.rangeEnd!);
+    } else if (identity.last30Days) {
+      range = 'Last 30 days';
+    } else {
+      range = 'Custom range';
+    }
+    return '$focus · $range';
+  }
 
   // ── Build ───────────────────────────────────────────────────────
 
@@ -1258,9 +1362,59 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
     );
   }
 
+  Future<void> _loadPdfTheme() async {
+    final saved = await widget.store.getReportPdfTheme();
+    if (!mounted) return;
+    setState(() => _pdfTheme = ReportPdfThemeChoice.fromSaved(saved));
+    // Mason's preferences endpoint: the SERVER-saved theme is
+    // the governing preference (it also governs server-side
+    // generation), so it wins over the on-device copy when the
+    // fetch succeeds; the local copy is refreshed from it.
+    try {
+      final prefs = await fetchReportPreferences(_backend);
+      if (prefs == null || !mounted) return;
+      final serverTheme = ReportPdfThemeChoice.fromSaved(prefs.theme);
+      await widget.store.setReportPdfTheme(serverTheme.savedValue);
+      if (!mounted) return;
+      setState(() => _pdfTheme = serverTheme);
+    } catch (_) {
+      // The on-device copy already applied above stands.
+    }
+  }
+
+  Future<void> _pickPdfTheme(ReportPdfThemeChoice choice) async {
+    setState(() => _pdfTheme = choice);
+    await widget.store.setReportPdfTheme(choice.savedValue);
+    // The server preference is the governing copy (Mason's GET
+    // resolves it for every generation); the local write above
+    // is the offline copy. A failed PUT leaves the local choice
+    // in effect on this device.
+    await saveReportThemePreference(_backend, choice.savedValue);
+  }
+
+  /// Focus correction (ACCEPTANCE §5): the correction is saved
+  /// on-device immediately and sent to the server preference
+  /// endpoint through the client wrapper (see
+  /// report_focus_client.dart — the route slots in there when
+  /// Mason's server lane reports it). Copy Juno-ruled Dec 1, 2026
+  /// (approved as drafted).
+  Future<void> _saveFocusCorrection(List<String> labels) async {
+    await widget.store.setReportFocusLabels(labels);
+    final serverSaved = await saveReportFocusCorrection(_backend, labels);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(serverSaved
+          ? 'Focus saved. Later reports will use it.'
+          : 'Focus saved on this device. Later reports will use it.'),
+    ));
+  }
+
   void _viewReport(ComputedMetrics m) {
     Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => _ReportMirrorPage(metrics: m),
+      builder: (_) => DesignedReportPage(
+        metrics: m,
+        onFocusCorrection: _saveFocusCorrection,
+      ),
     ));
   }
 
@@ -1464,6 +1618,76 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
             key: const Key('progress_range_custom'),
             label: 'Custom',
             choice: _RangeChoice.custom),
+      ]),
+      const SizedBox(height: 10),
+      // Designed Report package: the generation-time PDF theme
+      // choice (Light default / Dark). Labels Juno-ruled Dec 1,
+      // 2026 (approved as drafted).
+      Row(children: [
+        Text('PDF theme',
+            style: TextStyle(
+                color: NotelColors.textSecondary,
+                fontSize: 12,
+                fontWeight: FontWeight.w600)),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Row(children: [
+            Expanded(
+              child: GestureDetector(
+                key: const Key('progress_pdf_theme_light'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _pickPdfTheme(ReportPdfThemeChoice.light),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 40),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: _pdfTheme == ReportPdfThemeChoice.light
+                        ? NotelColors.primary.withValues(alpha: 0.18)
+                        : NotelColors.surfaceHigh,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text('Light',
+                      style: TextStyle(
+                          color: _pdfTheme == ReportPdfThemeChoice.light
+                              ? NotelColors.primary
+                              : NotelColors.textSecondary,
+                          fontSize: 13,
+                          fontWeight:
+                              _pdfTheme == ReportPdfThemeChoice.light
+                                  ? FontWeight.bold
+                                  : FontWeight.w500)),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: GestureDetector(
+                key: const Key('progress_pdf_theme_dark'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _pickPdfTheme(ReportPdfThemeChoice.dark),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 40),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: _pdfTheme == ReportPdfThemeChoice.dark
+                        ? NotelColors.primary.withValues(alpha: 0.18)
+                        : NotelColors.surfaceHigh,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text('Dark',
+                      style: TextStyle(
+                          color: _pdfTheme == ReportPdfThemeChoice.dark
+                              ? NotelColors.primary
+                              : NotelColors.textSecondary,
+                          fontSize: 13,
+                          fontWeight: _pdfTheme == ReportPdfThemeChoice.dark
+                              ? FontWeight.bold
+                              : FontWeight.w500)),
+                ),
+              ),
+            ),
+          ]),
+        ),
       ]),
       if (_rangeChoice == _RangeChoice.custom && _customStart != null) ...[
         const SizedBox(height: 8),
@@ -2035,6 +2259,15 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
 
   // ── Prepare for an appointment (ONE row, Juno §3e) ────────────
 
+  /// The page row's subtitle: summarizes the armed state.
+  String get _appointmentRowSubtitle {
+    if (_appointments.isEmpty) return 'Set a date to prepare your report';
+    if (_appointments.length == 1) {
+      return 'Appointment on ${_appointmentDateLabel(_appointments.first.dateIso)}';
+    }
+    return '${_appointments.length} appointments set';
+  }
+
   Widget _appointmentRow() {
     return Material(
       color: NotelColors.surface,
@@ -2059,9 +2292,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
                           fontSize: 14,
                           fontWeight: FontWeight.w500)),
                   Text(
-                    _appointmentDateIso == null
-                        ? 'Get a reminder the day before'
-                        : 'Appointment on ${_appointmentDateIso!}',
+                    _appointmentRowSubtitle,
                     style: TextStyle(
                         color: NotelColors.textSecondary, fontSize: 12),
                   ),
@@ -2099,7 +2330,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
                         fontSize: 17,
                         fontWeight: FontWeight.bold)),
                 const SizedBox(height: 6),
-                Text('Get a reminder the day before',
+                Text('On Premium, your report is prepared automatically before your visit. Otherwise you get a reminder to export it.',
                     style: TextStyle(
                         color: NotelColors.textSecondary, fontSize: 13)),
                 const SizedBox(height: 16),
@@ -2109,9 +2340,9 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
                   child: OutlinedButton(
                     onPressed: () async {
                       final now = DateTime.now();
-                      final initial = _appointmentDateIso == null
+                      final initial = _appointments.isEmpty
                           ? DateTime(now.year, now.month, now.day + 7)
-                          : DateTime.tryParse(_appointmentDateIso!) ??
+                          : DateTime.tryParse(_appointments.first.dateIso) ??
                               DateTime(now.year, now.month, now.day + 7);
                       final picked = await showDatePicker(
                         context: context,
@@ -2120,55 +2351,70 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
                         lastDate: DateTime(now.year + 2, 12, 31),
                       );
                       if (picked == null) return;
-                      _pickedDateIso = _isoDay(picked);
-                      await _saveAppointment();
+                      // Picking a date arms it immediately — no
+                      // confirm step (Package B).
+                      await _armAppointment(picked);
                       setSheetState(() {});
                     },
                     child: Text(
-                      _appointmentDateIso == null
-                          ? 'Pick the appointment date'
-                          : 'Appointment on ${_appointmentDateIso!}',
+                      'Pick the appointment date',
                       style: const TextStyle(color: NotelColors.primary),
                     ),
                   ),
                 ),
-                if (_appointmentDateIso != null) ...[
+                // The armed days, each deletable. Deleting here
+                // removes the prep entry only — the linked
+                // Event in Events stays (Package B rule 5).
+                for (final entry in _appointments) ...[
                   const SizedBox(height: 8),
-                  TextButton(
-                    onPressed: () async {
-                      await _clearAppointment();
-                      if (sheetContext.mounted) {
-                        Navigator.of(sheetContext).pop();
-                      }
-                    },
-                    child: Text('Clear appointment',
-                        style: TextStyle(color: NotelColors.error)),
+                  Row(
+                    key: Key('appointment_armed_${entry.id}'),
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Appointment on ${_appointmentDateLabel(entry.dateIso)}',
+                              style: TextStyle(
+                                  color: NotelColors.textPrimary,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w500),
+                            ),
+                            Text(
+                              _appointmentSummary(entry),
+                              style: TextStyle(
+                                  color: NotelColors.textSecondary,
+                                  fontSize: 12),
+                            ),
+                            if (entry.state ==
+                                AppointmentPrepEntry.stateGenerated)
+                              Text(
+                                'Report ready',
+                                style: TextStyle(
+                                    color: NotelColors.primary,
+                                    fontSize: 12),
+                              ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        key: Key('appointment_delete_${entry.id}'),
+                        tooltip: 'Remove',
+                        icon: Icon(Icons.delete_outline,
+                            size: 20, color: NotelColors.error),
+                        onPressed: () async {
+                          await _deleteAppointment(entry);
+                          setSheetState(() {});
+                        },
+                      ),
+                    ],
                   ),
                 ],
-                const SizedBox(height: 8),
-                // Juno §3e: appointment prep IS the unified
-                // generation flow — the same Generate as New
-                // report, over the currently selected range.
-                SizedBox(
-                  width: double.infinity,
-                  height: 48,
-                  child: ElevatedButton(
-                    onPressed: () {
-                      Navigator.of(sheetContext).pop();
-                      unawaited(_generate());
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: NotelColors.primary,
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12)),
-                    ),
-                    child: Text('Generate Report',
-                        style: TextStyle(
-                            color: NotelColors.textPrimary,
-                            fontSize: 14,
-                            fontWeight: FontWeight.bold)),
-                  ),
-                ),
+                // Package B: the sheet's Generate Report button
+                // is REMOVED (founder spec) — arming a date is
+                // what prepares the report now. The main
+                // New Report → Generate flow above is untouched.
                   ],
                 ),
               ),
@@ -2184,54 +2430,3 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
 /// The unified range choices of the "New report" section
 /// (founder order; All Time is the default).
 enum _RangeChoice { sevenDays, thirtyDays, allTime, custom }
-
-/// The in-app mirror: the report rendered from its own
-/// computedMetrics display strings (weekly_report_v2.dart) —
-/// the same sections, in the same order, as the unified PDF.
-class _ReportMirrorPage extends StatelessWidget {
-  final ComputedMetrics metrics;
-  const _ReportMirrorPage({required this.metrics});
-
-  @override
-  Widget build(BuildContext context) {
-    final sections = [
-      ...weeklyV2MirrorSections(metrics),
-      ...weeklyV2AppendixSections(metrics),
-    ];
-    return Scaffold(
-      backgroundColor: NotelColors.palette.background,
-      appBar: AppBar(
-        backgroundColor: NotelColors.palette.background,
-        title: Text(metrics.snapshotTitle,
-            style: TextStyle(color: NotelColors.textPrimary, fontSize: 15)),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text(metrics.rangeLabelText,
-              style: TextStyle(
-                  color: NotelColors.textSecondary, fontSize: 12)),
-          const SizedBox(height: 12),
-          for (final section in sections) ...[
-            Text(section.title,
-                style: TextStyle(
-                    color: NotelColors.textPrimary,
-                    fontSize: 15,
-                    fontWeight: FontWeight.bold)),
-            const SizedBox(height: 6),
-            for (final line in section.lines)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Text(line,
-                    style: TextStyle(
-                        color: NotelColors.textSecondary,
-                        fontSize: 13,
-                        height: 1.35)),
-              ),
-            const SizedBox(height: 16),
-          ],
-        ],
-      ),
-    );
-  }
-}

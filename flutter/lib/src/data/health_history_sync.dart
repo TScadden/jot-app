@@ -1383,10 +1383,29 @@ class HealthHistorySync {
       // counts above: range reads of the raw HR samples, then one
       // Dart walk per day (computeDailyHrSpikeSummary) that
       // produces max + when, minutes over 100/120, and the top-5
-      // events from the count's own segmentation. The bridge
-      // count stays the stored spikeCount (unchanged path,
-      // unchanged semantics); the summary fills only the five new
-      // fields.
+      // events from the count's own segmentation.
+      //
+      // Heart fix F6 (Dec 2, 2026) — DUAL-WRITER contract for the
+      // stored spikeCount: this leg now also writes the count its
+      // walk computes (summary.spikeCount, the uncapped event
+      // count), alongside the bridge counts leg above. Both walks
+      // run the identical segmentation over the identical
+      // (nonMock, zero-filtered) sample set and agree by
+      // construction (health_data.dart; the bridge plugin asserts
+      // the same agreement), and the store merge is merge-only, so
+      // the redundant writes are safe. Before F6 the bridge count
+      // was the ONLY writer — a single monolithic window read
+      // under one 30 s bound — and under the background-sync
+      // capture regime (PR #215) that read yields nothing while
+      // this leg's chunked reads land, which left Nov 30 – Dec 2
+      // rows with summary fields present and spikeCount null.
+      // This leg's per-chunk clean gate applies to the count
+      // exactly as to the other fields: a count is written only
+      // for days whose chunk read fully clean, never an
+      // understatement from a partial chunk. The bridge counts
+      // leg stays as a redundant writer (it still covers days
+      // whose summary chunks fail but whose counts read succeeds,
+      // and still owns the spikes diagnostics/coverage contract).
       //
       // MCP HR-spike FIX (Nov 23, 2026): the shipped leg made ONE
       // readHrSamples call over the WHOLE window (up to 180 days
@@ -1443,13 +1462,20 @@ class HealthHistorySync {
       // failed chunk leaves only its own days due.
       final spikeSummaryCleanDates = <String>{};
       {
-        final windowEnd =
-            DateTime(now.year, now.month, now.day).add(const Duration(days: 1));
+        // Calendar construction for every anchor (the
+        // hc_coverage pattern): elapsed-time Duration
+        // arithmetic on local midnights lands at 01:00 /
+        // 23:00 across a DST transition, silently shifting
+        // chunk boundaries off the local midnights this
+        // leg's contract requires (the fall-back window
+        // skipped the first day's 00:00–01:00 samples).
+        final windowEnd = DateTime(now.year, now.month, now.day + 1);
         final ranges = <({int startMs, int endMs})>[];
-        var chunkStart =
-            windowEnd.subtract(Duration(days: spikeSummaryWindowDays));
+        var chunkStart = DateTime(windowEnd.year, windowEnd.month,
+            windowEnd.day - spikeSummaryWindowDays);
         while (chunkStart.isBefore(windowEnd)) {
-          var chunkEnd = chunkStart.add(const Duration(days: 7));
+          var chunkEnd =
+              DateTime(chunkStart.year, chunkStart.month, chunkStart.day + 7);
           if (chunkEnd.isAfter(windowEnd)) chunkEnd = windowEnd;
           ranges.add((
             startMs: chunkStart.millisecondsSinceEpoch,
@@ -1530,6 +1556,10 @@ class HealthHistorySync {
                 over100: summary.minutesOver100,
                 over120: summary.minutesOver120,
                 spikeEvents: summary.spikeEvents,
+                // Heart fix F6: the summary leg also writes the
+                // count it already computes (dual-writer contract
+                // at the leg's design comment above).
+                spikes: summary.spikeCount,
               );
             }
           }

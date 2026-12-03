@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/appointment_prep.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
@@ -421,6 +422,15 @@ void main() {
       }
     });
     test('PDF labels uppercase only the first char (specimen)', () {
+      // RECONCILED (Dec 1, 2026, package coordinator): the
+      // bloodPressure pin expects the mechanical 'BloodPressure'.
+      // Juno's delta ruling D2 ("Blood pressure") governs the
+      // DESIGNED surfaces (ComputedAvailabilityEntry mapping +
+      // server PDF); this legacy label is bound byte-identically
+      // to the AI payload by the VC 100132 A-C3 contract
+      // (report_accuracy_vc100132_test P3), so the F4 special case
+      // that changed it was reverted the same day. The other
+      // specimen keys keep the mechanical rule.
       expect(availabilityPdfLabel('bloodPressure'), 'BloodPressure');
       expect(availabilityPdfLabel('deepSleep'), 'DeepSleep');
       expect(availabilityPdfLabel('heartRate'), 'HeartRate');
@@ -813,7 +823,7 @@ void main() {
       expect(find.text('All reports'), findsOneWidget);
       expect(find.text('No reports yet'), findsOneWidget);
       expect(find.text('Prepare for an appointment'), findsOneWidget);
-      expect(find.text('Get a reminder the day before'), findsOneWidget);
+      expect(find.text('Set a date to prepare your report'), findsOneWidget);
       // Exactly one disclaimer line, byte-exact (Juno §6).
       expect(
           find.text(
@@ -900,9 +910,9 @@ void main() {
           findsOneWidget);
     });
 
-    testWidgets('appointment: picking a date in the sheet saves '
-        'it and schedules the reminder; clear cancels id 770002',
-        (tester) async {
+    testWidgets('appointment: picking a date in the sheet arms '
+        'it immediately (Package B); per-day delete removes it '
+        'and cancels its per-entry notification', (tester) async {
       final h = await pumpPage(tester);
       await tester.ensureVisible(
           find.byKey(const Key('progress_appointment_row')));
@@ -912,25 +922,37 @@ void main() {
       expect(find.text('Pick the appointment date'), findsOneWidget);
       await tester.tap(find.text('Pick the appointment date'));
       await tester.pumpAndSettle();
-      // The sheet's default date is 7 days out: OK saves it and
-      // the day-before 9 AM reminder schedules.
+      // The sheet's default date is 7 days out: OK arms it at
+      // once — the armed list persists, and the legacy
+      // single-date path (key + id 770002 schedule) is gone.
       final now = DateTime.now();
       final appt = DateTime(now.year, now.month, now.day + 7);
       await tester.tap(find.text('OK'));
       await tester.pumpAndSettle();
-      expect(await h.store.getReportAppointmentDate(),
+      final armed = AppointmentPrepStore.decodeEntries(
+          await h.store.getReportAppointmentsV1());
+      expect(armed, hasLength(1));
+      expect(armed.single.dateIso,
           '${appt.year.toString().padLeft(4, '0')}-${appt.month.toString().padLeft(2, '0')}-${appt.day.toString().padLeft(2, '0')}');
-      expect(h.notifs.once[appointmentReminderId],
-          DateTime(appt.year, appt.month, appt.day - 1, 9));
-      // Clear cancels the reminder and closes the sheet.
-      await tester.tap(find.text('Clear appointment'));
+      expect(await h.store.getReportAppointmentDate(), isNull,
+          reason: 'the legacy single-date key is never written');
+      expect(h.notifs.once[appointmentReminderId], isNull,
+          reason: 'the legacy day-before scheduleOnce is retired');
+      // Per-day delete removes the entry and cancels the
+      // per-entry notification id (840000 block).
+      await tester.tap(
+          find.byKey(Key('appointment_delete_${armed.single.id}')));
       await tester.pumpAndSettle();
-      expect(h.notifs.cancelled, contains(appointmentReminderId));
-      expect(await h.store.getReportAppointmentDate(), isNull);
+      expect(
+          AppointmentPrepStore.decodeEntries(
+              await h.store.getReportAppointmentsV1()),
+          isEmpty);
+      expect(h.notifs.cancelled, contains(appointmentNotificationId(appt)));
     });
 
     testWidgets(
-        'appointment with a FUTURE date schedules day-before 9 AM reminder',
+        'appointment with a FUTURE date arms that exact day '
+        '(Package B)',
         (tester) async {
       final h = await pumpPage(tester);
       await tester.ensureVisible(
@@ -956,10 +978,14 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('OK'));
       await tester.pumpAndSettle();
-      // Picking the date saves immediately in the unified sheet:
-      // scheduleOnce fired for the day before at 9:00 AM.
-      expect(h.notifs.once[appointmentReminderId],
-          DateTime(picked.year, picked.month, picked.day - 1, 9));
+      // Picking the date arms it immediately: one entry for the
+      // picked day, and no legacy reminder was scheduled.
+      final armed = AppointmentPrepStore.decodeEntries(
+          await h.store.getReportAppointmentsV1());
+      expect(armed, hasLength(1));
+      expect(armed.single.dateIso,
+          '${picked.year.toString().padLeft(4, '0')}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}');
+      expect(h.notifs.once, isEmpty);
     });
   });
 }

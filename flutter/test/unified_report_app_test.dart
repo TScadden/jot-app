@@ -796,7 +796,8 @@ void main() {
       await tester
           .tap(find.byKey(const Key('progress_all_reports_latest')));
       await tester.pumpAndSettle();
-      expect(find.text('Verdict'), findsOneWidget);
+      // Re-furniture: section labels print small-caps uppercase.
+      expect(find.text('VERDICT'), findsOneWidget);
       expect(find.text('Harder week than his usual.'), findsWidgets);
     });
 
@@ -826,7 +827,7 @@ void main() {
       expect(find.textContaining('Generate Raw Data Report'), findsNothing);
       // The appointment is ONE row with Juno's exact sublabel.
       expect(find.text('Prepare for an appointment'), findsOneWidget);
-      expect(find.text('Get a reminder the day before'), findsOneWidget);
+      expect(find.text('Set a date to prepare your report'), findsOneWidget);
     });
 
     testWidgets('range pills: founder order, All Time is the '

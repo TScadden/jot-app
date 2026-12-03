@@ -53,67 +53,98 @@ void main() {
   setUp(TabsBackend.debugResetSharedCaches);
 
   group('6c splash entry (SplashScreen)', () {
-    testWidgets('reduced motion: final state instantly, no transforms',
-        (tester) async {
+    // Opening splash replacement (Dec 1, 2026): the opening has NO
+    // text at all — presence is the note Image + the trace
+    // CustomPaint (ship-marker key). Reduced motion renders the
+    // static COMPLETE composition: logo at center, trace fully
+    // drawn at full opacity, no animation wrappers, no sound.
+    testWidgets('reduced motion: static complete composition, '
+        'no transforms', (tester) async {
       await tester.pumpWidget(
           _wrap(const SplashScreen(), disableAnimations: true));
       await tester.pump();
-      expect(find.text('Tabs'), findsOneWidget);
-      expect(find.text('Health & Symptom Intelligence'), findsOneWidget);
-      // No fade/scale wrappers are applied at all.
+      expect(find.byType(Image), findsOneWidget);
       expect(
-        find.ancestor(of: find.text('Tabs'), matching: find.byType(Opacity)),
+        find.byKey(const ValueKey('tabs_opening_trace_v2')),
+        findsOneWidget,
+      );
+      expect(find.byType(Text), findsNothing);
+      // Logo sits at the stage center fraction (270/540, 480/960).
+      final size = tester.getSize(find.byType(Scaffold));
+      final center = tester.getCenter(find.byType(Image));
+      expect(center.dx / size.width, closeTo(270 / 540, 0.001));
+      expect(center.dy / size.height, closeTo(480 / 960, 0.001));
+      // No fade/scale/rotate wrappers are applied at all.
+      expect(
+        find.ancestor(of: find.byType(Image), matching: find.byType(Opacity)),
         findsNothing,
       );
       expect(
-        find.ancestor(of: find.text('Tabs'), matching: find.byType(Transform)),
+        find.ancestor(
+            of: find.byType(Image), matching: find.byType(Transform)),
         findsNothing,
       );
     });
 
-    testWidgets('motion on: 650ms fade/scale entry unchanged',
+    testWidgets('motion on: logo fades/scales in over the first 400ms',
         (tester) async {
       await tester.pumpWidget(_wrap(const SplashScreen()));
       await tester.pump();
       final opacity = tester.widget<Opacity>(find.ancestor(
-          of: find.text('Tabs'), matching: find.byType(Opacity)));
+          of: find.byType(Image), matching: find.byType(Opacity)));
       expect(opacity.opacity, lessThan(0.5));
-      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pump(const Duration(milliseconds: 500));
       final done = tester.widget<Opacity>(find.ancestor(
-          of: find.text('Tabs'), matching: find.byType(Opacity)));
+          of: find.byType(Image), matching: find.byType(Opacity)));
       expect(done.opacity, 1.0);
-      final transform = tester.widget<Transform>(find.ancestor(
-          of: find.text('Tabs'), matching: find.byType(Transform)));
-      expect(transform.transform.storage[0], closeTo(1.05, 0.001));
+      expect(
+        find.ancestor(
+            of: find.byType(Image), matching: find.byType(Transform)),
+        findsWidgets,
+      );
     });
   });
 
   group('6c splash exit (AppFlow)', () {
-    testWidgets('reduced motion: splash removed instantly after hold, '
+    testWidgets('reduced motion: splash removed instantly at 3900ms, '
         'no sweep', (tester) async {
       await tester.pumpWidget(_wrap(const AppFlow(), disableAnimations: true));
       await tester.pump();
-      expect(find.text('Health & Symptom Intelligence'), findsOneWidget);
-      // Entry (650) + hold (1200) elapse: splash is gone immediately,
-      // without the extra 650ms sweep.
-      await tester.pump(const Duration(milliseconds: 1850));
+      expect(find.byType(SplashScreen), findsOneWidget);
+      // Pin the dismissal from below: just before 3900ms the splash
+      // must still be on screen (an earlier dismissal fails here).
+      await tester.pump(const Duration(milliseconds: 3899));
+      expect(find.byType(SplashScreen), findsOneWidget);
+      // The 3900ms opening elapses: splash is gone immediately,
+      // without the extra 550ms sweep.
+      await tester.pump(const Duration(milliseconds: 1));
       await tester.pump();
-      expect(find.text('Health & Symptom Intelligence'), findsNothing);
+      expect(find.byType(SplashScreen), findsNothing);
     });
 
-    testWidgets('motion on: splash sweeps for 650ms before leaving',
+    testWidgets('motion on: splash sweeps for 550ms before leaving',
         (tester) async {
       await tester.pumpWidget(_wrap(const AppFlow()));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 1850));
+      // Pin the dismissal from below: just before 3900ms the splash
+      // must still be on screen (an earlier dismissal fails here).
+      // Pump in steps so an early exit sweep gets frames to run to
+      // completion before the assertion — a single big pump would
+      // mask it, because the sweep's clock starts at the first frame
+      // after its timer fires.
+      await tester.pump(const Duration(milliseconds: 2000));
+      await tester.pump(const Duration(milliseconds: 1000));
+      await tester.pump(const Duration(milliseconds: 899));
+      expect(find.byType(SplashScreen), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1));
       await tester.pump();
       // Sweep has only just started: splash still on screen.
-      expect(find.text('Health & Symptom Intelligence'), findsOneWidget);
+      expect(find.byType(SplashScreen), findsOneWidget);
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('Health & Symptom Intelligence'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(SplashScreen), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.pump();
-      expect(find.text('Health & Symptom Intelligence'), findsNothing);
+      expect(find.byType(SplashScreen), findsNothing);
     });
   });
 
