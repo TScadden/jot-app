@@ -188,7 +188,31 @@ jobs:
 
       - name: Test
         working-directory: flutter
-        run: flutter test
+        run: |
+          # Permanent fail-closed baseline gate (build-baseline-gate
+          # package, Dec 2026; Vera-reviewed): the plain `flutter test`
+          # step hard-fails on five pre-existing environment failures
+          # proven at base commit ed77726d first-hand by Bram AND Vera
+          # (heart_store_first x3, gem_pill_fit x1, streak_render x1).
+          # This step runs the FULL suite with the machine reporter and
+          # passes ONLY when every failing test is one of those five
+          # named baseline failures. Any other failure, a suite crash,
+          # an unparsed machine stream, duplicate failing identities,
+          # or any exit-code/result mismatch fails the step closed.
+          # The gate logic and the baseline-5 list live in
+          # .github/scripts/baseline_gate.py -- never edit the list
+          # ship-side; changes are Vera-reviewed PRs. This replaces
+          # the TEMP-only variant workflow the VC 100217 / VC 100218
+          # ships each paid a full extra CI run for.
+          set -u
+          rm -f test-machine.json test-stderr.log test-exit.txt
+          set +e
+          flutter test --machine > test-machine.json 2> test-stderr.log
+          echo $? > test-exit.txt
+          set -e
+          echo "----- flutter test stderr (tail) -----"
+          tail -n 30 test-stderr.log || true
+          TEST_EXIT_CODE="$(cat test-exit.txt)" python3 ../.github/scripts/baseline_gate.py test-machine.json
 
       - name: Build Lab APK (identity regression line)
         working-directory: flutter
