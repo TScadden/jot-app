@@ -958,20 +958,31 @@ class TabsBackend {
   /// `'HH:mm'` string. It is sent verbatim; formatting/validation
   /// of a picked time lives in `habit_time.dart`.
   ///
+  /// Habits mosaic package (§2.1) — [color] is the picked palette
+  /// hex (`#RRGGBB`, see `habit_color.dart`). It is sent only when
+  /// provided: callers that pick no color keep the pre-package
+  /// body shape, and the server stores null (the client then
+  /// resolves the deterministic id fallback at render).
+  ///
   /// Fix-round hardening: a 2xx response whose body lacks a usable
   /// `habit` object is still a SUCCESS — the POST itself landed, so
   /// reporting failure would invite a retry that creates a
   /// duplicate. A placeholder carrying the requested title is
   /// returned and the caller's re-fetch confirms the real row.
   Future<HabitDto?> createHabit(String title,
-      {String targetTime = 'Anytime'}) async {
+      {String targetTime = 'Anytime', String? color}) async {
+    final payload = <String, dynamic>{
+      'title': title,
+      'target_time': targetTime,
+    };
+    if (color != null) payload['color'] = color;
     final response = await _sendAuthed((token) => _client.post(
           Uri.parse('$_baseUrl/api/habits'),
           headers: {
             'Authorization': 'Bearer $token',
             'Content-Type': 'application/json',
           },
-          body: jsonEncode({'title': title, 'target_time': targetTime}),
+          body: jsonEncode(payload),
         ));
     if (response == null ||
         (response.statusCode != 200 && response.statusCode != 201)) {
@@ -988,7 +999,11 @@ class TabsBackend {
       // A 2xx with an unparseable body still means the POST landed.
     }
     return HabitDto(
-        id: '', title: title, logs: const [], targetTime: targetTime);
+        id: '',
+        title: title,
+        logs: const [],
+        targetTime: targetTime,
+        color: color);
   }
 
   /// VC 100137 — set (or clear) a habit's scheduled time:
@@ -1017,6 +1032,32 @@ class TabsBackend {
             'Content-Type': 'application/json',
           },
           body: jsonEncode({'target_time': targetTime}),
+        ));
+    if (response == null || response.statusCode != 200) return false;
+    invalidateHabits();
+    return true;
+  }
+
+  /// Habits mosaic package (§2.1/§2.4) — set a habit's color:
+  /// `PATCH /api/habits/{id}` with `{"color": ...}`. Mirrors
+  /// [updateHabitTargetTime]'s contract exactly: [color] is a
+  /// palette hex (`#RRGGBB`, see `habit_color.dart`); true ONLY on
+  /// HTTP 200; 400 (invalid value) and 404 (missing / not owned)
+  /// are failures, as are transport failure and no session. The
+  /// habits cache is invalidated on success only, so a caller's
+  /// re-fetch sees the new value.
+  Future<bool> updateHabitColor({
+    required String habitId,
+    required String color,
+  }) async {
+    final response = await _sendAuthed((token) => _client.patch(
+          Uri.parse(
+              '$_baseUrl/api/habits/${Uri.encodeComponent(habitId)}'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({'color': color}),
         ));
     if (response == null || response.statusCode != 200) return false;
     invalidateHabits();

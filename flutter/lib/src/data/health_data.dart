@@ -105,16 +105,32 @@ class HabitDto {
   /// plan item's timeDisplay + overdue rule.
   final String targetTime;
 
+  /// Habits mosaic package (§2.1) — the habit's stored color, the
+  /// raw server value (`#RRGGBB` when set, null for rows that
+  /// predate the field). Resolution to a display color (palette
+  /// validation + deterministic id fallback) lives in
+  /// `habit_color.dart` (`habitColorFor`).
+  final String? color;
+
+  /// Habits mosaic package (§2.1/§2.2) — the habit's creation
+  /// timestamp, parsed tolerantly from the server's `created_at`.
+  /// Null when the server omits it (old rows); the mosaic then
+  /// renders no pre-creation absent cells.
+  final DateTime? createdAt;
+
   const HabitDto({
     required this.id,
     required this.title,
     required this.logs,
     this.targetTime = 'Anytime',
+    this.color,
+    this.createdAt,
   });
 
   factory HabitDto.fromJson(Map<String, dynamic> map) {
     final logsRaw = map['logs'];
     final target = map['target_time']?.toString();
+    final createdRaw = map['created_at']?.toString();
     return HabitDto(
       id: map['id']?.toString() ?? '',
       title: map['title']?.toString() ?? '',
@@ -122,6 +138,16 @@ class HabitDto {
           ? logsRaw.map((e) => e.toString()).toList()
           : const [],
       targetTime: target ?? 'Anytime',
+      color: map['color']?.toString(),
+      // Fix round (Dex C2, P0): the server's `created_at` is a
+      // TIMESTAMPTZ rendered with a `Z` suffix — parsing it bare
+      // keeps the value in UTC, and the mosaic (§2.2) reads the
+      // creation date from its year/month/day fields, which must
+      // be the LOCAL date. Convert at parse so every consumer sees
+      // local time.
+      createdAt: createdRaw == null
+          ? null
+          : DateTime.tryParse(createdRaw)?.toLocal(),
     );
   }
 }
