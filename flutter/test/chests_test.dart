@@ -3,7 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:tabs_lab/src/data/chest_service.dart';
 import 'package:tabs_lab/src/data/gem_service.dart';
-import 'package:tabs_lab/src/features/home/chest_drop_presenter.dart';
 import 'package:tabs_lab/src/features/home/chest_open_flow.dart';
 import 'package:tabs_lab/src/features/home/chests_sheet.dart';
 import 'package:tabs_lab/src/features/home/vitals_strip.dart';
@@ -154,20 +153,6 @@ void main() {
       );
     });
 
-    test('drop prompt body uses {tier} with no Chest suffix (ruling #10)', () {
-      expect(
-        ChestCopy.dropBody(ChestTier.daily),
-        'A Daily chest dropped for finishing today.',
-      );
-      expect(
-        ChestCopy.dropBody(ChestTier.streak),
-        'A Streak chest dropped for finishing today.',
-      );
-      expect(
-        ChestCopy.dropBody(ChestTier.mega),
-        'A MEGA chest dropped for finishing today.',
-      );
-    });
   });
 
   group('ChestService state', () {
@@ -195,7 +180,7 @@ void main() {
       expect(fake.service.totalCount, 1);
     });
 
-    test('settlement sync prompts only for a never-seen chest, once', () async {
+    test('settlement sync reports only a never-seen chest, once', () async {
       final fake = FakeChests()
         ..inventoryResult = [chest('a', ChestTier.daily)];
       await fake.service.syncInventory(); // seeds known ids
@@ -203,12 +188,38 @@ void main() {
         chest('b', ChestTier.mega),
         chest('a', ChestTier.daily),
       ];
-      final drop = await fake.service.syncAfterSettlement();
-      expect(drop, isNotNull);
-      expect(drop!.id, 'b');
-      expect(drop.tier, ChestTier.mega);
-      // Same inventory again: nothing new, no second prompt.
-      expect(await fake.service.syncAfterSettlement(), isNull);
+      final drops = await fake.service.syncAfterSettlement();
+      expect(drops, hasLength(1));
+      expect(drops.single.id, 'b');
+      expect(drops.single.tier, ChestTier.mega);
+      // Same inventory again: nothing new, no second report.
+      expect(await fake.service.syncAfterSettlement(), isEmpty);
+    });
+
+    test('settlement sync returns ALL fresh drops in payload order', () async {
+      final fake = FakeChests()
+        ..inventoryResult = [chest('a', ChestTier.daily)];
+      await fake.service.syncInventory(); // seeds known ids
+      fake.inventoryResult = [
+        chest('c', ChestTier.streak),
+        chest('a', ChestTier.daily),
+        chest('b', ChestTier.mega),
+      ];
+      final drops = await fake.service.syncAfterSettlement();
+      expect(drops.map((d) => d.id), ['c', 'b']);
+      expect(drops.map((d) => d.tier), [ChestTier.streak, ChestTier.mega]);
+      // Every fetched id was recorded known either way.
+      expect(await fake.service.syncAfterSettlement(), isEmpty);
+    });
+
+    test('settlement sync failure reports no drops, inventory stands',
+        () async {
+      final fake = FakeChests()
+        ..inventoryResult = [chest('a', ChestTier.daily)];
+      await fake.service.syncInventory();
+      fake.inventoryResult = null;
+      expect(await fake.service.syncAfterSettlement(), isEmpty);
+      expect(fake.service.totalCount, 1);
     });
 
     test('open removes the chest and returns the script', () async {
@@ -360,6 +371,78 @@ void main() {
     });
   });
 
+  group('ChestOpenController — deferred start (auto-present, D2)', () {
+    test('no open call until engagement; start() never fires it', () async {
+      var calls = 0;
+      final c = ChestOpenController(
+        chest: chest('x', ChestTier.daily),
+        opener: (_) async {
+          calls++;
+          return script([false, false, false], ChestTier.daily);
+        },
+        deferredStart: true,
+      );
+      expect(c.phase, ChestOpenPhase.preEngagement);
+      await c.start(); // entry must NOT consume in deferred mode
+      expect(calls, 0);
+      expect(c.phase, ChestOpenPhase.preEngagement);
+      expect(c.tapChance(), isFalse, reason: 'no script yet, no spend');
+      expect(c.tapsUsed, 0);
+    });
+
+    test('engagement fires exactly one call and spends chance #1',
+        () async {
+      var calls = 0;
+      String? openedId;
+      final c = ChestOpenController(
+        chest: chest('x', ChestTier.daily),
+        opener: (id) async {
+          calls++;
+          openedId = id;
+          return script([true, false, false], ChestTier.streak);
+        },
+        deferredStart: true,
+      );
+      expect(await c.engage(), isTrue);
+      expect(calls, 1);
+      expect(openedId, 'x');
+      expect(c.phase, ChestOpenPhase.chances);
+      expect(c.tapsUsed, 1, reason: 'the engagement tap spends chance #1');
+      expect(c.displayTier, ChestTier.streak,
+          reason: 'scripted upgrade on tap 1 applies at engagement');
+      // A second engage is not a thing: phase has moved on.
+      expect(await c.engage(), isFalse);
+      expect(calls, 1);
+      // The remaining two taps play under the normal rules.
+      expect(c.tapChance(), isTrue);
+      expect(c.tapChance(), isTrue);
+      expect(c.tapChance(), isFalse);
+      expect(c.displayTier, c.result!.finalTier);
+    });
+
+    test('engagement failure -> loadFailed, no spend; retry engages',
+        () async {
+      var attempts = 0;
+      final c = ChestOpenController(
+        chest: chest('x', ChestTier.daily),
+        opener: (_) async {
+          attempts++;
+          return attempts == 1
+              ? null
+              : script([false, false, false], ChestTier.daily);
+        },
+        deferredStart: true,
+      );
+      expect(await c.engage(), isFalse);
+      expect(c.phase, ChestOpenPhase.loadFailed);
+      expect(c.tapsUsed, 0, reason: 'a failed engagement spends nothing');
+      await c.retry();
+      expect(attempts, 2);
+      expect(c.phase, ChestOpenPhase.chances);
+      expect(c.tapsUsed, 1, reason: 'the retry IS the engagement');
+    });
+  });
+
   group('Freeze price (founder raise, Nov 25, 2026)', () {
     test('client freeze price is 300 gems', () {
       expect(GemCopy.freezePrice, 300);
@@ -379,9 +462,6 @@ void main() {
       expect(ChestCopy.openError, "Couldn't open that chest.");
       expect(ChestCopy.openRetry, 'Try again');
       expect(ChestCopy.openLater, 'Later');
-      expect(ChestCopy.dropTitle, 'You got a chest!');
-      expect(ChestCopy.dropOpenNow, 'Open now');
-      expect(ChestCopy.dropLater, 'Later');
       expect(ChestCopy.tapTap, 'Tap! Tap!');
       expect(ChestCopy.oneChanceLeft, '1 chance left!');
       expect(ChestCopy.tapToOpen, 'Tap to open!');
@@ -472,25 +552,6 @@ void main() {
       expect(find.byKey(const Key('chestsEmptyState')), findsNothing);
     });
 
-    testWidgets('drop prompt renders ruling #9-#12', (tester) async {
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: Scaffold(
-            body: ChestDropPrompt(
-              drop: ChestDrop(id: 'c1', tier: ChestTier.streak),
-            ),
-          ),
-        ),
-      );
-      expect(find.text('You got a chest!'), findsOneWidget);
-      expect(
-        find.text('A Streak chest dropped for finishing today.'),
-        findsOneWidget,
-      );
-      expect(find.text('Open now'), findsOneWidget);
-      expect(find.text('Later'), findsOneWidget);
-    });
-
     testWidgets('open flow: scripted one-upgrade run reaches the reward card', (
       tester,
     ) async {
@@ -511,8 +572,10 @@ void main() {
         ),
       );
       await tester.pump();
-      // Entry fired the open call; chances phase is live.
+      // Entry fired the open call; chances phase is live. The
+      // manual path never carries the auto-present marker.
       expect(fake.openCalls, 1);
+      expect(find.byKey(const ValueKey('chest_auto_present')), findsNothing);
       expect(find.byKey(const Key('chestTierLabel')), findsOneWidget);
       expect(
         (tester.widget<Text>(find.byKey(const Key('chestTierLabel')))).data,
@@ -561,6 +624,97 @@ void main() {
       );
       expect(find.text('CONTINUE'), findsOneWidget);
       expect(find.text('445'), findsOneWidget);
+    });
+
+    /// Push a deferred (auto-present) flow over a host page via
+    /// the production push helper, with a counting opener seam.
+    Future<void> pushDeferred(
+      WidgetTester tester, {
+      required Future<ChestOpenResult?> Function(String) opener,
+    }) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => TextButton(
+                onPressed: () => showChestOpenFlow(
+                  ctx,
+                  chest: chest('a', ChestTier.daily),
+                  opener: opener,
+                  deferredStart: true,
+                ),
+                child: const Text('go'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('go'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    testWidgets(
+        'deferred flow: entry makes NO open call; closing unengaged '
+        'keeps it that way (never auto-consumed)', (tester) async {
+      var calls = 0;
+      await pushDeferred(
+        tester,
+        opener: (_) async {
+          calls++;
+          return script([false, false, false], ChestTier.daily);
+        },
+      );
+      expect(find.byType(ChestOpenScreen), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('chest_auto_present')),
+        findsOneWidget,
+        reason: 'the deferred screen carries the ship marker',
+      );
+      expect(calls, 0, reason: 'presentation alone never opens');
+      // The stage renders exactly as the chances phase does.
+      expect(
+        (tester.widget<Text>(find.byKey(const Key('chestTierLabel')))).data,
+        'DAILY',
+      );
+      expect(find.text('Tap! Tap!'), findsOneWidget);
+      // Back out unengaged: still no call, flow gone.
+      await tester.tap(find.byKey(const Key('chestOpenClose')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(ChestOpenScreen), findsNothing);
+      expect(calls, 0);
+    });
+
+    testWidgets(
+        'deferred flow: engagement failure -> loadFailed -> retry '
+        'replays the call and spends chance #1', (tester) async {
+      var calls = 0;
+      await pushDeferred(
+        tester,
+        opener: (_) async {
+          calls++;
+          return calls == 1
+              ? null
+              : script([false, false, false], ChestTier.daily, gems: 10);
+        },
+      );
+      // First tap engages: exactly one call, which fails.
+      await tester.tap(find.byKey(const Key('chestOpenStage')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(calls, 1);
+      expect(find.byKey(const Key('chestOpenFailed')), findsOneWidget);
+      expect(find.byKey(const Key('chestOpenRetry')), findsOneWidget);
+      expect(find.byKey(const Key('chestOpenLater')), findsOneWidget);
+      // Retry replays the same call; the script lands and the
+      // engagement spends chance #1 (2 chances remain).
+      await tester.tap(find.byKey(const Key('chestOpenRetry')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(calls, 2);
+      expect(find.byKey(const Key('chestOpenFailed')), findsNothing);
+      expect(find.text('Tap! Tap!'), findsOneWidget);
     });
   });
 }

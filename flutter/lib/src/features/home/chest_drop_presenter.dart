@@ -7,106 +7,117 @@ import 'package:tabs_lab/src/features/home/chest_open_flow.dart';
 import 'package:tabs_lab/src/features/home/streak_celebration_presenter.dart';
 import 'package:tabs_lab/src/features/settings/report_generation_presenter.dart';
 
-/// Chest drop prompt (CHESTS package, Nov 26, 2026; UX decision:
-/// a fresh drop is offered right after the day-completion
-/// celebration — "Open now" / "Later").
+/// Chest auto-present (CHESTS package, Nov 26, 2026; auto-present
+/// package, Dec 3, 2026 — founder direction: a fresh chest "will
+/// show up immediately after the other screens and the user
+/// doesn't have to go in and click open themselves").
 ///
 /// Presentation is decoupled from Home's lifecycle exactly like
 /// the streak celebration (Nov 21, 2026 precedent): Home's
-/// settlement path hands the drop to [ChestDropService], and the
-/// app-root [ChestDropPresenter] shows it on the root navigator —
-/// but only once no celebration is pending or showing, so the
-/// prompt lands AFTER the celebration, never over it. A drop held
-/// while the app is backgrounded is presented on the next
-/// foreground. "Later" files the chest to the inbox (it is already
-/// in the synced inventory; nothing else to do).
+/// settlement path hands every fresh drop to [ChestDropService],
+/// and the app-root [ChestDropPresenter] pushes the chest open
+/// flow DIRECTLY on the root navigator once no celebration is
+/// pending or showing — there is no "Open now / Later" dialog in
+/// the production path anymore. The flow is pushed in deferred
+/// mode: presenting it makes no open call; the call fires on the
+/// user's first chance tap, and closing the flow before that tap
+/// files the chest to the inbox unopened (the old "Later"). A
+/// drop held while the app is backgrounded is presented on the
+/// next foreground.
+///
+/// Drops present one at a time, in the order they were handed
+/// over (payload order): the service holds a FIFO queue, and when
+/// a flow closes — opened, revealed-and-continued, or backed out
+/// unengaged — the next queued chest presents. A backed-out chest
+/// never re-enters the queue in the same run.
 class ChestDropService {
   ChestDropService._();
 
   static final ChestDropService instance = ChestDropService._();
 
-  ChestDrop? _pending;
+  final List<ChestDrop> _queue = [];
+
+  /// Ids already presented this run: a drop presents exactly
+  /// once, however often it is re-handed (re-syncs, resume
+  /// events, presenter re-registration).
+  final Set<String> _presentedIds = {};
+
+  ChestDrop? _current;
   bool _showing = false;
   void Function()? _presenter;
 
-  ChestDrop? get pending => _pending;
+  /// The next drop to present (the queue head), or null.
+  ChestDrop? get next => _queue.isEmpty ? null : _queue.first;
+  int get queueLength => _queue.length;
   bool get isShowing => _showing;
+
+  /// The drop whose flow is currently on stage, or null.
+  ChestDrop? get current => _current;
 
   void registerPresenter(void Function() present) {
     _presenter = present;
-    if (_pending != null) present();
+    if (_queue.isNotEmpty) present();
   }
 
   void unregisterPresenter(void Function() present) {
     if (_presenter == present) _presenter = null;
   }
 
-  /// Hand a fresh drop to the presenter. One prompt at a time: a
-  /// second hold while one is pending/showing is a no-op (the
-  /// chest is in the inbox either way).
+  /// Hand a fresh drop to the presenter: it joins the FIFO queue
+  /// (duplicates — already queued, showing, or presented this
+  /// run — are no-ops; the chest is in the inbox either way).
   void hold(ChestDrop drop) {
-    if (_pending != null || _showing) return;
-    _pending = drop;
+    if (_presentedIds.contains(drop.id)) return;
+    if (_current?.id == drop.id) return;
+    if (_queue.any((d) => d.id == drop.id)) return;
+    _queue.add(drop);
     _presenter?.call();
   }
 
-  void handleResumed() {
-    if (_pending != null) _presenter?.call();
+  /// Hand a whole settlement sync's fresh drops over, in order.
+  void holdAll(Iterable<ChestDrop> drops) {
+    for (final drop in drops) {
+      hold(drop);
+    }
   }
 
-  /// Consume [drop] and run [show]. The pending slot clears BEFORE
-  /// the show so the prompt presents exactly once.
-  Future<void> presentHeld(ChestDrop drop, Future<void> Function() show) async {
-    if (!identical(_pending, drop)) return;
-    _pending = null;
+  void handleResumed() {
+    if (_queue.isNotEmpty) _presenter?.call();
+  }
+
+  /// Consume the queue head and run [show] for it. The head is
+  /// dequeued BEFORE the show so the drop presents exactly once;
+  /// when the flow closes, the next queued drop is attempted.
+  Future<void> presentNext(
+    Future<void> Function(ChestDrop drop) show,
+  ) async {
+    if (_showing || _queue.isEmpty) return;
+    final drop = _queue.removeAt(0);
+    _presentedIds.add(drop.id);
+    _current = drop;
     _showing = true;
     try {
-      await show();
+      await show(drop);
     } finally {
       _showing = false;
+      _current = null;
     }
+    if (_queue.isNotEmpty) _presenter?.call();
   }
 
   @visibleForTesting
   void debugReset() {
-    _pending = null;
+    _queue.clear();
+    _presentedIds.clear();
+    _current = null;
     _showing = false;
     _presenter = null;
   }
 }
 
-/// The drop prompt dialog itself (Juno draft copy via [ChestCopy]).
-class ChestDropPrompt extends StatelessWidget {
-  final ChestDrop drop;
-  final ChestService? chestService;
-
-  const ChestDropPrompt({super.key, required this.drop, this.chestService});
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      key: const Key('chestDropPrompt'),
-      title: const Text(ChestCopy.dropTitle),
-      content: Text(ChestCopy.dropBody(drop.tier)),
-      actions: [
-        TextButton(
-          key: const Key('chestDropLater'),
-          onPressed: () => Navigator.of(context).pop(false),
-          child: const Text(ChestCopy.dropLater),
-        ),
-        FilledButton(
-          key: const Key('chestDropOpenNow'),
-          onPressed: () => Navigator.of(context).pop(true),
-          child: const Text(ChestCopy.dropOpenNow),
-        ),
-      ],
-    );
-  }
-}
-
 /// App-root presenter for chest drops: mounted once above the
-/// app's Navigator alongside [StreakCelebrationPresenter]. While a
-/// drop is held but the celebration still owns the stage, it
+/// app's Navigator alongside [StreakCelebrationPresenter]. While
+/// a drop is queued but the celebration still owns the stage, it
 /// retries on a short timer until the stage clears.
 class ChestDropPresenter extends StatefulWidget {
   final Widget child;
@@ -162,8 +173,8 @@ class _ChestDropPresenterState extends State<ChestDropPresenter>
 
   void _tryPresent() {
     if (!mounted) return;
-    final pending = _service.pending;
-    if (pending == null) {
+    if (_service.isShowing) return;
+    if (_service.next == null) {
       _retryTimer?.cancel();
       _retryTimer = null;
       return;
@@ -173,7 +184,7 @@ class _ChestDropPresenterState extends State<ChestDropPresenter>
       return;
     }
     if (_celebrationOwnsStage) {
-      // The prompt belongs AFTER the celebration: poll until the
+      // The chest belongs AFTER the celebration: poll until the
       // celebration route has been dismissed.
       _retryTimer ??= Timer.periodic(
         const Duration(milliseconds: 500),
@@ -187,19 +198,13 @@ class _ChestDropPresenterState extends State<ChestDropPresenter>
         (widget.navigatorKey ?? reportPresentationNavigatorKey).currentContext;
     if (navContext == null) return;
     unawaited(
-      _service.presentHeld(pending, () async {
-        final openNow = await showDialog<bool>(
-          context: navContext,
-          builder: (_) =>
-              ChestDropPrompt(drop: pending, chestService: widget.chestService),
+      _service.presentNext((drop) async {
+        await showChestOpenFlow(
+          navContext,
+          chest: ChestItem(id: drop.id, tier: drop.tier),
+          service: widget.chestService,
+          deferredStart: true,
         );
-        if (openNow == true && navContext.mounted) {
-          await showChestOpenFlow(
-            navContext,
-            chest: ChestItem(id: pending.id, tier: pending.tier),
-            service: widget.chestService,
-          );
-        }
       }),
     );
   }

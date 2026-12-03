@@ -6,7 +6,6 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:tabs_lab/src/data/chest_service.dart';
 import 'package:tabs_lab/src/data/gem_service.dart';
-import 'package:tabs_lab/src/features/home/chest_drop_presenter.dart';
 import 'package:tabs_lab/src/features/home/chest_open_flow.dart';
 import 'package:tabs_lab/src/features/settings/chest_sim.dart';
 
@@ -223,7 +222,6 @@ void main() {
       expect(find.text('Upgrade on tap 3'), findsOneWidget);
       expect(find.text('Simulated balance: 100 gems'), findsOneWidget);
       expect(find.text('Play chest popup'), findsOneWidget);
-      expect(find.text('Preview drop prompt'), findsOneWidget);
       // The MEGA helper shows only for MEGA.
       expect(find.text("MEGA can't upgrade."), findsNothing);
       // No chance language anywhere in the panel (Juno ruling).
@@ -317,51 +315,6 @@ void main() {
     });
   });
 
-  group('Drop prompt preview', () {
-    testWidgets('prompt shows for the chosen tier; Later dismisses '
-        'and no flow opens', (tester) async {
-      await pumpPanel(tester);
-      await tester.tap(find.byKey(const Key('chestSimTier-streak')));
-      await tester.pump();
-      await tester.tap(find.byKey(const Key('chestSimDropPreviewButton')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.byType(ChestDropPrompt), findsOneWidget);
-      expect(find.text('You got a chest!'), findsOneWidget);
-      expect(
-        find.text('A Streak chest dropped for finishing today.'),
-        findsOneWidget,
-      );
-      await tester.tap(find.byKey(const Key('chestDropLater')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.byType(ChestDropPrompt), findsNothing);
-      expect(find.byType(ChestOpenScreen), findsNothing);
-    });
-
-    testWidgets('Open now chains into the simulated open flow', (
-      tester,
-    ) async {
-      await pumpPanel(tester);
-      await tester.tap(find.byKey(const Key('chestSimDropPreviewButton')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.byType(ChestDropPrompt), findsOneWidget);
-      await tester.tap(find.byKey(const Key('chestDropOpenNow')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.byType(ChestDropPrompt), findsNothing);
-      expect(find.byType(ChestOpenScreen), findsOneWidget);
-      expect(find.text('Tap! Tap!'), findsOneWidget);
-      // Leave the flow cleanly.
-      await tester.tap(find.byKey(const Key('chestOpenClose')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.pump();
-      expect(find.byType(ChestOpenScreen), findsNothing);
-    });
-  });
-
   group('The seam (Option B)', () {
     testWidgets('an injected opener + sink run the flow while the '
         'REAL gem balance is never adopted into', (tester) async {
@@ -426,8 +379,8 @@ void main() {
   });
 
   group('Isolation (A10-style)', () {
-    testWidgets('a FULL simulated run — open flow to the reward '
-        'card, plus a drop-preview run — changes NOTHING: zero '
+    testWidgets('two FULL simulated runs — the auto-path open '
+        'flow to the reward card, twice — change NOTHING: zero '
         'backend calls, zero storage writes, real gem balance '
         'and real chest inventory untouched', (tester) async {
       // Instrument every surface a non-hermetic path could reach.
@@ -496,12 +449,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.text('Simulated balance: 510 gems'), findsOneWidget);
 
-      // ── Run 2: drop preview -> Open now -> reward card ──
-      await tester.tap(find.byKey(const Key('chestSimDropPreviewButton')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.byType(ChestDropPrompt), findsOneWidget);
-      await tester.tap(find.byKey(const Key('chestDropOpenNow')));
+      // ── Run 2: a second auto-path run -> reward card ──
+      await tester.tap(find.byKey(const Key('chestSimPlayButton')));
       await driveOpenFlowToReveal(tester);
       await tester.tap(find.byKey(const Key('chestContinue')));
       await tester.pump();
