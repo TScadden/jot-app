@@ -282,7 +282,7 @@ void main() {
       );
       await tester.pump();
 
-      // Freeze day: the shipped snowflake circle, keyed + labeled.
+      // Freeze day: the shipped blue flame circle, keyed + labeled.
       final freezeCell = find.byKey(const Key('streakRestoredDay-2026-11-10'));
       expect(freezeCell, findsOneWidget);
       expect(tester.widget<StreakFreezeDayCircle>(freezeCell).size, 32);
@@ -305,7 +305,7 @@ void main() {
       expect(find.text('Today'), findsOneWidget);
       expect(find.text('Freeze day'), findsOneWidget);
       expect(
-        find.text('A day with a snowflake was covered by a freeze.'),
+        find.text('A day with a blue flame was covered by a freeze.'),
         findsOneWidget,
       );
       // Month nav: paging back shows October 2026.

@@ -681,7 +681,7 @@ class _StreakCelebrationScreenState extends State<StreakCelebrationScreen>
 
   /// The week row: the days LOAD IN one by one, left to right —
   /// each pops (fade + overshoot scale) in turn after the count
-  /// settles. Freeze days keep the icy-blue snowflake treatment.
+  /// settles. Freeze days keep the icy-blue flame treatment.
   Widget _weekRow(StreakCelebrationData data, double t) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -717,7 +717,7 @@ class _StreakCelebrationScreenState extends State<StreakCelebrationScreen>
             const SizedBox(height: 8),
             // Founder addition (Nov 18, 2026): a freeze-covered
             // day renders with the freeze treatment — icy-blue
-            // filled circle + navy snowflake — never a check.
+            // filled circle + navy flame — never a check.
             if (day.restored)
               const StreakFreezeDayCircle(size: 40)
             else

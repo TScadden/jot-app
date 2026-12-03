@@ -84,7 +84,7 @@ class GemsOnboardingScreen extends StatelessWidget {
                       ),
                       const SizedBox(height: 12),
                       const _GemsCard(
-                        icon: Icons.ac_unit,
+                        icon: Icons.local_fire_department,
                         iconColor: Color(0xFF4FC3F7),
                         title: 'Streak Freezes',
                         body: 'Miss a day? A freeze covers it, so your '

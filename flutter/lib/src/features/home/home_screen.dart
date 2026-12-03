@@ -35,6 +35,7 @@ import 'package:tabs_lab/src/data/streak_store.dart';
 import 'package:tabs_lab/src/data/summary_completeness.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
+import 'package:tabs_lab/src/features/home/friend_streak_goes_up_presenter.dart';
 import 'package:tabs_lab/src/features/home/streak_celebration_presenter.dart';
 import 'package:tabs_lab/src/features/home/streak_celebration_screen.dart';
 import 'package:tabs_lab/src/data/launch_trace.dart';
@@ -783,6 +784,7 @@ class _HomeScreenState extends State<HomeScreen>
     // gem grants below validate against the counted day
     // server-side, so this attribution must name the closing day.
     final graceDayStart = _pendingCompletionDayStart;
+    final isGraceCompletion = graceDayStart != null;
     final summaryTabsDay =
         graceDayStart != null ? dateStrOf(graceDayStart) : tabsDayStr(now);
     // The settled pill + cache update, FIRST (see the doc above):
@@ -841,11 +843,21 @@ class _HomeScreenState extends State<HomeScreen>
       nickname: _nickname,
       dayKey: summaryTabsDay,
     ));
+    // Goes-up DECIDING (D1): entered synchronously alongside the
+    // celebration hold, keyed by the completion day - EXCEPT for
+    // Midnight-Grace completions, which never present a goes-up.
+    // The fetch itself runs later, in the claim chain after the
+    // awaited push (see _runCompletionClaimChain).
+    if (!isGraceCompletion) {
+      FriendStreakGoesUpService.instance.beginDeciding(summaryTabsDay);
+    }
     unawaited(_runCompletionClaimChain(
       result: result,
       state: state,
       summaryTabsDay: summaryTabsDay,
       now: now,
+      presentGoesUp: !isGraceCompletion,
+      isGraceCompletion: isGraceCompletion,
     ));
   }
 
@@ -872,7 +884,10 @@ class _HomeScreenState extends State<HomeScreen>
     required StreakState state,
     required String summaryTabsDay,
     required DateTime now,
+    bool presentGoesUp = false,
+    bool isGraceCompletion = false,
   }) async {
+    var pushOk = true;
     try {
       await _healthRepo.pushStreakRecord(
         result.newCount,
@@ -880,7 +895,52 @@ class _HomeScreenState extends State<HomeScreen>
         jsonEncode(state.toJson()),
       );
     } catch (_) {
+      pushOk = false;
       // Grants queue/retry; the celebration is unaffected.
+    }
+    // Goes-up fetch (D1): runs ONLY from _presentCompletion
+    // (presentGoesUp) - the resettlement heal also runs this
+    // chain and must never present. Grace is an explicit bool
+    // (the _pendingCompletionDayStart field is already cleared
+    // by chain time). Push + fetch are jointly bounded and
+    // DECIDING always resolves in the finally.
+    if (presentGoesUp && !isGraceCompletion) {
+      final goesUpService = FriendStreakGoesUpService.instance;
+      try {
+        if (!pushOk) {
+          goesUpService.skip(summaryTabsDay);
+        } else {
+          final dto = await _backend
+              .fetchFriendStreaksOrNull(clientTabsDate: summaryTabsDay)
+              .timeout(const Duration(seconds: 4));
+          if (dto == null || dto.pairs.isEmpty) {
+            goesUpService.skip(summaryTabsDay);
+          } else {
+            final active = dto.pairs
+                .where((pair) => pair.status != 'ended')
+                .toList();
+            if (active.isEmpty ||
+                active.every((pair) => !pair.viewerFinishedToday)) {
+              goesUpService.skip(summaryTabsDay);
+            } else {
+              goesUpService.hold(PendingFriendStreakGoesUp(
+                dto: dto,
+                dayKey: summaryTabsDay,
+                clientTabsDate: summaryTabsDay,
+                backend: _backend,
+              ));
+            }
+          }
+        }
+      } catch (_) {
+        goesUpService.skip(summaryTabsDay);
+      } finally {
+        if (goesUpService.isDeciding &&
+            goesUpService.decidingDayKey == summaryTabsDay &&
+            goesUpService.pending == null) {
+          goesUpService.skip(summaryTabsDay);
+        }
+      }
     }
     final gemResult = await GemService.instance.processCompletion(
       summaryTabsDay: summaryTabsDay,

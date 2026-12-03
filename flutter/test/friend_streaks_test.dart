@@ -199,7 +199,7 @@ void main() {
     // Juno (c) note 1: exactly one status line per row, by flags.
     expect(
       (tester.widget<Text>(find.byKey(const Key('friendStreakPairStatus-p-both')))).data,
-      'You both finished today',
+      'You both finished your tasks today',
     );
     expect(
       (tester.widget<Text>(find.byKey(const Key('friendStreakPairStatus-p-viewer')))).data,

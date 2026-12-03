@@ -53,6 +53,9 @@ class FriendStreakCopy {
   static const String acceptedTitle = 'Friend streak invite accepted';
   static const String removedTitle = 'Friend streak ended';
   static const String endedTitle = 'Friend streak ended';
+  // J-5 (Juno, Dec 3, 2026): ONE string - surfacer title AND
+  // the server PUSH_TITLES.friend_streak_nudge entry verbatim.
+  static const String nudgeTitle = 'New friend streak nudge';
 
   // Headline titles for the two non-streak friend-class types —
   // Juno CONFIRMED verbatim (JUNO-RULING.md J-3, Dec 3, 2026).
@@ -70,6 +73,9 @@ class FriendStreakCopy {
       '$name ended your friend streak. You can start a new one anytime.';
   static String notifEnded(String name) =>
       'Your friend streak with $name ended. You can start a new one anytime.';
+  // J-4 (Juno, Dec 3, 2026): fs_notif_nudge fallback template.
+  static String notifNudge(String name) =>
+      '$name nudged you to finish your tasks today.';
 }
 
 /// Posts one local notification for a friend event. Abstract so
@@ -194,6 +200,7 @@ class FriendNotificationSurfacer {
     'friend_streak_accepted',
     'friend_streak_ended',
     'friend_streak_removed',
+    'friend_streak_nudge',
   };
 
   /// How many posted ids the persisted dedupe set retains (newest
@@ -240,6 +247,8 @@ class FriendNotificationSurfacer {
         return FriendStreakCopy.friendRequestTitle;
       case 'friend_accepted':
         return FriendStreakCopy.friendAcceptedTitle;
+      case 'friend_streak_nudge':
+        return FriendStreakCopy.nudgeTitle;
       default:
         return null;
     }
@@ -258,6 +267,8 @@ class FriendNotificationSurfacer {
         return FriendStreakCopy.notifRemoved(name);
       case 'friend_streak_ended':
         return FriendStreakCopy.notifEnded(name);
+      case 'friend_streak_nudge':
+        return FriendStreakCopy.notifNudge(name);
       default:
         return null;
     }
@@ -316,7 +327,16 @@ class FriendNotificationSurfacer {
           if (title == null) continue;
           var body = row.message.trim();
           if (body.isEmpty) {
-            final name = (row.senderNickname ?? '').trim();
+            final rawName = (row.senderNickname ?? '').trim();
+            // D9 / Juno J-4 note 3: for friend_streak_nudge the
+            // empty-name path interpolates the 'your friend'
+            // fallback instead of skipping the row - the generic
+            // empty-name skip does not apply to this type, because
+            // its template renders with the fallback. Every other
+            // type keeps the shipped skip.
+            final name = rawName.isEmpty && row.type == 'friend_streak_nudge'
+                ? 'your friend'
+                : rawName;
             final template =
                 name.isEmpty ? null : bodyTemplateFor(row.type, name);
             if (template == null) continue;
