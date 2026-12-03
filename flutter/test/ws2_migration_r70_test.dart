@@ -43,7 +43,15 @@ HealthHistoryStore _freshStore(_Mem mem) {
 String _ds(DateTime d) =>
     '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
-String _ago(int n) => _ds(DateTime.now().subtract(Duration(days: n)));
+// Calendar-day seeding: DateTime(y, m, d - n) normalizes across
+// month/DST boundaries. Duration(days: n) subtraction duplicates
+// Nov 1 in late-evening Denver runs across the fall-back (100
+// seeds covered 99 distinct days), the same defect class D7
+// fixed in habitStreak.
+String _ago(int n) {
+  final now = DateTime.now();
+  return _ds(DateTime(now.year, now.month, now.day - n));
+}
 
 class _FakeHc extends HealthConnectService {
   bool connected = true;

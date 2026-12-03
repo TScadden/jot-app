@@ -64,11 +64,14 @@ class _FakeHc extends HealthConnectService {
     final v = hrvValue;
     if (v == null) return const [];
     final now = DateTime.now();
-    final midday = DateTime(now.year, now.month, now.day, 12);
     return [
       for (var i = days - 1; i >= 0; i--)
         (
-          t: midday.subtract(Duration(days: i)).millisecondsSinceEpoch,
+          // Calendar construction, not Duration subtraction: 24h
+          // steps across the Nov 1 fall-back can land two samples
+          // on the same local date.
+          t: DateTime(now.year, now.month, now.day - i, 12)
+              .millisecondsSinceEpoch,
           ms: v,
           tier: 100,
         ),
@@ -85,7 +88,13 @@ void main() {
   late _FakeHc hc;
   late HealthHistoryQueries queries;
   final today = DateTime.now();
-  String ago(int n) => _ds(today.subtract(Duration(days: n)));
+  // Calendar-day seeding: DateTime(y, m, d - n) normalizes across
+  // month/DST boundaries. Duration(days: n) subtraction duplicates
+  // Nov 1 in late-evening Denver runs across the fall-back (41
+  // seeds covered 40 distinct days), the same defect class D7
+  // fixed in habitStreak.
+  String ago(int n) =>
+      _ds(DateTime(today.year, today.month, today.day - n));
 
   setUp(() {
     fake = _FakeStore();
