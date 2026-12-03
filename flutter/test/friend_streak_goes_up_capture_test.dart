@@ -10,10 +10,19 @@ import 'package:tabs_lab/src/features/home/friend_streak_goes_up_screen.dart';
 
 /// Goes-up screen captures at 390 + 360 (ACCEPTANCE check 1):
 /// one goes-up row, one gray row with the Nudge pill, one
-/// blue-flame row. Output dir: $GOESUP_CAPTURE_OUT (required).
+/// blue-flame row. Output dir: $GOESUP_CAPTURE_OUT. When the
+/// var is absent (plain full-suite runs) the harness is inert:
+/// it returns before any capture work, following the repo's
+/// env-gated harness pattern (the original
+/// friend_streaks_capture_test.dart never force-unwraps its env
+/// var, and lab_navbar_test.dart guards its env-gated output
+/// with `if (out != null)`). When the var IS set, capture
+/// behavior is exactly as before.
 void main() {
   testWidgets('capture goes-up screen at 390/360', (tester) async {
-    final outDir = Directory(Platform.environment['GOESUP_CAPTURE_OUT']!);
+    final outPath = Platform.environment['GOESUP_CAPTURE_OUT'];
+    if (outPath == null) return;
+    final outDir = Directory(outPath);
     await tester.runAsync(() => outDir.create(recursive: true));
     final rootKey = GlobalKey();
     await tester.runAsync(() async {

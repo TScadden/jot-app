@@ -13,11 +13,20 @@ import 'package:tabs_lab/src/features/home/streak_screen.dart';
 /// state at 390 + 360, EDIT and non-EDIT, for the before/after
 /// PNG diff (ACCEPTANCE check 1). Compiles against the base tree
 /// too (tab-only) so the same harness produces the "before" set.
-/// Output dir: $FRIEND_STREAKS_CAPTURE2_OUT (required).
+/// Output dir: $FRIEND_STREAKS_CAPTURE2_OUT. When the var is
+/// absent (plain full-suite runs) the harness is inert: it
+/// returns before any capture work, following the repo's
+/// env-gated harness pattern (the original
+/// friend_streaks_capture_test.dart never force-unwraps its env
+/// var, and lab_navbar_test.dart guards its env-gated output
+/// with `if (out != null)`). When the var IS set, capture
+/// behavior is exactly as before.
 void main() {
   testWidgets('capture populated tab at 390/360, EDIT + non-EDIT',
       (tester) async {
-    final outDir = Directory(Platform.environment['FRIEND_STREAKS_CAPTURE2_OUT']!);
+    final outPath = Platform.environment['FRIEND_STREAKS_CAPTURE2_OUT'];
+    if (outPath == null) return;
+    final outDir = Directory(outPath);
     await tester.runAsync(() => outDir.create(recursive: true));
     final rootKey = GlobalKey();
 
