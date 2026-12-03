@@ -897,14 +897,16 @@ class _HomeScreenState extends State<HomeScreen>
     // Chests (Nov 26, 2026): the server rolls the chest drop at
     // THIS settlement (the pushed record above is what it
     // validates against) — sync the inventory with drop detection
-    // armed and hand any fresh drop to the drop presenter, which
-    // shows the prompt after the celebration clears. A grace or
-    // freeze day never reaches this chain's completion path with
-    // a counted day, and the server never rolls on one anyway.
+    // armed and hand every fresh drop to the drop presenter,
+    // which auto-presents the open flow (deferred mode) after the
+    // celebration clears, one at a time in payload order. A grace
+    // or freeze day never reaches this chain's completion path
+    // with a counted day, and the server never rolls on one
+    // anyway.
     try {
-      final drop = await ChestService.instance.syncAfterSettlement();
-      if (drop != null) {
-        ChestDropService.instance.hold(drop);
+      final drops = await ChestService.instance.syncAfterSettlement();
+      if (drops.isNotEmpty) {
+        ChestDropService.instance.holdAll(drops);
       }
     } catch (_) {
       // A failed chest sync never touches the completion; the
