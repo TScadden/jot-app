@@ -42,20 +42,6 @@ abstract final class ChestCopy {
   /// Ruling #8.
   static const String loadRetry = 'Try again';
 
-  // ── Drop prompt (post-celebration) ──────────────────────────
-  /// Ruling #9.
-  static const String dropTitle = 'You got a chest!';
-
-  /// Ruling #10 — `{tier}` is Daily / Streak / MEGA (no suffix).
-  static String dropBody(ChestTier tier) =>
-      'A ${tier.dropName} chest dropped for finishing today.';
-
-  /// Ruling #11.
-  static const String dropOpenNow = 'Open now';
-
-  /// Ruling #12.
-  static const String dropLater = 'Later';
-
   // ── Open-flow error (ruling #21–#23) ────────────────────────
   static const String openError = "Couldn't open that chest.";
   static const String openRetry = 'Try again';
@@ -95,8 +81,8 @@ enum ChestTier {
   /// The wire name the server uses.
   String get wireName => name;
 
-  /// The `{tier}` placeholder in the drop-prompt body (ruling
-  /// #10): Daily / Streak / MEGA, no "Chest" suffix.
+  /// The bare tier name: Daily / Streak / MEGA, no "Chest"
+  /// suffix (the dev sim's tier chips use it).
   String get dropName => switch (this) {
     ChestTier.daily => 'Daily',
     ChestTier.streak => 'Streak',
@@ -241,9 +227,10 @@ typedef ChestOpenCall = Future<ChestOpenResult?> Function(String chestId);
 
 /// Client state for chests: the unopened inventory (the Home gem
 /// pill badge + the inbox sheet read it), plus the persisted set
-/// of chest ids this device has already SEEN — the drop prompt
-/// fires only for a chest that appears after a settlement and was
-/// never seen before, never for a backlog discovered at first sync.
+/// of chest ids this device has already SEEN — a chest is
+/// reported as a fresh drop only when it appears after a
+/// settlement and was never seen before, never for a backlog
+/// discovered at first sync.
 class ChestService extends ChangeNotifier {
   ChestService({
     ChestInventoryFetch? fetchInventory,
@@ -352,7 +339,7 @@ class ChestService extends ChangeNotifier {
     try {
       await _writeValue(_knownIdsKey, jsonEncode(ids.toList()));
     } catch (_) {
-      // Persistence failure only weakens drop-prompt dedupe; the
+      // Persistence failure only weakens fresh-drop dedupe; the
       // inventory itself is unaffected.
     }
   }
@@ -373,29 +360,30 @@ class ChestService extends ChangeNotifier {
     return fetched;
   }
 
-  /// Settlement-time sync: returns the [ChestDrop] to prompt for
-  /// when the inventory gained a chest this device has never seen
-  /// (the server creates the row at settlement, so a post-settlement
-  /// sync is where the contract's `chestDropped` becomes visible
-  /// client-side), or null when nothing new dropped. New ids are
-  /// recorded as known either way, so a drop prompts exactly once.
-  Future<ChestDrop?> syncAfterSettlement() async {
+  /// Settlement-time sync: returns ALL the fresh [ChestDrop]s —
+  /// every chest in the fetched inventory this device has never
+  /// seen, in payload order (the server creates the rows at
+  /// settlement, so a post-settlement sync is where the
+  /// contract's `chestDropped` becomes visible client-side). The
+  /// list is empty when nothing new dropped or the fetch failed.
+  /// New ids are recorded as known either way, so each drop is
+  /// reported exactly once.
+  Future<List<ChestDrop>> syncAfterSettlement() async {
     final knownBefore = Set<String>.of(await _loadKnownIds());
     final fetched = await _fetchInventory();
-    if (fetched == null) return null;
+    if (fetched == null) return const [];
     _inventory = fetched;
     _loaded = true;
-    ChestDrop? drop;
-    for (final chest in fetched) {
-      if (!knownBefore.contains(chest.id)) {
-        drop ??= ChestDrop(id: chest.id, tier: chest.tier);
-      }
-    }
+    final drops = <ChestDrop>[
+      for (final chest in fetched)
+        if (!knownBefore.contains(chest.id))
+          ChestDrop(id: chest.id, tier: chest.tier),
+    ];
     final known = await _loadKnownIds();
     known.addAll(fetched.map((c) => c.id));
     await _persistKnownIds();
     notifyListeners();
-    return drop;
+    return drops;
   }
 
   /// Open one chest: the single idempotent server call. On success
