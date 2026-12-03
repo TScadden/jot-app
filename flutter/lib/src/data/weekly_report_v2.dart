@@ -2284,10 +2284,15 @@ class ComputedMetrics {
   String get rangeLabelText => _label('rangeLabel') ?? weeklyV2RangeLabel;
 
   /// Juno §1.3 scorecard column headers, from the labels block.
+  /// The fallback is the range-neutral pair the server itself
+  /// emits ('This period' / 'Prior period'), NOT the weekly
+  /// headers ('This week' / 'Last week'): a labels-less payload
+  /// for a 30-day or all-time range must not print its values
+  /// under weekly headings.
   String get periodColumnHeader =>
-      _label('periodColumnHeader') ?? weeklyV2ScorecardHeaders[1];
+      _label('periodColumnHeader') ?? 'This period';
   String get priorColumnHeader =>
-      _label('priorColumnHeader') ?? weeklyV2ScorecardHeaders[2];
+      _label('priorColumnHeader') ?? 'Prior period';
 
   /// Changed-section title (re-furniture spec): exactly
   /// `What medication changed` for EVERY range class — the mock

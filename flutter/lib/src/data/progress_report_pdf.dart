@@ -819,6 +819,88 @@ String _pdfSafe(String s) => _glyphsAvailable
     ? s
     : s.replaceAll('—', '-').replaceAll('–', '-').replaceAll('→', '->');
 
+/// Splits prose into chunks of at most [maxChars] characters.
+///
+/// Returns trimmed, non-empty segments, and EVERY segment is
+/// at most [maxChars] long — a hard guarantee, not a target.
+/// Packing prefers sentence boundaries (`.`, `!`, `?` followed
+/// by a space or the end of the text) and line boundaries: whole
+/// sentences/lines are packed together first. A single sentence
+/// longer than [maxChars] splits at the last space within the
+/// limit; a single token longer than [maxChars] hard-splits at
+/// [maxChars]. Joining the segments of a normal prose input
+/// with single spaces reproduces the input with whitespace
+/// runs collapsed.
+List<String> splitProseChunks(String text, {int maxChars = 1500}) {
+  if (maxChars < 1) {
+    throw ArgumentError.value(maxChars, 'maxChars', 'must be positive');
+  }
+  // Atoms: one per sentence, broken at line boundaries first.
+  // Each atom's internal whitespace runs are collapsed, so the
+  // atoms joined with single spaces are the normalized input.
+  final atoms = <String>[];
+  for (final rawLine in text.split('\n')) {
+    final line = rawLine.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (line.isEmpty) continue;
+    var start = 0;
+    var i = 0;
+    while (i < line.length) {
+      final c = line[i];
+      if ((c == '.' || c == '!' || c == '?') &&
+          (i + 1 == line.length || line[i + 1] == ' ')) {
+        atoms.add(line.substring(start, i + 1));
+        start = i + 1;
+        while (start < line.length && line[start] == ' ') {
+          start++;
+        }
+        i = start;
+        continue;
+      }
+      i++;
+    }
+    if (start < line.length) atoms.add(line.substring(start));
+  }
+  final out = <String>[];
+  var current = '';
+  void flush() {
+    if (current.isNotEmpty) {
+      out.add(current);
+      current = '';
+    }
+  }
+
+  for (final atom0 in atoms) {
+    var atom = atom0;
+    while (true) {
+      if (current.isNotEmpty) {
+        if (current.length + 1 + atom.length <= maxChars) {
+          current = '$current $atom';
+          break;
+        }
+        flush();
+        continue; // place the atom into the now-empty current
+      }
+      if (atom.length <= maxChars) {
+        current = atom;
+        break;
+      }
+      // The atom alone exceeds the bound: split at the last
+      // space within the limit, or hard-split a spaceless token.
+      final cutSpace = atom.lastIndexOf(' ', maxChars);
+      if (cutSpace > 0) {
+        out.add(atom.substring(0, cutSpace));
+        atom = atom.substring(cutSpace + 1);
+      } else {
+        out.add(atom.substring(0, maxChars));
+        atom = atom.substring(maxChars).trimLeft();
+      }
+      if (atom.isEmpty) break;
+    }
+  }
+  flush();
+  return out;
+}
+
 /// Builds the designed report PDF bytes from [m] alone.
 ///
 /// Round-2 layout strategy (founder preview directive, Dec 2,
@@ -834,7 +916,7 @@ String _pdfSafe(String s) => _glyphsAvailable
 /// empty fragment whenever its head deferred), and sections
 /// pack at the mock's density instead of jumping whole to a
 /// fresh page. Sections whose content is one indivisible
-/// chunk (Verdict, the two-column Rows) stay single closed
+/// chunk (the two-column Rows) stay single closed
 /// cards in the flow build.
 ///
 /// Fallback chain (Vera round-2 Finding 2): if the flow build
@@ -854,7 +936,14 @@ String _pdfSafe(String s) => _glyphsAvailable
 /// child with TextOverflow.span, never nested inside a
 /// card; no builder emits such a chunk — prose chunks are
 /// bounded paragraphs, the largest observed ≈400 chars
-/// against a ≈4,700-char page). The spanning tier re-opens
+/// against a ≈4,700-char page). The Patterns and Log-data
+/// builders enforce the prose-chunk bound with
+/// splitProseChunks (~1,500 chars), so no emitted prose chunk
+/// can approach page height. That bound also forecloses the
+/// release failure mode an over-page chunk would hit: the
+/// engine's page-count stop is assert-gated and vanishes in
+/// release, so such a chunk would allocate pages unboundedly
+/// (a hang), not fail cleanly. The spanning tier re-opens
 /// the C5 fragment hazard in theory, which is why it runs
 /// only when both atomic builds have already failed. A
 /// section box never renders without content in the flow
@@ -1057,9 +1146,11 @@ pw.Document _buildDesignedDocument(
   // page; headers are NOT repeated on continuation pages (the
   // engine offers no position feedback in a single pass —
   // documented design call, round 2). In the fallback build
-  // (keepTogetherSections) and for sections that pass
-  // keepTogether (Verdict) or hold a single chunk, the section
-  // stays the round-1 single closed Inseparable card.
+  // (keepTogetherSections) and for sections that hold a
+  // single chunk, the section stays the round-1 single closed
+  // Inseparable card. No call site passes keepTogether
+  // anymore — the Verdict flows like every other prose
+  // section (round 3).
   pw.Widget cardPiece(pw.Widget child,
       {bool top = false, bool bottom = false}) {
     // The fragment's fill and border are PAINTED around the
@@ -1147,8 +1238,9 @@ pw.Document _buildDesignedDocument(
       // one — the head can never be placed and the build dies
       // with TooManyPagesException. The box's vertical
       // padding rides inside the flow — top pad first, bottom
-      // pad last. Sections that pass keepTogether (Verdict)
-      // stay atomic here too, as they did in round 1's builds.
+      // pad last. Sections that pass keepTogether stay atomic
+      // here too, as they did in round 1's builds (no call site
+      // passes keepTogether anymore — round 3).
       final box = pw.Container(
         width: double.infinity,
         margin: const pw.EdgeInsets.only(bottom: 13.5),
@@ -1182,6 +1274,7 @@ pw.Document _buildDesignedDocument(
     if (keepTogetherSections || keepTogether || chunks.length <= headChunks) {
       // Single closed card (round-1 form, geometry unchanged).
       final box = pw.Container(
+        width: double.infinity,
         margin: const pw.EdgeInsets.only(bottom: 13.5),
         padding: const pw.EdgeInsets.symmetric(horizontal: 15),
         decoration: pw.BoxDecoration(
@@ -1225,39 +1318,96 @@ pw.Document _buildDesignedDocument(
 
   // One narrative subsection (Log data form, spec §12): a bold
   // headline + a prose paragraph. No Evidence:/Avenue: labels.
-  pw.Widget narrativeBlock(ComputedFindingItem f, {bool last = false}) =>
-      pw.Column(
-        crossAxisAlignment: pw.CrossAxisAlignment.start,
-        children: [
-          if (f.label.isNotEmpty) pw.Text(_pdfSafe(f.label), style: cellBold),
-          if (f.evidence.isNotEmpty) pw.Text(_pdfSafe(f.evidence), style: body),
-          if (!last) divider(),
-        ],
-      );
+  // Round 3: long prose splits into multiple chunks (one per
+  // splitProseChunks segment) so no chunk can approach page
+  // height; the label rides the first segment's chunk and the
+  // divider closes the last segment's chunk. Unsplit inputs
+  // (and the evidence-empty case) emit exactly one chunk,
+  // structurally identical to the former single block.
+  List<pw.Widget> narrativeChunks(ComputedFindingItem f,
+      {bool last = false}) {
+    final segments = splitProseChunks(f.evidence);
+    if (segments.length <= 1) {
+      return [
+        pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            if (f.label.isNotEmpty)
+              pw.Text(_pdfSafe(f.label), style: cellBold),
+            if (f.evidence.isNotEmpty)
+              pw.Text(_pdfSafe(f.evidence), style: body),
+            if (!last) divider(),
+          ],
+        ),
+      ];
+    }
+    return [
+      for (var i = 0; i < segments.length; i++)
+        pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            if (i == 0 && f.label.isNotEmpty)
+              pw.Text(_pdfSafe(f.label), style: cellBold),
+            pw.Text(_pdfSafe(segments[i]), style: body),
+            if (i == segments.length - 1 && !last) divider(),
+          ],
+        ),
+    ];
+  }
 
   // One Patterns finding (spec §11): bold title, narrative
   // paragraph, then the AVENUE pill at the START of the avenue
-  // line with the avenue text flowing after it.
-  pw.Widget patternBlock(ComputedPatternFinding f, {bool last = false}) =>
-      pw.Column(
-        crossAxisAlignment: pw.CrossAxisAlignment.start,
-        children: [
-          if (f.label.isNotEmpty) pw.Text(_pdfSafe(f.label), style: cellBold),
-          if (f.evidence.isNotEmpty) pw.Text(_pdfSafe(f.evidence), style: body),
-          if (f.avenue.isNotEmpty) ...[
-            pw.SizedBox(height: 3),
-            pw.Row(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
-              children: [
-                avenueTag(),
-                pw.SizedBox(width: 6),
-                pw.Expanded(child: pw.Text(_pdfSafe(f.avenue), style: body)),
-              ],
-            ),
+  // line with the avenue text flowing after it. Round 3: long
+  // prose splits as in narrativeChunks — the label rides the
+  // first segment's chunk, the avenue row rides the LAST
+  // segment's chunk, and the divider (when !last) closes the
+  // last segment's chunk. Unsplit inputs (and the
+  // evidence-empty case) emit exactly one chunk, structurally
+  // identical to the former single block.
+  List<pw.Widget> patternChunks(ComputedPatternFinding f,
+      {bool last = false}) {
+    List<pw.Widget> avenueWidgets() => [
+          pw.SizedBox(height: 3),
+          pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              avenueTag(),
+              pw.SizedBox(width: 6),
+              pw.Expanded(child: pw.Text(_pdfSafe(f.avenue), style: body)),
+            ],
+          ),
+        ];
+    final segments = splitProseChunks(f.evidence);
+    if (segments.length <= 1) {
+      return [
+        pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            if (f.label.isNotEmpty)
+              pw.Text(_pdfSafe(f.label), style: cellBold),
+            if (f.evidence.isNotEmpty)
+              pw.Text(_pdfSafe(f.evidence), style: body),
+            if (f.avenue.isNotEmpty) ...avenueWidgets(),
+            if (!last) divider(),
           ],
-          if (!last) divider(),
-        ],
-      );
+        ),
+      ];
+    }
+    return [
+      for (var i = 0; i < segments.length; i++)
+        pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            if (i == 0 && f.label.isNotEmpty)
+              pw.Text(_pdfSafe(f.label), style: cellBold),
+            pw.Text(_pdfSafe(segments[i]), style: body),
+            if (i == segments.length - 1 && f.avenue.isNotEmpty)
+              ...avenueWidgets(),
+            if (i == segments.length - 1 && !last) divider(),
+          ],
+        ),
+    ];
+  }
 
   final widgets = <pw.Widget>[];
 
@@ -1312,8 +1462,10 @@ pw.Document _buildDesignedDocument(
     ]));
   }
 
-  // 2 — Verdict: bold lead + the narrative as ONE flowing
-  // paragraph block (supporting + tally). NO disclaimer here —
+  // 2 — Verdict: bold lead + the narrative as a flowing
+  // paragraph (supporting + tally) — the head piece carries
+  // the title + headline + spacer, and the passage flows as
+  // the closing piece. NO disclaimer here —
   // it is the final-page footer line (spec §2, addendum row 7).
   widgets.addAll(section('Verdict', [
     pw.Text(_pdfSafe(m.headline), style: st(14, b: true, c: pal.title)),
@@ -1323,7 +1475,7 @@ pw.Document _buildDesignedDocument(
             ? '${m.supportingPassage} ${m.tallySentence}'
             : m.tallySentence),
         style: body),
-  ], keepTogether: true));
+  ], headChunks: 2));
 
   // 3 — Improvements and areas of concern.
   final imp = designedImprovements(m);
@@ -1530,7 +1682,9 @@ pw.Document _buildDesignedDocument(
       widgets.addAll(section('Charts', multiples(card1)));
     }
     if (card2.isNotEmpty) {
-      widgets.addAll(section('Charts, continued', multiples(card2)));
+      widgets.addAll(section(
+          card1.isNotEmpty ? 'Charts, continued' : 'Charts',
+          multiples(card2)));
     }
   }
 
@@ -1750,7 +1904,8 @@ pw.Document _buildDesignedDocument(
         pw.Text(patternsEmptyLine, style: body)
       else
         for (var i = 0; i < p.findings.length; i++)
-          patternBlock(p.findings[i], last: i == p.findings.length - 1),
+          ...patternChunks(p.findings[i],
+              last: i == p.findings.length - 1),
     ]));
   }
 
@@ -1760,7 +1915,7 @@ pw.Document _buildDesignedDocument(
     final items = m.designedLogData;
     widgets.addAll(section('Log data', [
       for (var i = 0; i < items.length; i++)
-        narrativeBlock(items[i], last: i == items.length - 1),
+        ...narrativeChunks(items[i], last: i == items.length - 1),
     ]));
   }
 

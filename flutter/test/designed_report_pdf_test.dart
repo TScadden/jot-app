@@ -497,6 +497,133 @@ List<_CardFragment> _cardFragments(String stream) {
   return frags;
 }
 
+/// One filled rounded-rect path recovered from a page stream:
+/// a path with exactly 4 curves, closed by ` f`.
+class _FilledRoundedRect {
+  _FilledRoundedRect(this.width, this.height, this.pageMinX, this.pageMinY);
+  final double width;
+  final double height;
+  final double pageMinX;
+  final double pageMinY;
+}
+
+/// Recovers every filled rounded-rect path from one page
+/// stream, walking q/Q/cm translations like [_cardFragments]
+/// does. Width/height are the path bbox (scaled by the current
+/// transform); cardPiece fills are in piece-local coordinates,
+/// so their width is still the piece width.
+List<_FilledRoundedRect> _filledRoundedRects(String stream) {
+  final stripped = stream.replaceAllMapped(
+    RegExp(r'\((?:\\.|[^\\()])*\)'),
+    (m) => '(${''.padRight(m.group(0)!.length - 2)})',
+  );
+  final tokens = RegExp(r'\S+').allMatches(stripped).toList();
+  var cx = 0.0;
+  var cy = 0.0;
+  var sx = 1.0;
+  var sy = 1.0;
+  final stack = <(double, double, double, double)>[];
+  var operands = <double>[];
+  var pts = <(double, double)>[];
+  var curves = 0;
+  final out = <_FilledRoundedRect>[];
+  void resetPath() {
+    pts = [];
+    curves = 0;
+  }
+
+  for (final tok in tokens) {
+    final t = tok.group(0)!;
+    final v = double.tryParse(t);
+    if (v != null) {
+      operands.add(v);
+      if (operands.length > 12) operands.removeAt(0);
+      continue;
+    }
+    switch (t) {
+      case 'q':
+        stack.add((cx, cy, sx, sy));
+      case 'Q':
+        if (stack.isNotEmpty) {
+          final s = stack.removeLast();
+          cx = s.$1;
+          cy = s.$2;
+          sx = s.$3;
+          sy = s.$4;
+        }
+      case 'cm':
+        if (operands.length >= 6) {
+          final m = operands.sublist(operands.length - 6);
+          // Only axis-aligned transforms occur in these streams.
+          cx += m[4] * sx;
+          cy += m[5] * sy;
+          sx *= m[0];
+          sy *= m[3];
+        }
+        operands = [];
+      case 'm':
+      case 'l':
+        if (operands.length >= 2) {
+          pts.add(
+              (operands[operands.length - 2], operands[operands.length - 1]));
+        }
+        operands = [];
+      case 'c':
+        curves++;
+        final all = List<double>.from(operands);
+        for (var k = 0; k + 1 < all.length; k += 2) {
+          pts.add((all[k], all[k + 1]));
+        }
+        operands = [];
+      case 'v':
+      case 'y':
+        curves++;
+        final all = List<double>.from(operands);
+        for (var k = 0; k + 1 < all.length; k += 2) {
+          pts.add((all[k], all[k + 1]));
+        }
+        operands = [];
+      case 're':
+        // Plain rect path (0 curves) — record its corners so a
+        // following paint op does not inherit stale points.
+        if (operands.length >= 4) {
+          final o = operands.sublist(operands.length - 4);
+          pts.add((o[0], o[1]));
+          pts.add((o[0] + o[2], o[1] + o[3]));
+        }
+        operands = [];
+      case 'f':
+        if (curves == 4 && pts.isNotEmpty) {
+          var minX = double.infinity, maxX = double.negativeInfinity;
+          var minY = double.infinity, maxY = double.negativeInfinity;
+          for (final p in pts) {
+            if (p.$1 < minX) minX = p.$1;
+            if (p.$1 > maxX) maxX = p.$1;
+            if (p.$2 < minY) minY = p.$2;
+            if (p.$2 > maxY) maxY = p.$2;
+          }
+          out.add(_FilledRoundedRect((maxX - minX) * sx.abs(),
+              (maxY - minY) * sy.abs(), minX * sx + cx, minY * sy + cy));
+        }
+        resetPath();
+        operands = [];
+      case 'S':
+      case 's':
+      case 'B':
+      case 'b':
+      case 'B*':
+      case 'b*':
+      case 'n':
+      case 'W':
+        resetPath();
+        operands = [];
+      default:
+        operands = [];
+    }
+  }
+  return out;
+}
+
 void main() {
   group('current-medications defensive filter (ACCEPTANCE §1)', () {
     test('drops isPresent false, string false, past endDate, archived', () {
@@ -1319,6 +1446,249 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('None listed'), findsOneWidget);
       expect(find.text(weeklyV2LongTermNote), findsOneWidget);
+    });
+  });
+
+  // Round-3 fix round — Dex P0/P1 findings, Vera adjudication.
+  group('round-3 fix round (Dex P0/P1, Vera adjudication)', () {
+    test('T1: splitProseChunks unit pins', () {
+      // Short text → one identical segment.
+      expect(splitProseChunks('Two short nights.'),
+          ['Two short nights.']);
+      expect(splitProseChunks(''), isEmpty);
+      expect(splitProseChunks('   \n  '), isEmpty);
+
+      // Long multi-sentence text → every segment ≤1500 and
+      // join(' ') restores the whitespace-normalized original.
+      final sentence =
+          'His sleep averaged 6h19m against a need of 10h46m. ';
+      final longText = sentence * 120; // ≈6,000 chars
+      final segs = splitProseChunks(longText);
+      expect(segs.length, greaterThan(1));
+      for (final s in segs) {
+        expect(s.length, lessThanOrEqualTo(1500));
+        expect(s, s.trim());
+        expect(s, isNotEmpty);
+      }
+      expect(segs.join(' '),
+          longText.replaceAll(RegExp(r'\s+'), ' ').trim());
+
+      // One 8,000-char spaceless token → hard splits at the
+      // bound; join('') restores it exactly.
+      final token = 'abcdefghij' * 800; // 8,000 chars, no spaces
+      expect(token.length, 8000);
+      final tokenSegs = splitProseChunks(token);
+      expect(tokenSegs.length, greaterThan(1));
+      for (final s in tokenSegs) {
+        expect(s.length, lessThanOrEqualTo(1500));
+      }
+      expect(tokenSegs.join(''), token);
+
+      // A >1500-char single sentence with spaces splits at word
+      // boundaries: no segment starts or ends mid-word.
+      final words = [for (var i = 0; i < 400; i++) 'word$i'];
+      final oneSentence = '${words.join(' ')}.';
+      expect(oneSentence.length, greaterThan(1500));
+      final wordSegs = splitProseChunks(oneSentence);
+      expect(wordSegs.length, greaterThan(1));
+      final wordSet = words.toSet();
+      for (final s in wordSegs) {
+        expect(s.length, lessThanOrEqualTo(1500));
+        expect(s, s.trim());
+        for (final tok in s.split(' ')) {
+          expect(wordSet, contains(tok.replaceAll('.', '')),
+              reason: 'segment token "$tok" is a whole word');
+        }
+      }
+      expect(wordSegs.join(' '), oneSentence);
+    });
+
+    test('T2: Verdict flows — a ≥6,992-char supporting passage '
+        'generates (P0-1)', () async {
+      final j = fixtureJson();
+      // DEVIATION from the brief's example sentence, measured
+      // and reported: the brief's example ('His sleep averaged
+      // 6h19m against a need of 10h46m. ' × 140) is digit-dense,
+      // and at 10pt Helvetica the digits are wide — probed on
+      // this tree (tally emptied, Verdict-only fixture), that
+      // sentence crosses the single-piece page limit between
+      // 5,967 (generates) and 6,477 chars (TooManyPages), so at
+      // ≥6,992 chars its passage ALONE exceeds a page. That is
+      // the guarantee's stated exclusion (a single chunk taller
+      // than a page), not P0-1, and no headChunks fix can make
+      // it generate. This pin therefore uses a digit-light
+      // sentence totalling ≥6,992 chars, at a length inside
+      // Vera's measured P0-1 window: its passage fits a page
+      // as its own piece (the post-fix pass below proves it)
+      // while the combined keepTogether card still throws
+      // pre-fix (mutation M1 proves that side — at 111 reps /
+      // 6,993 chars the combined card still fit a page and M1
+      // did NOT fail, so the length sits at 120 reps, where
+      // the passage alone fits but the card does not).
+      final supporting =
+          'His rest was fitful, it left him tired, and the day felt flat. ' *
+              120;
+      expect(supporting.length, greaterThanOrEqualTo(6992));
+      (j['verdict'] as Map<String, dynamic>)['supporting'] = supporting;
+      final m = ComputedMetrics.tryParse(j)!;
+      // Pre-fix (keepTogether: true) this throws in all tiers.
+      final bytes = await buildDesignedReportPdfBytes(
+        m,
+        generatedAt: DateTime(2026, 11, 30),
+      );
+      expect(String.fromCharCodes(bytes.take(4)), '%PDF');
+      final text = pdfText(bytes);
+      expect(text, contains('A mixed week against his usual.'));
+      expect(
+          text,
+          contains(
+              'Of the 10 measures on the scorecard, 5 are worse.'));
+      expect(
+          text,
+          contains(
+              'His rest was fitful, it left him tired, and the day felt flat'));
+    });
+
+    test('T3: Patterns — an ~8,000-char evidence generates with '
+        'head and tail markers (P0-2/P0-3)', () async {
+      final j = fixtureJson();
+      final evidence = 'EVIDENCESTART opening marker sentence. '
+          '${'The night was short and broken by waking. ' * 185}'
+          'Closing sentence EVIDENCEEND.';
+      expect(evidence.length, greaterThan(7500));
+      j['patterns'] = {
+        'status': 'completed',
+        'findings': [
+          {'label': 'Long finding', 'evidence': evidence, 'avenue': 'Discuss sleep.'},
+        ],
+      };
+      final m = ComputedMetrics.tryParse(j)!;
+      final bytes = await buildDesignedReportPdfBytes(
+        m,
+        generatedAt: DateTime(2026, 11, 30),
+      );
+      expect(String.fromCharCodes(bytes.take(4)), '%PDF');
+      final text = pdfText(bytes);
+      expect(text, contains('EVIDENCESTART'));
+      expect(text, contains('EVIDENCEEND'));
+    });
+
+    test('T4: Log data — an ~8,000-char evidence generates with '
+        'head and tail markers (P0-2/P0-3)', () async {
+      final j = fixtureJson();
+      final evidence = 'LOGSTART opening marker sentence. '
+          '${'Entries were logged through the evening hours. ' * 170}'
+          'Closing sentence LOGEND.';
+      expect(evidence.length, greaterThan(7500));
+      j['logData'] = [
+        {'label': 'Flare logs', 'evidence': evidence, 'avenue': ''},
+      ];
+      final m = ComputedMetrics.tryParse(j)!;
+      final bytes = await buildDesignedReportPdfBytes(
+        m,
+        generatedAt: DateTime(2026, 11, 30),
+      );
+      expect(String.fromCharCodes(bytes.take(4)), '%PDF');
+      final text = pdfText(bytes);
+      expect(text, contains('LOGSTART'));
+      expect(text, contains('LOGEND'));
+    });
+
+    test('T5: closed cards paint at full card width — patterns '
+        'unavailable and patterns empty (P1 :1184)', () async {
+      // Calibrated pre-fix (Vera + round-3 dump): the Patterns
+      // card painted 458.0pt wide (unavailable) and 287.9pt
+      // (empty) against the card width 523.28pt.
+      //
+      // The assertion is narrowed to the Patterns page (the
+      // page whose stream contains the section title text)
+      // because legit paths elsewhere pollute the band: table
+      // band rows inside other cards paint at the inner width
+      // 493.28pt and can exceed 30pt tall when a header wraps
+      // (a 493.28 × 31.42pt band row is present in these very
+      // fixtures), so a document-wide pin would false-positive
+      // on table furniture, not cards.
+      for (final patterns in [
+        {'status': 'unavailable'},
+        {'status': 'completed', 'findings': <dynamic>[]},
+      ]) {
+        final j = fixtureJson();
+        j['patterns'] = patterns;
+        final m = ComputedMetrics.tryParse(j)!;
+        final bytes = await buildDesignedReportPdfBytes(
+          m,
+          generatedAt: DateTime(2026, 11, 30),
+        );
+        final pages = pdfPageStreams(bytes);
+        final patternsPages = [
+          for (final p in pages)
+            if (p.contains('PATTERNS')) p,
+        ];
+        expect(patternsPages, isNotEmpty,
+            reason: 'the Patterns page must be found ($patterns)');
+        var sawFullWidth = false;
+        for (final page in patternsPages) {
+          final rects = _filledRoundedRects(page);
+          for (final r in rects) {
+            if ((r.width - 523.28).abs() <= 0.6) sawFullWidth = true;
+            if (r.height >= 30) {
+              expect(r.width, greaterThanOrEqualTo(522),
+                  reason: 'no tall filled rounded rect on the '
+                      'Patterns page is narrower than the card: '
+                      'w=${r.width} h=${r.height} ($patterns)');
+            }
+          }
+        }
+        // Non-vacuity: a ≈523.28-wide fill exists in the doc.
+        expect(sawFullWidth, isTrue,
+            reason: 'a full-width card fill must exist ($patterns)');
+        final allRects = [
+          for (final p in pages) ..._filledRoundedRects(p),
+        ];
+        expect(
+            allRects.any((r) => (r.width - 523.28).abs() <= 0.6),
+            isTrue);
+      }
+    });
+
+    test('T6: Charts — a card2-only payload titles its only '
+        'card CHARTS, not CHARTS, CONTINUED (P1)', () async {
+      final j = fixtureJson();
+      final charts = j['charts'] as Map<String, dynamic>;
+      final series = charts['series'] as Map<String, dynamic>;
+      // Reduce the series to ONLY bloodPressure entries (in
+      // place — the fixture's nested maps carry inferred types
+      // that reject a replacement map literal).
+      series.removeWhere((k, _) => k != 'bloodPressure');
+      expect(series.keys, ['bloodPressure']);
+      final m = ComputedMetrics.tryParse(j)!;
+      final bytes = await buildDesignedReportPdfBytes(
+        m,
+        generatedAt: DateTime(2026, 11, 30),
+      );
+      expect(String.fromCharCodes(bytes.take(4)), '%PDF');
+      final text = pdfText(bytes);
+      expect(text, contains('BLOOD PRESSURE')); // non-vacuity
+      expect(text, contains('CHARTS'));
+      expect(text, isNot(contains('CHARTS, CONTINUED')));
+    });
+
+    test('T7: scorecard header fallback is range-neutral when '
+        'labels omit the column headers (P1)', () async {
+      final j = fixtureJson();
+      final labels = j['labels'] as Map<String, dynamic>;
+      labels.remove('periodColumnHeader');
+      labels.remove('priorColumnHeader');
+      final m = ComputedMetrics.tryParse(j)!;
+      expect(m.periodColumnHeader, 'This period');
+      expect(m.priorColumnHeader, 'Prior period');
+      final bytes = await buildDesignedReportPdfBytes(
+        m,
+        generatedAt: DateTime(2026, 11, 30),
+      );
+      final text = pdfText(bytes);
+      expect(text, contains('THIS PERIOD'));
+      expect(text, isNot(contains('THIS WEEK')));
     });
   });
 }
