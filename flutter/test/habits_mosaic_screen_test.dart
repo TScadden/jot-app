@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -40,15 +41,25 @@ class _Server {
   final List<http.Request> logs = [];
   int _nextId = 100;
 
+  /// Fix-round test controls: hold a request in flight, or fail it.
+  Completer<void>? postGate;
+  Completer<void>? patchGate;
+  bool failPosts = false;
+  bool failPatches = false;
+  bool failGets = false;
+
   _Server(this.habits);
 
   MockClient client() => MockClient((request) async {
         final path = request.url.path;
         if (request.method == 'GET' && path == '/api/habits') {
+          if (failGets) return http.Response('{}', 500);
           return http.Response(jsonEncode({'habits': habits}), 200);
         }
         if (request.method == 'POST' && path == '/api/habits') {
           posts.add(request);
+          if (postGate != null) await postGate!.future;
+          if (failPosts) return http.Response('{}', 500);
           final body = jsonDecode(request.body) as Map<String, dynamic>;
           final habit = <String, dynamic>{
             'id': '${_nextId++}',
@@ -62,6 +73,8 @@ class _Server {
         }
         if (request.method == 'PATCH' && path.startsWith('/api/habits/')) {
           patches.add(request);
+          if (patchGate != null) await patchGate!.future;
+          if (failPatches) return http.Response('{}', 500);
           final id = path.split('/').last;
           final body = jsonDecode(request.body) as Map<String, dynamic>;
           habits = [
@@ -131,6 +144,17 @@ Finder _cardOf(String title) => find.ancestor(
       of: find.text(title),
       matching: find.byType(GestureDetector),
     );
+
+/// The ring width on a color swatch (2.5 = selected, 1 = not).
+double _swatchRingWidth(WidgetTester tester, String hex) {
+  final container = tester.widget<Container>(find.descendant(
+    of: find.byKey(ValueKey('habit_color_swatch_$hex')),
+    matching: find.byType(Container),
+  ));
+  return ((container.decoration! as BoxDecoration).border! as Border)
+      .top
+      .width;
+}
 
 BoxDecoration _cardDecoration(WidgetTester tester, String title) {
   final container = tester.widgetList<Container>(find.descendant(
@@ -329,6 +353,157 @@ void main() {
           .top
           .color, red.withValues(alpha: 0.45));
     });
+
+    testWidgets('tapping the ringed fallback color PATCHes it (legacy '
+        'habit, Dex C9)', (tester) async {
+      // 'h1' with color null displays its id fallback '#FFB347'
+      // ringed; one tap on that swatch must persist it.
+      final server = _Server([
+        {'id': 'h1', 'title': 'Drink water', 'logs': <String>[]},
+      ]);
+      await _pump(tester, server);
+      await tester.longPress(find.text('Drink water'));
+      await _settle(tester);
+      expect(_swatchRingWidth(tester, '#FFB347'), 2.5);
+
+      await tester
+          .tap(find.byKey(const ValueKey('habit_color_swatch_#FFB347')));
+      await _settle(tester);
+      expect(server.patches, hasLength(1));
+      expect(jsonDecode(server.patches.single.body), {'color': '#FFB347'});
+    });
+
+    testWidgets('color save applies locally: PATCH 200 + failed refresh '
+        'keeps the NEW color on the card (Dex C5)', (tester) async {
+      final server = _Server([
+        {
+          'id': 'h1',
+          'title': 'Drink water',
+          'logs': <String>[],
+          'color': '#4D96FF',
+        },
+      ]);
+      await _pump(tester, server);
+      server.failGets = true; // the post-PATCH refresh GET will fail
+      await tester.longPress(find.text('Drink water'));
+      await _settle(tester);
+      await tester
+          .tap(find.byKey(const ValueKey('habit_color_swatch_#FF6B6B')));
+      await _settle(tester);
+
+      expect(server.patches, hasLength(1));
+      // The refresh failure still surfaces per _refresh's behavior.
+      expect(
+        find.text('Saved, but the habit list could not be refreshed. '
+            'Check your connection and try again.'),
+        findsOneWidget,
+      );
+      await tester.tapAt(const Offset(10, 10));
+      await _settle(tester);
+      // ...but the card wears the NEW color, not the stale blue.
+      final red = habitColorFromHex('#FF6B6B');
+      expect((_cardDecoration(tester, 'Drink water').border! as Border)
+          .top
+          .color, red.withValues(alpha: 0.45));
+    });
+
+    testWidgets('failed color PATCH shows the error INLINE in the sheet '
+        'and reverts the ring (Dex C8/C9)', (tester) async {
+      final server = _Server([
+        {
+          'id': 'h1',
+          'title': 'Drink water',
+          'logs': <String>[],
+          'color': '#4D96FF',
+        },
+      ]);
+      server.failPatches = true;
+      await _pump(tester, server);
+      await tester.longPress(find.text('Drink water'));
+      await _settle(tester);
+      await tester
+          .tap(find.byKey(const ValueKey('habit_color_swatch_#FF6B6B')));
+      await _settle(tester);
+
+      expect(server.patches, hasLength(1));
+      // Exactly one rendering of the error: the inline sheet line
+      // (a screen SnackBar would be a second, hidden one).
+      expect(
+        find.text('Could not save that color. Check your connection '
+            'and try again.'),
+        findsOneWidget,
+      );
+      expect(find.text('Delete habit'), findsOneWidget); // sheet open
+      expect(_swatchRingWidth(tester, '#4D96FF'), 2.5); // ring reverted
+      expect(_swatchRingWidth(tester, '#FF6B6B'), 1);
+    });
+
+    testWidgets('Delete tap during an in-flight color PATCH leaves the '
+        'sheet open and sends no DELETE (Dex C9)', (tester) async {
+      final server = _Server([
+        {
+          'id': 'h1',
+          'title': 'Drink water',
+          'logs': <String>[],
+          'color': '#4D96FF',
+        },
+      ]);
+      final gate = Completer<void>();
+      server.patchGate = gate;
+      await _pump(tester, server);
+      await tester.longPress(find.text('Drink water'));
+      await _settle(tester);
+      await tester
+          .tap(find.byKey(const ValueKey('habit_color_swatch_#FF6B6B')));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(server.patches, hasLength(1)); // PATCH in flight
+
+      await tester.tap(find.text('Delete habit'));
+      await tester.pump();
+      expect(server.deletes, isEmpty);
+      expect(find.text('Delete habit'), findsOneWidget); // still open
+
+      gate.complete();
+      server.patchGate = null;
+      await _settle(tester);
+      await tester.tapAt(const Offset(10, 10));
+      await _settle(tester);
+    });
+
+    testWidgets('edit sheet scrolls: Delete reachable at a 400px '
+        'viewport height (Dex C8/C9)', (tester) async {
+      final server = _Server([
+        {
+          'id': 'h1',
+          'title': 'Drink water',
+          'target_time': '07:30',
+          'logs': <String>[],
+          'color': '#4D96FF',
+        },
+      ]);
+      await _pump(tester, server);
+      // Shrink AFTER the load completes: the pre-existing loading
+      // skeleton is a fixed-height column that overflows any 400px
+      // viewport on its own — unrelated to the sheet, and not this
+      // pin's subject.
+      tester.view.physicalSize = const Size(800, 400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.reset());
+      await tester.pump();
+      await tester.longPress(find.text('Drink water'));
+      await _settle(tester);
+
+      await tester.ensureVisible(find.text('Delete habit'));
+      await tester.pump();
+      expect(tester.getCenter(find.text('Delete habit')).dy,
+          lessThan(400));
+      // Reachable means tappable: the delete actually runs.
+      await tester.tap(find.text('Delete habit'));
+      await _settle(tester);
+      expect(server.deletes, hasLength(1));
+    });
   });
 
   group('creation sheet (§2.5)', () {
@@ -407,6 +582,137 @@ void main() {
       await _settle(tester);
       expect(server.posts, hasLength(1));
       expect(find.text('Meditate'), findsOneWidget);
+    });
+
+    testWidgets('pending create shows the spinner + disabled submit '
+        'INSIDE the sheet (Dex C8)', (tester) async {
+      final server = _Server([]);
+      final gate = Completer<void>();
+      server.postGate = gate;
+      await _pump(tester, server);
+      await tester.tap(find.text('+ Add new routine habit...'));
+      await _settle(tester);
+      await tester.enterText(find.byType(TextField), 'Stretch');
+      await tester.tap(find.text('Add habit'));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+
+      expect(server.posts, hasLength(1)); // POST in flight
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(
+          tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+          isNull);
+
+      gate.complete();
+      server.postGate = null;
+      await _settle(tester);
+      expect(find.text('Stretch'), findsOneWidget); // created + listed
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+    });
+
+    testWidgets('dismissing the sheet mid-create does not pop the '
+        'Habits screen (Dex C8)', (tester) async {
+      final server = _Server([]);
+      final gate = Completer<void>();
+      server.postGate = gate;
+      await _pump(tester, server);
+      await tester.tap(find.text('+ Add new routine habit...'));
+      await _settle(tester);
+      await tester.enterText(find.byType(TextField), 'Stretch');
+      await tester.tap(find.text('Add habit'));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(server.posts, hasLength(1)); // POST in flight
+
+      // Dismiss the sheet while the POST is in flight, then let the
+      // create complete during the sheet's exit animation.
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pump();
+      gate.complete();
+      server.postGate = null;
+      await _settle(tester);
+
+      // No double pop: the Habits screen is still on screen, and
+      // the created habit landed in its list.
+      expect(find.text('Habits'), findsOneWidget);
+      expect(find.text('+ Add new routine habit...'), findsOneWidget);
+      expect(find.text('Stretch'), findsOneWidget);
+    });
+
+    testWidgets('failed create shows the error INLINE in the sheet and '
+        'the draft survives (Dex C8)', (tester) async {
+      final server = _Server([]);
+      server.failPosts = true;
+      await _pump(tester, server);
+      await tester.tap(find.text('+ Add new routine habit...'));
+      await _settle(tester);
+      await tester.enterText(find.byType(TextField), 'Stretch');
+      await tester.tap(find.text('Add habit'));
+      await _settle(tester);
+
+      expect(server.posts, hasLength(1));
+      // Exactly one rendering: the inline sheet line (a screen
+      // SnackBar would be a second, hidden one).
+      expect(
+        find.text('Could not add that habit. Check your connection '
+            'and try again.'),
+        findsOneWidget,
+      );
+      expect(find.text('Add habit'), findsOneWidget); // sheet open
+      expect(
+          tester.widget<TextField>(find.byType(TextField)).controller!.text,
+          'Stretch'); // draft survives
+      expect(
+          tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+          isNotNull); // submit re-enabled for the retry
+    });
+
+    testWidgets('creation sheet scrolls: submit reachable at a 400px '
+        'viewport height (Dex C8/C9)', (tester) async {
+      final server = _Server([]);
+      await _pump(tester, server);
+      // Shrink after the load (see the edit-sheet pin: the loading
+      // skeleton overflows a 400px viewport by itself).
+      tester.view.physicalSize = const Size(800, 400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.reset());
+      await tester.pump();
+      await tester.tap(find.text('+ Add new routine habit...'));
+      await _settle(tester);
+      await tester.enterText(find.byType(TextField), 'Stretch');
+
+      await tester.ensureVisible(find.text('Add habit'));
+      await tester.pump();
+      expect(tester.getCenter(find.text('Add habit')).dy, lessThan(400));
+      // Reachable means tappable: the submit actually runs.
+      await tester.tap(find.text('Add habit'));
+      await _settle(tester);
+      expect(server.posts, hasLength(1));
+      expect(find.text('Stretch'), findsOneWidget);
+    });
+
+    testWidgets('the dashed add outline paints in the FOREGROUND '
+        '(Dex C8)', (tester) async {
+      final server = _Server([]);
+      await _pump(tester, server);
+      // Several CustomPaints sit above the label (Material's shape
+      // painter, the debug banner); the dashed outline is the one
+      // whose painter is the dashed-rect painter.
+      final dashed = tester
+          .widgetList<CustomPaint>(find.ancestor(
+            of: find.text('+ Add new routine habit...'),
+            matching: find.byType(CustomPaint),
+          ))
+          .where((p) =>
+              p.foregroundPainter != null &&
+              p.foregroundPainter.runtimeType
+                  .toString()
+                  .contains('DashedRRect'))
+          .toList();
+      expect(dashed, hasLength(1));
+      expect(dashed.single.painter, isNull);
     });
   });
 
