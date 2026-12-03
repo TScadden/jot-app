@@ -32,10 +32,53 @@ library;
 /// renders the first four plus Questions and Day by day; Charts
 /// and Appendix remain server-PDF surfaces in this package,
 /// SPEC §5.6 — the PDF parity path renders their data lines).
+/// Strips trailing parenthetical groups from a display
+/// string ('57 (89-day avg)' → '57').
+String stripTrailingParens(String display) {
+  final s =
+      display.replaceAll(RegExp(r'(\s*\([^()]*\))+\s*$'), '').trim();
+  return s.isEmpty ? display : s;
+}
+
+/// Spec §4 cell cleanup, mirroring the server renderer's
+/// cleanCellDisplay: scorecard cells print plain values —
+/// trailing parentheticals move to the in-card footnotes.
+/// Sleep keeps its form: duration + percent for period
+/// cells, the need itself for His normal.
+String cleanCellDisplay(
+  ComputedScorecardRow row,
+  ComputedCell cell, {
+  required bool isNormal,
+}) {
+  if (row.key == 'sleepVsNeed') {
+    if (isNormal) return stripTrailingParens(cell.display);
+    final pct = cell.pct;
+    if (pct != null) {
+      final duration = cell.display.split(' (').first;
+      return '$duration (${pct.round()}%)';
+    }
+  }
+  return stripTrailingParens(cell.display);
+}
+
+/// Spec §4 improvement-line cleanup, mirroring the server
+/// renderer's cleanImprovementDisplay: nested parentheticals
+/// inside the '(his normal: …)' tail are stripped.
+String cleanImprovementLine(String line) {
+  final sep = line.indexOf(': ');
+  final head = sep >= 0 ? line.substring(0, sep + 2) : '';
+  final display = sep >= 0 ? line.substring(sep + 2) : line;
+  final m =
+      RegExp(r'^(.*?)\s*\(his normal:\s*(.*)\)$').firstMatch(display);
+  if (m == null) return '$head${stripTrailingParens(display)}';
+  return '$head${stripTrailingParens(m.group(1)!)} '
+      '(his normal: ${stripTrailingParens(m.group(2)!)})';
+}
+
 const weeklyV2SectionTitles = <String>[
   'Verdict',
   'Scorecard',
-  'What changed this week',
+  'What medication changed',
   'Notable days',
   'Questions for Brad',
   'Charts',
@@ -72,6 +115,22 @@ const weeklyV2ScorecardHeaders = <String>[
 const weeklyV2GridLegend =
     '— means nothing was logged for that day. '
     'n/a means the value is not in the source data for that day.\n'
+    "Feeling is Tyson's Daily Summary check-in: a 1–5 rating of "
+    'the day as a whole. It is not a rating of sleep.';
+
+/// Long-term trends in-card footnote, verbatim (server
+/// pdfReport.js prints the identical sentence; Vera app C3 /
+/// Juno app R3 — the Dart object carries no such string, so the
+/// renderers print this constant, exactly as the server renderer
+/// composes its own renderer-side).
+const weeklyV2LongTermNote =
+    'Earlier figures cover the 90 days before the last 30 days; '
+    'recent figures cover the last 30 days.';
+
+/// Feeling gloss for the rollup grid's footnotes, verbatim (the
+/// server prints gridRollup.legend, coverageNote, then the
+/// payload's feelingGloss — reportV2.js FEELING_GLOSS).
+const weeklyV2FeelingGloss =
     "Feeling is Tyson's Daily Summary check-in: a 1–5 rating of "
     'the day as a whole. It is not a rating of sleep.';
 
@@ -517,6 +576,28 @@ class ComputedMedication {
       ? '$name $dose'.trim()
       : '${'$name $dose'.trim()} · ${frequency.trim()}';
 
+  /// The Medication analysis header form (mock p4): `Name dose
+  /// (frequency)` with the frequency's first letter lowered —
+  /// `Ivabradine 7.5mg (twice daily)`; a blank frequency prints
+  /// the bare `Name dose`.
+  String get parenLine {
+    final head = '$name $dose'.trim();
+    final f = frequency.trim();
+    if (f.isEmpty) return head;
+    return '$head (${f[0].toLowerCase()}${f.substring(1)})';
+  }
+
+  /// The Medication ANALYSIS section's paren form (Juno app
+  /// R4f): same shape as [parenLine] but with the dose spaced
+  /// (`Ivabradine 7.5 mg (twice daily)`), matching the server's
+  /// analysis list, which applies doseWithSpace there only.
+  String get analysisParenLine {
+    final head = '$name ${doseWithSpace(dose)}'.trim();
+    final f = frequency.trim();
+    if (f.isEmpty) return head;
+    return '$head (${f[0].toLowerCase()}${f.substring(1)})';
+  }
+
   /// Whether this entry is a CURRENT medication at [asOf]
   /// (ACCEPTANCE §1 semantics, the dailySummary.js precedent):
   /// deleted/archived entries are out; `isPresent == false` is
@@ -655,6 +736,38 @@ class ComputedNotableDay {
     }
     return '${shortDateLabel(date)} — ${parts.join('; ')}.';
   }
+
+  /// The designed surfaces' entry head score (mock p4): `Score
+  /// 40`, printed at the entry's right on the date line; null
+  /// when the day carries no score.
+  String? get scoreText =>
+      facts['score'] == null ? null : 'Score ${_numText(facts['score'])}';
+
+  /// The designed surfaces' stats prose (mock p4): ONE wrapped
+  /// line of ` · `-separated stats in the SERVER's exact stat
+  /// set (pdfReport.js statsOf) — minutes over 100, minutes
+  /// over 120, Peak HR, HRV, Resting HR, plus the palpitations
+  /// note when logged. Sleep is deliberately NOT in the stat
+  /// line (fix round: the app previously added a Sleep value
+  /// the server set omits).
+  String get statsProse {
+    final f = facts;
+    final parts = <String>[];
+    if (f['minutesOver100'] != null) {
+      parts.add('${_numText(f['minutesOver100'])} min over 100');
+    }
+    if (f['minutesOver120'] != null) {
+      parts.add('${_numText(f['minutesOver120'])} min over 120');
+    }
+    if (f['peakHr'] != null) parts.add('Peak HR ${_numText(f['peakHr'])}');
+    if (f['hrv'] != null) parts.add('HRV ${_numText(f['hrv'])}');
+    if (f['rhr'] != null) parts.add('Resting HR ${_numText(f['rhr'])}');
+    final palp = f['palpitationsText'];
+    if (palp is String && palp.isNotEmpty) {
+      parts.add('Palpitations logged');
+    }
+    return parts.join(' · ');
+  }
 }
 
 String _numText(Object? v) {
@@ -678,6 +791,11 @@ String shortDateLabel(String iso) {
   if (d == null || !iso.contains('-')) return iso;
   return '${_monthShort[d.month - 1]} ${d.day}';
 }
+
+/// Strips the legacy `Tyson · ` patient prefix from a snapshot
+/// title (re-furniture spec: the title block is unprefixed).
+String stripPatientPrefix(String title) =>
+    title.startsWith('Tyson · ') ? title.substring('Tyson · '.length) : title;
 
 /// `November 11, 2026` from `2026-11-11` (Ruling 6.3 full form).
 String fullDateLabel(String iso) {
@@ -1121,17 +1239,148 @@ class ComputedMedAnalysisRow {
   final String startedOrChanged;
   final String picture;
   final String overlap;
+  final String changeDate;
+
+  /// The server's raw before/after display strings
+  /// (`Daily Score 61 (14 days before)`), carried for the
+  /// composer's Daily Score extraction (fix round C4/R4).
+  final String beforeDisplay;
+  final String afterDisplay;
   const ComputedMedAnalysisRow(
       {this.name = '',
       this.dose = '',
       this.frequency = '',
       this.startedOrChanged = '',
       this.picture = '',
-      this.overlap = ''});
+      this.overlap = '',
+      this.changeDate = '',
+      this.beforeDisplay = '',
+      this.afterDisplay = ''});
 
   String get titleLine {
     final head = '$name $dose'.trim();
     return frequency.trim().isEmpty ? head : '$head · ${frequency.trim()}';
+  }
+
+  /// The designed surfaces' bold subhead (mock p4): `Name dose`.
+  String get designedSubhead => '$name $dose'.trim();
+
+  /// The ANALYSIS section's bold subhead (Juno app R4f): the
+  /// server normalizes doses in this section only
+  /// (`Ivabradine 7.5 mg`, `Desvenlafaxine Succinate ER 100 mg`)
+  /// via doseWithSpace; the Patient summary forms stay as stored.
+  String get analysisSubhead => '$name ${doseWithSpace(dose)}'.trim();
+
+  /// The designed surfaces' narrative paragraph — a faithful
+  /// port of the server composer (pdfReport.js
+  /// medAnalysisParagraph; Vera app C4 / Juno app R4): the
+  /// name prefix is stripped, dose/frequency changes compose
+  /// with their change date and the matching noun (`the
+  /// decrease` / `the increase` / `the change`), a start with a
+  /// changeDate composes `Started <date>.`, a start date carried
+  /// in the string with NO changeDate composes the `No change.
+  /// Taking it since …` form, and a row with no composable
+  /// change and no changeDate prints bare `No change.`.
+  /// Unrecognized legacy prose shapes (no server pattern, no
+  /// changeDate, no no-change wording) keep the prior fallback:
+  /// the carried sentence plus the picture sentence, so no
+  /// carried content is silently dropped.
+  String get narrativeParagraph {
+    final s = startedOrChanged.trim();
+    final rest = s.contains(': ') ? s.substring(s.indexOf(': ') + 2) : s;
+    final dateStr =
+        changeDate.isNotEmpty ? fullDateLabel(changeDate) : null;
+    String? lead;
+    var noun = 'the change';
+    Match? m;
+    if ((m = RegExp(r'^dose (increased|decreased), (.+?) → (.+)$')
+            .firstMatch(rest)) !=
+        null) {
+      noun = m!.group(1) == 'increased' ? 'the increase' : 'the decrease';
+      lead = 'Dose ${m.group(1)} from ${m.group(2)} to ${m.group(3)}'
+          '${dateStr != null ? ' on $dateStr' : ''}.';
+    } else if ((m = RegExp(r'^frequency changed, (.+?) → (.+)$')
+            .firstMatch(rest)) !=
+        null) {
+      lead = 'Frequency changed from ${m!.group(1)} to ${m.group(2)}'
+          '${dateStr != null ? ' on $dateStr' : ''}.';
+    } else if ((m = RegExp(r'^started (.+)$').firstMatch(rest)) != null) {
+      if (changeDate.isNotEmpty) {
+        lead = 'Started $dateStr.';
+        noun = '';
+      } else {
+        // Start date carried in the string itself, no change
+        // window: the server's "No change." + since-line form.
+        return 'No change. Taking it since ${m!.group(1)}.';
+      }
+    } else if (rest == 'started') {
+      lead = dateStr != null ? 'Started $dateStr.' : null;
+      noun = '';
+    } else if (rest.contains('stopped')) {
+      lead = '${rest[0].toUpperCase()}${rest.substring(1)}'
+          '${dateStr != null ? ' on $dateStr' : ''}.';
+    }
+    if (lead == null) {
+      if (changeDate.isEmpty) {
+        if (rest.isEmpty || rest.contains('no change')) {
+          return 'No change.';
+        }
+        // Legacy prose shape the server composer has no pattern
+        // for: keep the carried sentence + picture sentence.
+        final head = rest.endsWith('.') ? rest : '$rest.';
+        final pic = _pictureSentence(picture);
+        return pic.isEmpty ? head : '$head $pic';
+      }
+      lead = '${rest[0].toUpperCase()}${rest.substring(1)}'
+          '${dateStr != null ? ' on $dateStr' : ''}.';
+    }
+    // The Before/After sentence: Daily Score numbers extracted
+    // from the row's own display strings, exactly as the server
+    // extracts them (hardcoded 14-day windows, matching noun).
+    final bNum = RegExp(r'Daily Score (\d+)').firstMatch(
+        beforeDisplay.isNotEmpty ? beforeDisplay : picture);
+    final aNum = RegExp(r'Daily Score (\d+)').firstMatch(
+        afterDisplay.isNotEmpty ? afterDisplay : picture);
+    if (bNum != null && aNum != null) {
+      return noun.isNotEmpty
+          ? '$lead Daily Score averaged ${bNum.group(1)} in the '
+              '14 days before $noun and ${aNum.group(1)} in the '
+              '14 days after.'
+          : '$lead Daily Score averaged ${bNum.group(1)} in the '
+              '14 days before and ${aNum.group(1)} in the '
+              '14 days after.';
+    }
+    // No Daily Score pair (e.g. an all-dash picture adds
+    // nothing; a legacy prose picture still prints).
+    final pic = _pictureSentence(picture);
+    return pic.isEmpty ? lead : '$lead $pic';
+  }
+
+  static String _pictureSentence(String picture) {
+    final p = picture.trim();
+    if (p.isEmpty) return '';
+    final m = RegExp(
+            r'^Before: (.+?) \((\d+) days? before\) · After: (.+?) \((\d+) days? after\)$')
+        .firstMatch(p);
+    if (m == null) {
+      // Not the display pair (e.g. a legacy prose picture): an
+      // all-dash pair in another dress still adds nothing.
+      if (p == 'Before: — · After: —') return '';
+      return p.endsWith('.') ? p : '$p.';
+    }
+    String metricOf(String s) =>
+        s.trim().split(' ').sublist(0, s.trim().split(' ').length - 1).join(' ');
+    String valueOf(String s) => s.trim().split(' ').last;
+    final beforeMetric = metricOf(m.group(1)!);
+    final afterMetric = metricOf(m.group(3)!);
+    if (beforeMetric == afterMetric) {
+      return '$beforeMetric averaged ${valueOf(m.group(1)!)} in the '
+          '${m.group(2)} days before and ${valueOf(m.group(3)!)} in the '
+          '${m.group(4)} days after.';
+    }
+    return '$beforeMetric averaged ${valueOf(m.group(1)!)} in the '
+        '${m.group(2)} days before; $afterMetric averaged '
+        '${valueOf(m.group(3)!)} in the ${m.group(4)} days after.';
   }
 
   factory ComputedMedAnalysisRow.fromJson(Map<String, dynamic> j) =>
@@ -1143,6 +1392,9 @@ class ComputedMedAnalysisRow {
             _asString(j['startedOrChanged'] ?? j['change'] ?? j['when']),
         picture: _pictureOf(j),
         overlap: _asString(j['overlap'] ?? j['overlapStatement']),
+        changeDate: _asString(j['changeDate']),
+        beforeDisplay: _asString(j['beforeDisplay']),
+        afterDisplay: _asString(j['afterDisplay']),
       );
 
   /// The before/after picture line. The server emits the pair as
@@ -1178,6 +1430,32 @@ class ComputedFindingItem {
       );
 }
 
+/// One Appendix entry in the mock's structured form: an
+/// optional bold title plus one or two stat lines (before/after
+/// stats split at their seam for the two-column setting).
+class ComputedAppendixEntry {
+  final String? title;
+  final List<String> stats;
+  const ComputedAppendixEntry({this.title, required this.stats});
+
+  factory ComputedAppendixEntry.parse(String line) {
+    final seam = line.indexOf(': Average');
+    if (seam <= 0) return ComputedAppendixEntry(stats: [line]);
+    final title = line.substring(0, seam).trim();
+    final rest = line.substring(seam + 2).trim();
+    final parts = rest.split(RegExp(r'\. (?=Average)'));
+    return ComputedAppendixEntry(
+      title: title,
+      stats: [
+        for (var i = 0; i < parts.length; i++)
+          i < parts.length - 1 && !parts[i].endsWith('.')
+              ? '${parts[i]}.'
+              : parts[i],
+      ],
+    );
+  }
+}
+
 /// One data-availability entry (ACCEPTANCE §4): a source, its
 /// status line, and its freshness — the latest date it carries.
 class ComputedAvailabilityEntry {
@@ -1202,16 +1480,42 @@ class ComputedAvailabilityEntry {
         latestDate: _asString(j['latestDate'] ?? j['latest']),
       );
 
-  /// The server's availabilityPdfLabel (pdfReport.js): dailyScore
-  /// and bloodPressure carry ruled display forms; any other key
-  /// capitalizes its first letter.
+  /// The server's availabilityPdfLabel (pdfReport.js), mirrored:
+  /// EVERY availability key gets a human label — the raw keys
+  /// (`DeepSleep`, `HeartRate`, `Hrv`, `HRSpikes`) never print.
+  /// Unmapped keys fall back to a camelCase humanizer, never the
+  /// raw key itself.
+  static const _availabilityLabels = <String, String>{
+    'logs': 'Logs',
+    'dailyScore': 'Daily Score',
+    'conditions': 'Conditions',
+    'medications': 'Medications',
+    'documents': 'Documents',
+    'bloodPressure': 'Blood pressure',
+    'sleep': 'Sleep',
+    'deepSleep': 'Deep sleep',
+    'heartRate': 'Heart rate',
+    'hrv': 'HRV',
+    'hrSpikes': 'HR spikes',
+    'calories': 'Calories',
+  };
+
   static String? _availabilityLabel(Object? key) {
     final k = _asString(key);
     if (k.isEmpty) return null;
-    if (k == 'dailyScore') return 'Daily Score';
-    if (k == 'bloodPressure') return 'Blood pressure';
-    return k[0].toUpperCase() + k.substring(1);
+    final mapped = _availabilityLabels[k];
+    if (mapped != null) return mapped;
+    final spaced = k
+        .replaceAllMapped(
+            RegExp(r'([a-z0-9])([A-Z])'), (m) => '${m[1]} ${m[2]}')
+        .replaceAll('_', ' ');
+    return spaced[0].toUpperCase() + spaced.substring(1);
   }
+
+  /// The humanized display label for a raw availability key —
+  /// the designed surfaces' label (never the raw key itself).
+  static String humanizedSourceLabel(String key) =>
+      _availabilityLabel(key) ?? key;
 
   /// The server's printed line form (pdfReport.js §15):
   /// `Source: status · Latest: {full date}` — the §4 freshness
@@ -1223,6 +1527,31 @@ class ComputedAvailabilityEntry {
     if (latestDate.isEmpty) return head;
     final fresh = 'Latest: ${fullDateLabel(latestDate)}';
     return head.isEmpty ? fresh : '$head · $fresh';
+  }
+
+  /// The re-furniture compact line (mock Data availability form,
+  /// mirroring the server renderer's §15 compacting): humanized
+  /// source, record count, latest short date — `Logs · 70
+  /// records, latest Nov 30`. Unavailable prints `· Unavailable`;
+  /// a status with no countable records and no availability
+  /// prints `· No data recorded`.
+  String get compactLine {
+    final counted = RegExp(r'\((\d+) records?\)').firstMatch(status);
+    if (counted != null) {
+      final n = counted.group(1)!;
+      final noun = n == '1' ? 'record' : 'records';
+      return latestDate.isEmpty
+          ? '$source · $n $noun'
+          : '$source · $n $noun, latest ${shortDateLabel(latestDate)}';
+    }
+    if (status.startsWith('Unavailable')) return '$source · Unavailable';
+    if (status == 'Available') {
+      return latestDate.isEmpty
+          ? '$source · Available'
+          : '$source · Available, latest ${shortDateLabel(latestDate)}';
+    }
+    if (status.isEmpty) return source;
+    return '$source · No data recorded';
   }
 }
 
@@ -1282,7 +1611,9 @@ class ComputedChartSeries {
   static const titles = <String, String>{
     'dailyScore': 'Daily Score',
     'restingHr': 'Resting heart rate',
-    'hrv': 'HRV',
+    // Round-2 parity audit: the server composer and the mock
+    // print the RMSSD suffix; the app title did not.
+    'hrv': 'HRV (RMSSD)',
     'sleepMinutes': 'Sleep',
     'minutesOver100': 'Minutes over 100 bpm',
     'peakHr': 'Peak heart rate',
@@ -1295,6 +1626,47 @@ class ComputedChartSeries {
   /// the compact standing format; everything else is whole.
   String formatValue(double v) =>
       key == 'sleepMinutes' ? formatSleepCompact(v.round()) : '${v.round()}';
+
+  /// The series' unit suffix in the his-usual note, mirroring
+  /// the server's chart defs (pdfReport.js buildChartDefs):
+  /// minutes over 100 ` min`, resting HR / peak HR ` bpm`,
+  /// HRV ` ms`. Sleep and Daily Score carry no unit (their
+  /// formatted values already read complete).
+  String get usualUnit => switch (key) {
+        'minutesOver100' => ' min',
+        'restingHr' || 'peakHr' => ' bpm',
+        'hrv' => ' ms',
+        _ => '',
+      };
+
+  /// The his-usual display for the dashed-line note (Juno app
+  /// R5a): the carried display string wins; otherwise the
+  /// formatted value WITH its unit — `104 min`, `62 bpm`,
+  /// `53 ms`, `199 bpm` (Daily Score `57` and Sleep `10h42m`
+  /// carry no unit, as on the server).
+  String get usualDisplay {
+    if (normalDisplay.isNotEmpty) return normalDisplay;
+    if (normalRef == null) return '';
+    return '${formatValue(normalRef!)}$usualUnit';
+  }
+
+  /// The chart's note line, byte-equal to the server's
+  /// (pdfReport.js buildChartDefs + usualNote; Juno app R5):
+  /// fixed sub-notes for HR spikes, combined Blood pressure
+  /// (with its readings count), and Calories; the dashed-line
+  /// usual note for every other series with a usual; '' when
+  /// the server prints no note.
+  String get chartNote {
+    if (key == 'spikeCount') return 'Spikes over 100 bpm per day';
+    if (key == 'bloodPressure') {
+      final n = plottedCount;
+      return 'Systolic and diastolic, $n '
+          '${n == 1 ? 'reading' : 'readings'} on record';
+    }
+    if (key == 'calories') return 'Daily calories as recorded (kcal)';
+    if (normalRef != null) return 'Dashed line: his usual ($usualDisplay)';
+    return '';
+  }
 }
 
 /// The server computed-metrics object (SPEC §1.3), parsed
@@ -1694,6 +2066,191 @@ class ComputedMetrics {
     return null;
   }
 
+  /// The designed surfaces' chart series (re-furniture spec §6):
+  /// the mock's small-multiple order — Daily Score, Minutes over
+  /// 100 bpm, HR spikes, Resting heart rate, then HRV, Sleep,
+  /// Peak heart rate, Blood pressure COMBINED (systolic +
+  /// diastolic on one plot), Calories. The combined BP series
+  /// carries no usual line: the object's single BP normalRef
+  /// cannot be attributed to one component honestly.
+  ///
+  /// Fix round C1 (Major): the combined BP series is built from
+  /// the RAW `bloodPressure` points and included at ≥1 plotted
+  /// reading — the server's rule (pdfReport.js buildChartDefs
+  /// bypasses the ≥2 filter for BP). The previous build zipped
+  /// the split systolic/diastolic series back together, but the
+  /// splits are gated at ≥2 points in chartSeriesList, so at
+  /// exactly 1 reading (the founder's 7-day payload) both splits
+  /// died and the combined chart silently dropped.
+  List<ComputedChartSeries> get designedChartSeries {
+    final byKey = {for (final s in chartSeriesList) s.key: s};
+    final out = <ComputedChartSeries>[];
+    void add(String key) {
+      final s = byKey[key];
+      if (s != null) out.add(s);
+    }
+
+    add('dailyScore');
+    add('minutesOver100');
+    add('spikeCount');
+    add('restingHr');
+    add('hrv');
+    add('sleepMinutes');
+    add('peakHr');
+    final rawSeries = _asMap(charts['series']) ?? const {};
+    final bpPoints = [
+      for (final p in _asList(rawSeries['bloodPressure']))
+        ComputedChartPoint.fromJson(p),
+    ];
+    final combined = ComputedChartSeries(
+      key: 'bloodPressure',
+      title: 'Blood pressure',
+      points: [
+        for (final p in bpPoints)
+          ComputedChartPoint(
+            date: p.date,
+            value: p.value,
+            systolic: p.systolic ?? p.value,
+            diastolic: p.diastolic,
+          ),
+      ],
+    );
+    if (combined.plottedCount >= 1) out.add(combined);
+    add('calories');
+    return out;
+  }
+
+  /// Log data in the designed narrative form (re-furniture
+  /// addendum §6 item 9 — the one content-form change).
+  ///
+  /// Fix round C2 (Major): carried items pass through VERBATIM —
+  /// the production payload's items ARE the server builder's
+  /// narrative items (period overview with busiest days,
+  /// per-category narrative with days spanned and top words,
+  /// corrections with dates), and the previous build degraded
+  /// them two ways: it never excluded a carried `Period
+  /// overview`, so its own composed overview duplicated the
+  /// server's richer one, and for every counted item it
+  /// discarded the carried evidence for a count wrap. Now: a
+  /// carried `Period overview` prints as-is and suppresses the
+  /// composed one; every other carried evidence string prints
+  /// unchanged. The composed overview and the count wrap remain
+  /// ONLY as fallbacks for payloads that carry no narrative
+  /// (the stale-fixture form: an overview composed from the
+  /// carried totals, and count prose where an item carries a
+  /// count but no evidence at all).
+  List<ComputedFindingItem> get designedLogData {
+    // Both carried shapes: the production object form
+    // {totalEntries, daysLogged, items[]} and the bare list
+    // form the parser also accepts for logData.
+    final rawLogValue = raw['logData'];
+    final rawLog = _asMap(rawLogValue) ?? const {};
+    final rawItems = rawLogValue is List
+        ? rawLogValue
+        : _asList(rawLog['items']);
+    int? countOf(String label) {
+      for (final r in rawItems) {
+        final m = _asMap(r);
+        if (m != null && _asString(m['label']) == label) {
+          return (m['count'] as num?)?.toInt();
+        }
+      }
+      return null;
+    }
+
+    final out = <ComputedFindingItem>[];
+    var carriedOverview = false;
+    for (final r in rawItems) {
+      final m = _asMap(r);
+      if (m == null) {
+        if (r is String && r.trim().isNotEmpty) {
+          out.add(ComputedFindingItem(label: r.trim()));
+        }
+        continue;
+      }
+      final item = ComputedFindingItem.fromJson(m);
+      if (item.label == 'Period overview') carriedOverview = true;
+      if (item.evidence.isNotEmpty) {
+        // Carried narrative evidence passes through verbatim.
+        out.add(item);
+        continue;
+      }
+      final n = (m['count'] as num?)?.toInt();
+      out.add(ComputedFindingItem(
+        label: item.label,
+        evidence: n == null
+            ? item.evidence
+            : 'Tyson logged $n ${n == 1 ? 'entry' : 'entries'} under '
+                '${item.label} in this period.',
+      ));
+    }
+    if (!carriedOverview) {
+      final total = (rawLog['totalEntries'] as num?)?.toInt();
+      final daysLogged = (rawLog['daysLogged'] as num?)?.toInt();
+      if (total != null && total > 0) {
+        final categories = [
+          for (final item in logData)
+            if (!item.label.startsWith('Recurring term') &&
+                item.label != 'Corrections' &&
+                item.label != 'Period overview')
+              item,
+        ];
+        final span = daysLogged == null
+            ? 'in this period ($rangeShort)'
+            : 'across $daysLogged ${daysLogged == 1 ? 'day' : 'days'} '
+                'in this period ($rangeShort)';
+        final byCategory = [
+          for (final item in categories)
+            if (countOf(item.label) != null)
+              '${item.label} ${countOf(item.label)}',
+        ];
+        out.insert(
+            0,
+            ComputedFindingItem(
+              label: 'Period overview',
+              evidence: 'Tyson logged $total '
+                  '${total == 1 ? 'entry' : 'entries'} $span.'
+                  '${byCategory.isEmpty ? '' : ' By category: ${byCategory.join(', ')}.'}',
+            ));
+      }
+    }
+    return out;
+  }
+
+  /// Appendix scope line: the correlations text's first
+  /// paragraph when the entry lines ride separately (the founder
+  /// shape); '' when the text IS the only entry.
+  String get appendixScope {
+    final ct = correlations['text'];
+    if (ct is! String || !ct.contains('\n')) return '';
+    final lines = correlations['lines'];
+    if (lines is! List || lines.isEmpty) return '';
+    return ct.split('\n').first.trim();
+  }
+
+  /// Appendix entries in the mock's structured form: a bold
+  /// title (the lead before `: Average …` where the line carries
+  /// one) plus its stat lines, split at the before/after seam so
+  /// the renderers can set them in two columns. Pure-prose lines
+  /// keep a null title and a single stat (the line itself).
+  List<ComputedAppendixEntry> get appendixEntries {
+    final rawLines = <String>[];
+    final lines = correlations['lines'];
+    if (lines is List) {
+      for (final e in lines) {
+        if (e is String && e.trim().isNotEmpty) rawLines.add(e.trim());
+      }
+    }
+    if (rawLines.isEmpty) {
+      final ct = correlations['text'];
+      if (ct is String && ct.trim().isNotEmpty) rawLines.add(ct.trim());
+    }
+    return [for (final line in rawLines) ComputedAppendixEntry.parse(line)];
+  }
+
+  /// Appendix caveat line, when the object carries one.
+  String get appendixCaveat => _asString(correlations['caveat']);
+
   /// The report's inclusive day count (from the object's own
   /// range block; derived from the endpoints when absent).
   int get rangeDays {
@@ -1727,14 +2284,21 @@ class ComputedMetrics {
   String get rangeLabelText => _label('rangeLabel') ?? weeklyV2RangeLabel;
 
   /// Juno §1.3 scorecard column headers, from the labels block.
+  /// The fallback is the range-neutral pair the server itself
+  /// emits ('This period' / 'Prior period'), NOT the weekly
+  /// headers ('This week' / 'Last week'): a labels-less payload
+  /// for a 30-day or all-time range must not print its values
+  /// under weekly headings.
   String get periodColumnHeader =>
-      _label('periodColumnHeader') ?? weeklyV2ScorecardHeaders[1];
+      _label('periodColumnHeader') ?? 'This period';
   String get priorColumnHeader =>
-      _label('priorColumnHeader') ?? weeklyV2ScorecardHeaders[2];
+      _label('priorColumnHeader') ?? 'Prior period';
 
-  /// Juno §1.6 changed-section title, from the labels block.
-  String get changedSectionTitle =>
-      _label('changedSectionTitle') ?? 'What medication changed this week';
+  /// Changed-section title (re-furniture spec): exactly
+  /// `What medication changed` for EVERY range class — the mock
+  /// carries no range suffix in the label, so the labels block's
+  /// range-varying title no longer prints on designed surfaces.
+  String get changedSectionTitle => 'What medication changed';
 
   /// Juno §1.7 no-changes line, from the labels block.
   String get noChangesText => _label('noChangesLine') ?? weeklyV2NoChangesText;
@@ -1758,16 +2322,17 @@ class ComputedMetrics {
   /// The object's `[rangeShort]` for this report's range.
   String get rangeShort => rangeShortLabel(rangeStart, rangeEnd);
 
-  /// Ruling 16.1 title: `Tyson · Weekly snapshot, Nov 16–22, 2026`.
-  /// Unified objects carry the resolved title in their labels
-  /// block (Juno §1.1 forms per range class); the local form is
-  /// the legacy fallback and now uses the same `[rangeShort]`.
+  /// Snapshot title (re-furniture spec): the mock's title block
+  /// carries NO `Tyson · ` prefix — the patient is named in the
+  /// `Tyson Scadden · Prepared for Brad Richards` subtitle the
+  /// renderers print under the title. A labels-carried title has
+  /// the prefix stripped; the local fallbacks never had it added.
   String get snapshotTitle {
     final fromLabels = _label('snapshotTitle');
-    if (fromLabels != null) return fromLabels;
-    if (isAllTime) return 'Tyson · Snapshot, all time ($rangeShort)';
-    if (rangeDays != 7) return 'Tyson · Snapshot, $rangeShort';
-    return 'Tyson · Weekly snapshot, $rangeShort';
+    if (fromLabels != null) return stripPatientPrefix(fromLabels);
+    if (isAllTime) return 'Snapshot, all time ($rangeShort)';
+    if (rangeDays != 7) return 'Snapshot, $rangeShort';
+    return 'Weekly snapshot, $rangeShort';
   }
 
   /// The server's pre-rendered verdict block (reportV2.js
@@ -1955,6 +2520,89 @@ class ComputedMetrics {
             : 'Most recent change before this period');
     return '$prefix: '
         '${medChangePhrase(change)}, ${fullDateLabel(change.changeDate)}.';
+  }
+
+  /// The designed surfaces' prior-change detail WITHOUT the
+  /// prefix (mock p4): the renderers bold the `Most recent
+  /// change:` lead themselves and flow this after it. Null under
+  /// exactly the conditions [mostRecentChangeLine] is null.
+  String? get mostRecentChangeSummary {
+    final change = medChangesLatestPriorNamed ??
+        selectLatestPriorChange(medChangesLatestPrior);
+    if (change == null) return null;
+    if (labels.containsKey('priorChangeLinePrefix') &&
+        labels['priorChangeLinePrefix'] == null) {
+      return null;
+    }
+    return '${medChangePhrase(change)}, ${fullDateLabel(change.changeDate)}.';
+  }
+
+  /// The Medication analysis header line (mock p4): every current
+  /// medication in its paren form on ONE line.
+  String get currentMedicationsParenLine =>
+      [for (final med in currentMedications) med.parenLine].join(' · ');
+
+  /// The analysis section's header line (Juno app R4f): the
+  /// dose-spaced paren forms, as the server prints them in this
+  /// section only.
+  String get currentMedicationsAnalysisLine => [
+        for (final med in currentMedications) med.analysisParenLine
+      ].join(' · ');
+
+  /// The payload's feeling gloss for the grid footnotes (the
+  /// server prints it after the rollup legend + coverage note);
+  /// the ruled constant is the fallback.
+  String get feelingGlossText {
+    final carried = _asString(raw['feelingGloss']);
+    return carried.isNotEmpty ? carried : weeklyV2FeelingGloss;
+  }
+
+  /// Patient summary CONDITIONS column text: the carried
+  /// conditions list, dot-separated; '' when the object carries
+  /// none (founder payloads carry no conditions block — the
+  /// renderers print `None listed`, the server's empty form,
+  /// never a guess; Vera app C5 / Juno app R2).
+  String get conditionsText {
+    final v = patientSummary['conditions'] ?? raw['conditions'];
+    if (v is List && v.isNotEmpty) {
+      return [for (final e in v) _asString(e)].join(' · ');
+    }
+    return v is String ? v.trim() : '';
+  }
+
+  /// Patient summary KEY FACTS column lines (`label: value`):
+  /// the carried keyFacts when present; otherwise composed ONLY
+  /// from the scorecard's own display strings (Sleep Need from
+  /// the sleep row's normal display, Usual Daily Score from the
+  /// Daily Score normal display) plus the ruled care-team line.
+  List<String> get keyFactLines {
+    final v = patientSummary['keyFacts'];
+    if (v is List && v.isNotEmpty) {
+      return [for (final e in v) _asString(e)]
+        ..removeWhere((s) => s.isEmpty);
+    }
+    if (v is String && v.trim().isNotEmpty) {
+      return [
+        for (final s in v.split('\n'))
+          if (s.trim().isNotEmpty) s.trim(),
+      ];
+    }
+    final out = <String>[];
+    final sleep = rowByKey('sleepVsNeed');
+    if (sleep != null) {
+      final need = sleep.displayNormal.display
+          .replaceFirst(RegExp(r' \(his Sleep Need\)$'), '');
+      if (need.isNotEmpty && need != '—') out.add('Sleep Need: $need');
+    }
+    final score = rowByKey('dailyScore');
+    if (score != null) {
+      final usual = score.displayNormal.display.split(' (').first;
+      if (usual.isNotEmpty && usual != '—') {
+        out.add('Usual Daily Score: $usual');
+      }
+    }
+    out.add('Care team: Brad Richards, PA-C');
+    return out;
   }
 
   /// Ruling 6.5 care-team facts line — rendered ONLY when the
@@ -2367,9 +3015,24 @@ String buildWeeklyReportV2Text(ComputedMetrics m) {
 /// rows list under Improvements, Worse rows under Areas of
 /// concern, each as `Label: this period (normal …)`).
 ComputedImprovementsConcerns designedImprovements(ComputedMetrics m) {
-  if (!m.improvementsConcerns.isEmpty) return m.improvementsConcerns;
-  String line(ComputedScorecardRow r) =>
-      '${r.label}: ${r.period.display} (his normal ${r.displayNormal.display})';
+  // Spec §4: designed surfaces print the cleaned line form
+  // (cleanImprovementLine), for carried and derived lines
+  // alike — the model object itself stays untouched.
+  if (!m.improvementsConcerns.isEmpty) {
+    return ComputedImprovementsConcerns(
+      better: [
+        for (final l in m.improvementsConcerns.better)
+          cleanImprovementLine(l),
+      ],
+      worse: [
+        for (final l in m.improvementsConcerns.worse)
+          cleanImprovementLine(l),
+      ],
+    );
+  }
+  String line(ComputedScorecardRow r) => cleanImprovementLine(
+      '${r.label}: ${r.period.display} '
+      '(his normal: ${r.displayNormal.display})');
   return ComputedImprovementsConcerns(
     better: [
       for (final r in m.scorecard)

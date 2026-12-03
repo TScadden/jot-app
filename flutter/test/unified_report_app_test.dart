@@ -796,7 +796,8 @@ void main() {
       await tester
           .tap(find.byKey(const Key('progress_all_reports_latest')));
       await tester.pumpAndSettle();
-      expect(find.text('Verdict'), findsOneWidget);
+      // Re-furniture: section labels print small-caps uppercase.
+      expect(find.text('VERDICT'), findsOneWidget);
       expect(find.text('Harder week than his usual.'), findsWidgets);
     });
 

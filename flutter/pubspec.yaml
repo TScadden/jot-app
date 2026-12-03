@@ -202,6 +202,13 @@ flutter:
     - assets/fonts/Roboto-Regular.ttf
     - assets/fonts/Roboto-Bold.ttf
     - assets/fonts/Nunito-Variable.ttf
+    # Report PDF glyph fallback (fix round R1): Liberation Sans
+    # (OFL) supplies the glyphs the pdf package's Type1 Helvetica
+    # cannot encode (—, –, →) via TextStyle.fontFallback in the
+    # designed report renderer.
+    - assets/fonts/LiberationSans-Regular.ttf
+    - assets/fonts/LiberationSans-Bold.ttf
+    - assets/fonts/LiberationSans-Italic.ttf
     - assets/images/ic_tabs_note.png
     - assets/images/ic_google_logo.png
     - assets/images/onboarding_avatar_man.png

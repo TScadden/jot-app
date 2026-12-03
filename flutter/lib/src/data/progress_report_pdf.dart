@@ -1,3 +1,6 @@
+import 'dart:typed_data';
+
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
@@ -328,7 +331,11 @@ Future<List<int>> buildReportPdfBytes(
       availability: [
         for (final e in snapshot.sectionMetadata.entries)
           ComputedAvailabilityEntry(
-            source: availabilityPdfLabel(e.key),
+            // Designed surface: the HUMANIZED label (raw keys
+            // like DeepSleep never print); the legacy
+            // availabilityPdfLabel keeps serving the legacy
+            // flow's A-C3-pinned segment below.
+            source: ComputedAvailabilityEntry.humanizedSourceLabel(e.key),
             status: availabilityStatusText(e.value),
           ),
       ],
@@ -604,29 +611,46 @@ enum ReportPdfThemeChoice {
   String get savedValue => this == ReportPdfThemeChoice.dark ? 'dark' : 'light';
 }
 
-/// The designed renderer's palette (ACCEPTANCE Rendering
-/// Standard): Light = white page, #0B5FA5 accents; Dark =
-/// #080E1A page, #9D94FF accents, #101623 cards.
+/// The designed renderer's palette (FURNITURE-SPEC palettes):
+/// Light = white page, #0B5FA5 accents; Dark = #080E1A page,
+/// #101623 filled cards, #9D94FF accents. Pill badge colors are
+/// the spec's trend pairs (fill + text per theme).
 class ReportPdfPalette {
   final PdfColor page;
   final PdfColor card;
+  final PdfColor border;
   final PdfColor accent;
+  final PdfColor title;
   final PdfColor text;
   final PdfColor muted;
   final PdfColor hairline;
+  final PdfColor headerBand;
+  final PdfColor headerText;
+  final PdfColor gridLine;
   final PdfColor better;
   final PdfColor worse;
   final PdfColor same;
+  final PdfColor betterBg;
+  final PdfColor worseBg;
+  final PdfColor sameBg;
   const ReportPdfPalette({
     required this.page,
     required this.card,
+    required this.border,
     required this.accent,
+    required this.title,
     required this.text,
     required this.muted,
     required this.hairline,
+    required this.headerBand,
+    required this.headerText,
+    required this.gridLine,
     required this.better,
     required this.worse,
     required this.same,
+    required this.betterBg,
+    required this.worseBg,
+    required this.sameBg,
   });
 
   factory ReportPdfPalette.of(ReportPdfThemeChoice theme) =>
@@ -634,25 +658,48 @@ class ReportPdfPalette {
           ? ReportPdfPalette(
               page: PdfColor.fromHex('#080E1A'),
               card: PdfColor.fromHex('#101623'),
+              border: PdfColor.fromHex('#2E2F60'),
               accent: PdfColor.fromHex('#9D94FF'),
-              text: PdfColor.fromHex('#F5F5F7'),
-              muted: PdfColor.fromHex('#9A9AA3'),
-              hairline: PdfColor.fromHex('#26314A'),
-              better: PdfColor.fromHex('#4CAF50'),
-              worse: PdfColor.fromHex('#FF6B6B'),
+              title: PdfColor.fromHex('#EEF0F8'),
+              text: PdfColor.fromHex('#CED3E0'),
+              muted: PdfColor.fromHex('#9498AC'),
+              hairline: PdfColor.fromHex('#2A3350'),
+              headerBand: PdfColor.fromHex('#1A2138'),
+              headerText: PdfColor.fromHex('#C9C2FF'),
+              gridLine: PdfColor.fromHex('#232B45'),
+              better: PdfColor.fromHex('#4CC38A'),
+              worse: PdfColor.fromHex('#FF9D94'),
               same: PdfColor.fromHex('#9A9AA3'),
+              betterBg: PdfColor.fromHex('#16322E'),
+              worseBg: PdfColor.fromHex('#351D28'),
+              sameBg: PdfColor.fromHex('#1A2138'),
             )
           : ReportPdfPalette(
               page: PdfColor.fromHex('#FFFFFF'),
               card: PdfColor.fromHex('#FFFFFF'),
+              border: PdfColor.fromHex('#D9E1EA'),
               accent: PdfColor.fromHex('#0B5FA5'),
+              title: PdfColor.fromHex('#1A1D21'),
               text: PdfColor.fromHex('#1A1D21'),
               muted: PdfColor.fromHex('#5B6672'),
               hairline: PdfColor.fromHex('#D9E1EA'),
+              headerBand: PdfColor.fromHex('#EAF1F9'),
+              headerText: PdfColor.fromHex('#0B5FA5'),
+              gridLine: PdfColor.fromHex('#E6EBF2'),
               better: PdfColor.fromHex('#1E7B34'),
               worse: PdfColor.fromHex('#B3261E'),
               same: PdfColor.fromHex('#5B6672'),
+              betterBg: PdfColor.fromHex('#E2F3E5'),
+              worseBg: PdfColor.fromHex('#FBE7E7'),
+              sameBg: PdfColor.fromHex('#EDF0F4'),
             );
+
+  /// The trend pill's (fill, text) pair for one trend word.
+  (PdfColor, PdfColor) pillColors(String trend) => switch (trend) {
+        'Better' => (betterBg, better),
+        'Worse' => (worseBg, worse),
+        _ => (sameBg, same),
+      };
 }
 
 /// The designed sections' titles in the ruled 16-section topical
@@ -685,35 +732,222 @@ List<String> designedReportSectionTitles(
   if (m.patterns != null) titles.add(patternsSectionTitle);
   if (m.logData.isNotEmpty) titles.add('Log data');
   if (m.renderedQuestions.isNotEmpty) {
-    titles.add('Questions for the care team');
+    titles.add('Questions for Brad');
   }
   final corr = m.correlations;
   if ((corr['text'] is String && (corr['text'] as String).isNotEmpty) ||
       (corr['lines'] is List && (corr['lines'] as List).isNotEmpty)) {
-    titles.add('Appendix: Correlations');
+    titles.add('Appendix · Correlations');
   }
   if (availability.isNotEmpty || m.dataAvailability.isNotEmpty) {
     titles.add('Data availability and source freshness');
   }
-  // No 'Disclaimer' title: the disclaimer lives inside the
-  // Verdict block (Ruling 1.4 — Juno F1).
+  // No 'Disclaimer' title: the disclaimer is the final-page
+  // footer line (re-furniture spec), never a section.
   return titles;
 }
 
-String _pdfSafe(String s) =>
-    s.replaceAll('—', '-').replaceAll('–', '-').replaceAll('→', '->');
+/// Glyph fallback fonts for the designed PDF (fix round R1,
+/// Juno app): the pdf package's Type1 Helvetica supports only
+/// runes U+0000–U+00FF and THROWS on the em dash (—), en dash
+/// (–), and arrow (→) the ruled strings carry — the old
+/// `_pdfSafe` silently rewrote them to `-` / `->`, breaking
+/// byte-parity with the server PDFs. Liberation Sans (OFL,
+/// app assets) covers all three glyphs; every designed-PDF
+/// text style carries it as `fontFallback`, so Helvetica stays
+/// the primary face and only the uncovered glyphs render in
+/// the fallback. When the assets cannot be loaded (a hermetic
+/// test environment), [_pdfSafe] falls back to the old
+/// substitutions so generation never crashes.
+class DesignedPdfGlyphFonts {
+  final pw.Font regular;
+  final pw.Font bold;
+  final pw.Font italic;
+  const DesignedPdfGlyphFonts(this.regular, this.bold, this.italic);
+}
+
+/// Builds the glyph-font set from raw TTF bytes (test seam,
+/// mirroring clinicianPdfFontsFromBytes).
+DesignedPdfGlyphFonts designedPdfGlyphFontsFromBytes(
+        Uint8List regularBytes, Uint8List boldBytes, Uint8List italicBytes) =>
+    DesignedPdfGlyphFonts(
+      pw.Font.ttf(ByteData.sublistView(regularBytes)),
+      pw.Font.ttf(ByteData.sublistView(boldBytes)),
+      pw.Font.ttf(ByteData.sublistView(italicBytes)),
+    );
+
+DesignedPdfGlyphFonts? _loadedGlyphFonts;
+bool _glyphFontsLoadAttempted = false;
+
+/// Test seam: installs (or clears, with null) the glyph fonts
+/// the designed renderer uses, without touching rootBundle.
+void debugSetDesignedPdfGlyphFonts(DesignedPdfGlyphFonts? fonts) {
+  _loadedGlyphFonts = fonts;
+  _glyphFontsLoadAttempted = fonts != null;
+}
+
+/// Production glyph-font load: Liberation Sans from the app
+/// assets, cached. Returns null when the assets cannot be read.
+Future<DesignedPdfGlyphFonts?> loadDesignedPdfGlyphFonts() async {
+  if (_glyphFontsLoadAttempted) return _loadedGlyphFonts;
+  _glyphFontsLoadAttempted = true;
+  try {
+    final regular =
+        await rootBundle.load('assets/fonts/LiberationSans-Regular.ttf');
+    final bold =
+        await rootBundle.load('assets/fonts/LiberationSans-Bold.ttf');
+    final italic =
+        await rootBundle.load('assets/fonts/LiberationSans-Italic.ttf');
+    _loadedGlyphFonts = DesignedPdfGlyphFonts(
+      pw.Font.ttf(regular),
+      pw.Font.ttf(bold),
+      pw.Font.ttf(italic),
+    );
+  } catch (_) {
+    _loadedGlyphFonts = null;
+  }
+  return _loadedGlyphFonts;
+}
+
+bool get _glyphsAvailable => _loadedGlyphFonts != null;
+
+/// With glyph fonts loaded this is the identity — the real
+/// glyphs reach the page through the styles' fontFallback.
+/// Without them (asset load failed) it applies the legacy
+/// substitutions rather than crashing the Type1 layout.
+String _pdfSafe(String s) => _glyphsAvailable
+    ? s
+    : s.replaceAll('—', '-').replaceAll('–', '-').replaceAll('→', '->');
+
+/// Splits prose into chunks of at most [maxChars] characters.
+///
+/// Returns trimmed, non-empty segments, and EVERY segment is
+/// at most [maxChars] long — a hard guarantee, not a target.
+/// Packing prefers sentence boundaries (`.`, `!`, `?` followed
+/// by a space or the end of the text) and line boundaries: whole
+/// sentences/lines are packed together first. A single sentence
+/// longer than [maxChars] splits at the last space within the
+/// limit; a single token longer than [maxChars] hard-splits at
+/// [maxChars]. Joining the segments of a normal prose input
+/// with single spaces reproduces the input with whitespace
+/// runs collapsed.
+List<String> splitProseChunks(String text, {int maxChars = 1500}) {
+  if (maxChars < 1) {
+    throw ArgumentError.value(maxChars, 'maxChars', 'must be positive');
+  }
+  // Atoms: one per sentence, broken at line boundaries first.
+  // Each atom's internal whitespace runs are collapsed, so the
+  // atoms joined with single spaces are the normalized input.
+  final atoms = <String>[];
+  for (final rawLine in text.split('\n')) {
+    final line = rawLine.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (line.isEmpty) continue;
+    var start = 0;
+    var i = 0;
+    while (i < line.length) {
+      final c = line[i];
+      if ((c == '.' || c == '!' || c == '?') &&
+          (i + 1 == line.length || line[i + 1] == ' ')) {
+        atoms.add(line.substring(start, i + 1));
+        start = i + 1;
+        while (start < line.length && line[start] == ' ') {
+          start++;
+        }
+        i = start;
+        continue;
+      }
+      i++;
+    }
+    if (start < line.length) atoms.add(line.substring(start));
+  }
+  final out = <String>[];
+  var current = '';
+  void flush() {
+    if (current.isNotEmpty) {
+      out.add(current);
+      current = '';
+    }
+  }
+
+  for (final atom0 in atoms) {
+    var atom = atom0;
+    while (true) {
+      if (current.isNotEmpty) {
+        if (current.length + 1 + atom.length <= maxChars) {
+          current = '$current $atom';
+          break;
+        }
+        flush();
+        continue; // place the atom into the now-empty current
+      }
+      if (atom.length <= maxChars) {
+        current = atom;
+        break;
+      }
+      // The atom alone exceeds the bound: split at the last
+      // space within the limit, or hard-split a spaceless token.
+      final cutSpace = atom.lastIndexOf(' ', maxChars);
+      if (cutSpace > 0) {
+        out.add(atom.substring(0, cutSpace));
+        atom = atom.substring(cutSpace + 1);
+      } else {
+        out.add(atom.substring(0, maxChars));
+        atom = atom.substring(maxChars).trimLeft();
+      }
+      if (atom.isEmpty) break;
+    }
+  }
+  flush();
+  return out;
+}
 
 /// Builds the designed report PDF bytes from [m] alone.
 ///
-/// Vera C5 layout strategy: every section is built keep-together
-/// (an Inseparable box — it moves to the next page whole rather
-/// than stranding an empty box or a lone title). A section taller
-/// than a full page cannot be kept together (the pdf engine
-/// throws), so if the keep-together build fails to save, the
-/// document is rebuilt with spanning sections whose title + first
-/// content still travel together. Either way a section box never
-/// renders without content, and generation never crashes on a
-/// long section.
+/// Round-2 layout strategy (founder preview directive, Dec 2,
+/// 2026: "Tighten it so sections flow across pages"): the
+/// primary build FLOWs — every section is emitted as a list of
+/// small Inseparable card pieces (head piece = card top +
+/// title + first content chunks; one piece per following
+/// chunk; the last piece closes the card). Each piece is
+/// atomic, so a piece either fits whole or moves whole: the
+/// pdf engine never paints a content-free card fragment (the
+/// Vera C5 hazard that killed the round-1 spanning build,
+/// where a decorated spanning Container painted a full-height
+/// empty fragment whenever its head deferred), and sections
+/// pack at the mock's density instead of jumping whole to a
+/// fresh page. Sections whose content is one indivisible
+/// chunk (the two-column Rows) stay single closed
+/// cards in the flow build.
+///
+/// Fallback chain (Vera round-2 Finding 2): if the flow build
+/// fails to save, the document is rebuilt with every section
+/// kept together whole (the round-1 primary); if THAT fails
+/// (a whole section taller than a page), the last resort is
+/// the spanning build (the round-1 fallback form), whose
+/// sections span pages with every chunk in the flow — the
+/// Inseparable head carries the title only, since a head
+/// bundling chunks cannot be placed when the first chunk is
+/// the tall one. The true guarantee, stated exactly:
+/// generation never crashes on a long section whose
+/// individual chunks each fit a page. A single chunk taller
+/// than a page remains beyond every build — an engine
+/// limitation measured in the round-2 fix round (in pdf
+/// 3.12.0 a prose Text splits only as a direct MultiPage
+/// child with TextOverflow.span, never nested inside a
+/// card; no builder emits such a chunk — prose chunks are
+/// bounded paragraphs, the largest observed ≈400 chars
+/// against a ≈4,700-char page). The Patterns and Log-data
+/// builders enforce the prose-chunk bound with
+/// splitProseChunks (~1,500 chars), so no emitted prose chunk
+/// can approach page height. That bound also forecloses the
+/// release failure mode an over-page chunk would hit: the
+/// engine's page-count stop is assert-gated and vanishes in
+/// release, so such a chunk would allocate pages unboundedly
+/// (a hang), not fail cleanly. The spanning tier re-opens
+/// the C5 fragment hazard in theory, which is why it runs
+/// only when both atomic builds have already failed. A
+/// section box never renders without content in the flow
+/// and keep-together builds.
 Future<List<int>> buildDesignedReportPdfBytes(
   ComputedMetrics m, {
   required DateTime generatedAt,
@@ -721,6 +955,9 @@ Future<List<int>> buildDesignedReportPdfBytes(
   String? weeklyLine,
   List<ComputedAvailabilityEntry> availability = const [],
 }) async {
+  // R1: the glyph fallback fonts must be resolved before any
+  // _pdfSafe call decides between real glyphs and substitutions.
+  await loadDesignedPdfGlyphFonts();
   try {
     return await _buildDesignedDocument(
       m,
@@ -728,17 +965,29 @@ Future<List<int>> buildDesignedReportPdfBytes(
       theme: theme,
       weeklyLine: weeklyLine,
       availability: availability,
-      keepTogetherSections: true,
-    ).save();
-  } catch (_) {
-    return _buildDesignedDocument(
-      m,
-      generatedAt: generatedAt,
-      theme: theme,
-      weeklyLine: weeklyLine,
-      availability: availability,
       keepTogetherSections: false,
     ).save();
+  } catch (_) {
+    try {
+      return await _buildDesignedDocument(
+        m,
+        generatedAt: generatedAt,
+        theme: theme,
+        weeklyLine: weeklyLine,
+        availability: availability,
+        keepTogetherSections: true,
+      ).save();
+    } catch (_) {
+      return _buildDesignedDocument(
+        m,
+        generatedAt: generatedAt,
+        theme: theme,
+        weeklyLine: weeklyLine,
+        availability: availability,
+        keepTogetherSections: false,
+        spanningSections: true,
+      ).save();
+    }
   }
 }
 
@@ -749,6 +998,7 @@ pw.Document _buildDesignedDocument(
   String? weeklyLine,
   List<ComputedAvailabilityEntry> availability = const [],
   required bool keepTogetherSections,
+  bool spanningSections = false,
 }) {
   final pal = ReportPdfPalette.of(theme);
   final base = pw.Font.helvetica();
@@ -758,17 +1008,34 @@ pw.Document _buildDesignedDocument(
           {bool b = false, bool i = false, PdfColor? c, double? ls}) =>
       pw.TextStyle(
         font: b ? bold : (i ? italic : base),
+        // R1: glyph fallback — Helvetica cannot encode —, –, →;
+        // the matching Liberation weight supplies those glyphs.
+        fontFallback: _loadedGlyphFonts == null
+            ? const []
+            : [
+                b
+                    ? _loadedGlyphFonts!.bold
+                    : (i
+                        ? _loadedGlyphFonts!.italic
+                        : _loadedGlyphFonts!.regular),
+              ],
         fontSize: size,
         color: c ?? pal.text,
         letterSpacing: ls,
       );
-  final titleStyle = st(22, b: true);
-  final sectionTitleStyle = st(12, b: true, c: pal.accent, ls: 1.2);
-  final body = st(10.5);
-  final bodySmall = st(9.5, c: pal.muted);
+  final titleStyle = st(20, b: true, c: pal.title);
+  final sectionTitleStyle = st(10, b: true, c: pal.accent, ls: 1.2);
+  final body = st(10);
+  final bodySmall = st(9, c: pal.muted);
   final cellStyle = st(9.5);
   final cellBold = st(9.5, b: true);
-  final headCell = st(8.5, b: true, c: pal.accent);
+  // FURNITURE-SPEC styles: gray small-caps column heads inside
+  // cards, shaded-band table heads, italic in-card footnotes.
+  final colHead = st(9, b: true, c: pal.muted, ls: 0.75);
+  final bandHead = st(9, b: true, c: pal.headerText);
+  final footnote = st(9, i: true, c: pal.muted);
+  final chartTitle = st(9, b: true, c: pal.muted, ls: 0.9);
+  final chartNote = st(8, c: pal.muted);
 
   pw.Widget divider() => pw.Container(
         height: 0.7,
@@ -776,108 +1043,444 @@ pw.Document _buildDesignedDocument(
         margin: const pw.EdgeInsets.symmetric(vertical: 7),
       );
 
-  // Vera C5: a section box must never render without its
-  // content. In the primary build (keepTogetherSections) every
-  // section is one Inseparable box: it moves to the next page
-  // whole rather than stranding an empty box or a lone title —
-  // a spanning Container whose first content defers still
-  // paints a full-height empty fragment (bisected against the
-  // pdf engine during the fix round), so head-only keep-together
-  // inside a spanning box is NOT sufficient. In the fallback
-  // build (a section taller than a page exists) sections span,
-  // with the title plus the first [headCount] children kept
-  // together as an Inseparable head. Sections that pass
-  // keepTogether themselves (Verdict, Charts) stay atomic in
-  // both builds. The box's vertical padding rides inside the
-  // flow — top pad first, bottom pad last — so fragments carry
-  // no padding-only height.
-  pw.Widget section(String title, List<pw.Widget> children,
-      {int headCount = 1, bool keepTogether = false}) {
-    final atomic = keepTogetherSections || keepTogether;
-    final head = pw.Column(
-      crossAxisAlignment: pw.CrossAxisAlignment.start,
-      children: [
-        pw.SizedBox(height: 12),
-        pw.Text(_pdfSafe(title).toUpperCase(), style: sectionTitleStyle),
-        pw.SizedBox(height: 8),
-        ...(atomic ? children : children.take(headCount)),
-      ],
-    );
-    final box = pw.Container(
-      margin: const pw.EdgeInsets.only(bottom: 14),
-      padding: const pw.EdgeInsets.symmetric(horizontal: 14),
-      decoration: pw.BoxDecoration(
-        color: pal.card,
-        border: pw.Border.all(color: pal.hairline, width: 0.8),
-        borderRadius: pw.BorderRadius.circular(10),
-      ),
-      child: pw.Column(
-        crossAxisAlignment: pw.CrossAxisAlignment.start,
+  // Trend pill badge (spec §4): rounded-full fill + bold text,
+  // with the ▲/▼ drawn as a vector path (Helvetica has no such
+  // glyphs — vector triangles keep the font set clean). The
+  // Align keeps the pill snug to its text inside table cells
+  // (a bare Container stretches to the cell and its radius
+  // clips into a leaf shape).
+  pw.Widget pill(String trend) {
+    final (bg, fg) = pal.pillColors(trend);
+    final up = trend == 'Better';
+    final down = trend == 'Worse';
+    return pw.Align(
+      alignment: pw.Alignment.centerLeft,
+      child: pw.Container(
+        padding: const pw.EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+        decoration: pw.BoxDecoration(
+          color: bg,
+          borderRadius: pw.BorderRadius.circular(8.5),
+        ),
+      child: pw.Row(
+        mainAxisSize: pw.MainAxisSize.min,
         children: [
-          if (atomic) head else pw.Inseparable(child: head),
-          if (!atomic) ...children.skip(headCount),
-          pw.SizedBox(height: 12),
+          if (up || down) ...[
+            pw.CustomPaint(
+              size: const PdfPoint(7, 6),
+              painter: (canvas, size) {
+                canvas.setFillColor(fg);
+                if (up) {
+                  canvas
+                    ..moveTo(3.5, 6)
+                    ..lineTo(7, 0)
+                    ..lineTo(0, 0)
+                    ..closePath()
+                    ..fillPath();
+                } else {
+                  canvas
+                    ..moveTo(3.5, 0)
+                    ..lineTo(7, 6)
+                    ..lineTo(0, 6)
+                    ..closePath()
+                    ..fillPath();
+                }
+              },
+            ),
+            pw.SizedBox(width: 4),
+          ],
+          pw.Text(trend, style: st(9, b: true, c: fg)),
         ],
+        ),
       ),
     );
-    return atomic ? pw.Inseparable(child: box) : box;
   }
 
-  pw.Widget findingCard(ComputedFindingItem f, {bool last = false}) =>
-      pw.Column(
+  // One bulleted line: a drawn dot + wrapped text (spec §3).
+  pw.Widget bulletLine(String text) => pw.Row(
         crossAxisAlignment: pw.CrossAxisAlignment.start,
         children: [
-          if (f.label.isNotEmpty) pw.Text(_pdfSafe(f.label), style: cellBold),
-          if (f.evidence.isNotEmpty)
-            pw.Text(_pdfSafe('Evidence: ${f.evidence}'), style: body),
-          if (f.avenue.isNotEmpty)
-            pw.Text(_pdfSafe('Avenue: ${f.avenue}'), style: body),
-          if (!last) divider(),
+          pw.Padding(
+            padding: const pw.EdgeInsets.only(top: 4.5),
+            child: pw.Container(
+              width: 3.5,
+              height: 3.5,
+              decoration: pw.BoxDecoration(
+                  shape: pw.BoxShape.circle, color: pal.text),
+            ),
+          ),
+          pw.SizedBox(width: 6),
+          pw.Expanded(child: pw.Text(_pdfSafe(text), style: body)),
         ],
       );
 
+  // The Patterns AVENUE tag (spec §11): a small outlined pill.
+  pw.Widget avenueTag() => pw.Container(
+        padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        decoration: pw.BoxDecoration(
+          border: pw.Border.all(color: pal.accent, width: 0.8),
+          borderRadius: pw.BorderRadius.circular(8),
+        ),
+        child: pw.Text('AVENUE', style: st(8, b: true, c: pal.accent)),
+      );
+
+  // Vera C5: a section box must never render without its
+  // content. Round 2 (founder directive: sections FLOW across
+  // pages) — a section is a list of CHUNKS (rows, entries,
+  // paragraphs: the natural break units its builder supplies)
+  // emitted as card PIECES:
+  //   head piece  — card top (top border + rounded top
+  //     corners + fill), the title, and the first [headChunks]
+  //     chunks, all in one Inseparable: the title can never
+  //     strand alone and the card never opens empty.
+  //   middle pieces — one chunk each between the card's side
+  //     borders, Inseparable.
+  //   last piece — the final chunk plus the card's bottom
+  //     border, rounded bottom corners, bottom padding, and
+  //     the 13.5 card gap as its bottom margin.
+  // Every piece is atomic, so a piece fits whole or moves
+  // whole — unlike a decorated spanning Container (round 1's
+  // abandoned build), which painted a full-height EMPTY
+  // fragment on any page where its head deferred. A section
+  // break therefore falls only between chunks, and the card's
+  // fill + side borders mark the continuation on the next
+  // page; headers are NOT repeated on continuation pages (the
+  // engine offers no position feedback in a single pass —
+  // documented design call, round 2). In the fallback build
+  // (keepTogetherSections) and for sections that hold a
+  // single chunk, the section stays the round-1 single closed
+  // Inseparable card. No call site passes keepTogether
+  // anymore — the Verdict flows like every other prose
+  // section (round 3).
+  pw.Widget cardPiece(pw.Widget child,
+      {bool top = false, bool bottom = false}) {
+    // The fragment's fill and border are PAINTED around the
+    // content (a per-side pw.Border cannot carry a radius —
+    // the engine asserts uniform borders only). The rounded
+    // rect is shifted 12pt past each OPEN side and clipped to
+    // the piece, so an open side shows straight side borders
+    // and fill running to the piece's edge (the card visibly
+    // continues), while a closed side keeps the mock's 10pt
+    // corners and full border.
+    //
+    // CANVAS GEOMETRY (Vera round-2 Finding 1): the pdf
+    // package's CustomPaint canvas is BOTTOM-UP — y = 0 is
+    // the piece's BOTTOM edge and y grows upward (the same
+    // convention _chartWidget and the pill painter use). The
+    // rect's bottom edge (dy) is therefore anchored to the
+    // piece's BOTTOM side: dy = 0 when the bottom is closed,
+    // −12 when it is open; the rect's height extends it 12pt
+    // past the top whenever the top is open. The first
+    // round-2 build anchored dy to `top` instead and painted
+    // every fragment's caps inverted (head pieces closed at
+    // the bottom, last pieces open at the bottom) — measured
+    // on 200-dpi border scans in VERA-app-r2.md.
+    void paintFragment(PdfGraphics canvas, PdfPoint size,
+        {required bool stroke}) {
+      final dy = bottom ? 0.0 : -12.0;
+      final dh = size.y + (top ? 0.0 : 12.0) + (bottom ? 0.0 : 12.0);
+      canvas
+        ..saveContext()
+        ..drawRect(0, 0, size.x, size.y)
+        ..clipPath();
+      if (stroke) {
+        canvas
+          ..setStrokeColor(pal.border)
+          ..setLineWidth(0.75)
+          ..drawRRect(
+              0.375, dy + 0.375, size.x - 0.75, dh - 0.75, 9.625, 9.625)
+          ..strokePath();
+      } else {
+        canvas
+          ..setFillColor(pal.card)
+          ..drawRRect(0, dy, size.x, dh, 10, 10)
+          ..fillPath();
+      }
+      canvas.restoreContext();
+    }
+
+    return pw.Inseparable(
+      child: pw.Container(
+        // Full card width always (coordinator Finding 3,
+        // round-2 fix round): a piece sizes to its widest
+        // child, so a piece whose content is one short Text
+        // (the scorecard/LT footnote pieces) painted its fill
+        // and border at the TEXT's width (415.128 / 404.679pt
+        // measured in the round-2 evidence PDFs) instead of
+        // the card's 523.28pt — the closing fragment visibly
+        // stepped in from the card's right edge.
+        width: double.infinity,
+        margin: bottom ? const pw.EdgeInsets.only(bottom: 13.5) : null,
+        child: pw.CustomPaint(
+          painter: (canvas, size) =>
+              paintFragment(canvas, size, stroke: false),
+          foregroundPainter: (canvas, size) =>
+              paintFragment(canvas, size, stroke: true),
+          child: pw.Padding(
+            padding: pw.EdgeInsets.fromLTRB(
+                15, top ? 13.5 : 0, 15, bottom ? 13.5 : 0),
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<pw.Widget> section(String title, List<pw.Widget> chunks,
+      {int headChunks = 1, bool keepTogether = false}) {
+    if (spanningSections && !keepTogether) {
+      // Last-resort spanning form (the round-1 fallback,
+      // reached only when both atomic builds failed): the
+      // decorated box spans pages and every chunk flows inside
+      // it, splitting between chunks. The Inseparable head
+      // carries the title ONLY: bundling the first chunk(s)
+      // into the head (the round-1 form) re-creates a
+      // won't-fit failure when the first chunk is the tall
+      // one — the head can never be placed and the build dies
+      // with TooManyPagesException. The box's vertical
+      // padding rides inside the flow — top pad first, bottom
+      // pad last. Sections that pass keepTogether stay atomic
+      // here too, as they did in round 1's builds (no call site
+      // passes keepTogether anymore — round 3).
+      final box = pw.Container(
+        width: double.infinity,
+        margin: const pw.EdgeInsets.only(bottom: 13.5),
+        padding: const pw.EdgeInsets.symmetric(horizontal: 15),
+        decoration: pw.BoxDecoration(
+          color: pal.card,
+          border: pw.Border.all(color: pal.border, width: 0.75),
+          borderRadius: pw.BorderRadius.circular(10),
+        ),
+        child: pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.Inseparable(
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.SizedBox(height: 13.5),
+                  pw.Text(_pdfSafe(title).toUpperCase(),
+                      style: sectionTitleStyle),
+                  pw.SizedBox(height: 9),
+                ],
+              ),
+            ),
+            ...chunks,
+            pw.SizedBox(height: 13.5),
+          ],
+        ),
+      );
+      return [box];
+    }
+    if (keepTogetherSections || keepTogether || chunks.length <= headChunks) {
+      // Single closed card (round-1 form, geometry unchanged).
+      final box = pw.Container(
+        width: double.infinity,
+        margin: const pw.EdgeInsets.only(bottom: 13.5),
+        padding: const pw.EdgeInsets.symmetric(horizontal: 15),
+        decoration: pw.BoxDecoration(
+          color: pal.card,
+          border: pw.Border.all(color: pal.border, width: 0.75),
+          borderRadius: pw.BorderRadius.circular(10),
+        ),
+        child: pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.SizedBox(height: 13.5),
+            pw.Text(_pdfSafe(title).toUpperCase(),
+                style: sectionTitleStyle),
+            pw.SizedBox(height: 9),
+            ...chunks,
+            pw.SizedBox(height: 13.5),
+          ],
+        ),
+      );
+      return [pw.Inseparable(child: box)];
+    }
+    return [
+      cardPiece(
+        pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.Text(_pdfSafe(title).toUpperCase(),
+                style: sectionTitleStyle),
+            pw.SizedBox(height: 9),
+            ...chunks.take(headChunks),
+          ],
+        ),
+        top: true,
+      ),
+      for (final chunk
+          in chunks.skip(headChunks).take(chunks.length - headChunks - 1))
+        cardPiece(chunk),
+      cardPiece(chunks.last, bottom: true),
+    ];
+  }
+
+  // One narrative subsection (Log data form, spec §12): a bold
+  // headline + a prose paragraph. No Evidence:/Avenue: labels.
+  // Round 3: long prose splits into multiple chunks (one per
+  // splitProseChunks segment) so no chunk can approach page
+  // height; the label rides the first segment's chunk and the
+  // divider closes the last segment's chunk. Unsplit inputs
+  // (and the evidence-empty case) emit exactly one chunk,
+  // structurally identical to the former single block.
+  List<pw.Widget> narrativeChunks(ComputedFindingItem f,
+      {bool last = false}) {
+    final segments = splitProseChunks(f.evidence);
+    if (segments.length <= 1) {
+      return [
+        pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            if (f.label.isNotEmpty)
+              pw.Text(_pdfSafe(f.label), style: cellBold),
+            if (f.evidence.isNotEmpty)
+              pw.Text(_pdfSafe(f.evidence), style: body),
+            if (!last) divider(),
+          ],
+        ),
+      ];
+    }
+    return [
+      for (var i = 0; i < segments.length; i++)
+        pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            if (i == 0 && f.label.isNotEmpty)
+              pw.Text(_pdfSafe(f.label), style: cellBold),
+            pw.Text(_pdfSafe(segments[i]), style: body),
+            if (i == segments.length - 1 && !last) divider(),
+          ],
+        ),
+    ];
+  }
+
+  // One Patterns finding (spec §11): bold title, narrative
+  // paragraph, then the AVENUE pill at the START of the avenue
+  // line with the avenue text flowing after it. Round 3: long
+  // prose splits as in narrativeChunks — the label rides the
+  // first segment's chunk, the avenue row rides the LAST
+  // segment's chunk, and the divider (when !last) closes the
+  // last segment's chunk. Unsplit inputs (and the
+  // evidence-empty case) emit exactly one chunk, structurally
+  // identical to the former single block.
+  List<pw.Widget> patternChunks(ComputedPatternFinding f,
+      {bool last = false}) {
+    List<pw.Widget> avenueWidgets() => [
+          pw.SizedBox(height: 3),
+          pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              avenueTag(),
+              pw.SizedBox(width: 6),
+              pw.Expanded(child: pw.Text(_pdfSafe(f.avenue), style: body)),
+            ],
+          ),
+        ];
+    final segments = splitProseChunks(f.evidence);
+    if (segments.length <= 1) {
+      return [
+        pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            if (f.label.isNotEmpty)
+              pw.Text(_pdfSafe(f.label), style: cellBold),
+            if (f.evidence.isNotEmpty)
+              pw.Text(_pdfSafe(f.evidence), style: body),
+            if (f.avenue.isNotEmpty) ...avenueWidgets(),
+            if (!last) divider(),
+          ],
+        ),
+      ];
+    }
+    return [
+      for (var i = 0; i < segments.length; i++)
+        pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            if (i == 0 && f.label.isNotEmpty)
+              pw.Text(_pdfSafe(f.label), style: cellBold),
+            pw.Text(_pdfSafe(segments[i]), style: body),
+            if (i == segments.length - 1 && f.avenue.isNotEmpty)
+              ...avenueWidgets(),
+            if (i == segments.length - 1 && !last) divider(),
+          ],
+        ),
+    ];
+  }
+
   final widgets = <pw.Widget>[];
 
-  // 1 — Patient summary.
+  // 1 — Patient summary: focus line first (founder-directed,
+  // stays), then THREE columns (spec §1): CONDITIONS / CURRENT
+  // MEDICATIONS / KEY FACTS with small-caps gray column heads.
   if (m.patientSummaryFacts.isNotEmpty ||
       m.currentMedications.isNotEmpty ||
       m.focus.isPresent) {
-    widgets.add(section('Patient summary', [
-      for (final (label, text) in m.patientSummaryFacts) ...[
-        pw.Text(label.toUpperCase(), style: headCell),
-        pw.Text(_pdfSafe(text), style: body),
+    // C5/R2: the CONDITIONS column's empty form is the
+    // server's `None listed` (a known-empty list, not an
+    // unavailable value — the disclaimer reserves the dash for
+    // the latter); other columns keep the dash.
+    pw.Widget summaryColumn(String head, List<String> lines,
+            {String emptyText = '—'}) =>
+        pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.Text(head, style: colHead),
+            pw.SizedBox(height: 3),
+            if (lines.isEmpty)
+              pw.Text(_pdfSafe(emptyText), style: body)
+            else
+              for (final line in lines) pw.Text(_pdfSafe(line), style: body),
+          ],
+        );
+    // One chunk: the focus line + 3-column Row are a single
+    // indivisible composition, so the card stays whole.
+    widgets.addAll(section('Patient summary', [
+      pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
+      if (m.focus.isPresent) ...[
+        pw.Text(_pdfSafe(m.focus.printedLine), style: st(10, i: true)),
         pw.SizedBox(height: 8),
       ],
-      if (m.currentMedications.isNotEmpty) ...[
-        pw.Text('CURRENT MEDICATIONS AND SUPPLEMENTS', style: headCell),
-        pw.SizedBox(height: 3),
-        for (final med in m.currentMedications)
-          pw.Text(_pdfSafe(med.designedLine), style: body),
-        pw.SizedBox(height: 8),
-      ],
-      if (m.focus.isPresent)
-        pw.Text(_pdfSafe(m.focus.printedLine), style: st(10.5, i: true)),
-    ], headCount: 2));
+      pw.Row(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Expanded(
+              child: summaryColumn('CONDITIONS', [
+            if (m.conditionsText.isNotEmpty) m.conditionsText,
+          ], emptyText: 'None listed')),
+          pw.SizedBox(width: 14),
+          pw.Expanded(
+              child: summaryColumn('CURRENT MEDICATIONS', [
+            for (final med in m.currentMedications) med.designedLine,
+          ])),
+          pw.SizedBox(width: 14),
+          pw.Expanded(child: summaryColumn('KEY FACTS', m.keyFactLines)),
+        ],
+      ),
+      ]),
+    ]));
   }
 
-  // 2 — Verdict. The disclaimer prints exactly once, inside
-  // this block (Ruling 1.4 — Juno F1), matching the server.
-  widgets.add(section('Verdict', [
-    pw.Text(_pdfSafe(m.headline), style: st(15, b: true)),
-    if (m.supportingPassage.isNotEmpty) ...[
-      pw.SizedBox(height: 5),
-      pw.Text(_pdfSafe(m.supportingPassage), style: body),
-    ],
+  // 2 — Verdict: bold lead + the narrative as a flowing
+  // paragraph (supporting + tally) — the head piece carries
+  // the title + headline + spacer, and the passage flows as
+  // the closing piece. NO disclaimer here —
+  // it is the final-page footer line (spec §2, addendum row 7).
+  widgets.addAll(section('Verdict', [
+    pw.Text(_pdfSafe(m.headline), style: st(14, b: true, c: pal.title)),
     pw.SizedBox(height: 5),
-    pw.Text(_pdfSafe(m.tallySentence), style: body),
-    pw.SizedBox(height: 7),
-    pw.Text(_pdfSafe(m.disclaimerText), style: bodySmall),
-  ], keepTogether: true));
+    pw.Text(
+        _pdfSafe(m.supportingPassage.isNotEmpty
+            ? '${m.supportingPassage} ${m.tallySentence}'
+            : m.tallySentence),
+        style: body),
+  ], headChunks: 2));
 
   // 3 — Improvements and areas of concern.
   final imp = designedImprovements(m);
   if (!imp.isEmpty) {
-    widgets.add(section('Improvements and areas of concern', [
+    widgets.addAll(section('Improvements and areas of concern', [
       pw.Row(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
         pw.Expanded(
           child: pw.Column(
@@ -888,7 +1491,7 @@ pw.Document _buildDesignedDocument(
                 for (final line in imp.better)
                   pw.Padding(
                     padding: const pw.EdgeInsets.only(bottom: 3),
-                    child: pw.Text(_pdfSafe('- $line'), style: body),
+                    child: bulletLine(line),
                   ),
                 if (imp.better.isEmpty)
                   pw.Text('Nothing stood out.', style: bodySmall),
@@ -904,7 +1507,7 @@ pw.Document _buildDesignedDocument(
                 for (final line in imp.worse)
                   pw.Padding(
                     padding: const pw.EdgeInsets.only(bottom: 3),
-                    child: pw.Text(_pdfSafe('- $line'), style: body),
+                    child: bulletLine(line),
                   ),
                 if (imp.worse.isEmpty)
                   pw.Text('Nothing stood out.', style: bodySmall),
@@ -914,170 +1517,175 @@ pw.Document _buildDesignedDocument(
     ]));
   }
 
-  // 4 — Scorecard: a real table with a visual trend indicator.
+  // 4 — Scorecard: a real table with a shaded header band,
+  // plain metric names (no "Better when:" sublines) and pill
+  // trend badges (spec §4).
   if (m.scorecard.isNotEmpty) {
-    pw.Widget trendCell(String trend) {
-      final color = trend == 'Better'
-          ? pal.better
-          : trend == 'Worse'
-              ? pal.worse
-              : pal.same;
-      final arrow = trend == 'Better'
-          ? 'up'
-          : trend == 'Worse'
-              ? 'down'
-              : 'flat';
-      return pw.Row(children: [
-        pw.Container(
-          width: 7,
-          height: 7,
-          decoration:
-              pw.BoxDecoration(shape: pw.BoxShape.circle, color: color),
-        ),
-        pw.SizedBox(width: 5),
-        // Vera C5: the trend text wraps inside its own column —
-        // it can never spill left over the His-normal text.
-        pw.Expanded(
-          child: pw.Text('$trend ($arrow)', style: st(9, c: color, b: true)),
-        ),
-      ]);
-    }
-
-    widgets.add(section('Scorecard', [
-      pw.Table(
-        // Vera C5: His normal carries the longest strings in the
-        // table ("0.0 days (30-day avg, per week)") — it gets the
-        // widest data column so its text wraps inside the cell
-        // instead of running under the Trend dot.
-        columnWidths: const {
-          0: pw.FlexColumnWidth(2.0),
-          1: pw.FlexColumnWidth(1.25),
-          2: pw.FlexColumnWidth(1.25),
-          3: pw.FlexColumnWidth(1.9),
-          4: pw.FlexColumnWidth(1.35),
-        },
-        children: [
-          pw.TableRow(
-            decoration: pw.BoxDecoration(
-                border: pw.Border(
-                    bottom: pw.BorderSide(color: pal.hairline, width: 1))),
-            children: [
-              for (final h in [
-                'Metric',
-                m.periodColumnHeader,
-                m.priorColumnHeader,
-                'His normal',
-                'Trend',
-              ])
-                pw.Padding(
-                  padding: const pw.EdgeInsets.only(bottom: 5),
-                  child: pw.Text(_pdfSafe(h), style: headCell),
-                ),
-            ],
+    // Vera C5: His normal carries the longest strings in the
+    // table ("0.0 days (30-day avg, per week)") — it gets the
+    // widest data column so its text wraps inside the cell.
+    const flexes = [200, 125, 125, 190, 135];
+    widgets.addAll(section('Scorecard', [
+      _bandRow(pal, flexes, [
+        for (final h in [
+          'METRIC',
+          m.periodColumnHeader.toUpperCase(),
+          m.priorColumnHeader.toUpperCase(),
+          'HIS NORMAL',
+          'TREND',
+        ])
+          pw.Padding(
+            padding: const pw.EdgeInsets.symmetric(
+                horizontal: 4, vertical: 5),
+            child: pw.Text(_pdfSafe(h), style: bandHead),
           ),
-          for (final def in weeklyV2ScorecardRows)
-            if (m.rowByKey(def.key) case final row?)
-              pw.TableRow(
-                decoration: pw.BoxDecoration(
-                    border: pw.Border(
-                        bottom:
-                            pw.BorderSide(color: pal.hairline, width: 0.5))),
-                children: [
-                  pw.Padding(
-                    padding: const pw.EdgeInsets.symmetric(vertical: 5),
-                    child: pw.Column(
-                        crossAxisAlignment: pw.CrossAxisAlignment.start,
-                        children: [
-                          pw.Text(_pdfSafe(row.label), style: cellBold),
-                          pw.Text(_pdfSafe(def.betterWhen),
-                              style: st(7.5, c: pal.muted)),
-                        ]),
-                  ),
-                  for (final cell in [
-                    row.period.display,
-                    row.prior.display,
-                    row.displayNormal.display,
-                  ])
-                    pw.Padding(
-                      padding: const pw.EdgeInsets.symmetric(vertical: 5),
-                      child: pw.Text(_pdfSafe(cell), style: cellStyle),
-                    ),
-                  pw.Padding(
-                    padding: const pw.EdgeInsets.symmetric(vertical: 5),
-                    child: trendCell(row.trend),
-                  ),
-                ],
-              ),
-        ],
-      ),
-      pw.SizedBox(height: 6),
-      pw.Text(_pdfSafe(m.normalNoteText ?? weeklyV2NormalNote),
-          style: bodySmall),
-      if (m.allTimeNoteText != null)
-        pw.Text(_pdfSafe(m.allTimeNoteText!), style: bodySmall),
-    ]));
-  }
-
-  // 5 — Long-term trends.
-  if (m.longTermTrends.isNotEmpty) {
-    widgets.add(section('Long-term trends', [
-      pw.Table(
-        columnWidths: const {
-          0: pw.FlexColumnWidth(2),
-          1: pw.FlexColumnWidth(1.4),
-          2: pw.FlexColumnWidth(1.4),
-          3: pw.FlexColumnWidth(1.2),
-        },
-        children: [
-          pw.TableRow(children: [
-            for (final h in [
-              'Metric',
-              m.longTermEarlierLabel,
-              m.longTermRecentLabel,
-              'Direction',
+      ]),
+      for (final def in weeklyV2ScorecardRows)
+        if (m.rowByKey(def.key) case final row?)
+          _dataRow(pal, flexes, [
+            pw.Padding(
+              padding: const pw.EdgeInsets.symmetric(vertical: 5),
+              child: pw.Text(_pdfSafe(row.label), style: cellBold),
+            ),
+            for (final cell in [
+              // Spec §4: plain values in cells (server
+              // cleanCellDisplay parity).
+              cleanCellDisplay(row, row.period, isNormal: false),
+              cleanCellDisplay(row, row.prior, isNormal: false),
+              cleanCellDisplay(row, row.displayNormal, isNormal: true),
             ])
               pw.Padding(
-                padding: const pw.EdgeInsets.only(bottom: 5),
-                child: pw.Text(_pdfSafe(h), style: headCell),
+                padding: const pw.EdgeInsets.symmetric(vertical: 5),
+                child: pw.Text(_pdfSafe(cell), style: cellStyle),
               ),
-          ]),
-          for (final r in m.longTermTrends)
-            pw.TableRow(
-              decoration: pw.BoxDecoration(
-                  border: pw.Border(
-                      bottom:
-                          pw.BorderSide(color: pal.hairline, width: 0.5))),
-              children: [
-                pw.Padding(
-                  padding: const pw.EdgeInsets.symmetric(vertical: 5),
-                  child: pw.Text(_pdfSafe(r.metric), style: cellBold),
-                ),
-                for (final v in [r.earlier, r.recent, r.direction])
-                  pw.Padding(
-                    padding: const pw.EdgeInsets.symmetric(vertical: 5),
-                    child: pw.Text(_pdfSafe(v), style: cellStyle),
-                  ),
-              ],
+            pw.Padding(
+              padding: const pw.EdgeInsets.symmetric(vertical: 5),
+              child: pill(row.trend),
             ),
+          ]),
+      pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.SizedBox(height: 6),
+          pw.Text(_pdfSafe(m.normalNoteText ?? weeklyV2NormalNote),
+              style: footnote),
+          if (m.allTimeNoteText != null)
+            pw.Text(_pdfSafe(m.allTimeNoteText!), style: footnote),
         ],
       ),
-    ]));
+    ], headChunks: 2));
   }
 
-  // 6 — Charts: drawn, never text. One chart per box segment,
-  // so a page break can never separate a chart from its title.
-  final seriesList = m.chartSeriesList;
-  for (var i = 0; i < seriesList.length; i++) {
-    final srs = seriesList[i];
-    widgets.add(section(i == 0 ? 'Charts' : 'Charts (continued)', [
-      pw.Text(srs.title, style: cellBold),
-      if (srs.normalDisplay.isNotEmpty || srs.normalRef != null)
-        pw.Text(
-            'His usual: ${_pdfSafe(srs.normalDisplay.isNotEmpty ? srs.normalDisplay : srs.formatValue(srs.normalRef!))}',
-            style: bodySmall),
-      pw.SizedBox(height: 4),
-      _chartWidget(srs, pal),
-    ], keepTogether: true));
+  // 5 — Long-term trends: boxed, same table furniture as the
+  // scorecard — shaded header band, pill directions (spec §5),
+  // and the in-card footnote (C3/R3: the server composes the
+  // identical sentence renderer-side; the Dart renderers print
+  // the weeklyV2LongTermNote constant verbatim).
+  if (m.longTermTrends.isNotEmpty) {
+    const flexes = [200, 140, 140, 120];
+    widgets.addAll(section('Long-term trends', [
+      _bandRow(pal, flexes, [
+        for (final h in [
+          'METRIC',
+          m.longTermEarlierLabel.toUpperCase(),
+          m.longTermRecentLabel.toUpperCase(),
+          'DIRECTION',
+        ])
+          pw.Padding(
+            padding: const pw.EdgeInsets.symmetric(
+                horizontal: 4, vertical: 5),
+            child: pw.Text(_pdfSafe(h), style: bandHead),
+          ),
+      ]),
+      for (final r in m.longTermTrends)
+        _dataRow(pal, flexes, [
+          pw.Padding(
+            padding: const pw.EdgeInsets.symmetric(vertical: 5),
+            child: pw.Text(_pdfSafe(r.metric), style: cellBold),
+          ),
+          for (final v in [r.earlier, r.recent])
+            pw.Padding(
+              padding: const pw.EdgeInsets.symmetric(vertical: 5),
+              child: pw.Text(_pdfSafe(v), style: cellStyle),
+            ),
+          pw.Padding(
+            padding: const pw.EdgeInsets.symmetric(vertical: 5),
+            child: pill(r.direction),
+          ),
+        ]),
+      pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.SizedBox(height: 6),
+          pw.Text(_pdfSafe(weeklyV2LongTermNote), style: footnote),
+        ],
+      ),
+    ], headChunks: 2));
+  }
+
+  // 6 — Charts: small multiples INSIDE two Charts cards (spec
+  // §6): card 1 CHARTS (Daily Score, Minutes over 100 bpm, HR
+  // spikes bars, Resting heart rate), card 2 CHARTS, CONTINUED
+  // (HRV, Sleep, Peak heart rate, combined Blood pressure,
+  // Calories bars). Single accent series color, dashed usual
+  // line, no medication-change markers. A series with too
+  // little data has already dropped out (designedChartSeries);
+  // the grid reflows.
+  {
+    final display = m.designedChartSeries;
+    const card1Keys = ['dailyScore', 'minutesOver100', 'spikeCount', 'restingHr'];
+    final card1 = [
+      for (final s in display)
+        if (card1Keys.contains(s.key)) s,
+    ];
+    final card2 = [
+      for (final s in display)
+        if (!card1Keys.contains(s.key)) s,
+    ];
+    pw.Widget chartCell(ComputedChartSeries srs) => pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.Text(_pdfSafe(srs.title).toUpperCase(), style: chartTitle),
+            // R5: the server's chart note verbatim — dashed-line
+            // usual WITH unit, or the fixed sub-note (HR spikes /
+            // combined BP readings count / Calories).
+            if (srs.chartNote.isNotEmpty)
+              pw.Text(_pdfSafe(srs.chartNote), style: chartNote),
+            pw.SizedBox(height: 3),
+            _chartWidget(srs, pal, width: 238),
+          ],
+        );
+    // Round 2: one chunk per chart row (the 10pt inter-row
+    // gap folds into the following row's chunk) so the Charts
+    // cards flow at row granularity like every other section.
+    List<pw.Widget> multiples(List<ComputedChartSeries> list) => [
+          for (var i = 0; i < list.length; i += 2)
+            pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                if (i > 0) pw.SizedBox(height: 10),
+                pw.Row(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Expanded(child: chartCell(list[i])),
+                    pw.SizedBox(width: 17),
+                    pw.Expanded(
+                        child: i + 1 < list.length
+                            ? chartCell(list[i + 1])
+                            : pw.SizedBox()),
+                  ],
+                ),
+              ],
+            ),
+        ];
+    if (card1.isNotEmpty) {
+      widgets.addAll(section('Charts', multiples(card1)));
+    }
+    if (card2.isNotEmpty) {
+      widgets.addAll(section(
+          card1.isNotEmpty ? 'Charts, continued' : 'Charts',
+          multiples(card2)));
+    }
   }
 
   // 7 — Grid (Day by day / Week by week / Month by month): a real
@@ -1087,206 +1695,354 @@ pw.Document _buildDesignedDocument(
       section: section,
       cellStyle: cellStyle,
       cellBold: cellBold,
-      headCell: headCell,
+      bandHead: bandHead,
       bodySmall: bodySmall);
   widgets.addAll(gridWidgets);
 
-  // 8 — Notable days.
+  // 8 — Notable days: two-column entries (mock p4) — bold date
+  // with `Score NN` at the entry's right, the day's stats as ONE
+  // wrapped prose line of ` · `-separated facts beneath.
   if (m.notableDays.isNotEmpty) {
-    widgets.add(section('Notable days', [
-      for (var i = 0; i < m.notableDays.length; i++) ...[
-        if (i > 0) divider(),
-        pw.Text(_pdfSafe(m.notableDays[i].line), style: body),
-      ],
+    pw.Widget notableEntry(ComputedNotableDay d) => pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.Row(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                pw.Text(_pdfSafe(shortDateLabel(d.date)), style: cellBold),
+                pw.Spacer(),
+                if (d.scoreText != null)
+                  pw.Text(_pdfSafe(d.scoreText!), style: cellBold),
+              ],
+            ),
+            pw.SizedBox(height: 2),
+            pw.Text(_pdfSafe(d.statsProse), style: body),
+          ],
+        );
+    widgets.addAll(section('Notable days', [
+      for (var i = 0; i < m.notableDays.length; i += 2)
+        pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            if (i > 0) divider(),
+            pw.Row(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                pw.Expanded(child: notableEntry(m.notableDays[i])),
+                pw.SizedBox(width: 16),
+                pw.Expanded(
+                    child: i + 1 < m.notableDays.length
+                        ? notableEntry(m.notableDays[i + 1])
+                        : pw.SizedBox()),
+              ],
+            ),
+          ],
+        ),
     ]));
   }
 
   // 9 — What medication changed: a real grid.
   {
-    final children = <pw.Widget>[];
+    final chunks = <pw.Widget>[];
     if (m.medChangesInWindow.isEmpty) {
-      children.add(pw.Text(_pdfSafe(m.noChangesText), style: body));
-      final recent = m.mostRecentChangeLine;
-      if (recent != null) {
-        children.add(pw.SizedBox(height: 4));
-        children.add(pw.Text(_pdfSafe(recent), style: body));
-      }
+      // Statement form (spec §9): the no-changes line, then the
+      // prior change under a bold `Most recent change:` lead —
+      // one chunk, so the statement card stays whole.
+      final recent = m.mostRecentChangeSummary;
+      chunks.add(pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Text(_pdfSafe(m.noChangesText), style: body),
+          if (recent != null) ...[
+            pw.SizedBox(height: 4),
+            pw.RichText(
+              text: pw.TextSpan(children: [
+                pw.TextSpan(
+                    text: 'Most recent change: ',
+                    style: st(10, b: true)),
+                pw.TextSpan(text: _pdfSafe(recent), style: body),
+              ]),
+            ),
+          ],
+        ],
+      ));
     } else {
       final shown = m.medChangesInWindow.length > 12
           ? m.medChangesInWindow.sublist(m.medChangesInWindow.length - 12)
           : m.medChangesInWindow;
-      children.add(pw.Table(
-        columnWidths: const {
-          0: pw.FlexColumnWidth(1),
-          1: pw.FlexColumnWidth(3.4),
-          2: pw.FlexColumnWidth(1),
-        },
-        children: [
-          pw.TableRow(children: [
-            for (final h in ['Date', 'Change', 'Status'])
-              pw.Padding(
-                padding: const pw.EdgeInsets.only(bottom: 5),
-                child: pw.Text(_pdfSafe(h), style: headCell),
-              ),
-          ]),
-          for (final c in shown)
-            pw.TableRow(
-              decoration: pw.BoxDecoration(
-                  border: pw.Border(
-                      bottom:
-                          pw.BorderSide(color: pal.hairline, width: 0.5))),
-              children: [
-                pw.Padding(
-                  padding: const pw.EdgeInsets.symmetric(vertical: 5),
-                  child: pw.Text(shortDateLabel(c.changeDate),
-                      style: cellStyle),
-                ),
-                pw.Padding(
-                  padding: const pw.EdgeInsets.symmetric(vertical: 5),
-                  child: pw.Text(_pdfSafe(medChangePhrase(c)),
-                      style: cellStyle),
-                ),
-                pw.Padding(
-                  padding: const pw.EdgeInsets.symmetric(vertical: 5),
-                  child: pw.Text(
-                      c.kind == 'stop' ? 'Stopped' : 'Current',
-                      style: cellStyle),
-                ),
-              ],
-            ),
-        ],
-      ));
+      const flexes = [100, 340, 100];
+      chunks.add(_bandRow(pal, flexes, [
+        // C6: §9 Title Case header, matching the server
+        // (Vera's §9 precedent) — this one table's header
+        // is NOT uppercased like the band heads elsewhere.
+        for (final h in ['Date', 'Change', 'Status'])
+          pw.Padding(
+            padding: const pw.EdgeInsets.symmetric(
+                horizontal: 4, vertical: 5),
+            child: pw.Text(_pdfSafe(h), style: bandHead),
+          ),
+      ]));
+      for (final c in shown) {
+        chunks.add(_dataRow(pal, flexes, [
+          pw.Padding(
+            padding: const pw.EdgeInsets.symmetric(vertical: 5),
+            child: pw.Text(shortDateLabel(c.changeDate),
+                style: cellStyle),
+          ),
+          pw.Padding(
+            padding: const pw.EdgeInsets.symmetric(vertical: 5),
+            child: pw.Text(_pdfSafe(medChangePhrase(c)),
+                style: cellStyle),
+          ),
+          pw.Padding(
+            padding: const pw.EdgeInsets.symmetric(vertical: 5),
+            child: pw.Text(
+                c.kind == 'stop' ? 'Stopped' : 'Current',
+                style: cellStyle),
+          ),
+        ]));
+      }
       final unlisted = m.medChangesInWindow.length - shown.length;
       if (unlisted > 0) {
         final where = m.isAllTime ? 'on record' : 'in this period';
-        children.add(pw.SizedBox(height: 5));
-        children.add(pw.Text(
-            unlisted == 1
-                ? 'And 1 earlier change $where is not listed here.'
-                : 'And $unlisted earlier changes $where are not listed here.',
-            style: bodySmall));
+        chunks.add(pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.SizedBox(height: 5),
+            pw.Text(
+                unlisted == 1
+                    ? 'And 1 earlier change $where is not listed here.'
+                    : 'And $unlisted earlier changes $where are not listed here.',
+                style: bodySmall),
+          ],
+        ));
       }
     }
     final appt = m.nextAppointmentLine;
     if (appt != null) {
-      children.add(pw.SizedBox(height: 5));
-      children.add(pw.Text(_pdfSafe(appt), style: body));
+      chunks.add(pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.SizedBox(height: 5),
+          pw.Text(_pdfSafe(appt), style: body),
+        ],
+      ));
     }
-    widgets.add(section(m.changedSectionTitle, children));
+    widgets.addAll(
+        section(m.changedSectionTitle, chunks, headChunks: 2));
   }
 
-  // 10 — Medication and intervention analysis.
+  // 10 — Medication and intervention analysis (mock p4): the
+  // current-med list as ONE paren-form line, then per drug a
+  // bold `Name dose` subhead + a narrative paragraph composed
+  // from the row's own strings; the overlap statement closes
+  // the card as its footnote.
   if (m.currentMedications.isNotEmpty || m.medAnalysis.isNotEmpty) {
-    widgets.add(section('Medication and intervention analysis', [
-      if (m.currentMedications.isNotEmpty) ...[
-        pw.Text('CURRENT MEDICATIONS AND SUPPLEMENTS', style: headCell),
-        pw.SizedBox(height: 3),
-        for (final med in m.currentMedications)
-          pw.Text(_pdfSafe(med.designedLine), style: body),
-      ],
-      if (m.medAnalysis.isNotEmpty) ...[
-        if (m.currentMedications.isNotEmpty) divider(),
-        for (var i = 0; i < m.medAnalysis.length; i++) ...[
-          if (i > 0) divider(),
-          pw.Text(_pdfSafe(m.medAnalysis[i].titleLine), style: cellBold),
-          if (m.medAnalysis[i].startedOrChanged.isNotEmpty)
-            pw.Text(_pdfSafe(m.medAnalysis[i].startedOrChanged),
+    // Round 2 chunks: one per drug (divider folded in), the
+    // current-medications line leading the first chunk, the
+    // closing overlap statement as the final chunk.
+    pw.Widget drugChunk(int i, {required bool leadDivider}) =>
+        pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            if (leadDivider) divider(),
+            // R4f: analysis-section subheads carry the spaced
+            // dose form (the summary list forms stay as stored).
+            pw.Text(_pdfSafe(m.medAnalysis[i].analysisSubhead),
+                style: cellBold),
+            pw.Text(_pdfSafe(m.medAnalysis[i].narrativeParagraph),
                 style: body),
-          if (m.medAnalysis[i].picture.isNotEmpty)
-            pw.Text(_pdfSafe(m.medAnalysis[i].picture), style: body),
-          if (m.medAnalysis[i].overlap.isNotEmpty)
-            pw.Text(_pdfSafe(m.medAnalysis[i].overlap), style: body),
+            if (m.medAnalysis[i].overlap.isNotEmpty)
+              pw.Text(_pdfSafe(m.medAnalysis[i].overlap),
+                  style: footnote),
+          ],
+        );
+    final chunks = <pw.Widget>[];
+    if (m.currentMedications.isNotEmpty) {
+      chunks.add(pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Text(
+              _pdfSafe(
+                  'Current medications: ${m.currentMedicationsAnalysisLine}'),
+              style: body),
+          if (m.medAnalysis.isNotEmpty)
+            drugChunk(0, leadDivider: true),
         ],
-        // The server's top-level overlap statement prints once,
-        // after the rows (pdfReport.js §10).
-        if (m.medAnalysisOverlap.isNotEmpty) ...[
+      ));
+    } else if (m.medAnalysis.isNotEmpty) {
+      chunks.add(drugChunk(0, leadDivider: false));
+    }
+    for (var i = 1; i < m.medAnalysis.length; i++) {
+      chunks.add(drugChunk(i, leadDivider: true));
+    }
+    // The server's top-level overlap statement prints once,
+    // after the rows, as the card's closing footnote (round-1
+    // form: only when analysis rows exist).
+    if (m.medAnalysis.isNotEmpty && m.medAnalysisOverlap.isNotEmpty) {
+      chunks.add(pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
           divider(),
-          pw.Text(_pdfSafe(m.medAnalysisOverlap), style: body),
+          pw.Text(_pdfSafe(m.medAnalysisOverlap), style: footnote),
         ],
-      ],
-    ], headCount: 2));
+      ));
+    }
+    widgets.addAll(
+        section('Medication and intervention analysis', chunks));
   }
 
-  // 11 — Patterns and avenues: finding cards.
+  // 11 — Patterns and avenues (spec §11): bold finding title,
+  // narrative paragraph, AVENUE pill + avenue text. No intro
+  // line, no Evidence:/Avenue: labels.
   if (m.patterns != null) {
     final p = m.patterns!;
-    widgets.add(section(patternsSectionTitle, [
+    widgets.addAll(section(patternsSectionTitle, [
       if (p.isUnavailable)
         pw.Text(patternsUnavailableLine, style: body)
-      else ...[
-        pw.Text(patternsIntroLine, style: body),
-        if (p.findings.isEmpty)
-          pw.Text(patternsEmptyLine, style: body)
-        else
-          for (var i = 0; i < p.findings.length; i++)
-            findingCard(
-              ComputedFindingItem(
-                label: p.findings[i].label,
-                evidence: p.findings[i].evidence,
-                avenue: p.findings[i].avenue,
-              ),
-              last: i == p.findings.length - 1,
-            ),
-      ],
-    ], headCount: 2));
-  }
-
-  // 12 — Log data: finding cards.
-  if (m.logData.isNotEmpty) {
-    widgets.add(section('Log data', [
-      for (var i = 0; i < m.logData.length; i++)
-        findingCard(m.logData[i], last: i == m.logData.length - 1),
+      else if (p.findings.isEmpty)
+        pw.Text(patternsEmptyLine, style: body)
+      else
+        for (var i = 0; i < p.findings.length; i++)
+          ...patternChunks(p.findings[i],
+              last: i == p.findings.length - 1),
     ]));
   }
 
-  // 13 — Questions for the care team.
+  // 12 — Log data: narrative subsections (spec §12) — the
+  // designed form composed by ComputedMetrics.designedLogData.
+  if (m.logData.isNotEmpty) {
+    final items = m.designedLogData;
+    widgets.addAll(section('Log data', [
+      for (var i = 0; i < items.length; i++)
+        ...narrativeChunks(items[i], last: i == items.length - 1),
+    ]));
+  }
+
+  // 13 — Questions for Brad (section name exactly, spec §13).
   final questions = m.renderedQuestions;
   if (questions.isNotEmpty) {
-    widgets.add(section('Questions for the care team', [
-      pw.Text(weeklyV2QuestionsForLine, style: bodySmall),
-      pw.SizedBox(height: 5),
-      for (var i = 0; i < questions.length; i++)
+    widgets.addAll(section('Questions for Brad', [
+      // First chunk: the for-line + first question, so the
+      // head piece carries both; each later question flows.
+      pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Text(weeklyV2QuestionsForLine, style: bodySmall),
+          pw.SizedBox(height: 5),
+          pw.Padding(
+            padding: const pw.EdgeInsets.only(bottom: 5),
+            child: pw.Text(_pdfSafe('1. ${questions[0]}'),
+                style: body),
+          ),
+        ],
+      ),
+      for (var i = 1; i < questions.length; i++)
         pw.Padding(
           padding: const pw.EdgeInsets.only(bottom: 5),
           child: pw.Text(_pdfSafe('${i + 1}. ${questions[i]}'),
               style: body),
         ),
-    ], headCount: 2));
+    ]));
   }
 
-  // 14 — Appendix: Correlations.
+  // 14 — Appendix · Correlations (spec §14): scope line, then
+  // per entry a bold title with its stat lines in two columns
+  // (prose entries stay prose), caveat as the closing footnote.
   {
-    final corrLines = <String>[];
-    final ct = m.correlations['text'];
-    if (ct is String && ct.isNotEmpty) corrLines.add(ct);
-    for (final e in _corrLineList(m.correlations['lines'])) {
-      corrLines.add(e);
-    }
-    if (corrLines.isNotEmpty) {
-      widgets.add(section('Appendix: Correlations', [
-        for (var i = 0; i < corrLines.length; i++) ...[
-          if (i > 0) divider(),
-          pw.Text(_pdfSafe(corrLines[i]), style: body),
-        ],
+    final entries = m.appendixEntries;
+    if (entries.isNotEmpty) {
+      pw.Widget entryChunk(int i, {required bool leadDivider}) =>
+          pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              if (leadDivider) divider(),
+              if (entries[i].title != null)
+                pw.Text(_pdfSafe(entries[i].title!), style: cellBold),
+              if (entries[i].stats.length >= 2)
+                pw.Row(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Expanded(
+                        child: pw.Text(_pdfSafe(entries[i].stats[0]),
+                            style: body)),
+                    pw.SizedBox(width: 16),
+                    pw.Expanded(
+                        child: pw.Text(
+                            _pdfSafe(
+                                entries[i].stats.sublist(1).join(' ')),
+                            style: body)),
+                  ],
+                )
+              else if (entries[i].stats.isNotEmpty)
+                pw.Text(_pdfSafe(entries[i].stats.first), style: body),
+            ],
+          );
+      widgets.addAll(section('Appendix · Correlations', [
+        // First chunk: the scope line (with its divider) leads
+        // the first entry, matching the round-1 order.
+        pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            if (m.appendixScope.isNotEmpty) ...[
+              pw.Text(_pdfSafe(m.appendixScope), style: body),
+              divider(),
+            ],
+            entryChunk(0, leadDivider: false),
+          ],
+        ),
+        for (var i = 1; i < entries.length; i++)
+          entryChunk(i, leadDivider: true),
+        if (m.appendixCaveat.isNotEmpty)
+          pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              divider(),
+              pw.Text(_pdfSafe(m.appendixCaveat), style: footnote),
+            ],
+          ),
       ]));
     }
   }
 
-  // 15 — Data availability and source freshness.
+  // 15 — Data availability and source freshness: compact
+  // humanized lines in THREE columns (spec §15), column-major
+  // like the server renderer. Raw source keys never print —
+  // ComputedAvailabilityEntry.compactLine carries human names.
   final avail = m.dataAvailability.isNotEmpty
       ? m.dataAvailability
       : availability;
   if (avail.isNotEmpty) {
-    widgets.add(section('Data availability and source freshness', [
-      for (var i = 0; i < avail.length; i++) ...[
-        if (i > 0) divider(),
-        pw.Text(_pdfSafe(avail[i].line), style: body),
-      ],
+    final lines = [for (final e in avail) e.compactLine];
+    final perCol = (lines.length / 3).ceil();
+    widgets.addAll(section('Data availability and source freshness', [
+      pw.Row(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          for (var c = 0; c < 3; c++) ...[
+            if (c > 0) pw.SizedBox(width: 12),
+            pw.Expanded(
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  for (final line
+                      in lines.skip(c * perCol).take(perCol))
+                    pw.Padding(
+                      padding: const pw.EdgeInsets.only(bottom: 3),
+                      child: pw.Text(_pdfSafe(line), style: st(9)),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
     ]));
   }
 
-  // 16 — Disclaimer: printed exactly once, inside the Verdict
-  // block (Ruling 1.4 — Juno F1); no standalone section here.
+  // 16 — Disclaimer: printed exactly once, as the final-page
+  // footer line (spec: Page & card system) — see the MultiPage
+  // footer below; no standalone section, never in the Verdict.
 
   final doc = pw.Document(
     title: _pdfSafe(m.snapshotTitle),
@@ -1296,7 +2052,9 @@ pw.Document _buildDesignedDocument(
     maxPages: 60,
     pageTheme: pw.PageTheme(
       pageFormat: PdfPageFormat.a4,
-      margin: const pw.EdgeInsets.fromLTRB(40, 36, 40, 40),
+      // FURNITURE-SPEC geometry: margin 36pt, content 523pt;
+      // the footer baseline sits 24pt above the bottom edge.
+      margin: const pw.EdgeInsets.fromLTRB(36, 36, 36, 30),
       theme: pw.ThemeData.withFont(
         base: base,
         bold: bold,
@@ -1313,63 +2071,81 @@ pw.Document _buildDesignedDocument(
     ),
     header: (ctx) {
       if (ctx.pageNumber != 1) return pw.SizedBox();
-      // Flowing header: title, rule, and Generated line stack in
-      // a Column and take the height the title actually needs —
-      // no fixed-Y stacking, so a long all-time title wraps
-      // without ever overlapping the rule or the Generated line.
+      // Title block (spec): `TABS` eyebrow left + `Generated
+      // <Mon D, YYYY>` right-aligned on the SAME line (no time,
+      // no range parenthetical); the unprefixed snapshot title;
+      // the `Tyson Scadden · Prepared for Brad Richards`
+      // subtitle. Flowing Column — a long all-time title wraps
+      // without overlapping anything.
       return pw.Column(
         crossAxisAlignment: pw.CrossAxisAlignment.start,
         children: [
-          pw.Text('TABS',
-              style: st(11, b: true, c: pal.accent, ls: 2)),
+          pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              pw.Text('TABS',
+                  style: st(11, b: true, c: pal.accent, ls: 1.5)),
+              pw.Spacer(),
+              pw.Text('Generated ${_generatedDateLabel(generatedAt)}',
+                  style: st(9, c: pal.muted)),
+            ],
+          ),
+          pw.SizedBox(height: 6),
           pw.Text(_pdfSafe(m.snapshotTitle), style: titleStyle),
-          pw.SizedBox(height: 4),
-          pw.Text(
-              '${_pdfSafe(m.rangeLabelText)} - Generated: '
-              '${formatPdfGenerated(generatedAt.millisecondsSinceEpoch)}',
-              style: st(9, c: pal.muted)),
+          pw.SizedBox(height: 3),
+          pw.Text(_pdfSafe('Tyson Scadden · Prepared for Brad Richards'),
+              style: st(10, c: pal.muted)),
           if (weeklyLine != null) ...[
             pw.SizedBox(height: 4),
             pw.Text(_pdfSafe(weeklyLine), style: body),
           ],
-          pw.SizedBox(height: 8),
-          pw.Container(height: 2, color: pal.accent),
           pw.SizedBox(height: 14),
         ],
       );
     },
-    footer: (ctx) => pw.Align(
-      alignment: pw.Alignment.centerRight,
-      child: pw.Text('Page ${ctx.pageNumber} of ${ctx.pagesCount}',
-          style: st(8, c: pal.muted)),
+    footer: (ctx) => pw.Row(
+      crossAxisAlignment: pw.CrossAxisAlignment.start,
+      children: [
+        // The disclaimer prints exactly once in the document:
+        // as the final page's italic footer line, bottom-left.
+        pw.Expanded(
+          child: ctx.pageNumber == ctx.pagesCount
+              ? pw.Text(_pdfSafe(m.disclaimerText),
+                  style: st(9, i: true, c: pal.muted))
+              : pw.SizedBox(),
+        ),
+        pw.SizedBox(width: 12),
+        pw.Text('Page ${ctx.pageNumber}', style: st(8.5, c: pal.muted)),
+      ],
     ),
     build: (_) => widgets,
   ));
   return doc;
 }
 
-List<String> _corrLineList(Object? v) {
-  if (v is! List) return const [];
-  return [
-    for (final e in v)
-      if (e is String && e.trim().isNotEmpty)
-        e.trim()
-      else if (e is Map &&
-          ((e['label'] ?? e['text'])?.toString().isNotEmpty ?? false))
-        '${e['label'] ?? ''} ${e['text'] ?? ''}'.trim(),
-  ];
-}
+const _pdfMonthShort = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+/// `Nov 30, 2026` for the title block's Generated line (spec:
+/// date only — no time, no range parenthetical).
+String _generatedDateLabel(DateTime d) =>
+    '${_pdfMonthShort[d.month - 1]} ${d.day}, ${d.year}';
 
 /// One drawn chart (package:pdf CustomPaint): line series with
-/// the his-usual dashed reference, null gaps broken, axis labels
-/// thinned at long range; bars for spike count; sparse paired
-/// points for blood pressure.
-pw.Widget _chartWidget(ComputedChartSeries s, ReportPdfPalette pal) {
-  const height = 104.0;
+/// the his-usual dashed reference, null gaps broken, hairline
+/// grid lines, day-number x-labels at ≤31 days (thinned date
+/// labels beyond); bars for HR spikes and Calories; blood
+/// pressure as systolic + dashed diastolic on ONE plot.
+pw.Widget _chartWidget(ComputedChartSeries s, ReportPdfPalette pal,
+    {double width = 238}) {
+  const height = 95.0;
   return pw.SizedBox(
+    width: width,
     height: height,
     child: pw.CustomPaint(
-      size: const PdfPoint(487, height),
+      size: PdfPoint(width, height),
       painter: (canvas, size) {
         const left = 30.0;
         const right = 6.0;
@@ -1389,7 +2165,7 @@ pw.Widget _chartWidget(ComputedChartSeries s, ReportPdfPalette pal) {
         if (values.isEmpty) return;
         var minV = values.reduce((a, b) => a < b ? a : b);
         var maxV = values.reduce((a, b) => a > b ? a : b);
-        if (s.isBars) minV = 0;
+        if (s.isBars || s.key == 'calories') minV = 0;
         if (maxV == minV) {
           maxV = minV + 1;
         } else {
@@ -1407,7 +2183,14 @@ pw.Widget _chartWidget(ComputedChartSeries s, ReportPdfPalette pal) {
           canvas.drawString(font, 6.5, t, x, y);
         }
 
-        // Axes + y min/max labels.
+        // Grid lines (hairline) + axes + y min/max labels.
+        canvas
+          ..setStrokeColor(pal.gridLine)
+          ..setLineWidth(0.5);
+        for (final f in [0.25, 0.5, 0.75, 1.0]) {
+          canvas.drawLine(left, bottom + h * f, left + w, bottom + h * f);
+        }
+        canvas.strokePath();
         canvas
           ..setStrokeColor(pal.hairline)
           ..setLineWidth(0.7)
@@ -1418,13 +2201,17 @@ pw.Widget _chartWidget(ComputedChartSeries s, ReportPdfPalette pal) {
             label(t, left - t.length * 3.8 - 3, y, pal.muted);
         yLabel(s.formatValue(maxV), bottom + h - 3);
         yLabel(s.formatValue(minV), bottom);
-        // Thinned x labels: at most 6 across the range.
+        // X labels: day numbers for ≤31-day ranges; thinned
+        // MM-DD labels beyond (at most 6 across the range).
         final n = s.points.length;
         final step = n <= 6 ? 1 : (n / 6).ceil();
         for (var i = 0; i < n; i += step) {
           final d = s.points[i].date;
           if (d.length >= 10) {
-            label(d.substring(5), xFor(i) - 8, 4, pal.muted);
+            final text = n <= 31
+                ? '${int.tryParse(d.substring(8, 10)) ?? d.substring(8, 10)}'
+                : d.substring(5);
+            label(text, xFor(i) - 8, 4, pal.muted);
           }
         }
         // His-usual dashed reference.
@@ -1438,10 +2225,12 @@ pw.Widget _chartWidget(ComputedChartSeries s, ReportPdfPalette pal) {
             ..setLineDashPattern(const []);
         }
         void plotLine(double? Function(ComputedChartPoint) pick,
-            PdfColor color) {
+            PdfColor color,
+            {bool dashed = false}) {
           canvas
             ..setStrokeColor(color)
             ..setLineWidth(1.4);
+          if (dashed) canvas.setLineDashPattern(const [4, 3]);
           var pen = false;
           for (var i = 0; i < n; i++) {
             final v = pick(s.points[i]);
@@ -1456,6 +2245,7 @@ pw.Widget _chartWidget(ComputedChartSeries s, ReportPdfPalette pal) {
             pen = true;
           }
           canvas.strokePath();
+          if (dashed) canvas.setLineDashPattern(const []);
           canvas.setFillColor(color);
           for (var i = 0; i < n; i++) {
             final v = pick(s.points[i]);
@@ -1466,7 +2256,7 @@ pw.Widget _chartWidget(ComputedChartSeries s, ReportPdfPalette pal) {
           }
         }
 
-        if (s.isBars) {
+        if (s.isBars || s.key == 'calories') {
           canvas.setFillColor(pal.accent);
           final bw = (w / n) * 0.62;
           for (var i = 0; i < n; i++) {
@@ -1477,8 +2267,10 @@ pw.Widget _chartWidget(ComputedChartSeries s, ReportPdfPalette pal) {
               ..fillPath();
           }
         } else if (s.isBloodPressure) {
+          // Combined plot (spec §6): systolic solid accent,
+          // diastolic dashed accent, both on the same axes.
           plotLine((p) => p.systolic, pal.accent);
-          plotLine((p) => p.diastolic, pal.muted);
+          plotLine((p) => p.diastolic, pal.accent, dashed: true);
         } else {
           plotLine((p) => p.value, pal.accent);
         }
@@ -1487,67 +2279,98 @@ pw.Widget _chartWidget(ComputedChartSeries s, ReportPdfPalette pal) {
   );
 }
 
+/// Round-2 table decomposition: a designed table is emitted
+/// as row chunks — the shaded band row, then one chunk per
+/// data row — so its section flows at row granularity. Flex
+/// proportions are the round-1 pw.Table FlexColumnWidths
+/// ×100 (Expanded flex is an int), so cell widths, and
+/// therefore text wrapping, are unchanged; cell paddings and
+/// row decorations are the round-1 TableRow forms verbatim.
+pw.Widget _bandRow(
+        ReportPdfPalette pal, List<int> flexes, List<pw.Widget> cells) =>
+    pw.Container(
+      decoration: pw.BoxDecoration(
+        color: pal.headerBand,
+        borderRadius: pw.BorderRadius.circular(6),
+      ),
+      child: pw.Row(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          for (var i = 0; i < cells.length; i++)
+            pw.Expanded(flex: flexes[i], child: cells[i]),
+        ],
+      ),
+    );
+
+pw.Widget _dataRow(
+        ReportPdfPalette pal, List<int> flexes, List<pw.Widget> cells) =>
+    pw.Container(
+      decoration: pw.BoxDecoration(
+          border: pw.Border(
+              bottom: pw.BorderSide(color: pal.hairline, width: 0.5))),
+      child: pw.Row(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          for (var i = 0; i < cells.length; i++)
+            pw.Expanded(flex: flexes[i], child: cells[i]),
+        ],
+      ),
+    );
+
 /// The grid section widgets: one box per column chunk (≤8
-/// columns), a real pw.Table inside, two-line headers (range +
-/// year), legend and coverage note on the first chunk.
+/// columns), rows emitted as flow chunks (band row + one chunk
+/// per metric row), two-line headers (range + year), legend
+/// and coverage note on the first chunk.
 List<pw.Widget> _gridWidgets(
   ComputedMetrics m, {
   required ReportPdfPalette pal,
-  required pw.Widget Function(String, List<pw.Widget>) section,
+  required List<pw.Widget> Function(String, List<pw.Widget>,
+          {int headChunks})
+      section,
   required pw.TextStyle cellStyle,
   required pw.TextStyle cellBold,
-  required pw.TextStyle headCell,
+  required pw.TextStyle bandHead,
   required pw.TextStyle bodySmall,
 }) {
   pw.Widget headerCell(String topLine, String bottomLine) => pw.Padding(
-        padding: const pw.EdgeInsets.only(bottom: 5),
+        padding: const pw.EdgeInsets.symmetric(horizontal: 2, vertical: 5),
         child: pw.Column(
             crossAxisAlignment: pw.CrossAxisAlignment.center,
             children: [
-              // Vera C4: header text takes the same _pdfSafe path
-              // as every other string — the en-dash in a bucket
-              // range ("Nov 1–7") must not reach Helvetica raw,
-              // where it renders as a mangled glyph.
-              pw.Text(_pdfSafe(topLine), style: headCell),
+              // Header text takes the same _pdfSafe path as
+              // every other string — the en-dash in a bucket
+              // range ("Nov 1–7") prints as the real glyph via
+              // the styles' fontFallback (fix round R1).
+              pw.Text(_pdfSafe(topLine), style: bandHead),
               if (bottomLine.isNotEmpty)
-                pw.Text(_pdfSafe(bottomLine), style: headCell),
+                pw.Text(_pdfSafe(bottomLine), style: bandHead),
             ]),
       );
 
-  pw.Table tableFor(List<String> colTops, List<String> colBottoms,
-      List<(String, List<String>)> rows) {
-    return pw.Table(
-      columnWidths: {
-        0: const pw.FlexColumnWidth(2.2),
-        for (var i = 1; i <= colTops.length; i++)
-          i: const pw.FlexColumnWidth(1),
-      },
-      children: [
-        pw.TableRow(children: [
-          headerCell('Metric', ''),
-          for (var i = 0; i < colTops.length; i++)
-            headerCell(colTops[i], colBottoms[i]),
-        ]),
-        for (final (label, cells) in rows)
-          pw.TableRow(
-            decoration: pw.BoxDecoration(
-                border: pw.Border(
-                    bottom: pw.BorderSide(color: pal.hairline, width: 0.5))),
-            children: [
-              pw.Padding(
-                padding: const pw.EdgeInsets.symmetric(vertical: 4),
-                child: pw.Text(_pdfSafe(label), style: cellBold),
-              ),
-              for (final c in cells)
-                pw.Padding(
-                  padding: const pw.EdgeInsets.symmetric(vertical: 4),
-                  child: pw.Text(_pdfSafe(c),
-                      style: cellStyle, textAlign: pw.TextAlign.center),
-                ),
-            ],
+  List<pw.Widget> tableChunks(List<String> colTops,
+      List<String> colBottoms, List<(String, List<String>)> rows) {
+    // Round-1 widths: first column 2.2, data columns 1 each.
+    final flexes = [220, for (var i = 0; i < colTops.length; i++) 100];
+    return [
+      _bandRow(pal, flexes, [
+        headerCell('METRIC', ''),
+        for (var i = 0; i < colTops.length; i++)
+          headerCell(colTops[i], colBottoms[i]),
+      ]),
+      for (final (label, cells) in rows)
+        _dataRow(pal, flexes, [
+          pw.Padding(
+            padding: const pw.EdgeInsets.symmetric(vertical: 4),
+            child: pw.Text(_pdfSafe(label), style: cellBold),
           ),
-      ],
-    );
+          for (final c in cells)
+            pw.Padding(
+              padding: const pw.EdgeInsets.symmetric(vertical: 4),
+              child: pw.Text(_pdfSafe(c),
+                  style: cellStyle, textAlign: pw.TextAlign.center),
+            ),
+        ]),
+    ];
   }
 
   final out = <pw.Widget>[];
@@ -1565,22 +2388,30 @@ List<pw.Widget> _gridWidgets(
         for (final (key, label) in weeklyRollupGridRows)
           (label, [for (final b in chunk) b.cellText(key)]),
       ];
-      out.add(section(
+      out.addAll(section(
         c0 == 0 ? m.designedGridTitle : '${m.designedGridTitle} (continued)',
         [
-          tableFor(tops, bottoms, rows),
-          if (c0 == 0) ...[
-            pw.SizedBox(height: 6),
-            pw.Text(
-                _pdfSafe(m.gridRollupLegend ??
-                    '- means nothing was logged for that period. '
-                        'n/a means the value is not in the source data.'),
-                style: bodySmall),
-            if (m.gridRollupCoverageNote != null)
-              pw.Text(_pdfSafe(m.gridRollupCoverageNote!),
-                  style: bodySmall),
-          ],
+          ...tableChunks(tops, bottoms, rows),
+          if (c0 == 0)
+            pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                pw.SizedBox(height: 6),
+                pw.Text(
+                    _pdfSafe(m.gridRollupLegend ??
+                        '— means nothing was logged for that period. '
+                            'n/a means the value is not in the source data.'),
+                    style: bodySmall),
+                if (m.gridRollupCoverageNote != null)
+                  pw.Text(_pdfSafe(m.gridRollupCoverageNote!),
+                      style: bodySmall),
+                // The server prints the feeling gloss as the rollup
+                // card's third footnote (Juno app observation).
+                pw.Text(_pdfSafe(m.feelingGlossText), style: bodySmall),
+              ],
+            ),
         ],
+        headChunks: 2,
       ));
     }
   } else if (m.grid.isNotEmpty) {
@@ -1603,15 +2434,20 @@ List<pw.Widget> _gridWidgets(
             ],
           ),
       ];
-      out.add(section(
+      out.addAll(section(
         c0 == 0 ? m.designedGridTitle : '${m.designedGridTitle} (continued)',
         [
-          tableFor(tops, bottoms, rows),
-          if (c0 == 0) ...[
-            pw.SizedBox(height: 6),
-            pw.Text(_pdfSafe(weeklyV2GridLegend), style: bodySmall),
-          ],
+          ...tableChunks(tops, bottoms, rows),
+          if (c0 == 0)
+            pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                pw.SizedBox(height: 6),
+                pw.Text(_pdfSafe(weeklyV2GridLegend), style: bodySmall),
+              ],
+            ),
         ],
+        headChunks: 2,
       ));
     }
   }
