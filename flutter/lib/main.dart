@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
@@ -45,7 +46,9 @@ import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/migraine_notification.dart';
 import 'package:tabs_lab/src/data/refresh_keep_alive.dart';
 import 'package:tabs_lab/src/data/daily_summary_open_signal.dart';
+import 'package:tabs_lab/src/data/friend_notification_surfacer.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
+import 'package:tabs_lab/src/data/push_token_service.dart';
 import 'package:tabs_lab/src/data/report_generation_service.dart';
 import 'package:tabs_lab/src/data/onboarding_store.dart';
 import 'package:tabs_lab/src/data/onboarding_sync_outbox.dart';
@@ -65,6 +68,8 @@ import 'package:tabs_lab/src/features/home/streak_celebration_presenter.dart';
 import 'package:tabs_lab/src/features/home/daily_score_screen.dart';
 import 'package:tabs_lab/src/features/shell/main_shell.dart';
 import 'package:tabs_lab/src/features/shell/tablet_content_shell.dart';
+import 'package:tabs_lab/src/features/tools/community_screen.dart';
+import 'package:tabs_lab/src/theme/slide_page_route.dart';
 import 'package:tabs_lab/src/data/onboarding_resume_gate.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_flow.dart';
 import 'package:tabs_lab/src/features/onboarding/post_onboarding_notification_card.dart';
@@ -101,6 +106,13 @@ Future<void> _bootstrap() async {
   // binding its integrations expect, and with no DSN it behaves as
   // the plain WidgetsFlutterBinding.
   SentryWidgetsFlutterBinding.ensureInitialized();
+  // Push infrastructure (Dec 3, 2026) — guarded Firebase init,
+  // before runApp: any Firebase failure degrades the app to the
+  // pre-push poll-only behavior and can never wedge startup (the
+  // notification bootstrap's failure posture). The AppFlow push
+  // wiring checks PushBootstrap.isAvailable before touching
+  // FirebaseMessaging.
+  await PushBootstrap.initialize();
   // Round 19c fix (Vera BLOCKING 1) — account-bound warm: read the
   // stored session account first, and warm each cache against it.
   // A blob owned by a different account (or by no recorded account)
@@ -826,6 +838,16 @@ class _AppFlowState extends State<AppFlow>
   // _onLoginSuccess / _onRegisterSuccess), so wiping here is
   // outcome-identical and keeps reset behavior exact.
   void _onLogout() {
+    // Push infrastructure (Dec 3, 2026) — logout token cleanup.
+    // The AUTHED unregister runs earlier, in AccountActions.logout
+    // (while the session still exists); by the time this funnel
+    // runs the session is already cleared, so this call's server
+    // DELETE fails silently and its deleteToken() is the operative
+    // half — this device stops receiving the prior account's
+    // pushes locally regardless. Session expiry reaches here too:
+    // same local cleanup, and the server prunes the stale token
+    // on FCM's not-registered verdicts.
+    unawaited(PushTokenService.instance.unregisterCurrentToken());
     // Billing account-switch hygiene: the app-lifetime billing
     // singleton outlives this account — clear ONLY its error
     // message so a sticky refresh error never renders for the
@@ -1028,6 +1050,13 @@ class _AppFlowState extends State<AppFlow>
         } catch (_) {}
         return;
       }
+      // Push infrastructure (Dec 3, 2026) — session-restore token
+      // registration: a stored session exists, so this device's
+      // FCM token (re)registers against it. Fire-and-forget and
+      // failure-silent (PushTokenService retries at the next
+      // start); the restore's presence-only rule is unchanged —
+      // this is a registration POST, not a validation.
+      unawaited(PushTokenService.instance.registerCurrentToken());
       // Round 31 fix pass (Vera NIT 2): the email read is isolated
       // (see _readEmailOrNull). A TOKEN-read failure keeps the outer
       // behavior: fall to welcome, without clearing anything.
@@ -1341,6 +1370,11 @@ class _AppFlowState extends State<AppFlow>
   // fix). Both calls also bind the new account, so subsequent loads
   // stamp their cache blobs with this owner.
   void _onLoginSuccess(String email, bool emailVerified) {
+    // Push infrastructure (Dec 3, 2026) — login token
+    // registration: the session is already stored (LoginScreen),
+    // so this device's FCM token registers against the account.
+    // Fire-and-forget; never blocks the routing below.
+    unawaited(PushTokenService.instance.registerCurrentToken());
     _sessionEmailVerified = emailVerified;
     // Billing account-switch hygiene: a new account signing in
     // clears ONLY the previous account's billing error message.
@@ -1757,6 +1791,10 @@ class _AppFlowState extends State<AppFlow>
     // (rich streak reminder) — see _deliverPendingDailySummaryOpen.
     WidgetsBinding.instance
         .addPostFrameCallback((_) => _deliverPendingDailySummaryOpen());
+    // The same landing delivers a stashed friend push tap — see
+    // _deliverPendingCommunityOpen.
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => _deliverPendingCommunityOpen());
   }
 
   Future<void> _runFirstRunResync() async {
@@ -1856,6 +1894,11 @@ class _AppFlowState extends State<AppFlow>
   // taking the legacy-session home path — then enter the flow at
   // the consent step.
   void _onRegisterSuccess(String email, bool emailVerified) {
+    // Push infrastructure (Dec 3, 2026) — registration is a login
+    // for token purposes: the fresh session is stored, so the
+    // device token registers now (it re-registers again at every
+    // restore, so onboarding timing cannot strand it).
+    unawaited(PushTokenService.instance.registerCurrentToken());
     _sessionEmailVerified = emailVerified;
     // Billing account-switch hygiene: as on login, a fresh
     // account clears ONLY the prior billing error message.
@@ -2192,6 +2235,13 @@ class _AppFlowState extends State<AppFlow>
     // terminated-state launch tap. Best-effort and silent, like
     // the score routing above.
     unawaited(_initDailySummaryTap());
+    // Push infrastructure (Dec 3, 2026) — arm the friend push
+    // wiring: FCM foreground arrivals feed the surfacer, push
+    // taps run the D-6 bookkeeping and route to Community, and
+    // local friend-notification taps route the same way through
+    // the bootstrap's friend handler. Best-effort and silent,
+    // like the tap routings above.
+    unawaited(_initPushNotifications());
     // Takeover Phase 2 — production billing sync triggers (native
     // parity: sync on BillingClient connect + on ON_RESUME). Inert
     // unless the runtime package/flavor gate says this is the
@@ -2248,6 +2298,7 @@ class _AppFlowState extends State<AppFlow>
     ReportGenerationService.instance.setPresentationHeld(false);
     _deliverPendingScoreTap();
     _deliverPendingDailySummaryOpen();
+    _deliverPendingCommunityOpen();
     if (_pendingMigraineLaunchTap) {
       _pendingMigraineLaunchTap = false;
       unawaited(_consumeMigraineLaunchTap());
@@ -2422,6 +2473,73 @@ class _AppFlowState extends State<AppFlow>
     if (_splashVisible) return;
     _pendingDailySummaryOpen = false;
     DailySummaryOpenSignal.instance.requestOpen();
+  }
+
+  // ── Push notifications (Dec 3, 2026) ──────────────────────────
+  //
+  // Mirrors the Daily Score / Daily Summary tap flows above: a
+  // friend tap (an FCM push tap after its D-6 bookkeeping, or a
+  // local friend-notification tap through the bootstrap dispatch)
+  // is stashed until the flow is home, then delivered as a push
+  // of the Community screen — the same destination and slide
+  // transition as Home's drawer entry. A tap that arrives during
+  // welcome/login/onboarding (or the terminated state) is never
+  // dropped and never pushed over the auth flow.
+  bool _pendingCommunityOpen = false;
+
+  Future<void> _initPushNotifications() async {
+    // The bootstrap registration is independent of Firebase: local
+    // friend taps route even when Firebase init failed.
+    NotificationBootstrap.registerFriendTapHandler(_onFriendNotificationTap);
+    try {
+      if (!PushBootstrap.isAvailable) return;
+      final handler = PushNotificationHandler(
+        surfacer: FriendNotificationSurfacer.production(),
+        markReadOne: _tabsBackend.markFriendNotificationReadOne,
+        onTapRoute: NotificationBootstrap.dispatchFriendTap,
+      );
+      FirebaseMessaging.onMessage.listen(
+        (message) => unawaited(handler.handleForegroundMessage(message)),
+      );
+      FirebaseMessaging.onMessageOpenedApp.listen(
+        (message) => unawaited(handler.handleTap(message)),
+      );
+      // Terminated-state tap: the launch message is delivered
+      // here, not via onMessageOpenedApp.
+      final initialMessage =
+          await FirebaseMessaging.instance.getInitialMessage();
+      if (initialMessage != null) {
+        await handler.handleTap(initialMessage);
+      }
+    } catch (_) {
+      // Silent: push is an enhancement; the app must start
+      // identically without it (the Community poll is untouched).
+    }
+  }
+
+  void _onFriendNotificationTap(int notificationId) {
+    _pendingCommunityOpen = true;
+    if (_stage == _FlowStage.home) {
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => _deliverPendingCommunityOpen());
+    }
+  }
+
+  void _deliverPendingCommunityOpen() {
+    if (!_pendingCommunityOpen || !mounted || _stage != _FlowStage.home) {
+      return;
+    }
+    // Opening hold (Dec 2, 2026): the route push waits until the
+    // opening finishes — the stash survives and
+    // _onOpeningFinished delivers it.
+    if (_splashVisible) return;
+    _pendingCommunityOpen = false;
+    unawaited(Navigator.of(context).push(
+      SlidePageRoute<void>(
+        reducedMotion: animationsDisabled(context),
+        builder: (_) => CommunityToolScreen(backend: _tabsBackend),
+      ),
+    ));
   }
 
   // Takeover Phase 2 — app-lifetime billing sync (start + resume).

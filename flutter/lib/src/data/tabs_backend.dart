@@ -1312,6 +1312,41 @@ class TabsBackend {
   Future<bool> markFriendNotificationsRead() =>
       _postJson('/api/friends/notifications/read', const {});
 
+  /// Push infrastructure (Dec 3, 2026) — mark ONE friend
+  /// notification read: `POST /api/friends/notifications/read-one`
+  /// `{notificationId}`. The push-tap bookkeeping path (D-6): a
+  /// system-rendered push tap marks its own row read without
+  /// touching the all-read endpoint above, whose behavior is
+  /// unchanged. True on HTTP 200; callers ignore failures (the
+  /// Community panel's all-read remains the backstop).
+  Future<bool> markFriendNotificationReadOne(int notificationId) =>
+      _postJson('/api/friends/notifications/read-one',
+          {'notificationId': notificationId});
+
+  // ── Push tokens (push infrastructure, Dec 3, 2026) ────────────
+  //
+  // The device-token endpoints behind requireAuth + requireVerified:
+  // - `POST /api/push/token` `{token, platform}` — upsert by token;
+  //   a token presented by a different account rebinds to the
+  //   caller (the rotation semantic).
+  // - `DELETE /api/push/token` `{token}` — removes the caller's
+  //   token so a logged-out device stops receiving the prior
+  //   account's pushes.
+  // Both are failure-silent at the call site (PushTokenService):
+  // registration never blocks login or Home, and a failed
+  // unregister degrades to the server's FCM-verdict pruning.
+
+  /// Registers this device's FCM token for the signed-in account.
+  /// True on HTTP 200.
+  Future<bool> registerPushToken(String token) =>
+      _postJson('/api/push/token', {'token': token, 'platform': 'android'});
+
+  /// Removes this device's FCM token from the signed-in account.
+  /// Must run BEFORE the session is cleared (it is an authed
+  /// call). True on HTTP 200.
+  Future<bool> unregisterPushToken(String token) =>
+      _deleteJson('/api/push/token', {'token': token});
+
   /// Round 48 — one friend's shared today stats, mirroring native
   /// `CommunityViewModel.fetchFriendDetail` →
   /// `GET api/friends/data/{friendId}` (JotApi.kt) →
@@ -3134,6 +3169,21 @@ class TabsBackend {
     final response = await _sendAuthed((token) => _client.delete(
           Uri.parse('$_baseUrl$path'),
           headers: {'Authorization': 'Bearer $token'},
+        ));
+    return response?.statusCode == 200;
+  }
+
+  /// Authenticated DELETE with a JSON body → true on HTTP 200
+  /// (the push-token unregister: the server needs WHICH token to
+  /// remove — one account can hold several devices' tokens).
+  Future<bool> _deleteJson(String path, Map<String, dynamic> body) async {
+    final response = await _sendAuthed((token) => _client.delete(
+          Uri.parse('$_baseUrl$path'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode(body),
         ));
     return response?.statusCode == 200;
   }

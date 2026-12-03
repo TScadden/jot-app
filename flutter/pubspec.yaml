@@ -124,6 +124,15 @@ dependencies:
   # iOS purchases honestly unavailable; see RevenueCatConfig).
   purchases_flutter: ^11.0.4
   sentry_flutter: ^10.2.0
+  # Push infrastructure (Dec 3, 2026) — Firebase Core + Cloud
+  # Messaging (true server push for friend events; see
+  # lib/src/data/push_token_service.dart) and Crashlytics (the
+  # second crash sink fanned out from crash_reporting.dart,
+  # alongside Sentry). Configured per flavor by the
+  # google-services.json pair under android/app/src/{prod,lab}/.
+  firebase_core: ^5.2.0
+  firebase_messaging: ^17.1.0
+  firebase_crashlytics: ^6.1.0
   # PostHog product analytics (clean-room build, Nov 28, 2026) —
   # client-only, gated behind POSTHOG_ENABLED + POSTHOG_API_KEY
   # dart-defines (see lib/src/data/analytics.dart). Pinned to the

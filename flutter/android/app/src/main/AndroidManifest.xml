@@ -172,6 +172,19 @@
         <meta-data
             android:name="com.posthog.posthog.AUTO_INIT"
             android:value="false" />
+        <!-- Push infrastructure (Dec 3, 2026): system-rendered FCM
+             pushes (app backgrounded/closed) land on the EXISTING
+             friend_notifications channel with the EXISTING stat
+             icon — the same channel + glyph the local friend
+             surfacer posts with, so closed-state pushes inherit
+             the user's channel settings. No new channel, no new
+             icon. -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="friend_notifications" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_tabs" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

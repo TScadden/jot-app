@@ -10,14 +10,22 @@ import 'tabs_backend.dart';
 /// Friend Streaks — local notification surfacing (DESIGN §6,
 /// Nov 23, 2026).
 ///
-/// Tabs has NO remote push (no FCM): friend events land as in-app
-/// notification rows the app polls (`GET /api/friends/notifications`,
-/// fetched by the Community screen). When that fetch surfaces a NEW
-/// unread row of a friend-class type, this surfacer posts a LOCAL
-/// notification for it — once per notification id, ever. The dedupe
-/// set is persisted in local storage (flutter_secure_storage, the
-/// app's local-storage family) so a row is never re-posted across
+/// Friend events land as in-app notification rows the app polls
+/// (`GET /api/friends/notifications`, fetched by the Community
+/// screen). When that fetch surfaces a NEW unread row of a
+/// friend-class type, this surfacer posts a LOCAL notification for
+/// it — once per notification id, ever. The dedupe set is persisted
+/// in local storage (flutter_secure_storage, the app's
+/// local-storage family) so a row is never re-posted across
 /// fetches, resumes, or restarts.
+///
+/// Push infrastructure (Dec 3, 2026): FCM foreground arrivals feed
+/// this SAME surfacer through [FriendNotificationSurfacer.surfacePush]
+/// — same copy tables, same dedupe set, same [LocalFriendNotifier],
+/// no second copy source and no second dedupe record (D-5) — and a
+/// system-rendered push tap records its id through
+/// [FriendNotificationSurfacer.markSurfaced] so the next poll
+/// never re-posts it (D-6).
 ///
 /// Copy (Juno, JUNO-COPY.md Nov 23, 2026): one title per type from
 /// the fs_local_* table; the body is the SAME string as the row's
@@ -28,11 +36,11 @@ import 'tabs_backend.dart';
 /// the row's sender nickname.
 ///
 /// Scope note: friend_request / friend_accepted are friend-class
-/// types under DESIGN §6 and are surfaced too, but Juno's fs_local_*
-/// table rules titles only for the four friend-STREAK types. The
-/// two friend titles below follow the same headline form; flag for
-/// Juno at the next copy review — they are Bram's parallel
-/// construction, not a Juno ruling.
+/// types under DESIGN §6 and are surfaced too. Their two titles
+/// were Bram's parallel construction until Juno CONFIRMED both
+/// verbatim (JUNO-RULING.md J-3, Dec 3, 2026), and J-2 confirmed
+/// the fs_local_* table verbatim — the whole table below is
+/// Juno-ruled copy now.
 ///
 /// Failure rule: surfacing NEVER breaks the fetch that triggered
 /// it. Every step is guarded; a failed post simply leaves the id
@@ -46,8 +54,8 @@ class FriendStreakCopy {
   static const String removedTitle = 'Friend streak ended';
   static const String endedTitle = 'Friend streak ended';
 
-  // Parallel headline titles for the two non-streak friend-class
-  // types (see the scope note above — not Juno-ruled).
+  // Headline titles for the two non-streak friend-class types —
+  // Juno CONFIRMED verbatim (JUNO-RULING.md J-3, Dec 3, 2026).
   static const String friendRequestTitle = 'New friend request';
   static const String friendAcceptedTitle = 'Friend request accepted';
 
@@ -335,6 +343,48 @@ class FriendNotificationSurfacer {
       // result stands regardless.
     }
     return posted;
+  }
+
+  /// Push adapter (D-5): one FCM foreground arrival, fed through
+  /// the SAME path as a poll row — the Juno title comes from
+  /// [titleForType] (never from the wire), the body is the push's
+  /// body (the server row's own message, carried by the message's
+  /// notification part), and the shared dedupe set suppresses the
+  /// later poll copy of the same id. Returns how many local
+  /// notifications were posted (0 or 1). NEVER throws.
+  Future<int> surfacePush({
+    required int id,
+    required String type,
+    required String body,
+  }) {
+    return surfaceNew([
+      FriendNotificationDto(
+        id: id,
+        type: type,
+        message: body,
+        isRead: false,
+        createdAt: '',
+      ),
+    ]);
+  }
+
+  /// Records [id] in the shared dedupe set WITHOUT posting — the
+  /// push-tap bookkeeping write (D-6): a system-rendered push
+  /// never ran app code at display time, so its id enters the set
+  /// when the tap lands, and the next Community poll skips the
+  /// row instead of re-posting it as a local notification. NEVER
+  /// throws.
+  Future<void> markSurfaced(int id) async {
+    if (id <= 0) return;
+    try {
+      final remembered = await _loadRemembered();
+      if (remembered.add(id)) {
+        await _persistRemembered(remembered);
+      }
+    } catch (_) {
+      // Bookkeeping is an enhancement on the tap path; the route
+      // to Community proceeds regardless.
+    }
   }
 
   @visibleForTesting
