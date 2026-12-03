@@ -31,13 +31,20 @@ const String kHabitDefaultColorHex = '#A566FF';
 Color habitColorFromHex(String hex) =>
     Color(int.parse('FF${hex.substring(1)}', radix: 16));
 
-/// Canonicalizes a stored color value: the palette hex it names
-/// (case/whitespace tolerant), or null when the value is missing
-/// or not one of the 8 palette colors.
+/// Canonicalizes a stored color value: the palette hex it names,
+/// or null when the value is missing or not one of the 8 palette
+/// colors.
+///
+/// Membership is EXACT (fix round, Dex C11 ruling): a stored value
+/// resolves only when it is byte-equal to a palette entry — no
+/// trimming, no case folding. Server validation is strict
+/// (`includes` on the same literals) and no producer stores a
+/// non-canonical value, so anything else is not a stored palette
+/// color at all and resolves through the deterministic id
+/// fallback instead of a second, lenient semantics.
 String? canonicalHabitColor(String? stored) {
   if (stored == null) return null;
-  final v = stored.trim().toUpperCase();
-  return kHabitPaletteHex.contains(v) ? v : null;
+  return kHabitPaletteHex.contains(stored) ? stored : null;
 }
 
 /// Deterministic palette hex for a habit id (the §2.1 fallback):
