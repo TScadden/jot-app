@@ -2,6 +2,13 @@ plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+    // Push infrastructure (Dec 3, 2026): google-services reads the
+    // per-flavor google-services.json (src/prod for com.notel.notel,
+    // src/lab for the playground package) — a missing flavor file
+    // fails the build hard, so the plugin and both files land
+    // together. Crashlytics joins the same wave.
+    id("com.google.gms.google-services")
+    id("com.google.firebase.crashlytics")
 }
 
 // ---- Tabs production upload signing (TAKEOVER Phase 1) ----
