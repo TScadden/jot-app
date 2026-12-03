@@ -1564,13 +1564,18 @@ class _HabitsScreenState extends State<HabitsScreen> {
   /// The 9×7 mosaic (§2.2): 9 week-columns of 7 rounded squares in
   /// the helper's render order (oldest week left, Monday top).
   /// Completed = the habit color at full strength; missed = the
-  /// habit color at 20% alpha; absent (pre-creation / future) =
-  /// the habit color at 6% alpha. Carries the package's ship
-  /// marker key.
+  /// habit color at 20% alpha in dark mode and 38% in light mode;
+  /// absent (pre-creation / future) = the habit color at 6%
+  /// alpha. The light-mode missed raise discharges Vera condition
+  /// C-1: ship-stage captures measured the 20% missed cells
+  /// within ~1.05:1 contrast of the 6% absent cells on light
+  /// card tints (yellow and teal, 360/390px) — indistinguishable.
+  /// Carries the package's ship marker key.
   Widget _mosaic(List<HabitMosaicCell> cells, Color color) {
     Color cellColor(HabitMosaicCellState state) => switch (state) {
           HabitMosaicCellState.completed => color,
-          HabitMosaicCellState.missed => color.withValues(alpha: 0.20),
+          HabitMosaicCellState.missed =>
+            color.withValues(alpha: NotelColors.isLight ? 0.38 : 0.20),
           HabitMosaicCellState.absent => color.withValues(alpha: 0.06),
         };
     return Row(
