@@ -47,6 +47,7 @@ import 'package:tabs_lab/src/data/widget_sync.dart';
 import 'package:tabs_lab/src/features/settings/app_background_section.dart';
 import 'package:tabs_lab/src/features/settings/grant_diagnostics.dart';
 import 'package:tabs_lab/src/features/settings/notification_diagnostics.dart';
+import 'package:tabs_lab/src/features/settings/nudge_self_test.dart';
 import 'package:tabs_lab/src/features/settings/workout_sync_diagnostics.dart';
 import 'package:tabs_lab/src/features/settings/streak_restore.dart';
 import 'package:tabs_lab/src/data/gem_service.dart';
@@ -1699,6 +1700,17 @@ class _SettingsScreenState extends State<SettingsScreen>
           // states only, never titles). See
           // notification_diagnostics.dart.
           const NotificationDiagnosticsCard(),
+        ]),
+        const SizedBox(height: 16),
+        _card([
+          // Friend streak nudge self-test (D13 founder rider,
+          // Dec 3, 2026): same dev gate — a tap POSTs to
+          // /api/friends/streaks/nudge-self-test and the server
+          // sends a REAL friend_streak_nudge notification to the
+          // signed-in account itself through the shipped FCM
+          // path (server-side dev_access gate; 403 otherwise).
+          // See nudge_self_test.dart.
+          const NudgeSelfTestEntry(),
         ]),
       ]);
     }
