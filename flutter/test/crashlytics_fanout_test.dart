@@ -184,6 +184,31 @@ void main() {
       );
       expect(chained, 1);
     });
+
+    test(
+        'CR-6 (C-A1): the recordError future carries an error '
+        'handler, so an asynchronously failing Crashlytics report '
+        'is swallowed inside the sink', () {
+      // The debug seam above is synchronous, so the async path can
+      // only be proven at the source: the sink's try/catch catches
+      // synchronous throws, but the unawaited recordError future
+      // must also attach an error handler — otherwise a future
+      // completing with an error escapes as an unhandled async
+      // zone error and breaks CR-6.
+      final content =
+          File('lib/src/data/crash_reporting.dart').readAsStringSync();
+      final recordErrorAt = content.indexOf('.recordError(');
+      expect(recordErrorAt, isNonNegative);
+      // The handler must be attached to the recordError call chain
+      // itself (the next statement terminator after the call).
+      final chainEnd = content.indexOf(';', recordErrorAt);
+      expect(
+        content.substring(recordErrorAt, chainEnd).contains('.catchError('),
+        isTrue,
+        reason: 'the recordError future in _reportToCrashlytics '
+            'must carry a catchError handler (Vera C-A1)',
+      );
+    });
   });
 
   group('CR-13 source scans', () {

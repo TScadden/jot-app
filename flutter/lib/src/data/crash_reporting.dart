@@ -499,7 +499,8 @@ abstract final class CrashReporting {
   // Scope v1: only these C6 uncaught paths fan out; the 13 C7
   // [captureError] sites stay Sentry-only. The fan-out sends the
   // error + stack ONLY — NO custom keys, NO logs, NEVER a user
-  // id (AM-2 defaults, pending the AM-4 Juno ruling).
+  // id (AM-2 defaults, as ruled in the AM-4 Juno ruling —
+  // JUNO-RULING.md, CR-1…CR-14).
 
   /// Ship marker (D-10): the executed literal the shipped-binary
   /// grep requires in both AABs. Referenced by the fan-out's own
@@ -549,7 +550,8 @@ abstract final class CrashReporting {
       }
       if (Firebase.apps.isEmpty) return;
       unawaited(FirebaseCrashlytics.instance
-          .recordError(error, stackTrace, fatal: fatal));
+          .recordError(error, stackTrace, fatal: fatal)
+          .catchError((_) {}));
     } catch (_) {
       // Reporting must never become a failure source itself.
     }
