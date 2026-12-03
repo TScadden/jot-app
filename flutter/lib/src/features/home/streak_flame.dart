@@ -126,11 +126,13 @@ class _StreakFlameState extends State<StreakFlame>
 /// A day covered by a freeze (StreakState.restoredDays) renders
 /// the SAME way on every rebuilt surface — the celebration week
 /// row, the streak screen week row, and the streak screen month
-/// calendar: a filled ICY-BLUE circle with a snowflake glyph in
-/// dark navy. The recorded style, used exactly:
+/// calendar: a filled ICY-BLUE circle with a flame glyph in
+/// dark navy (founder Option A, Dec 3, 2026 - the blue-fire swap:
+/// the freeze marker is a blue flame). The recorded style, used
+/// exactly:
 ///
 /// - fill: #6EC6FF (the freeze blue from the Streak Freeze card)
-/// - glyph: Icons.ac_unit in #0D1428
+/// - glyph: Icons.local_fire_department in #0D1428
 ///
 /// It must read distinctly at a glance from the completed-day
 /// check circle (purple / orange), today-open (dark, dashed
@@ -141,7 +143,7 @@ class StreakFreezeDayCircle extends StatelessWidget {
   /// The recorded freeze blue.
   static const Color fillColor = Color(0xFF6EC6FF);
 
-  /// The recorded snowflake color (dark navy).
+  /// The recorded flame glyph color (dark navy).
   static const Color glyphColor = Color(0xFF0D1428);
 
   final double size;
@@ -158,7 +160,7 @@ class StreakFreezeDayCircle extends StatelessWidget {
         color: fillColor,
       ),
       child: Icon(
-        Icons.ac_unit,
+        Icons.local_fire_department,
         size: size * 0.52,
         color: glyphColor,
       ),

@@ -1374,8 +1374,14 @@ class TabsBackend {
   /// fetch itself failed (no token, transport error, non-200, or a
   /// body without usable list fields), and the parsed payload only
   /// when the server actually answered.
-  Future<FriendStreaksDto?> fetchFriendStreaksOrNull() async {
-    final body = await _getJson('/api/friends/streaks');
+  Future<FriendStreaksDto?> fetchFriendStreaksOrNull({
+    String? clientTabsDate,
+  }) async {
+    final path = clientTabsDate == null
+        ? '/api/friends/streaks'
+        : '/api/friends/streaks?clientTabsDate='
+            '${Uri.encodeQueryComponent(clientTabsDate)}';
+    final body = await _getJson(path);
     if (body == null) return null;
     if (body['incoming'] is! List &&
         body['outgoingPending'] is! List &&
@@ -1418,6 +1424,49 @@ class TabsBackend {
   /// null on failure.
   Future<Map<String, dynamic>?> removeFriendStreak(String pairId) =>
       _postJsonMap('/api/friends/streaks/remove', {'pairId': pairId});
+
+  /// Status-aware POST (goes-up package): like [_postJsonMap] but
+  /// preserves the HTTP status, because the nudge contract maps
+  /// statuses distinctly (200 success, 409 cap, premise/4xx
+  /// re-fetch) and [_postJsonMap] nulls every non-200. A null
+  /// status means no response (no session / transport failure).
+  Future<({int? statusCode, Map<String, dynamic>? body})>
+      _postJsonWithStatus(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
+    final response = await _sendAuthed((token) => _client.post(
+          Uri.parse('$_baseUrl$path'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode(body),
+        ));
+    if (response == null) return (statusCode: null, body: null);
+    Map<String, dynamic>? decoded;
+    try {
+      final d = jsonDecode(response.body);
+      decoded = d is Map<String, dynamic> ? d : null;
+    } catch (_) {
+      decoded = null;
+    }
+    return (statusCode: response.statusCode, body: decoded);
+  }
+
+  /// Nudge a friend-streak partner via
+  /// `POST /api/friends/streaks/nudge` with `{pairId, clientTabsDate}`.
+  /// Returns the status-aware result; the goes-up screen maps it
+  /// per D5 (200 success -> sent; 409 -> sent; 200 PREMISE_FAILED
+  /// or 404/403 -> re-fetch; anything else -> ready).
+  Future<({int? statusCode, Map<String, dynamic>? body})> nudgeFriendStreak(
+    String pairId, {
+    String? clientTabsDate,
+  }) =>
+      _postJsonWithStatus('/api/friends/streaks/nudge', {
+        'pairId': pairId,
+        'clientTabsDate': clientTabsDate ?? tabsDayStr(DateTime.now()),
+      });
 
   /// Round 48 — push coach sessions, mirroring native
   /// `SyncManager.syncCoachSessions` → `POST api/sync/coach_sessions`
@@ -3664,6 +3713,8 @@ class FriendStreakPairDto {
   final bool viewerFinishedToday;
   final bool partnerFinishedToday;
   final String statusKind;
+  final bool freezeKeptAlive;
+  final bool viewerNudgedToday;
 
   const FriendStreakPairDto({
     required this.pairId,
@@ -3674,6 +3725,8 @@ class FriendStreakPairDto {
     this.viewerFinishedToday = false,
     this.partnerFinishedToday = false,
     this.statusKind = '',
+    this.freezeKeptAlive = false,
+    this.viewerNudgedToday = false,
   });
 
   String get userId => partner.userId;
@@ -3695,6 +3748,8 @@ class FriendStreakPairDto {
       viewerFinishedToday: json['viewerFinishedToday'] == true,
       partnerFinishedToday: json['partnerFinishedToday'] == true,
       statusKind: '${json['statusKind'] ?? ''}',
+      freezeKeptAlive: json['freezeKeptAlive'] == true,
+      viewerNudgedToday: json['viewerNudgedToday'] == true,
     );
   }
 
@@ -3707,6 +3762,8 @@ class FriendStreakPairDto {
     bool? viewerFinishedToday,
     bool? partnerFinishedToday,
     String? statusKind,
+    bool? freezeKeptAlive,
+    bool? viewerNudgedToday,
   }) {
     return FriendStreakPairDto(
       pairId: pairId ?? this.pairId,
@@ -3717,6 +3774,8 @@ class FriendStreakPairDto {
       viewerFinishedToday: viewerFinishedToday ?? this.viewerFinishedToday,
       partnerFinishedToday: partnerFinishedToday ?? this.partnerFinishedToday,
       statusKind: statusKind ?? this.statusKind,
+      freezeKeptAlive: freezeKeptAlive ?? this.freezeKeptAlive,
+      viewerNudgedToday: viewerNudgedToday ?? this.viewerNudgedToday,
     );
   }
 }

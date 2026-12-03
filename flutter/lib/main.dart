@@ -64,6 +64,7 @@ import 'package:tabs_lab/src/features/auth/email_verification_screen.dart';
 import 'package:tabs_lab/src/features/auth/login_screen.dart';
 import 'package:tabs_lab/src/features/settings/report_generation_presenter.dart';
 import 'package:tabs_lab/src/features/home/chest_drop_presenter.dart';
+import 'package:tabs_lab/src/features/home/friend_streak_goes_up_presenter.dart';
 import 'package:tabs_lab/src/features/home/streak_celebration_presenter.dart';
 import 'package:tabs_lab/src/features/home/daily_score_screen.dart';
 import 'package:tabs_lab/src/features/shell/main_shell.dart';
@@ -545,6 +546,12 @@ class _TabsLabAppState extends State<TabsLabApp>
           RepaintBoundary(
             key: _boundaryKey,
             child: StreakCelebrationPresenter(
+              // Friend Streak goes-up presenter (Dec 3, 2026):
+              // stage order celebration -> goes-up -> chest; it
+              // pushes the goes-up screen on the root navigator
+              // once the celebration clears. Renders its child
+              // unchanged.
+              child: FriendStreakGoesUpPresenter(
               // Chest drop prompt presenter (CHESTS, Nov 26, 2026):
               // presents a fresh chest drop on the root navigator once
               // the streak celebration has cleared (see
@@ -564,6 +571,7 @@ class _TabsLabAppState extends State<TabsLabApp>
                     child: child ?? const SizedBox.shrink(),
                   ),
                 ),
+              ),
               ),
             ),
           ),

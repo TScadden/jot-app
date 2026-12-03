@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'package:tabs_lab/src/data/chest_service.dart';
 import 'package:tabs_lab/src/features/home/chest_open_flow.dart';
+import 'package:tabs_lab/src/features/home/friend_streak_goes_up_presenter.dart';
 import 'package:tabs_lab/src/features/home/streak_celebration_presenter.dart';
 import 'package:tabs_lab/src/features/settings/report_generation_presenter.dart';
 
@@ -167,9 +168,16 @@ class _ChestDropPresenterState extends State<ChestDropPresenter>
     }
   }
 
+  /// Stage order (D2): celebration -> goes-up -> chest. The
+  /// chest waits while goes-up is DECIDING (within its deadline),
+  /// PENDING, or SHOWING; an expired DECIDING no longer holds it.
   bool get _celebrationOwnsStage =>
       StreakCelebrationService.instance.pending != null ||
-      StreakCelebrationService.instance.isShowing;
+      StreakCelebrationService.instance.isShowing ||
+      FriendStreakGoesUpService.instance.pending != null ||
+      FriendStreakGoesUpService.instance.isShowing ||
+      (FriendStreakGoesUpService.instance.isDeciding &&
+          !FriendStreakGoesUpService.instance.decidingExpired);
 
   void _tryPresent() {
     if (!mounted) return;

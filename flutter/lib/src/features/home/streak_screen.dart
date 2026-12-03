@@ -153,7 +153,12 @@ class FriendStreaksCopy {
   // partnerFinishedToday) — both → fs_status_both_done; viewer only
   // → fs_status_viewer_done; partner only → fs_status_partner_done;
   // neither → fs_status_neither_done.
-  static const String statusBothDone = 'You both finished today';
+  static const String statusBothDone = 'You both finished your tasks today';
+  // J-1 (Juno, Dec 3, 2026): goes-up gray rows only - partner-focused.
+  static const String statusPartnerOpen = 'Their day is still open';
+  // J-2 / J-3 (Juno, Dec 3, 2026): the goes-up Nudge pill labels.
+  static const String nudgeButton = 'Nudge';
+  static const String nudgeSent = 'Nudged';
   static const String statusViewerDone = 'You finished today';
   static const String statusPartnerDone =
       'They finished today. No rush on yours.';
@@ -166,6 +171,251 @@ class FriendStreaksCopy {
       'Your streak with $name will end. You can start a new one anytime.';
   static const String endConfirmButton = 'END STREAK';
   static const String endKeepButton = 'KEEP IT';
+}
+
+/// Shared Friend Streaks anatomy (Friend Streak goes-up package,
+/// Dec 3, 2026): the pair row, heading row, outlined card and
+/// partner avatar extracted from the FRIENDS tab so the tab and
+/// the goes-up screen render from ONE construction and can never
+/// drift. Keys are preserved verbatim from the tab.
+
+enum FriendStreakRowVariant { full, fullBlue, gray }
+
+/// The partner avatar (48px). Gray variant: the INVENTORY S5
+/// treatment - grayscale + reduced opacity, reusing the exact
+/// constants of StreakFlame's unlit state so gray means the same
+/// thing app-wide.
+class FriendStreakPartnerAvatar extends StatelessWidget {
+  final String? avatarId;
+  final String nickname;
+  final bool gray;
+  const FriendStreakPartnerAvatar({
+    super.key,
+    required this.avatarId,
+    required this.nickname,
+    this.gray = false,
+  });
+  @override
+  Widget build(BuildContext context) {
+    final initial = nickname.trim().isEmpty
+        ? '?'
+        : nickname.trim()[0].toUpperCase();
+    final avatar = ExcludeSemantics(
+      child: UserAvatar(
+        avatarId: avatarId,
+        size: 48,
+        fallback: Container(
+          width: 48,
+          height: 48,
+          decoration: const BoxDecoration(
+            shape: BoxShape.circle,
+            color: Color(0xFF1F2A4A),
+          ),
+          child: Center(
+            child: Text(initial, style: _duo(22, 1000, _duoText)),
+          ),
+        ),
+      ),
+    );
+    if (!gray) return avatar;
+    return Opacity(
+      opacity: 0.45,
+      child: ColorFiltered(
+        colorFilter: const ColorFilter.matrix(<double>[
+          0.2126, 0.7152, 0.0722, 0, 0,
+          0.2126, 0.7152, 0.0722, 0, 0,
+          0.2126, 0.7152, 0.0722, 0, 0,
+          0, 0, 0, 1, 0,
+        ]),
+        child: avatar,
+      ),
+    );
+  }
+}
+
+/// One active pair row, shared by the FRIENDS tab and the
+/// goes-up screen. The caller resolves [statusLine] (the tab via
+/// its flag mapping; the goes-up screen via the partner flag per
+/// D3) and supplies any [trailing] action (tab EDIT pill;
+/// goes-up Nudge pill). The trailing slot owns its leading 10px
+/// gap, so rows without a trailing action keep the tab's exact
+/// spacing.
+class FriendStreakPairRow extends StatelessWidget {
+  final String pairId;
+  final String? avatarId;
+  final String nickname;
+  final int count;
+  final String statusLine;
+  final FriendStreakRowVariant variant;
+  final Widget? trailing;
+  const FriendStreakPairRow({
+    super.key,
+    required this.pairId,
+    required this.avatarId,
+    required this.nickname,
+    required this.count,
+    required this.statusLine,
+    this.variant = FriendStreakRowVariant.full,
+    this.trailing,
+  });
+  @override
+  Widget build(BuildContext context) {
+    final gray = variant == FriendStreakRowVariant.gray;
+    final flameColor = switch (variant) {
+      FriendStreakRowVariant.full => _duoPrimary,
+      FriendStreakRowVariant.fullBlue => const Color(0xFF6EC6FF),
+      FriendStreakRowVariant.gray => const Color(0xFF69727E),
+    };
+    final countColor = gray ? const Color(0xFF69727E) : _duoPrimaryLt;
+    final nameColor = gray ? _duoMuted : _duoText;
+    return Padding(
+      key: Key('friendStreakPairRow-$pairId'),
+      padding: const EdgeInsets.fromLTRB(7, 14, 11, 14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          FriendStreakPartnerAvatar(
+            avatarId: avatarId,
+            nickname: nickname,
+            gray: gray,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  nickname,
+                  style: _duo(16.5, 900, nameColor),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Semantics(
+                      container: true,
+                      label: '$count day streak',
+                      child: ExcludeSemantics(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.local_fire_department,
+                              size: 19,
+                              color: flameColor,
+                            ),
+                            const SizedBox(width: 7),
+                            Text(
+                              '$count',
+                              key: Key('friendStreakPairCount-$pairId'),
+                              style: _duo(15.5, 1000, countColor),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        statusLine,
+                        key: Key('friendStreakPairStatus-$pairId'),
+                        style: _duo(13.5, 700, const Color(0xFF69727E)),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          if (trailing != null) ...[
+            const SizedBox(width: 10),
+            trailing!,
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// The outlined card both surfaces wrap their rows in.
+class FriendStreakOutlinedCard extends StatelessWidget {
+  final Widget child;
+  final EdgeInsets? padding;
+  final double radius;
+  const FriendStreakOutlinedCard({
+    super.key,
+    required this.child,
+    this.padding,
+    this.radius = 13,
+  });
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        border: Border.all(color: _duoBorder, width: 1.2),
+        borderRadius: BorderRadius.circular(radius),
+      ),
+      padding: padding ?? const EdgeInsets.all(20),
+      child: child,
+    );
+  }
+}
+
+/// The "Friend Streaks" heading row. The tab passes
+/// [showEditToggle] true (EDIT/DONE); the goes-up screen passes
+/// false - the no-EDIT variant.
+class FriendStreakHeadingRow extends StatelessWidget {
+  final bool showEditToggle;
+  final bool canEdit;
+  final bool isEditing;
+  final VoidCallback? onToggleEdit;
+  const FriendStreakHeadingRow({
+    super.key,
+    this.showEditToggle = true,
+    this.canEdit = false,
+    this.isEditing = false,
+    this.onToggleEdit,
+  });
+  @override
+  Widget build(BuildContext context) {
+    final label = isEditing ? FriendStreaksCopy.done : FriendStreaksCopy.edit;
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Flexible(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              FriendStreaksCopy.heading,
+              key: const Key('friendStreaksHeading'),
+              style: _duo(23, 1000, _duoText),
+            ),
+          ),
+        ),
+        if (showEditToggle)
+          InkWell(
+            key: const Key('friendStreaksEditToggle'),
+            onTap: canEdit ? onToggleEdit : null,
+            borderRadius: BorderRadius.circular(8),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              child: Text(
+                label,
+                style: _duo(
+                  14,
+                  900,
+                  canEdit ? _duoPrimary : const Color(0xFF69727E),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
 }
 
 class StreakScreen extends StatefulWidget {
@@ -611,7 +861,7 @@ class _StreakScreenState extends State<StreakScreen> {
           const Text(
             // Juno A-32 (§11): the verb is "covered" — "restored"
             // is retired from user-facing copy with "Restore".
-            'A day with a snowflake was covered by a freeze.',
+            'A day with a blue flame was covered by a freeze.',
             style: TextStyle(fontSize: 12, color: _duoMuted),
           ),
         ],
@@ -665,14 +915,10 @@ class _StreakScreenState extends State<StreakScreen> {
     EdgeInsets? padding,
     double radius = 13,
   }) {
-    return Container(
+    return FriendStreakOutlinedCard(
       key: key,
-      width: double.infinity,
-      decoration: BoxDecoration(
-        border: Border.all(color: _duoBorder, width: 1.2),
-        borderRadius: BorderRadius.circular(radius),
-      ),
-      padding: padding ?? const EdgeInsets.all(20),
+      padding: padding,
+      radius: radius,
       child: child,
     );
   }
@@ -1197,51 +1443,15 @@ class _StreakScreenState extends State<StreakScreen> {
   }
 
   Widget _friendStreaksHeadingRow({required bool canEdit}) {
-    final label = _isEditingFriendStreaks
-        ? FriendStreaksCopy.done
-        : FriendStreaksCopy.edit;
-    // Mock v3: heading 23/1000 and EDIT 14/900 share one center
-    // line; EDIT is muted grey in the empty state and purple when
-    // pairs exist (DESIGN §7 / Juno fs_edit_toggle ruling).
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Flexible(
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(
-              FriendStreaksCopy.heading,
-              key: const Key('friendStreaksHeading'),
-              style: _duo(23, 1000, _duoText),
-            ),
-          ),
-        ),
-        InkWell(
-          key: const Key('friendStreaksEditToggle'),
-          onTap: canEdit
-              ? () => setState(
-                  () => _isEditingFriendStreaks = !_isEditingFriendStreaks,
-                )
-              : null,
-          borderRadius: BorderRadius.circular(8),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-            child: Text(
-              label,
-              style: _duo(
-                14,
-                900,
-                canEdit ? _duoPrimary : const Color(0xFF69727E),
-              ),
-            ),
-          ),
-        ),
-      ],
+    return FriendStreakHeadingRow(
+      showEditToggle: true,
+      canEdit: canEdit,
+      isEditing: _isEditingFriendStreaks,
+      onToggleEdit: () => setState(
+        () => _isEditingFriendStreaks = !_isEditingFriendStreaks,
+      ),
     );
   }
-
   Widget _friendStreaksEmptyState({required bool canEdit}) {
     final ownInitial = (widget.nickname != null &&
             widget.nickname!.trim().isNotEmpty)
@@ -1416,31 +1626,8 @@ class _StreakScreenState extends State<StreakScreen> {
   }
 
   Widget _partnerAvatar({required String? avatarId, required String nickname}) {
-    final initial = nickname.trim().isEmpty
-        ? '?'
-        : nickname.trim()[0].toUpperCase();
-    // Mock v3: partner avatars are r24 (48px) on #1F2A4A with the
-    // initial at ~r*0.95. UserAvatar art renders when avatarId is
-    // set; the initial circle is the exact fallback otherwise.
-    return ExcludeSemantics(
-      child: UserAvatar(
-        avatarId: avatarId,
-        size: 48,
-        fallback: Container(
-          width: 48,
-          height: 48,
-          decoration: const BoxDecoration(
-            shape: BoxShape.circle,
-            color: Color(0xFF1F2A4A),
-          ),
-          child: Center(
-            child: Text(initial, style: _duo(22, 1000, _duoText)),
-          ),
-        ),
-      ),
-    );
+    return FriendStreakPartnerAvatar(avatarId: avatarId, nickname: nickname);
   }
-
   Widget _incomingInviteRow(FriendStreakIncomingDto invite) {
     final busy = _streakActionBusy.contains('respond:${invite.pairId}');
     // Mock v3 part 3: the avatar is centered on the whole
@@ -1535,73 +1722,17 @@ class _StreakScreenState extends State<StreakScreen> {
   Widget _activePairRow(FriendStreakPairDto pair) {
     final busy = _streakActionBusy.contains('remove:${pair.pairId}');
     final statusLine = _pairStatusLine(pair);
-    // Mock v3 part 3: name on the first line; flame + count +
-    // status line share ONE center line under it (flame ink ~16,
-    // count 15.5/1000 light purple, status 13.5/700 muted). The
-    // block is centered on the avatar. In EDIT mode the row gains
-    // the End streak action on the right (DESIGN §7).
-    return Padding(
-      key: Key('friendStreakPairRow-${pair.pairId}'),
-      padding: const EdgeInsets.fromLTRB(7, 14, 11, 14),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          _partnerAvatar(
-            avatarId: pair.avatarId,
-            nickname: pair.nickname,
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  pair.nickname,
-                  style: _duo(16.5, 900, _duoText),
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Semantics(
-                      container: true,
-                      label: '${pair.count} day streak',
-                      child: ExcludeSemantics(
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.local_fire_department,
-                              size: 19,
-                              color: _duoPrimary,
-                            ),
-                            const SizedBox(width: 7),
-                            Text(
-                              '${pair.count}',
-                              key: Key('friendStreakPairCount-${pair.pairId}'),
-                              style: _duo(15.5, 1000, _duoPrimaryLt),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        statusLine,
-                        key: Key('friendStreakPairStatus-${pair.pairId}'),
-                        style: _duo(13.5, 700, const Color(0xFF69727E)),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          if (_isEditingFriendStreaks) ...[
-            const SizedBox(width: 10),
-            InkWell(
+    return FriendStreakPairRow(
+      pairId: pair.pairId,
+      avatarId: pair.avatarId,
+      nickname: pair.nickname,
+      count: pair.count,
+      statusLine: statusLine,
+      variant: pair.freezeKeptAlive
+          ? FriendStreakRowVariant.fullBlue
+          : FriendStreakRowVariant.full,
+      trailing: _isEditingFriendStreaks
+          ? InkWell(
               key: Key('friendStreakEnd-${pair.pairId}'),
               onTap: busy
                   ? null
@@ -1624,13 +1755,10 @@ class _StreakScreenState extends State<StreakScreen> {
                   style: _duo(12.5, 800, const Color(0xFFFF6B6B)),
                 ),
               ),
-            ),
-          ],
-        ],
-      ),
+            )
+          : null,
     );
   }
-
   Widget _outgoingPendingEditRow(String friendId) {
     final friend = _findFriendById(friendId);
     final nickname = (friend != null && friend.nickname.trim().isNotEmpty)
@@ -2106,7 +2234,7 @@ class _StreakScreenState extends State<StreakScreen> {
     final isToday = ds == todayStr;
 
     // Founder addition (Nov 18, 2026): a freeze-covered day is the
-    // icy-blue snowflake circle on every rebuilt surface — checked
+    // icy-blue flame circle on every rebuilt surface — checked
     // before the today/completed treatments. The date stays
     // identifiable without color via the semantics label (Juno C6).
     if (restored) {
@@ -2431,7 +2559,7 @@ class _StreakScreenState extends State<StreakScreen> {
               color: _duoFreezeChip,
               borderRadius: BorderRadius.circular(16),
             ),
-            child: const Icon(Icons.ac_unit, size: 38, color: _duoFreeze),
+            child: const Icon(Icons.local_fire_department, size: 38, color: _duoFreeze),
           ),
           const SizedBox(width: 18),
           Expanded(
@@ -3014,7 +3142,7 @@ class _FreezeGrantIconState extends State<_FreezeGrantIcon>
           color: const Color(0xFF12314F),
           borderRadius: BorderRadius.circular(16),
         ),
-        child: const Icon(Icons.ac_unit, size: 32, color: Color(0xFF6EC6FF)),
+        child: const Icon(Icons.local_fire_department, size: 32, color: Color(0xFF6EC6FF)),
       ),
     );
   }
