@@ -37,6 +37,16 @@ import 'package:tabs_lab/src/data/gem_service.dart';
 /// [ChestService.openChest]) and animates the returned script —
 /// gems are granted server-side in that call, so abandoning the
 /// animation never loses them.
+///
+/// DEFERRED START (chest auto-present package, Dec 3, 2026): when
+/// the flow is AUTO-PRESENTED for a fresh drop (the presenter path,
+/// never the manual inbox path), entry must NOT consume the chest.
+/// In deferred mode the screen sits in a pre-engagement phase —
+/// the chest stage exactly as the chances phase renders it — and
+/// the open call fires on the user's FIRST chance tap, spending
+/// that chance when the script lands. Closing the flow before the
+/// first tap makes no open call at all: the chest stays unopened
+/// in the inbox, exactly the old prompt's "Later".
 
 /// Tier label colors. STREAK is the founder-approved mock's
 /// lavender (#A78BFA); DAILY and MEGA were sampled from the banked
@@ -56,6 +66,12 @@ abstract final class ChestTierColors {
 }
 
 enum ChestOpenPhase {
+  /// Deferred start only: the flow is presented but the user has
+  /// not engaged yet — no open call has been made. The first
+  /// chance tap engages (fires the call, spends chance #1 when
+  /// the script lands).
+  preEngagement,
+
   /// The open call is in flight (entered the flow, no script yet).
   loading,
 
@@ -84,15 +100,25 @@ class ChestOpenController extends ChangeNotifier {
     required this.chest,
     required this._opener,
     this._onBalance,
-  });
+    this.deferredStart = false,
+  }) : _phase = deferredStart
+           ? ChestOpenPhase.preEngagement
+           : ChestOpenPhase.loading;
 
   final ChestItem chest;
   final Future<ChestOpenResult?> Function(String chestId) _opener;
   final void Function(int newBalance)? _onBalance;
 
-  ChestOpenPhase _phase = ChestOpenPhase.loading;
+  /// Deferred start (auto-present path only): the open call is
+  /// gated on the user's first chance tap — see [engage]. The
+  /// manual inbox path leaves this false and opens on entry,
+  /// exactly as before.
+  final bool deferredStart;
+
+  ChestOpenPhase _phase;
   ChestOpenResult? _result;
   int _tapsUsed = 0;
+  bool _fetching = false;
   bool _disposed = false;
 
   @override
@@ -127,28 +153,65 @@ class ChestOpenController extends ChangeNotifier {
 
   /// Entry: fire the one idempotent open call and adopt the
   /// returned script. The gems land server-side in this call.
+  /// Never fires in deferred mode — [engage] owns the call there,
+  /// so an auto-presented flow the user closes unengaged has made
+  /// NO open call.
   Future<void> start() async {
+    if (deferredStart) return;
     if (_phase != ChestOpenPhase.loading || _result != null) return;
-    final result = await _opener(chest.id);
+    await _fetchScript(spendFirstChance: false);
+  }
+
+  /// Deferred start only: the user's first chance tap. Fires the
+  /// one idempotent open call; when the script lands, that tap
+  /// spends chance #1 (the screen runs its orbit at that moment).
+  /// Returns true when the script landed and the chance was
+  /// spent. On failure the phase is [ChestOpenPhase.loadFailed]
+  /// (Try again / Later, rulings #21–#23) and NO chance is spent —
+  /// a retry replays the engagement.
+  Future<bool> engage() async {
+    if (_phase != ChestOpenPhase.preEngagement) return false;
+    return _fetchScript(spendFirstChance: true);
+  }
+
+  /// The one open call, shared by entry, engagement and retry.
+  /// [spendFirstChance] is the deferred engagement semantics: the
+  /// tap that fired the call spends chance #1 when the script
+  /// lands.
+  Future<bool> _fetchScript({required bool spendFirstChance}) async {
+    if (_fetching) return false;
+    _fetching = true;
+    _phase = ChestOpenPhase.loading;
+    notifyListeners();
+    ChestOpenResult? result;
+    try {
+      result = await _opener(chest.id);
+    } catch (_) {
+      result = null;
+    } finally {
+      _fetching = false;
+    }
     if (result == null) {
       _phase = ChestOpenPhase.loadFailed;
       notifyListeners();
-      return;
+      return false;
     }
     _result = result;
     _onBalance?.call(result.newBalance);
+    if (spendFirstChance) _tapsUsed = 1;
     _phase = ChestOpenPhase.chances;
     notifyListeners();
+    return true;
   }
 
   /// Ruling #22: retry the same open call after a failure. Safe
   /// because the endpoint is idempotent — a lost response replays
-  /// the recorded outcome, never a second grant.
+  /// the recorded outcome, never a second grant. In deferred mode
+  /// the retry IS the engagement: a success spends chance #1,
+  /// exactly as the first tap would have.
   Future<void> retry() async {
     if (_phase != ChestOpenPhase.loadFailed) return;
-    _phase = ChestOpenPhase.loading;
-    notifyListeners();
-    await start();
+    await _fetchScript(spendFirstChance: deferredStart);
   }
 
   /// One chance tap. Returns true when the tap spent a chance (the
@@ -195,12 +258,17 @@ class ChestOpenController extends ChangeNotifier {
 /// absent the wiring is exactly the pre-seam behavior (opener:
 /// the service's open call; onBalance: adopt the server balance
 /// into the real gem balance).
+///
+/// [deferredStart] is the auto-present path's engagement gate
+/// (ACCEPTANCE D2): the open call fires on the first chance tap
+/// instead of on entry. The manual inbox path never sets it.
 Future<void> showChestOpenFlow(
   BuildContext context, {
   required ChestItem chest,
   ChestService? service,
   Future<ChestOpenResult?> Function(String chestId)? opener,
   void Function(int newBalance)? onBalance,
+  bool deferredStart = false,
 }) {
   return Navigator.of(context).push<void>(
     MaterialPageRoute<void>(
@@ -209,6 +277,7 @@ Future<void> showChestOpenFlow(
         service: service,
         opener: opener,
         onBalance: onBalance,
+        deferredStart: deferredStart,
       ),
       fullscreenDialog: true,
     ),
@@ -223,12 +292,16 @@ class ChestOpenScreen extends StatefulWidget {
   final Future<ChestOpenResult?> Function(String chestId)? opener;
   final void Function(int newBalance)? onBalance;
 
+  /// Auto-present engagement gate: see [showChestOpenFlow].
+  final bool deferredStart;
+
   const ChestOpenScreen({
     super.key,
     required this.chest,
     this.service,
     this.opener,
     this.onBalance,
+    this.deferredStart = false,
   });
 
   @override
@@ -258,6 +331,10 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
   bool _chancesFaded = false;
   bool _tapToOpenShown = false;
 
+  /// Deferred start: an engagement tap's open call is in flight
+  /// (further stage taps are ignored until the script lands).
+  bool _engaging = false;
+
   static const double _seqSeconds = 4.4;
 
   @override
@@ -273,6 +350,7 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
       onBalance:
           widget.onBalance ??
           (b) => GemService.instance.adoptServerBalance(b),
+      deferredStart: widget.deferredStart,
     )..addListener(_onPhase);
     _clock = AnimationController(
       vsync: this,
@@ -288,7 +366,10 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
       vsync: this,
       duration: Duration(milliseconds: (_seqSeconds * 1000).round()),
     );
-    unawaited(_controller.start());
+    // Deferred start makes NO open call on entry: the first
+    // chance tap engages (see _onStageTap). Manual entry opens
+    // on entry, exactly as before.
+    if (!widget.deferredStart) unawaited(_controller.start());
   }
 
   @override
@@ -306,11 +387,32 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
     if (_controller.phase == ChestOpenPhase.opening) {
       unawaited(_seq.forward(from: 0));
     }
+    if (_controller.phase == ChestOpenPhase.chances &&
+        _controller.tapsUsed == 1 &&
+        _impulses.isEmpty) {
+      // Deferred start: the engagement tap (or its loadFailed
+      // retry) just landed the script and spent chance #1 — run
+      // that tap's orbit + rock impulse now. Fires exactly once:
+      // tapsUsed leaves 0 for 1 only on engagement.
+      _impulses.add(_clock.value * 11.3);
+      unawaited(_orbit.forward(from: 0));
+    }
     setState(() {});
   }
 
   void _onStageTap() {
     switch (_controller.phase) {
+      case ChestOpenPhase.preEngagement:
+        // The engagement tap: fire the open call. When the script
+        // lands the tap has spent chance #1 and _onPhase runs its
+        // orbit + rock impulse. A failed call lands in loadFailed
+        // (no orbit, no spent chance).
+        if (_engaging) return;
+        _engaging = true;
+        unawaited(() async {
+          await _controller.engage();
+          _engaging = false;
+        }());
       case ChestOpenPhase.chances:
         if (_orbit.isAnimating) return;
         if (!_controller.tapChance()) return;
@@ -354,6 +456,12 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      // Ship marker (chest auto-present package): the deferred
+      // (auto-presented) flow screen carries this key; the manual
+      // inbox flow never does.
+      key: widget.deferredStart
+          ? const ValueKey('chest_auto_present')
+          : null,
       backgroundColor: const Color(0xFF121B20),
       body: GestureDetector(
         key: const Key('chestOpenStage'),
@@ -429,7 +537,8 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
         _buildLabel(w, h),
 
         // ── Chances dots + prompt ────────────────────────────
-        if (phase == ChestOpenPhase.chances ||
+        if (phase == ChestOpenPhase.preEngagement ||
+            phase == ChestOpenPhase.chances ||
             phase == ChestOpenPhase.loading ||
             phase == ChestOpenPhase.loadFailed)
           _buildChancesUi(w, h),
@@ -446,8 +555,11 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
 
         // ── Abandon affordance (pre-open phases only). The gems
         // are already granted server-side once the script loads,
-        // so leaving early never loses them.
-        if (phase == ChestOpenPhase.loading ||
+        // so leaving early never loses them. In the pre-engagement
+        // phase no open call has been made at all: closing files
+        // the chest to the inbox unopened.
+        if (phase == ChestOpenPhase.preEngagement ||
+            phase == ChestOpenPhase.loading ||
             phase == ChestOpenPhase.loadFailed ||
             phase == ChestOpenPhase.chances ||
             phase == ChestOpenPhase.readyToOpen)
@@ -713,7 +825,9 @@ class _ChestOpenScreenState extends State<ChestOpenScreen>
             ),
           ),
         ),
-        if (!_chancesFaded && phase == ChestOpenPhase.chances)
+        if (!_chancesFaded &&
+            (phase == ChestOpenPhase.chances ||
+                phase == ChestOpenPhase.preEngagement))
           _promptText(
             w,
             h,
