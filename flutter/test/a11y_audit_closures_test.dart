@@ -69,11 +69,11 @@ void main() {
         findsOneWidget,
       );
       expect(find.byType(Text), findsNothing);
-      // Logo sits at the stage center fraction (270/540, 440/960).
+      // Logo sits at the stage center fraction (270/540, 480/960).
       final size = tester.getSize(find.byType(Scaffold));
       final center = tester.getCenter(find.byType(Image));
       expect(center.dx / size.width, closeTo(270 / 540, 0.001));
-      expect(center.dy / size.height, closeTo(440 / 960, 0.001));
+      expect(center.dy / size.height, closeTo(480 / 960, 0.001));
       // No fade/scale/rotate wrappers are applied at all.
       expect(
         find.ancestor(of: find.byType(Image), matching: find.byType(Opacity)),

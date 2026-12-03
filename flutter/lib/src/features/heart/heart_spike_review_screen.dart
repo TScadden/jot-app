@@ -39,6 +39,23 @@ const spikeReviewDetailUnavailableLine =
 String spikeReviewStoredCountLine(int spikeCount) =>
     'Spike count saved for this day: $spikeCount';
 
+/// Juno F5 ruling (BINDING, Dec 2, 2026) — the saved-events state
+/// for a summary-only day whose store row carries saved spike
+/// events: section header, verbatim.
+const spikeReviewSavedEventsHeader = 'Saved Events';
+
+/// Juno F5 ruling — the saved-events intro line, plural form
+/// (2 or more saved events rendered). Verbatim; ASCII apostrophes.
+const spikeReviewSavedIntroPlural =
+    "Reading-by-reading detail isn't available for this day. "
+    "The spikes below were saved with the day's summary.";
+
+/// Juno F5 ruling — the saved-events intro line, singular form
+/// (exactly 1 saved event rendered). Verbatim.
+const spikeReviewSavedIntroSingular =
+    "Reading-by-reading detail isn't available for this day. "
+    "The spike below was saved with the day's summary.";
+
 /// Founder rule: samples arrive already valid-filtered by the caller,
 /// and every derivation here re-filters (bpm ≤ 0 never renders).
 class HeartSpikeReviewScreen extends StatefulWidget {
@@ -184,6 +201,16 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
     // day renders the detail-unavailable state instead, with the
     // "0 Significant Spikes Detected" header suppressed entirely.
     final examined = valid.isNotEmpty;
+    // Juno F5 ruling: an unexamined day whose handed-in day data
+    // is a stored summary carrying saved spike events renders the
+    // saved-events state instead of the §4 state. A series-derived
+    // day never reaches this list with an empty series (detection
+    // on no samples finds no events), and the saved list never
+    // merges into the live list.
+    final savedEvents = !examined &&
+            (widget.heartData?.storedSummaryOnly ?? false)
+        ? widget.heartData!.spikeEvents
+        : const <SpikeEvent>[];
 
     return Scaffold(
       backgroundColor: NotelColors.palette.background,
@@ -219,7 +246,9 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (!examined)
+            if (!examined && savedEvents.isNotEmpty)
+              _savedEventsState(savedEvents)
+            else if (!examined)
               _detailUnavailableState()
             else ...[
               _headerCard(spikes.length),
@@ -302,6 +331,156 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// Juno F5 ruling — the saved-events state for an UNEXAMINED day
+  /// whose stored summary carries saved spike events: the §4
+  /// stored-count line when a count exists and is > 0, the F5
+  /// intro line (never the §4 detail line — its "no list" clause
+  /// would be false here), the `Saved Events` header, and one
+  /// non-tappable card per saved event in stored order. No header
+  /// card, no all-clear, no total stated anywhere: the number of
+  /// cards is the size of the saved top list, never a spike count.
+  Widget _savedEventsState(List<SpikeEvent> events) {
+    final stored = widget.effectiveStoredSpikeCount;
+    final resting = widget.heartData?.storedRestingHrBpm;
+    // F5 §2 jump condition: the jump renders only against a real
+    // stored resting value; the fromStoredSummary baseline
+    // placeholder of 0 is not data.
+    final showJump = resting != null && resting > 0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (stored != null && stored > 0) ...[
+          Text(
+            spikeReviewStoredCountLine(stored),
+            style: TextStyle(
+              color: NotelColors.textPrimary,
+              fontWeight: FontWeight.bold,
+              fontSize: 18,
+            ),
+          ),
+          const SizedBox(height: 4),
+        ],
+        Text(
+          events.length == 1
+              ? spikeReviewSavedIntroSingular
+              : spikeReviewSavedIntroPlural,
+          style: TextStyle(
+            color: NotelColors.textSecondary,
+            fontSize: 13,
+          ),
+        ),
+        const SizedBox(height: 16),
+        Text(
+          spikeReviewSavedEventsHeader,
+          style: TextStyle(
+            color: NotelColors.textSecondary,
+            fontSize: 13,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const SizedBox(height: 16),
+        for (var i = 0; i < events.length; i++) ...[
+          _savedSpikeCard(i, events[i], showJump: showJump),
+          if (i < events.length - 1) const SizedBox(height: 16),
+        ],
+      ],
+    );
+  }
+
+  /// Juno F5 ruling §2 — one saved-event card: the live card's
+  /// shell, showing only stored truth — start time (never a
+  /// range; the converted end is derived, not a stored reading),
+  /// duration (no source segment; no per-event source is stored),
+  /// peak, and the jump when a real stored resting baseline
+  /// exists. Not tappable: there are no surrounding readings to
+  /// expand into.
+  Widget _savedSpikeCard(int index, SpikeEvent spike,
+      {required bool showJump}) {
+    return Container(
+      decoration: BoxDecoration(
+        color: NotelColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: NotelColors.cardBorder),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          children: [
+            Container(
+              decoration: BoxDecoration(
+                color: NotelColors.errorTintStrong,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              padding: const EdgeInsets.symmetric(
+                  horizontal: 8, vertical: 4),
+              child: Text(
+                '#${index + 1}',
+                style: TextStyle(
+                  color: NotelColors.error,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    formatHrTime(spike.startTimeMs),
+                    style: TextStyle(
+                      color: NotelColors.textPrimary,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '${spike.durationMins}m duration',
+                    style: TextStyle(
+                      color: NotelColors.textSecondary,
+                      fontSize: 11,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  '${spike.peakBpm} bpm',
+                  style: TextStyle(
+                    color: NotelColors.error,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 15,
+                  ),
+                ),
+                if (showJump) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    '+${spike.jumpDelta} jump',
+                    style: TextStyle(
+                      color: NotelColors.textSecondary,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

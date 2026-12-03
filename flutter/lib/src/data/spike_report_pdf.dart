@@ -235,7 +235,10 @@ Future<Uint8List> buildSpikeReportPdfBytes({
         ]),
       );
 
-  final doc = pw.Document();
+  // The Heart fix ship marker rides the document keywords (the
+  // designedReportPdfV1 pattern) so the ship gate can prove the
+  // fix is in the built AAB from libapp.so.
+  final doc = pw.Document(keywords: heartScreenFixMarker);
   for (var i = 0; i < pages.length; i++) {
     final first = i == 0;
     doc.addPage(pw.Page(

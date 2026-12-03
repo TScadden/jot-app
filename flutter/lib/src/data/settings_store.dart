@@ -94,6 +94,12 @@ class SettingsStore extends ChangeNotifier {
   // analytics property. OFF closes the Analytics wrapper gate and
   // calls the SDK opt-out (see analytics.dart).
   static const usageAnalyticsKey = 'settings_usage_analytics_enabled';
+  // Opening sound (Dec 2, 2026): the Settings → Customize
+  // "Opening sound" toggle for the opening splash's one
+  // heartbeat. Default ON (the shipped behavior). Device-only
+  // like every key in this store; read by the splash at fire
+  // time — OFF means the heartbeat player is never invoked.
+  static const openingSoundKey = 'settings_opening_sound_enabled';
   static const userContextHiddenKey = 'settings_user_context_hidden';
   static const checkInReminderKey = 'settings_checkin_reminder_enabled';
   static const lastSyncTimeKey = 'settings_last_sync_time';
@@ -286,6 +292,16 @@ class SettingsStore extends ChangeNotifier {
     await _writeBool(usageAnalyticsKey, v);
     notifyListeners();
   }
+
+  /// Opening sound: default ON (an unset, unreadable, or
+  /// garbage value all read as ON — the sound is the shipped
+  /// behavior and a broken read must never silence it). No
+  /// notification: the only consumer is the splash at the next
+  /// cold start, which re-reads the key then.
+  Future<bool> getOpeningSoundEnabled() =>
+      _readBool(openingSoundKey, true);
+  Future<void> setOpeningSoundEnabled(bool v) =>
+      _writeBool(openingSoundKey, v);
 
   /// The dev-only app background override as a '#RRGGBB' string,
   /// or null when unset (the resolved background is then the
@@ -819,6 +835,7 @@ class SettingsStore extends ChangeNotifier {
       navBarStyleKey,
       themeModeKey,
       usageAnalyticsKey,
+      openingSoundKey,
       userContextHiddenKey,
       checkInReminderKey,
       lastSyncTimeKey,

@@ -1,3 +1,4 @@
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/features/splash/splash_screen.dart';
@@ -49,20 +50,32 @@ void main() {
       expect(openingLogoScaleAt(3900), 1.0);
     });
 
-    test('logo center: center → side → spin back to center, y=440', () {
-      expect(openingLogoCenterAt(0), const Offset(270, 440));
-      expect(openingLogoCenterAt(400), const Offset(270, 440));
-      expect(openingLogoCenterAt(550), const Offset(270, 440));
-      expect(openingLogoCenterAt(1050), const Offset(118, 440));
-      expect(openingLogoCenterAt(1100), const Offset(118, 440));
-      expect(openingLogoCenterAt(1800), const Offset(118, 440));
-      expect(openingLogoCenterAt(2300), const Offset(118, 440));
+    test('logo center: center → side → spin back to center, y=480', () {
+      expect(openingLogoCenterAt(0), const Offset(270, 480));
+      expect(openingLogoCenterAt(400), const Offset(270, 480));
+      expect(openingLogoCenterAt(550), const Offset(270, 480));
+      expect(openingLogoCenterAt(1050), const Offset(118, 480));
+      expect(openingLogoCenterAt(1100), const Offset(118, 480));
+      expect(openingLogoCenterAt(1800), const Offset(118, 480));
+      expect(openingLogoCenterAt(2300), const Offset(118, 480));
       expect(openingLogoCenterAt(2750).dx, inInclusiveRange(118, 194));
-      expect(openingLogoCenterAt(2750).dy, 440);
+      expect(openingLogoCenterAt(2750).dy, 480);
       // Mid-spin (seg 0.5 → easeInOutCubic 0.5): exactly halfway.
-      expect(openingLogoCenterAt(2900), const Offset(194, 440));
-      expect(openingLogoCenterAt(3200), const Offset(270, 440));
-      expect(openingLogoCenterAt(3900), const Offset(270, 440));
+      expect(openingLogoCenterAt(2900), const Offset(194, 480));
+      expect(openingLogoCenterAt(3200), const Offset(270, 480));
+      expect(openingLogoCenterAt(3900), const Offset(270, 480));
+    });
+
+    test('logo center pinned to exact stage center Y (270, 480)', () {
+      expect(openingLogoCenterAt(0), const Offset(270, 480));
+      expect(openingLogoCenterAt(3200), const Offset(270, 480));
+      expect(openingLogoCenterAt(3900), const Offset(270, 480));
+      for (var ms = 0; ms <= 3900; ms += 250) {
+        expect(openingLogoCenterAt(ms).dy, 480, reason: 'ms=$ms');
+      }
+      expect(openingStageWidth, 540);
+      expect(openingStageHeight, 960);
+      expect(480, openingStageHeight / 2);
     });
 
     test('logo rotation: one full clockwise turn over 2600–3200', () {
@@ -131,13 +144,22 @@ void main() {
         calls++;
       }
 
-      await tester.pumpWidget(_wrap(SplashScreen(heartbeatPlayer: fake)));
+      // The Opening sound reader is injected ON: the default
+      // (store) read goes through the secure-storage platform
+      // channel, whose replies never land under fake async.
+      await tester.pumpWidget(_wrap(SplashScreen(
+        heartbeatPlayer: fake,
+        openingSoundEnabled: () async => true,
+      )));
       await tester.pump(const Duration(milliseconds: 1549));
       expect(calls, 0);
       await tester.pump(const Duration(milliseconds: 2));
       expect(calls, 1);
       // Rebuild (same type/position) + more time: still exactly once.
-      await tester.pumpWidget(_wrap(SplashScreen(heartbeatPlayer: fake)));
+      await tester.pumpWidget(_wrap(SplashScreen(
+        heartbeatPlayer: fake,
+        openingSoundEnabled: () async => true,
+      )));
       await tester.pump(const Duration(milliseconds: 2000));
       expect(calls, 1);
     });
@@ -155,6 +177,73 @@ void main() {
       ));
       await tester.pump(const Duration(milliseconds: 3000));
       expect(calls, 0);
+    });
+  });
+
+  group('A2b vertical centering (reduced-motion static frame)', () {
+    testWidgets('logo sits at the exact vertical center of the screen',
+        (tester) async {
+      await tester.pumpWidget(_wrap(
+        const SplashScreen(),
+        disableAnimations: true,
+      ));
+      await tester.pump();
+      final height = tester.getSize(find.byType(Scaffold)).height;
+      expect(
+        tester.getCenter(find.byType(Image)).dy / height,
+        closeTo(0.5, 0.001),
+      );
+    });
+  });
+
+  group('A4 audio focus (Dec 2, 2026 fix)', () {
+    test('the heartbeat context never requests audio focus, and '
+        'every other field keeps the plugin default', () {
+      final android = openingHeartbeatAudioContext.android;
+      // The fix: no focus request — other apps' music is never
+      // paused or ducked by the opening.
+      expect(android.audioFocus, AndroidAudioFocus.none);
+      // The heartbeat's own routing is unchanged.
+      expect(android.contentType, AndroidContentType.music);
+      expect(android.usageType, AndroidUsageType.media);
+      expect(android.isSpeakerphoneOn, isFalse);
+      expect(android.stayAwake, isFalse);
+    });
+  });
+
+  group('A5 Opening sound setting (Dec 2, 2026)', () {
+    testWidgets('OFF: the player is never invoked, however long '
+        'the opening runs', (tester) async {
+      var calls = 0;
+      Future<void> fake() async {
+        calls++;
+      }
+
+      await tester.pumpWidget(_wrap(SplashScreen(
+        heartbeatPlayer: fake,
+        openingSoundEnabled: () async => false,
+      )));
+      await tester.pump(const Duration(milliseconds: 1549));
+      expect(calls, 0);
+      await tester.pump(const Duration(milliseconds: 2000));
+      expect(calls, 0);
+    });
+
+    testWidgets('a failing setting read resolves to ON (the '
+        'shipped default is never silenced by a broken store)',
+        (tester) async {
+      var calls = 0;
+      Future<void> fake() async {
+        calls++;
+      }
+
+      await tester.pumpWidget(_wrap(SplashScreen(
+        heartbeatPlayer: fake,
+        openingSoundEnabled: () async =>
+            throw StateError('store unavailable'),
+      )));
+      await tester.pump(const Duration(milliseconds: 1600));
+      expect(calls, 1);
     });
   });
 }
