@@ -91,15 +91,20 @@ void main() {
 
     test('UTC created_at resolves to the LOCAL creation date (Dex C2)',
         () {
-      // 2026-06-18T03:30:00Z is Jun 17, 9:30 PM in Denver. The DTO
-      // must carry the local date, so Jun 17 is the creation day:
-      // completed with a Jun 17 log, missed without one — never
-      // absent — and Jun 16 stays pre-creation absent.
+      // The creation instant is derived from the LOCAL wall clock
+      // (Jun 17, 9:30 PM local) so the test pins the C2 behavior in
+      // any host time zone: in Denver the instant is
+      // 2026-06-18T03:30:00Z. The DTO must carry the local date,
+      // so Jun 17 is the creation day: completed with a Jun 17
+      // log, missed without one — never absent — and Jun 16 stays
+      // pre-creation absent. (The original hardcoded '…T03:30:00Z'
+      // literal failed the UTC CI baseline gate at the Habits
+      // ship: in UTC the local date of that instant is Jun 18.)
       final dto = HabitDto.fromJson({
         'id': 'h1',
         'title': 'Water',
         'logs': <String>[],
-        'created_at': '2026-06-18T03:30:00Z',
+        'created_at': DateTime(2026, 6, 17, 21, 30).toUtc().toIso8601String(),
       });
       expect(dto.createdAt, isNotNull);
       expect(dto.createdAt!.isUtc, isFalse);
