@@ -1468,6 +1468,24 @@ class TabsBackend {
         'clientTabsDate': clientTabsDate ?? tabsDayStr(DateTime.now()),
       });
 
+  /// Dev self-test nudge (D13 founder rider, Dec 3, 2026):
+  /// `POST /api/friends/streaks/nudge-self-test` with an empty
+  /// body. The server gates the route on the account's
+  /// `dev_access` flag (403 `dev_access_required` otherwise,
+  /// nothing written) and, for a dev account, inserts a REAL
+  /// `friend_streak_nudge` notification addressed to the caller
+  /// themself through `createNotification` — real FCM dispatch
+  /// to the caller's registered devices, no cap row, no pair
+  /// premise. 200 answers `{success: true, notificationId}`.
+  /// Status-aware like [nudgeFriendStreak] (the same helper):
+  /// the Developer Terminal control owns the sent / failed
+  /// mapping. Only ever called from inside the dev gate (see
+  /// nudge_self_test.dart).
+  Future<({int? statusCode, Map<String, dynamic>? body})>
+      nudgeFriendStreakSelfTest() =>
+          _postJsonWithStatus(
+              '/api/friends/streaks/nudge-self-test', const {});
+
   /// Round 48 — push coach sessions, mirroring native
   /// `SyncManager.syncCoachSessions` → `POST api/sync/coach_sessions`
   /// with `SyncCoachSessionsRequest{sessions}` (JotApi.kt). Callers
