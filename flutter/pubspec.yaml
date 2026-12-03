@@ -191,13 +191,21 @@ flutter:
     # pipeline; do not recolor at runtime.
     - assets/chests/
     # Gem Store (Nov 27, 2026) — Bandit's layered cosmetics:
-    # chair_{classic,ocean,crimson,midnight}.webp,
-    # bandit_{original,rose,sky,mint,sunset}.webp (base),
-    # bandit_eyes_<colorway>_<blink state 1-4>.webp (eye-band
-    # patches), book_{purple,teal,scarlet,gold}.webp,
-    # shades_{black,rose,gold}.webp. All 832x992 full-frame
-    # except the eye patches (band rect). Produced by the art
-    # package's segmentation pipeline; do not recolor at runtime.
+    # chair_{classic,ocean,crimson,midnight}.webp (completed
+    # stills since Dec 2, 2026),
+    # bandit_{original,rose,sky,mint,sunset}.webp (master
+    # stills), bandit_eyes_<colorway>_<blink state 1-4>.webp
+    # (eye-band patches), bandit_hands_<colorway>.webp (paw
+    # stills, above the book), book_{purple,teal,scarlet,
+    # gold}.webp (completed stills), shades_{black,rose,
+    # gold}.webp. Tap reaction Variant B (Dec 2, 2026):
+    # reaction_bandit_<colorway>_u<NN>.webp full-frame frames
+    # (22 Original + 15 per other colorway) +
+    # reaction_bandit_manifest.json (byte sizes + decoded-RGBA
+    # SHA-256 pins, verified by bandit_reaction_assets_test).
+    # All 832x992 full-frame except the eye patches (band rect).
+    # Produced by the art package's segmentation pipeline; do
+    # not recolor at runtime.
     - assets/bandit_store/
     - assets/fonts/Roboto-Regular.ttf
     - assets/fonts/Roboto-Bold.ttf

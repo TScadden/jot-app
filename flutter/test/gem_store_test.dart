@@ -543,7 +543,10 @@ void main() {
   // ── Home slot with cosmetics ────────────────────────────────
 
   group('BanditReadingSlot with an equipped look', () {
-    tearDown(() => debugBanditSlotMotionOverride = null);
+    tearDown(() {
+      debugBanditSlotMotionOverride = null;
+      debugLayeredBanditMotionOverride = null;
+    });
 
     CosmeticsService serviceWith(BanditSelection selection) {
       final fake = FakeStoreBackend();
@@ -565,10 +568,11 @@ void main() {
       return service;
     }
 
-    testWidgets('non-default look renders the layered view; taps do nothing', (
-      tester,
-    ) async {
+    testWidgets(
+        'non-default look renders the layered view; taps play the reaction',
+        (tester) async {
       debugBanditSlotMotionOverride = true;
+      debugLayeredBanditMotionOverride = true;
       final service = serviceWith(
         BanditSelection.defaults.withItem(
           CosmeticCatalog.banditRose,
@@ -586,11 +590,60 @@ void main() {
       );
       expect(layered.selection.bandit.id, 'bandit_rose');
       expect(layered.animate, isTrue);
+      expect(layered.reactionPlaying, isFalse);
       await tester.tap(find.byKey(const ValueKey('bandit_reading_tap_target')));
       await tester.pump();
-      // No tap reaction with cosmetics equipped (Otto decision):
-      // the layered view is still what's on screen.
+      // Tap reaction with cosmetics equipped (Dec 1, 2026): the
+      // layered view stays on screen and the reaction plays in it.
       expect(find.byType(LayeredBanditView), findsOneWidget);
+      expect(
+        tester
+            .widget<LayeredBanditView>(find.byType(LayeredBanditView))
+            .reactionPlaying,
+        isTrue,
+      );
+      // Mid-reaction (620 ms = slot 14) the body renders the
+      // equipped Rose colorway's B-segment frame for that slot
+      // (batch table: slot 14 → unique 13); the chair and book
+      // render their stills and the hands layer sits above the
+      // book, exactly as at rest (Variant B, Dec 2, 2026).
+      await tester.pump(const Duration(milliseconds: 620));
+      String assetOf(Key key) {
+        final image = tester.widget<Image>(find.byKey(key));
+        return (image.image as AssetImage).assetName;
+      }
+
+      expect(
+        assetOf(const ValueKey('layered_reaction_bandit')),
+        'assets/bandit_store/reaction_bandit_rose_u13.webp',
+      );
+      expect(
+        assetOf(const ValueKey('layered_chair')),
+        'assets/bandit_store/chair_classic.webp',
+      );
+      expect(
+        assetOf(const ValueKey('layered_book')),
+        'assets/bandit_store/book_purple.webp',
+      );
+      expect(
+        assetOf(const ValueKey('layered_bandit_hands')),
+        'assets/bandit_store/bandit_hands_rose.webp',
+      );
+      // After tapDuration the slot is back to the plain layered
+      // view: reaction off and no reaction frame remains.
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(
+        tester
+            .widget<LayeredBanditView>(find.byType(LayeredBanditView))
+            .reactionPlaying,
+        isFalse,
+      );
+      expect(find.byKey(const ValueKey('layered_reaction_bandit')),
+          findsNothing);
+      expect(
+        assetOf(const ValueKey('layered_bandit_base')),
+        'assets/bandit_store/bandit_rose.webp',
+      );
       await tester.pumpWidget(const MaterialApp(home: SizedBox()));
     });
 

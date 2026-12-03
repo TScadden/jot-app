@@ -67,8 +67,19 @@ bool _slotMotionEnabled(BuildContext context) {
 /// Gem Store (Nov 27, 2026) — when the EQUIPPED look is not the
 /// fully-default look, the slot renders [LayeredBanditView] with
 /// the equipped selection instead (layered still composite under
-/// reduced motion), and the tap reaction below does not play.
-/// The default look's paths are unchanged.
+/// reduced motion). The default look's paths are unchanged.
+///
+/// Tap reaction with cosmetics (Dec 1, 2026; Variant B since
+/// Dec 2, 2026) — a tap on a non-default look plays the layered
+/// reaction inside [LayeredBanditView]: the BanditTapReaction
+/// table steps the body through the equipped colorway's
+/// B-segment frames (blink + ear flick baked in; the eye-band
+/// patch is suppressed while it plays) while the chair, book,
+/// hands and shades layers render their stills. The reaction
+/// plays for exactly [tapDuration], driven by the same tap
+/// timer as the default path. Taps during playback are ignored
+/// on both paths; under reduced motion taps still do nothing
+/// everywhere.
 ///
 /// Tap reaction (Nov 20, 2026) — tapping Bandit plays a short
 /// one-shot drawn animation ("he notices you": gaze lifts off the
@@ -156,27 +167,35 @@ class _BanditReadingSlotState extends State<BanditReadingSlot> {
   }
 
   void _onTap() {
-    // Gem Store (Otto decision, Nov 27, 2026): the tap reaction
-    // is default-look art (bandit_reading_tap_v1). It plays ONLY
-    // when the equipped look is fully default; with any cosmetic
-    // equipped, taps do nothing (the layered loop keeps playing,
-    // layout identical). Layering the tap reaction is a
-    // follow-up, not this package.
-    if (!_cosmetics.equipped.isDefault) return;
+    // Tap reaction (Dec 1, 2026): taps play a reaction on BOTH
+    // looks when motion is enabled. The default look plays the
+    // shipped bandit_reading_tap_v1 WebP below; a non-default
+    // look plays the layered Variant B reaction in
+    // LayeredBanditView (BanditTapReaction), driven by this
+    // same tapDuration timer via _tapPlaying. Taps during
+    // playback are ignored
+    // on both paths; reduced motion / motion off: taps do
+    // nothing everywhere. (This replaces the Nov 27, 2026 Otto
+    // deferral, under which taps with any cosmetic equipped did
+    // nothing.)
     if (_tapPlaying) return; // taps during playback are ignored
     if (!_slotMotionEnabled(context)) return;
+    final isDefault = _cosmetics.equipped.isDefault;
     setState(() {
       _tapPlaying = true;
-      _tapEpoch++;
+      if (isDefault) _tapEpoch++;
     });
     _tapTimer?.cancel();
     _tapTimer = Timer(BanditReadingSlot.tapDuration, () {
       if (!mounted) return;
       setState(() {
         _tapPlaying = false;
-        _loopEpoch++; // restart the loop from its base frame
+        // Default path only: restart the loop from its base
+        // frame and re-arm the tap asset. The layered path has
+        // no loop epoch or baked tap asset to re-arm.
+        if (isDefault) _loopEpoch++;
       });
-      _rewarmTapAsset();
+      if (isDefault) _rewarmTapAsset();
     });
   }
 
@@ -242,6 +261,8 @@ class _BanditReadingSlotState extends State<BanditReadingSlot> {
             child: LayeredBanditView(
               selection: equipped,
               animate: _slotMotionEnabled(context),
+              reactionPlaying: _tapPlaying,
+              precacheReaction: true,
             ),
           ),
         ),
