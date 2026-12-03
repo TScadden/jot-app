@@ -64,9 +64,14 @@ bool isHabitCheckedToday(HabitDto habit) =>
 /// local midnight lands on the wrong calendar date across a DST
 /// transition (spring-forward skips a day). Outputs are identical
 /// to the old stepping for every non-DST input.
-int habitStreak(List<String> logs) {
+int habitStreak(List<String> logs) => habitStreakAsOf(logs, DateTime.now());
+
+/// [habitStreak] as of an explicit [now] — the seam the §2.7 DST
+/// boundary tests pin against (the production entry point reads
+/// the device clock, which cannot be set to a transition date).
+@visibleForTesting
+int habitStreakAsOf(List<String> logs, DateTime now) {
   if (logs.isEmpty) return 0;
-  final now = DateTime.now();
   final today = DateTime(now.year, now.month, now.day);
   final yesterday = DateTime(today.year, today.month, today.day - 1);
   final dates = <DateTime>{};
