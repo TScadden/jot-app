@@ -599,12 +599,29 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    /// Habits mosaic package (§2.3/§2.6): once a toggle lights a
+    /// card's StreakFlame, its flicker ticker repeats forever by
+    /// design (even under reduced motion), so `pumpAndSettle` can
+    /// never return. Settles after a habit toggle use this bounded
+    /// fake-time window instead.
+    Future<void> settleBounded(WidgetTester tester) async {
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    // Mosaic package (§2.5): the add flow moved into the creation
+    // sheet — the time chip (key preserved) lives there now, and
+    // submit is the sheet's 'Add habit' button. The create also
+    // carries the sheet's default picked color (§2.1).
     testWidgets('add with a picked time sends it and resets the chip', (
       tester,
     ) async {
       final server = _HabitTimeServer([]);
       final fake = RecordingFake();
       await pump(tester, screen(server, fake));
+      await tester.tap(find.text('+ Add new routine habit...'));
+      await tester.pumpAndSettle();
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('habit_add_time_chip')),
@@ -618,7 +635,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('OK')); // time picker, seeded with now
       await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.add_circle));
+      await tester.tap(find.text('Add habit'));
       await tester.pumpAndSettle();
 
       expect(server.posts, hasLength(1));
@@ -629,8 +646,12 @@ void main() {
         matches(RegExp(r'^([01]\d|2[0-3]):[0-5]\d$')),
       );
       expect(body['target_time'], isNot('Anytime'));
+      expect(body['color'], '#A566FF');
       expect(find.text('Meditate'), findsOneWidget);
-      // Picker state reset to Anytime after the successful add.
+      // Picker state reset to Anytime after the successful add:
+      // reopening the sheet shows the chip back at its default.
+      await tester.tap(find.text('+ Add new routine habit...'));
+      await tester.pumpAndSettle();
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('habit_add_time_chip')),
@@ -783,14 +804,14 @@ void main() {
       }
 
       await tester.tap(find.text('Drink water'));
-      await tester.pumpAndSettle();
+      await settleBounded(tester);
       expect(find.text('1/1 DONE'), findsOneWidget);
       // Today landed in completedDates → today's one-shot is gone.
       expect(fake.once.containsKey(todayId), isFalse);
       expect(fake.cancelled, contains(todayId));
 
       await tester.tap(find.text('Drink water'));
-      await tester.pumpAndSettle();
+      await settleBounded(tester);
       expect(find.text('0/1 DONE'), findsOneWidget);
       if (rearmExpected) {
         expect(fake.once[todayId], target);
@@ -811,7 +832,11 @@ void main() {
       final todayId = habitTimeNotificationId('h1', DateTime.now());
       fake.cancelled.clear();
 
-      await tester.tap(find.byIcon(Icons.close).first);
+      // Mosaic package (§2.3/§2.4, D4): the ✕ button is gone;
+      // delete lives in the long-press edit sheet.
+      await tester.longPress(find.text('Drink water'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete habit'));
       await tester.pumpAndSettle();
 
       expect(find.text('Drink water'), findsNothing);

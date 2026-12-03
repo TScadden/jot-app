@@ -271,8 +271,11 @@ void main() {
 
       // The create will succeed; every GET after it fails.
       server.failGets = true;
+      // Mosaic package (§2.5): creation goes through the sheet.
+      await tester.tap(find.text('+ Add new routine habit...'));
+      await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'Meditate');
-      await tester.tap(find.byIcon(Icons.add_circle));
+      await tester.tap(find.text('Add habit'));
       await tester.pumpAndSettle();
 
       expect(
@@ -305,10 +308,11 @@ void main() {
           HabitsScreen(
               backend: _backendWith(server.client(), token: 'tok')));
       expect(find.text('7:30 AM'), findsOneWidget);
-      // Missing target_time falls back to the DTO default. Two
-      // 'Anytime' labels exist since VC 100137: h2's card AND the
-      // add flow's time chip (its Juno-signed default).
-      expect(find.text('Anytime'), findsNWidgets(2));
+      // Missing target_time falls back to the DTO default.
+      // Mosaic package (§2.5): the add flow's time chip moved into
+      // the creation sheet, so h2's card is now the ONLY 'Anytime'
+      // label on the screen (was 2: the card AND the top chip).
+      expect(find.text('Anytime'), findsOneWidget);
     });
   });
 

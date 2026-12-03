@@ -494,15 +494,23 @@ void main() {
         expect(fake.once[tonightId], tonight);
       }
 
+      // Habits mosaic package (§2.3/§2.6): after a toggle lights a
+      // card's StreakFlame, its flicker ticker repeats forever by
+      // design, so pumpAndSettle can never return — these settles
+      // pump a bounded fake-time window instead.
       await tester.tap(find.text('Drink water'));
-      await tester.pumpAndSettle();
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
       expect(find.text('1/1 DONE'), findsOneWidget);
       expect(fake.once.containsKey(tonightId), isFalse);
       expect(fake.cancelled, contains(tonightId));
       expect(fake.cancelled, contains(ReminderIds.habit));
 
       await tester.tap(find.text('Drink water'));
-      await tester.pumpAndSettle();
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
       expect(find.text('0/1 DONE'), findsOneWidget);
       if (tonight.isAfter(at)) {
         expect(fake.once[tonightId], tonight);
