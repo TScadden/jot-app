@@ -1,7 +1,7 @@
 // In-app view capture harness (re-furniture package, Bram lane).
 //
 // Pumps DesignedReportPage with the founder 7-day payload
-// (../../result_7day_refreshed.json computed_metrics — the
+// (test/fixtures/result_7day_refreshed.json computed_metrics — the
 // refreshed payload the preview sets share, fix round) in Light and Dark app
 // modes and writes one tall RepaintBoundary PNG per mode, so the
 // view's furniture can be eyeballed against the mock — the
@@ -9,8 +9,18 @@
 // renders glyphs as blocks; layout, cards, columns and color are
 // what these captures evidence.)
 //
+// CI-harness fix (Dec 2026): the payload is vendored into the repo
+// under test/fixtures/ and read package-relative, like every other
+// fixture in this repo. The original ../../ path resolved into the
+// package workspace that surrounded the local checkout, so the
+// test passed locally and failed in every clean checkout (the
+// ship-CI baseline gate caught it on the report package's ship).
+// Outputs likewise land inside the package (build/harness/,
+// gitignored) instead of outside the repo.
+//
 // Select the output set with --dart-define=CAPTURE_SET=before|after
-// (writes to ../../inapp_before/ or ../../inapp_after/).
+// (writes to build/harness/inapp_before/ or
+// build/harness/inapp_after/).
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -25,7 +35,8 @@ import 'package:tabs_lab/src/features/settings/designed_report_view.dart';
 const _set = String.fromEnvironment('CAPTURE_SET', defaultValue: 'before');
 
 ComputedMetrics founderMetrics() {
-  final raw = File('../../result_7day_refreshed.json').readAsStringSync();
+  final raw =
+      File('test/fixtures/result_7day_refreshed.json').readAsStringSync();
   final doc = jsonDecode(raw) as Map<String, dynamic>;
   final m = ComputedMetrics.tryParse(doc['computed_metrics']);
   if (m == null) throw StateError('founder payload did not parse');
@@ -58,7 +69,8 @@ void main() {
       final image = await tester.runAsync(() => boundary.toImage());
       final data =
           await tester.runAsync(() => image!.toByteData(format: ui.ImageByteFormat.png));
-      final outDir = Directory('../../inapp_$_set')..createSync(recursive: true);
+      final outDir = Directory('build/harness/inapp_$_set')
+        ..createSync(recursive: true);
       File('${outDir.path}/inapp_${mode}_full.png')
           .writeAsBytesSync(data!.buffer.asUint8List());
     });
