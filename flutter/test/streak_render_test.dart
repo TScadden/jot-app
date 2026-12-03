@@ -442,7 +442,7 @@ void main() {
     await tester.pump();
     await _bridge(tester);
     await tester.scrollUntilVisible(
-      find.text('A day with a snowflake was covered by a freeze.'),
+      find.text('A day with a blue flame was covered by a freeze.'),
       160,
       scrollable: find.byType(Scrollable).first,
     );

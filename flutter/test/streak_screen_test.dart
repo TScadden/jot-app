@@ -106,7 +106,7 @@ void main() {
       findsOneWidget,
     );
     expect(
-      find.text('A day with a snowflake was covered by a freeze.'),
+      find.text('A day with a blue flame was covered by a freeze.'),
       findsOneWidget,
     );
     // Juno C6: the covered day is identifiable without color.
@@ -133,7 +133,7 @@ void main() {
     // No covered day this month → no marked cell, no legend.
     expect(find.byKey(const Key('streakRestoredDay-2026-11-02')), findsNothing);
     expect(
-      find.text('A day with a snowflake was covered by a freeze.'),
+      find.text('A day with a blue flame was covered by a freeze.'),
       findsNothing,
     );
   });

@@ -548,8 +548,8 @@ void main() {
 
   group('freeze-day treatment (founder addition, Nov 18 2026)', () {
     // The recorded style, pinned exactly: a freeze-covered day is
-    // a filled icy-blue #6EC6FF circle with a snowflake
-    // (Icons.ac_unit) in dark navy #0D1428 — in the celebration
+    // a filled icy-blue #6EC6FF circle with a flame
+    // (Icons.local_fire_department) in dark navy #0D1428 — in the celebration
     // week row AND the streak screen month calendar (and week
     // row). The legacy purple-ring Restore treatment must not
     // render anywhere on these surfaces.
@@ -566,7 +566,7 @@ void main() {
         reason: 'the retired purple ring must not render',
       );
       final icon = tester.widget<Icon>(
-        find.descendant(of: circle, matching: find.byIcon(Icons.ac_unit)),
+        find.descendant(of: circle, matching: find.byIcon(Icons.local_fire_department)),
       );
       expect(icon.color, const Color(0xFF0D1428));
       // A freeze day never shows the completed-day check.
@@ -602,7 +602,7 @@ void main() {
     });
 
     testWidgets('celebration week row: freeze day is the icy-blue '
-        'snowflake circle, other counted days keep their checks', (
+        'blue flame circle, other counted days keep their checks', (
       tester,
     ) async {
       tester.view.physicalSize = const Size(1080, 2400);
@@ -641,7 +641,7 @@ void main() {
     });
 
     testWidgets('streak screen: freeze day renders the icy-blue '
-        'snowflake circle in the month calendar AND the legend', (
+        'blue flame circle in the month calendar AND the legend', (
       tester,
     ) async {
       tester.view.physicalSize = const Size(1080, 2400);
@@ -681,7 +681,7 @@ void main() {
       // Legend + non-color identification (Juno C6) follow the
       // new marker.
       expect(
-        find.text('A day with a snowflake was covered by a freeze.'),
+        find.text('A day with a blue flame was covered by a freeze.'),
         findsOneWidget,
       );
       expect(
