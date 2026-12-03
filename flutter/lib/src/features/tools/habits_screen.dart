@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/data/habit_color.dart';
 import 'package:tabs_lab/src/data/habit_time.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/features/home/streak_flame.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 
@@ -14,16 +16,23 @@ import 'package:tabs_lab/src/theme/skeleton.dart';
 /// - Data: `TabsBackend.fetchHabits()` (GET /api/habits), i.e. real data —
 ///   nothing is invented. A failure or missing token yields the honest
 ///   empty state (the backend never throws; it returns `[]`).
-/// - Renders: back + "Daily Habits" title bar, the "N/M DONE" pill, the
-///   overall-streak banner (only when the streak is > 0), the subtitle +
-///   progress bar, and the 2-per-row habit cards with the native streak
-///   badge (✅ / 🔥 N) and the 7-day dot strip ending today.
-/// - Add: the inline field pinned at the top ("Add new routine
-///   habit...") — title only, blank rejected, trimmed — POSTs
+/// - Renders: back + "Habits" title bar, the "N/M DONE" pill, the
+///   overall-streak banner (only when the streak is > 0), the
+///   progress bar, and the 2-per-row habit cards.
+/// - Habits mosaic package (VIVID v4 mock is the spec): each card is
+///   tinted in the habit's own color, carries the app's
+///   [StreakFlame] + streak count at its top right (always visible),
+///   a 9×7 mosaic of the last ~9 weeks of check history
+///   ([habitMosaicCells]), and a bottom check-in pill. Creation is a
+///   dashed "+ Add new routine habit..." button under the grid
+///   opening a sheet (title, time chip, color swatches); a card
+///   long-press opens the edit sheet (time, color, delete).
+/// - Add: title only, blank rejected, trimmed — POSTs
 ///   `/api/habits` then re-fetches (native parity).
-/// - Tap a card: toggles TODAY's log via `POST /api/habits/log`
-///   (optimistic; failure reverts + shows an error).
-/// - Delete: small ✕ at the card's top-right, no confirmation →
+/// - Tap a card (or its pill): toggles TODAY's log via
+///   `POST /api/habits/log` (optimistic; failure reverts + shows an
+///   error).
+/// - Delete: from the long-press edit sheet, no confirmation →
 ///   `DELETE /api/habits/{id}` → re-fetch on success.
 /// - NO habit rename: a rename via delete+recreate would destroy
 ///   the habit's server-side log history, so renaming is
@@ -48,11 +57,18 @@ bool isHabitCheckedToday(HabitDto habit) =>
 /// Port of `HabitRepository.calculateStreak`: consecutive-day count ending
 /// today (or yesterday — the streak is still alive). 0 when the most
 /// recent log is older than yesterday or the list is unparsable.
+///
+/// Habits mosaic package (§2.7, D7): day stepping is by CALENDAR
+/// construction (`DateTime(y, m, d - 1)` normalization), never
+/// `Duration(days: 1)` subtraction — a 24-hour subtraction from a
+/// local midnight lands on the wrong calendar date across a DST
+/// transition (spring-forward skips a day). Outputs are identical
+/// to the old stepping for every non-DST input.
 int habitStreak(List<String> logs) {
   if (logs.isEmpty) return 0;
   final now = DateTime.now();
   final today = DateTime(now.year, now.month, now.day);
-  final yesterday = today.subtract(const Duration(days: 1));
+  final yesterday = DateTime(today.year, today.month, today.day - 1);
   final dates = <DateTime>{};
   for (final s in logs) {
     final d = _parseDay(s);
@@ -74,7 +90,7 @@ int habitStreak(List<String> logs) {
   for (final d in sorted) {
     if (d == expected) {
       streak++;
-      expected = expected.subtract(const Duration(days: 1));
+      expected = DateTime(expected.year, expected.month, expected.day - 1);
     } else {
       break;
     }
@@ -118,6 +134,69 @@ List<HabitDayMark> habitDayMarks(List<String> logs) {
       completed: set.contains(_dayString(d)),
       isToday: i == 6,
     );
+  });
+}
+
+/// One cell of the 9-week mosaic (§2.2): the calendar [date] it
+/// renders and its completion [state] for that date.
+enum HabitMosaicCellState { completed, missed, absent }
+
+class HabitMosaicCell {
+  final DateTime date;
+  final HabitMosaicCellState state;
+
+  const HabitMosaicCell({required this.date, required this.state});
+
+  /// The cell's date as a `yyyy-MM-dd` string (the logs format).
+  String get dateString => _dayString(date);
+}
+
+/// Habits mosaic package (§2.2) — the 63 cells of a habit's mosaic,
+/// in render order: 9 week-columns (oldest left) × 7 weekday rows
+/// (Monday top → Sunday bottom), the LAST column being the current
+/// week, so today always sits in the last column at its weekday
+/// row. Cell `col * 7 + row` is column `col`, row `row`.
+///
+/// A cell is [HabitMosaicCellState.absent] when its date is after
+/// today or before the habit's creation date ([createdAt]'s local
+/// date; null [createdAt] → no pre-creation absent cells).
+/// Otherwise it is completed iff its date string is in [logs],
+/// else missed.
+///
+/// Calendar-date math ONLY: every step is `DateTime(y, m, d + n)`
+/// construction, which normalizes month/year rollover and never
+/// drifts across DST the way `Duration(days: 1)` arithmetic on
+/// local DateTimes does (§2.7). [today] is injectable for tests;
+/// production passes null and reads the device clock.
+List<HabitMosaicCell> habitMosaicCells(
+  List<String> logs, {
+  DateTime? createdAt,
+  DateTime? today,
+}) {
+  final t = today ?? DateTime.now();
+  final todayDate = DateTime(t.year, t.month, t.day);
+  // Monday of the current week (weekday: Mon=1 … Sun=7).
+  final thisMonday = DateTime(
+      todayDate.year, todayDate.month, todayDate.day - (todayDate.weekday - 1));
+  // Monday of the oldest rendered week, 8 weeks earlier.
+  final startMonday =
+      DateTime(thisMonday.year, thisMonday.month, thisMonday.day - 7 * 8);
+  final createdDate = createdAt == null
+      ? null
+      : DateTime(createdAt.year, createdAt.month, createdAt.day);
+  final completedDates = logs.toSet();
+  return List.generate(63, (i) {
+    final col = i ~/ 7;
+    final row = i % 7;
+    final date = DateTime(
+        startMonday.year, startMonday.month, startMonday.day + col * 7 + row);
+    final state = (date.isAfter(todayDate) ||
+            (createdDate != null && date.isBefore(createdDate)))
+        ? HabitMosaicCellState.absent
+        : completedDates.contains(_dayString(date))
+            ? HabitMosaicCellState.completed
+            : HabitMosaicCellState.missed;
+    return HabitMosaicCell(date: date, state: state);
   });
 }
 
@@ -180,6 +259,11 @@ class _HabitsScreenState extends State<HabitsScreen> {
 
   /// The add flow's picked time; null = Anytime (no set time).
   TimeOfDay? _addTime;
+
+  /// The creation sheet's picked color (mosaic package §2.5);
+  /// defaults to the palette purple and resets after a successful
+  /// add, like [_addTime].
+  String _addColorHex = kHabitDefaultColorHex;
 
   @override
   void initState() {
@@ -365,9 +449,15 @@ class _HabitsScreenState extends State<HabitsScreen> {
   /// VC 100137: the add flow's time chip contributes the picked
   /// time (stored `'HH:mm'`, or `'Anytime'` when none was picked).
   /// After a successful add the picker state resets to Anytime.
-  Future<void> _addHabit() async {
+  ///
+  /// Mosaic package (§2.5): the creation sheet's picked color is
+  /// sent with the create, and resets to the default with the time
+  /// after a successful add. Returns true when the habit was
+  /// created (the sheet closes on true; a rejected blank and a
+  /// failed create both return false and keep the sheet open).
+  Future<bool> _addHabit() async {
     final title = _addController.text.trim();
-    if (title.isEmpty || _writing) return;
+    if (title.isEmpty || _writing) return false;
     _writing = true;
     setState(() => _adding = true);
     try {
@@ -376,17 +466,22 @@ class _HabitsScreenState extends State<HabitsScreen> {
         targetTime: _addTime == null
             ? kHabitAnytime
             : formatHabitTargetTimeForStorage(_addTime!),
+        color: _addColorHex,
       );
-      if (!mounted) return;
+      if (!mounted) return false;
       if (created == null) {
         _showError(
             'Could not add that habit. Check your connection and try again.');
-        return;
+        return false;
       }
       _addController.clear();
-      setState(() => _addTime = null);
+      setState(() {
+        _addTime = null;
+        _addColorHex = kHabitDefaultColorHex;
+      });
       _backend.invalidateSyncPull();
       await _refresh();
+      return true;
     } finally {
       _writing = false;
       if (mounted) setState(() => _adding = false);
@@ -489,6 +584,294 @@ class _HabitsScreenState extends State<HabitsScreen> {
     }
   }
 
+  /// The PATCH leg of the edit sheet's color row (§2.4), serialized
+  /// via [_writing] exactly like [_saveHabitTime]. On success the
+  /// list refreshes (which also re-syncs the notification
+  /// projection, [_refresh]); on failure the established error
+  /// SnackBar shows and the old color stands. Returns whether the
+  /// save landed, so the sheet can reflect (or revert) its ring.
+  Future<bool> _saveHabitColor(HabitDto habit, String colorHex) async {
+    if (_writing) return false;
+    _writing = true;
+    setState(() {});
+    try {
+      final ok = await _backend.updateHabitColor(
+        habitId: habit.id,
+        color: colorHex,
+      );
+      if (!mounted) return false;
+      if (!ok) {
+        _showError(
+            'Could not save that color. Check your connection and try again.');
+        return false;
+      }
+      _backend.invalidateSyncPull();
+      await _refresh();
+      return true;
+    } finally {
+      _writing = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  /// Mosaic package (§2.4, D4) — the card long-press edit sheet:
+  /// the habit's title, its time rows (the existing time-edit flow:
+  /// 'Pick a time' opens the same picker seeded with the current
+  /// time, 'Anytime' clears through the same PATCH leg), a color
+  /// row of palette swatches (tap → [TabsBackend.updateHabitColor]
+  /// via [_saveHabitColor]; the ring reflects the new color after
+  /// the refresh), and a 'Delete habit' row → [_deleteHabit]
+  /// exactly as before. Every write goes through the [_writing]
+  /// lock; failures show the established error SnackBars.
+  Future<void> _showEditSheet(HabitDto habit) async {
+    if (_writing) return;
+    var selectedHex = habitColorHexFor(habit);
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: NotelColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  habit.title,
+                  style: TextStyle(
+                    color: NotelColors.textPrimary,
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.schedule,
+                      color: NotelColors.textSecondary, size: 20),
+                  title: Text(
+                    'Pick a time',
+                    style: TextStyle(
+                        color: NotelColors.textPrimary, fontSize: 14),
+                  ),
+                  subtitle: Text(
+                    formatHabitTargetTimeForDisplay(
+                        habit.targetTime, sheetContext),
+                    style: TextStyle(
+                        color: NotelColors.textSecondary, fontSize: 12),
+                  ),
+                  onTap: () async {
+                    Navigator.of(sheetContext).pop();
+                    final picked = await showTimePicker(
+                      context: context,
+                      initialTime: habitTargetTimeOfDay(habit.targetTime) ??
+                          TimeOfDay.now(),
+                    );
+                    if (picked == null || !mounted) return;
+                    await _saveHabitTime(
+                        habit, formatHabitTargetTimeForStorage(picked));
+                  },
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.schedule,
+                      color: NotelColors.textSecondary, size: 20),
+                  title: Text(
+                    'Anytime',
+                    style: TextStyle(
+                        color: NotelColors.textPrimary, fontSize: 14),
+                  ),
+                  onTap: () async {
+                    Navigator.of(sheetContext).pop();
+                    await _saveHabitTime(habit, kHabitAnytime);
+                  },
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Color',
+                  style: TextStyle(
+                    color: NotelColors.textSecondary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                _colorSwatches(
+                  selectedHex: selectedHex,
+                  onPick: (hex) async {
+                    if (hex == selectedHex || _writing) return;
+                    final previous = selectedHex;
+                    setSheetState(() => selectedHex = hex);
+                    final ok = await _saveHabitColor(habit, hex);
+                    if (!ok && sheetContext.mounted) {
+                      setSheetState(() => selectedHex = previous);
+                    }
+                  },
+                ),
+                const SizedBox(height: 8),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.delete_outline,
+                      color: NotelColors.palette.error, size: 20),
+                  title: Text(
+                    'Delete habit',
+                    style: TextStyle(
+                        color: NotelColors.palette.error, fontSize: 14),
+                  ),
+                  onTap: () async {
+                    Navigator.of(sheetContext).pop();
+                    await _deleteHabit(habit);
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Mosaic package (§2.5) — the creation sheet, opened by the
+  /// dashed add button under the grid: title field (autofocus),
+  /// the add-flow time chip (same widget and semantics as the
+  /// pre-package inline flow, `habit_add_time_chip` key preserved),
+  /// the color swatches (default purple selected), and a submit
+  /// button. Submit and IME Done both run [_addHabit]; the sheet
+  /// closes only on success, so a rejected blank or a failed create
+  /// keeps the user's input in front of them.
+  Future<void> _showCreateSheet() async {
+    if (_writing) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: NotelColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) => Padding(
+          padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            top: 16,
+            bottom: MediaQuery.viewInsetsOf(sheetContext).bottom + 24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: _addController,
+                autofocus: true,
+                style: TextStyle(
+                  color: NotelColors.textPrimary,
+                  fontSize: 14,
+                ),
+                decoration: InputDecoration(
+                  hintText: 'Add new routine habit...',
+                  hintStyle: TextStyle(
+                    color: NotelColors.textSecondary,
+                    fontSize: 14,
+                  ),
+                  filled: true,
+                  fillColor:
+                      NotelColors.surfaceHigh.withValues(alpha: 0.1),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    borderSide: BorderSide.none,
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16, vertical: 12),
+                ),
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) async {
+                  if (await _addHabit() && sheetContext.mounted) {
+                    Navigator.of(sheetContext).pop();
+                  }
+                },
+              ),
+              _addTimeChip(afterPick: () => setSheetState(() {})),
+              const SizedBox(height: 12),
+              Text(
+                'Color',
+                style: TextStyle(
+                  color: NotelColors.textSecondary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 8),
+              _colorSwatches(
+                selectedHex: _addColorHex,
+                onPick: (hex) => setSheetState(() => _addColorHex = hex),
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: _adding
+                      ? null
+                      : () async {
+                          if (await _addHabit() && sheetContext.mounted) {
+                            Navigator.of(sheetContext).pop();
+                          }
+                        },
+                  style: FilledButton.styleFrom(
+                      backgroundColor: NotelColors.primary),
+                  child: _adding
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                              color: Colors.white, strokeWidth: 2),
+                        )
+                      : const Text('Add habit'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The 8 palette swatches (§2.4/§2.5), the [selectedHex] one
+  /// ringed in the primary text color. Shared by the creation and
+  /// edit sheets so both pickers are the same control.
+  Widget _colorSwatches({
+    required String selectedHex,
+    required ValueChanged<String> onPick,
+  }) {
+    return Wrap(
+      spacing: 10,
+      runSpacing: 10,
+      children: [
+        for (final hex in kHabitPaletteHex)
+          GestureDetector(
+            key: ValueKey('habit_color_swatch_$hex'),
+            onTap: () => onPick(hex),
+            child: Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: habitColorFromHex(hex),
+                border: hex == selectedHex
+                    ? Border.all(color: NotelColors.textPrimary, width: 2.5)
+                    : Border.all(
+                        color: NotelColors.textSecondary
+                            .withValues(alpha: 0.25)),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   /// Native delete: `DELETE /api/habits/{id}` → re-fetch on success.
   /// Serialized with every other habit write (Vera B3).
   Future<void> _deleteHabit(HabitDto habit) async {
@@ -537,6 +920,12 @@ class _HabitsScreenState extends State<HabitsScreen> {
                     ? h.logs.where((l) => l != today).toList()
                     : [...h.logs, today],
                 targetTime: h.targetTime,
+                // §2.1: the optimistic reconstruction carries the
+                // color and creation date through — dropping them
+                // would repaint the card in its fallback color and
+                // lose the mosaic's pre-creation absent cells.
+                color: h.color,
+                createdAt: h.createdAt,
               )
             else
               h,
@@ -591,7 +980,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
           onPressed: () => Navigator.of(context).pop(),
         ),
         title: Text(
-          'Daily Habits',
+          'Habits',
           style: TextStyle(
             fontSize: 20,
             fontWeight: FontWeight.bold,
@@ -689,121 +1078,86 @@ class _HabitsScreenState extends State<HabitsScreen> {
     }
 
     final overallStreak = overallHabitStreak(_habits);
-    final subtitle = _habits.isEmpty
-        ? 'No habits yet. Add your first habit above to get started.'
-        : checkedCount == _habits.length
-            ? 'All done today! Amazing work 🎉'
-            : 'Keep it up. You\'re on a roll!';
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _addField(),
-          _addTimeChip(),
-          const SizedBox(height: 16),
-          if (overallStreak > 0) ...[
-            _streakBanner(overallStreak),
-            const SizedBox(height: 12),
-          ],
-          Text(
-            subtitle,
-            style: TextStyle(
-              color: NotelColors.textSecondary,
-              fontSize: 13,
-            ),
-          ),
-          const SizedBox(height: 8),
-          // Progress bar (native: 4dp, CircleShape clip).
-          ClipRRect(
-            borderRadius: BorderRadius.circular(2),
-            child: SizedBox(
-              height: 4,
-              child: LinearProgressIndicator(
-                value: progressRatio,
-                backgroundColor:
-                    NotelColors.surfaceHigh.withValues(alpha: 0.1),
-                valueColor: AlwaysStoppedAnimation<Color>(
-                  progressRatio == 1.0
-                      ? NotelColors.success
-                      : NotelColors.primary,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 20),
-          Expanded(
-            child: _habits.isEmpty ? _emptyState() : _habitGrid(),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// The inline add field pinned at the top of the screen (native):
-  /// placeholder "Add new routine habit...", the add IconButton
-  /// (spinner while loading) or IME Done submits.
-  Widget _addField() {
-    return Row(
+    // Mosaic package (§2.6): the body scrolls as ONE list — streak
+    // banner (when the overall streak is alive) → progress bar →
+    // grid → dashed add button. The pre-package subtitle line and
+    // the pinned inline add field are gone; creation lives behind
+    // the add button's sheet (§2.5).
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
       children: [
-        Expanded(
-          child: TextField(
-            controller: _addController,
-            style: TextStyle(
-              color: NotelColors.textPrimary,
-              fontSize: 14,
-            ),
-            decoration: InputDecoration(
-              hintText: 'Add new routine habit...',
-              hintStyle: TextStyle(
-                color: NotelColors.textSecondary,
-                fontSize: 14,
+        if (overallStreak > 0) ...[
+          _streakBanner(overallStreak),
+          const SizedBox(height: 12),
+        ],
+        // Progress bar (native: 4dp, CircleShape clip).
+        ClipRRect(
+          borderRadius: BorderRadius.circular(2),
+          child: SizedBox(
+            height: 4,
+            child: LinearProgressIndicator(
+              value: progressRatio,
+              backgroundColor:
+                  NotelColors.surfaceHigh.withValues(alpha: 0.1),
+              valueColor: AlwaysStoppedAnimation<Color>(
+                progressRatio == 1.0
+                    ? NotelColors.success
+                    : NotelColors.primary,
               ),
-              filled: true,
-              fillColor: NotelColors.surfaceHigh.withValues(alpha: 0.1),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: BorderSide.none,
-              ),
-              contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16, vertical: 12),
             ),
-            textInputAction: TextInputAction.done,
-            onSubmitted: (_) => _addHabit(),
           ),
         ),
-        const SizedBox(width: 8),
-        if (_adding)
-          const SizedBox(
-            width: 40,
-            height: 40,
-            child: Padding(
-              padding: EdgeInsets.all(8),
-              child: CircularProgressIndicator(
-                  color: NotelColors.primary, strokeWidth: 2),
-            ),
-          )
-        else
-          IconButton(
-            icon: const Icon(
-              Icons.add_circle,
-              color: NotelColors.primary,
-              size: 28,
-              semanticLabel: 'Add habit',
-            ),
-            onPressed: _writing ? null : _addHabit,
-          ),
+        const SizedBox(height: 20),
+        if (_habits.isEmpty) _emptyState() else ..._habitGridRows(),
+        const SizedBox(height: 16),
+        _addHabitButton(),
       ],
     );
   }
 
-  /// VC 100137 — the add flow's time chip, directly under the add
-  /// field: a schedule icon + 'Anytime' by default (Juno-signed
-  /// label) or the picked time in the user's locale format, with
-  /// a clear (✕) action when a time is set. Tapping opens the
-  /// time picker ([_pickAddTime]).
-  Widget _addTimeChip() {
+  /// Mosaic package (§2.5) — the dashed-border add button under
+  /// the grid (and under the empty state): surface fill, centered
+  /// label, tap opens the creation sheet ([_showCreateSheet]).
+  Widget _addHabitButton() {
+    return CustomPaint(
+      painter: _DashedRRectPainter(
+        color: NotelColors.textSecondary.withValues(alpha: 0.45),
+        radius: 16,
+      ),
+      child: Material(
+        color: NotelColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: _writing ? null : _showCreateSheet,
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            alignment: Alignment.center,
+            child: Text(
+              '+ Add new routine habit...',
+              style: TextStyle(
+                color: NotelColors.textSecondary,
+                fontSize: 13,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// VC 100137 — the add flow's time chip: a schedule icon +
+  /// 'Anytime' by default (Juno-signed label) or the picked time
+  /// in the user's locale format, with a clear (✕) action when a
+  /// time is set. Tapping opens the time picker ([_pickAddTime]).
+  ///
+  /// Mosaic package (§2.5): the chip now lives inside the creation
+  /// sheet; [afterPick] lets the sheet refresh its own state after
+  /// a pick or clear (the sheet's route does not rebuild on this
+  /// screen's setState).
+  Widget _addTimeChip({VoidCallback? afterPick}) {
     return Padding(
       padding: const EdgeInsets.only(top: 8),
       child: InputChip(
@@ -821,32 +1175,39 @@ class _HabitsScreenState extends State<HabitsScreen> {
           ),
         ),
         backgroundColor: NotelColors.surfaceHigh.withValues(alpha: 0.1),
-        onPressed: _writing ? null : _pickAddTime,
+        onPressed: _writing
+            ? null
+            : () async {
+                await _pickAddTime();
+                afterPick?.call();
+              },
         onDeleted: _addTime == null
             ? null
-            : () => setState(() => _addTime = null),
+            : () {
+                setState(() => _addTime = null);
+                afterPick?.call();
+              },
         deleteIconColor: NotelColors.textSecondary,
       ),
     );
   }
 
+  /// Mosaic package (§2.6): the streak banner is a plain surface
+  /// card — the app's [StreakFlame] (never an emoji or a stock
+  /// flame icon), the count in primary text, the subtext in
+  /// secondary text. (Replaces the pre-package orange gradient with
+  /// warning-colored text.)
   Widget _streakBanner(int streak) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(16),
-        gradient: LinearGradient(
-          colors: [
-            NotelColors.warning.withValues(alpha: 0.20),
-            const Color(0xFFFF6B35).withValues(alpha: 0.15),
-          ],
-        ),
+        color: NotelColors.surface,
       ),
       child: Row(
         children: [
-          Icon(Icons.whatshot,
-              color: NotelColors.warning, size: 28),
+          const StreakFlame(lit: true, size: 28),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -855,7 +1216,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
                 Text(
                   '$streak day streak!',
                   style: TextStyle(
-                    color: NotelColors.warning,
+                    color: NotelColors.textPrimary,
                     fontSize: 16,
                     fontWeight: FontWeight.w800,
                   ),
@@ -863,8 +1224,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
                 Text(
                   'You completed every habit $streak day${streak == 1 ? '' : 's'} in a row',
                   style: TextStyle(
-                    color:
-                        NotelColors.warning.withValues(alpha: 0.7),
+                    color: NotelColors.textSecondary,
                     fontSize: 11,
                     fontWeight: FontWeight.w500,
                   ),
@@ -877,13 +1237,17 @@ class _HabitsScreenState extends State<HabitsScreen> {
     );
   }
 
+  /// Mosaic package (§2.6): the empty state's flame is the app's
+  /// [StreakFlame] unlit (never an emoji), and its copy points at
+  /// the add button below the state.
   Widget _emptyState() {
-    return Center(
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 48),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text('🔥', style: TextStyle(fontSize: 48)),
-          SizedBox(height: 16),
+          const StreakFlame(lit: false, size: 48),
+          const SizedBox(height: 16),
           Text(
             'No habits yet',
             style: TextStyle(
@@ -892,9 +1256,9 @@ class _HabitsScreenState extends State<HabitsScreen> {
               fontWeight: FontWeight.bold,
             ),
           ),
-          SizedBox(height: 8),
+          const SizedBox(height: 8),
           Text(
-            'Add your first daily routine above!',
+            'Add your first daily routine below!',
             style: TextStyle(
               color: NotelColors.textSecondary,
               fontSize: 13,
@@ -907,216 +1271,247 @@ class _HabitsScreenState extends State<HabitsScreen> {
     );
   }
 
-  Widget _habitGrid() {
-    final rows = <List<HabitDto>>[];
+  /// The 2-per-row card grid as rows of the body's single scroll
+  /// list (§2.6 — no longer a separately scrolling region).
+  List<Widget> _habitGridRows() {
+    final rows = <Widget>[];
     for (var i = 0; i < _habits.length; i += 2) {
-      rows.add(_habits.sublist(
-          i, i + 2 > _habits.length ? _habits.length : i + 2));
+      if (i > 0) rows.add(const SizedBox(height: 10));
+      final first = _habits[i];
+      final second = i + 1 < _habits.length ? _habits[i + 1] : null;
+      rows.add(Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: _habitCard(first)),
+          const SizedBox(width: 10),
+          if (second != null)
+            Expanded(child: _habitCard(second))
+          else
+            const Spacer(),
+        ],
+      ));
     }
-    return ListView.separated(
-      padding: const EdgeInsets.only(bottom: 110),
-      itemCount: rows.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 10),
-      itemBuilder: (context, index) {
-        final row = rows[index];
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(child: _habitCard(row[0])),
-            const SizedBox(width: 10),
-            if (row.length == 2)
-              Expanded(child: _habitCard(row[1]))
-            else
-              const Spacer(),
-          ],
-        );
-      },
-    );
+    return rows;
   }
 
+  /// Mosaic package (§2.3) — the habit card: tinted in the habit's
+  /// own color (14% over the surface, 45% border), title +
+  /// schedule line left, [StreakFlame] + count top-right in the
+  /// habit color (always visible), the 9×7 mosaic, and the bottom
+  /// check-in pill. Whole-card tap toggles today (D3); the pill is
+  /// an additional toggle target whose tap wins its own region;
+  /// the schedule row keeps its tap-to-edit-time InkWell; a
+  /// long-press opens the edit sheet (§2.4). No delete button and
+  /// no checked badge live on the card anymore.
   Widget _habitCard(HabitDto habit) {
     final checked = isHabitCheckedToday(habit);
     final streak = habitStreak(habit.logs);
-    final marks = habitDayMarks(habit.logs);
+    final color = habitColorFor(habit);
+    final cells = habitMosaicCells(habit.logs, createdAt: habit.createdAt);
     return GestureDetector(
-      // Card tap toggles today's log (native). The ✕ below is a
-      // separate button and wins its own tap. While a write is in
-      // flight the tap is disabled entirely (Vera B3).
+      // Card tap toggles today's log (native). The pill, the
+      // schedule row, and the edit sheet each win their own gesture
+      // region. While a write is in flight both gestures are
+      // disabled entirely (Vera B3).
       onTap: _writing ? null : () => _toggleHabit(habit),
+      onLongPress: _writing ? null : () => _showEditSheet(habit),
       child: Container(
-      constraints: const BoxConstraints(minHeight: 100),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(20),
-        color: checked
-            ? NotelColors.primary.withValues(alpha: 0.15)
-            : NotelColors.surface,
-        border: Border.all(
-          color: checked
-              ? NotelColors.primary.withValues(alpha: 0.3)
-              : NotelColors.legacyDarkHairlineFaint,
+        constraints: const BoxConstraints(minHeight: 100),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          color: Color.alphaBlend(
+              color.withValues(alpha: 0.14), NotelColors.surface),
+          border: Border.all(color: color.withValues(alpha: 0.45)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        habit.title,
+                        style: TextStyle(
+                          color: NotelColors.textPrimary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                          height: 16 / 13,
+                        ),
+                      ),
+                      // The habit's scheduled time under the title,
+                      // rendered for DISPLAY (locale format, e.g.
+                      // `7:30 AM`; Anytime stays Anytime). The row
+                      // is its own tap target opening the time
+                      // editor (VC 100137) — an InkWell here wins
+                      // the gesture arena over the card's toggle
+                      // GestureDetector, so editing never toggles
+                      // today's log.
+                      InkWell(
+                        key: ValueKey('habit_time_${habit.id}'),
+                        onTap:
+                            _writing ? null : () => _editHabitTime(habit),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.schedule,
+                                size: 11,
+                                color: NotelColors.textSecondary,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                formatHabitTargetTimeForDisplay(
+                                    habit.targetTime, context),
+                                style: TextStyle(
+                                  color: NotelColors.textSecondary,
+                                  fontSize: 10,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                // Top-right streak badge (§2.3): the app's
+                // StreakFlame + the count in the habit color,
+                // visible whether or not today is done.
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    StreakFlame(lit: streak > 0, size: 16),
+                    const SizedBox(width: 3),
+                    Text(
+                      '$streak',
+                      style: TextStyle(
+                        color: color,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            _mosaic(cells, color),
+            const SizedBox(height: 12),
+            _checkInPill(habit, checked, color),
+          ],
         ),
       ),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.start,
+    );
+  }
+
+  /// The 9×7 mosaic (§2.2): 9 week-columns of 7 rounded squares in
+  /// the helper's render order (oldest week left, Monday top).
+  /// Completed = the habit color at full strength; missed = the
+  /// habit color at 20% alpha; absent (pre-creation / future) =
+  /// the habit color at 6% alpha. Carries the package's ship
+  /// marker key.
+  Widget _mosaic(List<HabitMosaicCell> cells, Color color) {
+    Color cellColor(HabitMosaicCellState state) => switch (state) {
+          HabitMosaicCellState.completed => color,
+          HabitMosaicCellState.missed => color.withValues(alpha: 0.20),
+          HabitMosaicCellState.absent => color.withValues(alpha: 0.06),
+        };
+    return Row(
+      key: const ValueKey('habits_mosaic_v1'),
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var col = 0; col < 9; col++)
+          Column(
             children: [
-              _streakBadge(checked, streak),
-              // Native per-card ✕ delete (top-right, no confirmation).
-              IconButton(
-                icon: Icon(
-                  Icons.close,
-                  color: NotelColors.textSecondary,
-                  size: 14,
-                  semanticLabel: 'Delete habit',
+              for (var row = 0; row < 7; row++) ...[
+                if (row > 0) const SizedBox(height: 3),
+                Container(
+                  width: 11,
+                  height: 11,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(2),
+                    color: cellColor(cells[col * 7 + row].state),
+                  ),
                 ),
-                padding: EdgeInsets.zero,
-                constraints:
-                    const BoxConstraints(minWidth: 48, minHeight: 48),
-                onPressed: _writing ? null : () => _deleteHabit(habit),
-              ),
+              ],
             ],
           ),
-          const SizedBox(height: 12),
-          Text(
-            habit.title,
-            style: TextStyle(
-              color: NotelColors.textPrimary,
-              fontSize: 13,
-              fontWeight: FontWeight.bold,
-              height: 16 / 13,
-            ),
-          ),
-          // Native shows the habit's target time under the title
-          // (`habit.target_time ?: "Anytime"` — the DTO already
-          // defaults a missing value to "Anytime"). Round 48:
-          // the Flutter card parsed this field but never rendered
-          // it; restored for native parity.
-          //
-          // VC 100137: the stored value is rendered for DISPLAY
-          // (locale format, e.g. `7:30 AM`; Anytime stays Anytime),
-          // and the row is its own tap target that opens the time
-          // editor — an InkWell here wins the gesture arena over
-          // the card's toggle GestureDetector, exactly like the
-          // delete ✕ above, so editing never toggles today's log.
-          InkWell(
-            key: ValueKey('habit_time_${habit.id}'),
-            onTap: _writing ? null : () => _editHabitTime(habit),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.schedule,
-                    size: 11,
-                    color: NotelColors.textSecondary,
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    formatHabitTargetTimeForDisplay(
-                        habit.targetTime, context),
-                    style: TextStyle(
-                      color: NotelColors.textSecondary,
-                      fontSize: 10,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          _weekDots(marks),
-        ],
-      ),
-      ),
+      ],
     );
   }
 
-  Widget _streakBadge(bool checked, int streak) {
-    final String label;
-    final Color bg;
-    final Color fg;
-    if (checked) {
-      label = '✅';
-      bg = NotelColors.success.withValues(alpha: 0.15);
-      fg = NotelColors.success;
-    } else if (streak > 0) {
-      label = '🔥 $streak';
-      bg = NotelColors.warning.withValues(alpha: 0.15);
-      fg = NotelColors.warning;
-    } else {
-      label = '·';
-      bg = Colors.transparent;
-      fg = NotelColors.textSecondary;
-    }
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(8),
-        color: bg,
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.bold,
-          color: fg,
+  /// The card's bottom pill (§2.3): full-width, radius 999. Done →
+  /// filled with the habit color, "✓ Done"; not done → white fill,
+  /// "Check in". Both states take dark text (the mock's treatment,
+  /// readable on every palette color and on white in both themes).
+  /// The pill's InkWell wins its tap region over the card's toggle
+  /// detector, so a pill tap toggles exactly once.
+  Widget _checkInPill(HabitDto habit, bool checked, Color color) {
+    const ink = Color(0xFF14141C);
+    return Material(
+      color: checked ? color : Colors.white,
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: _writing ? null : () => _toggleHabit(habit),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          alignment: Alignment.center,
+          child: Text(
+            checked ? '✓ Done' : 'Check in',
+            style: const TextStyle(
+              color: ink,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
         ),
       ),
     );
   }
+}
 
-  Widget _weekDots(List<HabitDayMark> marks) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: marks.map((mark) {
-        final Color dotColor;
-        BoxBorder? border;
-        if (mark.completed) {
-          dotColor = NotelColors.primary;
-        } else if (mark.isToday) {
-          dotColor = Colors.transparent;
-          border = Border.all(color: NotelColors.primary);
-        } else {
-          dotColor =
-              NotelColors.textSecondary.withValues(alpha: 0.18);
-        }
-        return Column(
-          children: [
-            Container(
-              width: 14,
-              height: 14,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: dotColor,
-                border: border,
-              ),
-              child: mark.completed
-                  ? const Icon(Icons.check,
-                      color: Colors.white, size: 9)
-                  : null,
-            ),
-            const SizedBox(height: 2),
-            Text(
-              mark.dayLabel,
-              style: TextStyle(
-                fontSize: 8,
-                fontWeight: mark.isToday
-                    ? FontWeight.bold
-                    : FontWeight.normal,
-                color: mark.isToday
-                    ? NotelColors.textPrimary
-                    : NotelColors.textSecondary,
-              ),
-            ),
-          ],
-        );
-      }).toList(),
-    );
+/// Paints a dashed rounded-rect border (the creation button's mock
+/// treatment, §2.5) behind its child.
+class _DashedRRectPainter extends CustomPainter {
+  final Color color;
+  final double radius;
+
+  const _DashedRRectPainter({required this.color, required this.radius});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    final path = Path()
+      ..addRRect(RRect.fromRectAndRadius(
+          Offset.zero & size, Radius.circular(radius)));
+    const dash = 6.0;
+    const gap = 4.0;
+    for (final metric in path.computeMetrics()) {
+      var distance = 0.0;
+      while (distance < metric.length) {
+        final end =
+            distance + dash > metric.length ? metric.length : distance + dash;
+        canvas.drawPath(metric.extractPath(distance, end), paint);
+        distance = end + gap;
+      }
+    }
   }
+
+  @override
+  bool shouldRepaint(_DashedRRectPainter oldDelegate) =>
+      color != oldDelegate.color || radius != oldDelegate.radius;
 }

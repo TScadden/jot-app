@@ -971,17 +971,18 @@ class TabsBackend {
   /// returned and the caller's re-fetch confirms the real row.
   Future<HabitDto?> createHabit(String title,
       {String targetTime = 'Anytime', String? color}) async {
+    final payload = <String, dynamic>{
+      'title': title,
+      'target_time': targetTime,
+    };
+    if (color != null) payload['color'] = color;
     final response = await _sendAuthed((token) => _client.post(
           Uri.parse('$_baseUrl/api/habits'),
           headers: {
             'Authorization': 'Bearer $token',
             'Content-Type': 'application/json',
           },
-          body: jsonEncode({
-            'title': title,
-            'target_time': targetTime,
-            if (color != null) 'color': color,
-          }),
+          body: jsonEncode(payload),
         ));
     if (response == null ||
         (response.statusCode != 200 && response.statusCode != 201)) {
