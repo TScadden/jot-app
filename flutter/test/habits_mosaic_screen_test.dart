@@ -296,6 +296,37 @@ void main() {
           .top
           .color, red.withValues(alpha: 0.45));
     });
+
+    testWidgets(
+        'mosaic missed-cell alpha is per-theme (Vera C-1: light 0.38, '
+        'dark 0.20)', (tester) async {
+      addTearDown(() => NotelColors.setBrightness(Brightness.dark));
+      final server = _Server([
+        {
+          'id': 'h1',
+          'title': 'Missed habit',
+          'logs': <String>[],
+          'color': '#FFD93D',
+        },
+      ]);
+      final yellow = habitColorFromHex('#FFD93D');
+      Color firstCellColor() {
+        final cell = tester.widgetList<Container>(find.descendant(
+          of: find.byKey(const ValueKey('habits_mosaic_v1')),
+          matching: find.byType(Container),
+        )).first;
+        return (cell.decoration! as BoxDecoration).color!;
+      }
+
+      // No logs and no created_at: the oldest cell is missed.
+      NotelColors.setBrightness(Brightness.dark);
+      await _pump(tester, server);
+      expect(firstCellColor(), yellow.withValues(alpha: 0.20));
+
+      NotelColors.setBrightness(Brightness.light);
+      await _pump(tester, server);
+      expect(firstCellColor(), yellow.withValues(alpha: 0.38));
+    });
   });
 
   group('edit sheet (§2.4)', () {
