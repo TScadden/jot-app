@@ -89,6 +89,38 @@ void main() {
       expect(without[0].state, HabitMosaicCellState.missed);
     });
 
+    test('UTC created_at resolves to the LOCAL creation date (Dex C2)',
+        () {
+      // 2026-06-18T03:30:00Z is Jun 17, 9:30 PM in Denver. The DTO
+      // must carry the local date, so Jun 17 is the creation day:
+      // completed with a Jun 17 log, missed without one — never
+      // absent — and Jun 16 stays pre-creation absent.
+      final dto = HabitDto.fromJson({
+        'id': 'h1',
+        'title': 'Water',
+        'logs': <String>[],
+        'created_at': '2026-06-18T03:30:00Z',
+      });
+      expect(dto.createdAt, isNotNull);
+      expect(dto.createdAt!.isUtc, isFalse);
+      expect(dto.createdAt!.year, 2026);
+      expect(dto.createdAt!.month, 6);
+      expect(dto.createdAt!.day, 17);
+
+      final withLog = habitMosaicCells(
+        const ['2026-06-17'],
+        createdAt: dto.createdAt,
+        today: today,
+      );
+      expect(withLog[58].dateString, '2026-06-17');
+      expect(withLog[58].state, HabitMosaicCellState.completed);
+
+      final withoutLog =
+          habitMosaicCells(const [], createdAt: dto.createdAt, today: today);
+      expect(withoutLog[58].state, HabitMosaicCellState.missed);
+      expect(withoutLog[57].state, HabitMosaicCellState.absent); // Jun 16
+    });
+
     test('spring-forward window: Mar 8 2026 present exactly once', () {
       // Monday Mar 9, 2026 — the day after Denver's spring-forward.
       final cells = habitMosaicCells(const [], today: DateTime(2026, 3, 9));
@@ -135,7 +167,9 @@ void main() {
         'created_at': '2026-06-07T12:00:00.000Z',
       });
       expect(full.color, '#4D96FF');
-      expect(full.createdAt, DateTime.utc(2026, 6, 7, 12));
+      // Fix round (Dex C2): a `Z` timestamp parses to LOCAL time.
+      expect(full.createdAt, DateTime.utc(2026, 6, 7, 12).toLocal());
+      expect(full.createdAt!.isUtc, isFalse);
 
       final bare = HabitDto.fromJson({
         'id': 'h1',
@@ -154,12 +188,18 @@ void main() {
       expect(garbage.createdAt, isNull);
     });
 
-    test('stored palette color wins (case tolerant)', () {
+    test('stored palette color wins (exact membership only)', () {
       const habit = HabitDto(id: 'h1', title: 'x', logs: [], color: '#4D96FF');
       expect(habitColorHexFor(habit), '#4D96FF');
       expect(habitColorFor(habit), habitColorFromHex('#4D96FF'));
+      // Fix round (Dex C11 ruling): no trim/case normalization — a
+      // non-canonical stored string is not a palette color and
+      // resolves through the id fallback ('h1' → '#FFB347').
       const lower = HabitDto(id: 'h1', title: 'x', logs: [], color: '#a566ff');
-      expect(habitColorHexFor(lower), '#A566FF');
+      expect(habitColorHexFor(lower), '#FFB347');
+      const padded =
+          HabitDto(id: 'h1', title: 'x', logs: [], color: ' #A566FF ');
+      expect(habitColorHexFor(padded), '#FFB347');
     });
 
     test('fallback is deterministic by id and stable across calls', () {
