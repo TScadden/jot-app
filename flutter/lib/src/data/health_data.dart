@@ -139,8 +139,15 @@ class HabitDto {
           : const [],
       targetTime: target ?? 'Anytime',
       color: map['color']?.toString(),
-      createdAt:
-          createdRaw == null ? null : DateTime.tryParse(createdRaw),
+      // Fix round (Dex C2, P0): the server's `created_at` is a
+      // TIMESTAMPTZ rendered with a `Z` suffix — parsing it bare
+      // keeps the value in UTC, and the mosaic (§2.2) reads the
+      // creation date from its year/month/day fields, which must
+      // be the LOCAL date. Convert at parse so every consumer sees
+      // local time.
+      createdAt: createdRaw == null
+          ? null
+          : DateTime.tryParse(createdRaw)?.toLocal(),
     );
   }
 }
