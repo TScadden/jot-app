@@ -460,11 +460,22 @@ class _HabitsScreenState extends State<HabitsScreen> {
   /// after a successful add. Returns true when the habit was
   /// created (the sheet closes on true; a rejected blank and a
   /// failed create both return false and keep the sheet open).
-  Future<bool> _addHabit() async {
+  ///
+  /// Fix round (Dex C8): the creation sheet passes [onError] so a
+  /// failed create surfaces INLINE in the sheet instead of on the
+  /// screen's SnackBar behind the modal, and [onPendingChanged] so
+  /// the sheet rebuilds its own pending state (spinner / disabled
+  /// submit) while the create is in flight — the screen's setState
+  /// does not rebuild the sheet's route.
+  Future<bool> _addHabit({
+    void Function(String message)? onError,
+    VoidCallback? onPendingChanged,
+  }) async {
     final title = _addController.text.trim();
     if (title.isEmpty || _writing) return false;
     _writing = true;
     setState(() => _adding = true);
+    onPendingChanged?.call();
     try {
       final created = await _backend.createHabit(
         title,
@@ -475,8 +486,13 @@ class _HabitsScreenState extends State<HabitsScreen> {
       );
       if (!mounted) return false;
       if (created == null) {
-        _showError(
-            'Could not add that habit. Check your connection and try again.');
+        const message =
+            'Could not add that habit. Check your connection and try again.';
+        if (onError != null) {
+          onError(message);
+        } else {
+          _showError(message);
+        }
         return false;
       }
       _addController.clear();
@@ -490,6 +506,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
     } finally {
       _writing = false;
       if (mounted) setState(() => _adding = false);
+      onPendingChanged?.call();
     }
   }
 
@@ -592,10 +609,23 @@ class _HabitsScreenState extends State<HabitsScreen> {
   /// The PATCH leg of the edit sheet's color row (§2.4), serialized
   /// via [_writing] exactly like [_saveHabitTime]. On success the
   /// list refreshes (which also re-syncs the notification
-  /// projection, [_refresh]); on failure the established error
-  /// SnackBar shows and the old color stands. Returns whether the
-  /// save landed, so the sheet can reflect (or revert) its ring.
-  Future<bool> _saveHabitColor(HabitDto habit, String colorHex) async {
+  /// projection, [_refresh]); on failure the old color stands and
+  /// the error surfaces — INLINE in the edit sheet when [onError]
+  /// is given (fix round, Dex C8/C9: the screen's SnackBar sits
+  /// behind the modal), else via the established SnackBar. Returns
+  /// whether the save landed, so the sheet can reflect (or revert)
+  /// its ring.
+  ///
+  /// Fix round (Dex C5/C9): on PATCH success the new color is
+  /// applied to the local list IMMEDIATELY (DTO rebuild), before
+  /// the refresh — a failed refresh then preserves the NEW color
+  /// on the card instead of silently leaving the stale one until
+  /// some later successful refresh.
+  Future<bool> _saveHabitColor(
+    HabitDto habit,
+    String colorHex, {
+    void Function(String message)? onError,
+  }) async {
     if (_writing) return false;
     _writing = true;
     setState(() {});
@@ -606,10 +636,31 @@ class _HabitsScreenState extends State<HabitsScreen> {
       );
       if (!mounted) return false;
       if (!ok) {
-        _showError(
-            'Could not save that color. Check your connection and try again.');
+        const message =
+            'Could not save that color. Check your connection and try again.';
+        if (onError != null) {
+          onError(message);
+        } else {
+          _showError(message);
+        }
         return false;
       }
+      setState(() {
+        _habits = [
+          for (final h in _habits)
+            if (h.id == habit.id)
+              HabitDto(
+                id: h.id,
+                title: h.title,
+                logs: h.logs,
+                targetTime: h.targetTime,
+                color: colorHex,
+                createdAt: h.createdAt,
+              )
+            else
+              h,
+        ];
+      });
       _backend.invalidateSyncPull();
       await _refresh();
       return true;
@@ -627,112 +678,165 @@ class _HabitsScreenState extends State<HabitsScreen> {
   /// via [_saveHabitColor]; the ring reflects the new color after
   /// the refresh), and a 'Delete habit' row → [_deleteHabit]
   /// exactly as before. Every write goes through the [_writing]
-  /// lock; failures show the established error SnackBars.
+  /// lock. Fix round (Dex C8/C9): a failed color save surfaces
+  /// inline in the sheet, and rows that trigger writes check
+  /// [_writing] BEFORE closing the sheet, so a tap during a write
+  /// never closes the sheet on an action that will not run.
   Future<void> _showEditSheet(HabitDto habit) async {
     if (_writing) return;
     var selectedHex = habitColorHexFor(habit);
+    // Fix round (Dex C9): swatch taps compare against the habit's
+    // STORED canonical color, not the displayed selection — a
+    // legacy habit (color null) displays its id-fallback color
+    // ringed, and tapping that ringed swatch must PATCH it so the
+    // fallback becomes the stored value.
+    var storedHex = canonicalHabitColor(habit.color);
+    String? colorError;
     await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: NotelColors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (sheetContext) => StatefulBuilder(
-        builder: (sheetContext, setSheetState) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  habit.title,
-                  style: TextStyle(
-                    color: NotelColors.textPrimary,
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                  ),
+        // Fix round (Dex C8/C9): the sheet SCROLLS (viewInsets-aware)
+        // so every row stays reachable in short viewports.
+        builder: (sheetContext, setSheetState) => Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.viewInsetsOf(sheetContext).bottom,
+          ),
+          child: SingleChildScrollView(
+            child: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      habit.title,
+                      style: TextStyle(
+                        color: NotelColors.textPrimary,
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.schedule,
+                          color: NotelColors.textSecondary, size: 20),
+                      title: Text(
+                        'Pick a time',
+                        style: TextStyle(
+                            color: NotelColors.textPrimary, fontSize: 14),
+                      ),
+                      subtitle: Text(
+                        formatHabitTargetTimeForDisplay(
+                            habit.targetTime, sheetContext),
+                        style: TextStyle(
+                            color: NotelColors.textSecondary, fontSize: 12),
+                      ),
+                      onTap: () async {
+                        // Fix round (Dex C9): a write in flight drops
+                        // the tap WITHOUT closing the sheet — never
+                        // close on an action that will not run.
+                        if (_writing) return;
+                        Navigator.of(sheetContext).pop();
+                        final picked = await showTimePicker(
+                          context: context,
+                          initialTime:
+                              habitTargetTimeOfDay(habit.targetTime) ??
+                                  TimeOfDay.now(),
+                        );
+                        if (picked == null || !mounted) return;
+                        await _saveHabitTime(
+                            habit, formatHabitTargetTimeForStorage(picked));
+                      },
+                    ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.schedule,
+                          color: NotelColors.textSecondary, size: 20),
+                      title: Text(
+                        'Anytime',
+                        style: TextStyle(
+                            color: NotelColors.textPrimary, fontSize: 14),
+                      ),
+                      onTap: () async {
+                        if (_writing) return;
+                        Navigator.of(sheetContext).pop();
+                        await _saveHabitTime(habit, kHabitAnytime);
+                      },
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Color',
+                      style: TextStyle(
+                        color: NotelColors.textSecondary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    _colorSwatches(
+                      selectedHex: selectedHex,
+                      onPick: (hex) async {
+                        if (hex == storedHex || _writing) return;
+                        final previous = selectedHex;
+                        setSheetState(() {
+                          selectedHex = hex;
+                          colorError = null;
+                        });
+                        final ok = await _saveHabitColor(
+                          habit,
+                          hex,
+                          onError: (message) {
+                            if (sheetContext.mounted) {
+                              setSheetState(() => colorError = message);
+                            }
+                          },
+                        );
+                        if (ok) {
+                          storedHex = hex;
+                        } else if (sheetContext.mounted) {
+                          setSheetState(() => selectedHex = previous);
+                        }
+                      },
+                    ),
+                    // Fix round (Dex C8/C9): a failed color save
+                    // surfaces INLINE in this sheet, not on the
+                    // screen's SnackBar behind the modal.
+                    if (colorError != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        colorError!,
+                        style: TextStyle(
+                          color: NotelColors.palette.error,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.delete_outline,
+                          color: NotelColors.palette.error, size: 20),
+                      title: Text(
+                        'Delete habit',
+                        style: TextStyle(
+                            color: NotelColors.palette.error, fontSize: 14),
+                      ),
+                      onTap: () async {
+                        if (_writing) return;
+                        Navigator.of(sheetContext).pop();
+                        await _deleteHabit(habit);
+                      },
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 8),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.schedule,
-                      color: NotelColors.textSecondary, size: 20),
-                  title: Text(
-                    'Pick a time',
-                    style: TextStyle(
-                        color: NotelColors.textPrimary, fontSize: 14),
-                  ),
-                  subtitle: Text(
-                    formatHabitTargetTimeForDisplay(
-                        habit.targetTime, sheetContext),
-                    style: TextStyle(
-                        color: NotelColors.textSecondary, fontSize: 12),
-                  ),
-                  onTap: () async {
-                    Navigator.of(sheetContext).pop();
-                    final picked = await showTimePicker(
-                      context: context,
-                      initialTime: habitTargetTimeOfDay(habit.targetTime) ??
-                          TimeOfDay.now(),
-                    );
-                    if (picked == null || !mounted) return;
-                    await _saveHabitTime(
-                        habit, formatHabitTargetTimeForStorage(picked));
-                  },
-                ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.schedule,
-                      color: NotelColors.textSecondary, size: 20),
-                  title: Text(
-                    'Anytime',
-                    style: TextStyle(
-                        color: NotelColors.textPrimary, fontSize: 14),
-                  ),
-                  onTap: () async {
-                    Navigator.of(sheetContext).pop();
-                    await _saveHabitTime(habit, kHabitAnytime);
-                  },
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Color',
-                  style: TextStyle(
-                    color: NotelColors.textSecondary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                _colorSwatches(
-                  selectedHex: selectedHex,
-                  onPick: (hex) async {
-                    if (hex == selectedHex || _writing) return;
-                    final previous = selectedHex;
-                    setSheetState(() => selectedHex = hex);
-                    final ok = await _saveHabitColor(habit, hex);
-                    if (!ok && sheetContext.mounted) {
-                      setSheetState(() => selectedHex = previous);
-                    }
-                  },
-                ),
-                const SizedBox(height: 8),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.delete_outline,
-                      color: NotelColors.palette.error, size: 20),
-                  title: Text(
-                    'Delete habit',
-                    style: TextStyle(
-                        color: NotelColors.palette.error, fontSize: 14),
-                  ),
-                  onTap: () async {
-                    Navigator.of(sheetContext).pop();
-                    await _deleteHabit(habit);
-                  },
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -750,6 +854,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
   /// keeps the user's input in front of them.
   Future<void> _showCreateSheet() async {
     if (_writing) return;
+    String? createError;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -758,88 +863,124 @@ class _HabitsScreenState extends State<HabitsScreen> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (sheetContext) => StatefulBuilder(
-        builder: (sheetContext, setSheetState) => Padding(
-          padding: EdgeInsets.only(
-            left: 16,
-            right: 16,
-            top: 16,
-            bottom: MediaQuery.viewInsetsOf(sheetContext).bottom + 24,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TextField(
-                controller: _addController,
-                autofocus: true,
-                style: TextStyle(
-                  color: NotelColors.textPrimary,
-                  fontSize: 14,
+        builder: (sheetContext, setSheetState) {
+          // Fix round (Dex C8): BOTH submit paths (button + IME
+          // Done) share this handler. The success pop requires the
+          // sheet route to still be CURRENT, not merely mounted —
+          // the sheet's context stays mounted through its exit
+          // animation, and popping then would pop the Habits
+          // screen underneath. The pending state and create errors
+          // are the sheet's own: [_addHabit]'s callbacks rebuild
+          // this sheet and route the failure here (inline), never
+          // to the screen's SnackBar behind the modal.
+          Future<void> submit() async {
+            setSheetState(() => createError = null);
+            final ok = await _addHabit(
+              onError: (message) {
+                if (sheetContext.mounted) {
+                  setSheetState(() => createError = message);
+                }
+              },
+              onPendingChanged: () {
+                if (sheetContext.mounted) setSheetState(() {});
+              },
+            );
+            if (!ok) return;
+            if (sheetContext.mounted &&
+                (ModalRoute.of(sheetContext)?.isCurrent ?? false)) {
+              Navigator.of(sheetContext).pop();
+            }
+          }
+
+          // Fix round (Dex C8/C9): the sheet SCROLLS
+          // (viewInsets-aware) so the submit stays reachable with
+          // the keyboard up or in a short viewport.
+          return Padding(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.viewInsetsOf(sheetContext).bottom,
+            ),
+            child: SingleChildScrollView(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: _addController,
+                      autofocus: true,
+                      style: TextStyle(
+                        color: NotelColors.textPrimary,
+                        fontSize: 14,
+                      ),
+                      decoration: InputDecoration(
+                        hintText: 'Add new routine habit...',
+                        hintStyle: TextStyle(
+                          color: NotelColors.textSecondary,
+                          fontSize: 14,
+                        ),
+                        filled: true,
+                        fillColor:
+                            NotelColors.surfaceHigh.withValues(alpha: 0.1),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          borderSide: BorderSide.none,
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 12),
+                      ),
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => submit(),
+                    ),
+                    _addTimeChip(afterPick: () => setSheetState(() {})),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Color',
+                      style: TextStyle(
+                        color: NotelColors.textSecondary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    _colorSwatches(
+                      selectedHex: _addColorHex,
+                      onPick: (hex) =>
+                          setSheetState(() => _addColorHex = hex),
+                    ),
+                    if (createError != null) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        createError!,
+                        style: TextStyle(
+                          color: NotelColors.palette.error,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed: _adding ? null : submit,
+                        style: FilledButton.styleFrom(
+                            backgroundColor: NotelColors.primary),
+                        child: _adding
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                    color: Colors.white, strokeWidth: 2),
+                              )
+                            : const Text('Add habit'),
+                      ),
+                    ),
+                  ],
                 ),
-                decoration: InputDecoration(
-                  hintText: 'Add new routine habit...',
-                  hintStyle: TextStyle(
-                    color: NotelColors.textSecondary,
-                    fontSize: 14,
-                  ),
-                  filled: true,
-                  fillColor:
-                      NotelColors.surfaceHigh.withValues(alpha: 0.1),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    borderSide: BorderSide.none,
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 16, vertical: 12),
-                ),
-                textInputAction: TextInputAction.done,
-                onSubmitted: (_) async {
-                  if (await _addHabit() && sheetContext.mounted) {
-                    Navigator.of(sheetContext).pop();
-                  }
-                },
               ),
-              _addTimeChip(afterPick: () => setSheetState(() {})),
-              const SizedBox(height: 12),
-              Text(
-                'Color',
-                style: TextStyle(
-                  color: NotelColors.textSecondary,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 8),
-              _colorSwatches(
-                selectedHex: _addColorHex,
-                onPick: (hex) => setSheetState(() => _addColorHex = hex),
-              ),
-              const SizedBox(height: 16),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed: _adding
-                      ? null
-                      : () async {
-                          if (await _addHabit() && sheetContext.mounted) {
-                            Navigator.of(sheetContext).pop();
-                          }
-                        },
-                  style: FilledButton.styleFrom(
-                      backgroundColor: NotelColors.primary),
-                  child: _adding
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                              color: Colors.white, strokeWidth: 2),
-                        )
-                      : const Text('Add habit'),
-                ),
-              ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -1126,7 +1267,10 @@ class _HabitsScreenState extends State<HabitsScreen> {
   /// label, tap opens the creation sheet ([_showCreateSheet]).
   Widget _addHabitButton() {
     return CustomPaint(
-      painter: _DashedRRectPainter(
+      // Fix round (Dex C8): the dashed stroke paints in the
+      // FOREGROUND — as the background painter, the opaque Material
+      // fill covered the stroke's inner half.
+      foregroundPainter: _DashedRRectPainter(
         color: NotelColors.textSecondary.withValues(alpha: 0.45),
         radius: 16,
       ),
@@ -1487,7 +1631,8 @@ class _HabitsScreenState extends State<HabitsScreen> {
 }
 
 /// Paints a dashed rounded-rect border (the creation button's mock
-/// treatment, §2.5) behind its child.
+/// treatment, §2.5) in front of its child (foreground painter, so
+/// the button's fill cannot cover the stroke).
 class _DashedRRectPainter extends CustomPainter {
   final Color color;
   final double radius;
