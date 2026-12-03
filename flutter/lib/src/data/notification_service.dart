@@ -143,6 +143,7 @@ class NotificationBootstrap {
   static void Function()? _migraineTapHandler;
   static void Function()? _reportReadyTapHandler;
   static void Function()? _dailySummaryTapHandler;
+  static void Function(int notificationId)? _friendTapHandler;
 
   /// Whether the foreground plugin.initialize has completed.
   static bool get isInitialized => _initialized;
@@ -189,6 +190,43 @@ class NotificationBootstrap {
     _dailySummaryTapHandler = handler;
   }
 
+  /// Registers the friend-notification tap handler (push
+  /// infrastructure, Dec 3, 2026). The handler receives the server
+  /// notification id and routes to Community (the app flow's
+  /// handler — see main.dart). BOTH friend tap sources funnel
+  /// here: a LOCAL friend notification tap (the surfacer's posts
+  /// carry the `friend_notification:<id>` payload, dispatched by
+  /// [dispatchNotificationResponse] below) and an FCM push tap
+  /// (delivered by the push handler in push_token_service.dart,
+  /// which runs its D-6 bookkeeping first and then calls
+  /// [dispatchFriendTap]).
+  static void registerFriendTapHandler(
+      void Function(int notificationId) handler) {
+    _friendTapHandler = handler;
+  }
+
+  /// The friend payload prefix — mirrors
+  /// `LocalFriendNotifier.payloadPrefix` in
+  /// friend_notification_surfacer.dart (that file imports this
+  /// one, so the constant cannot be shared by import).
+  static const String friendPayloadPrefix = 'friend_notification:';
+
+  /// The server notification id in a friend payload, or null when
+  /// [payload] is not a friend-notification payload.
+  static int? friendNotificationIdFromPayload(String? payload) {
+    if (payload == null || !payload.startsWith(friendPayloadPrefix)) {
+      return null;
+    }
+    return int.tryParse(payload.substring(friendPayloadPrefix.length));
+  }
+
+  /// Delivers a friend tap to the registered handler — the push
+  /// handler's routing entry point (its bookkeeping has already
+  /// run). A no-op when no handler is registered.
+  static void dispatchFriendTap(int notificationId) {
+    _friendTapHandler?.call(notificationId);
+  }
+
   /// Whether the app was LAUNCHED (terminated state) by a Daily
   /// Summary tap — the cold-start equivalent of the dispatch
   /// branch below, mirroring
@@ -231,6 +269,12 @@ class NotificationBootstrap {
     }
     if (LocalDailyScoreReadyNotifier.isScorePayload(payload)) {
       _scoreTapHandler?.call(payload!);
+      return;
+    }
+    final friendId = friendNotificationIdFromPayload(payload);
+    if (friendId != null) {
+      _friendTapHandler?.call(friendId);
+      return;
     }
     // Anything else: the reminder service's previous no-op
     // behavior — reminder taps carry no routing.
@@ -277,6 +321,7 @@ class NotificationBootstrap {
     _migraineTapHandler = null;
     _reportReadyTapHandler = null;
     _dailySummaryTapHandler = null;
+    _friendTapHandler = null;
   }
 }
 

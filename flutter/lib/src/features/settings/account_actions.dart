@@ -11,6 +11,7 @@ import 'package:tabs_lab/src/data/onboarding_sync_outbox.dart';
 import 'package:tabs_lab/src/data/lean_test_session.dart';
 import 'package:tabs_lab/src/data/migraine_attack_store.dart';
 import 'package:tabs_lab/src/data/migraine_notification.dart';
+import 'package:tabs_lab/src/data/push_token_service.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/quick_log_cache.dart';
@@ -438,6 +439,17 @@ class AccountActions {
     // later captures the new generation and runs normally).
     LogEntryOutbox.instance.beginSignOut();
     OnboardingSyncOutbox.instance.beginSignOut();
+    // Push infrastructure (Dec 3, 2026): unregister this device's
+    // push token while the session still exists — the DELETE is an
+    // authed call, so it must land before the revoke + wipe below.
+    // Bounded by the same envelope as the revoke so sign-out keeps
+    // its deadline; best-effort (PushTokenService never throws,
+    // and its local deleteToken runs even if the DELETE fails).
+    try {
+      await PushTokenService.instance
+          .unregisterCurrentToken()
+          .timeout(revokeTimeout, onTimeout: () {});
+    } catch (_) {}
     // Bounded (logout-sync fix): the pre-fix revoke await had NO
     // timeout — its unbounded secure-storage reads could park
     // logout forever. The backend bounds its own legs internally;
