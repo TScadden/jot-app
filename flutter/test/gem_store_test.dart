@@ -602,29 +602,35 @@ void main() {
             .reactionPlaying,
         isTrue,
       );
-      // Mid-reaction (620 ms, step index 5) each layer renders
-      // its own per-variant reaction frame for that step — the
-      // equipped Rose body, the default chair and book.
+      // Mid-reaction (620 ms = slot 14) the body renders the
+      // equipped Rose colorway's B-segment frame for that slot
+      // (batch table: slot 14 → unique 13); the chair and book
+      // render their stills and the hands layer sits above the
+      // book, exactly as at rest (Variant B, Dec 2, 2026).
       await tester.pump(const Duration(milliseconds: 620));
-      String reactionAssetOf(Key key) {
+      String assetOf(Key key) {
         final image = tester.widget<Image>(find.byKey(key));
         return (image.image as AssetImage).assetName;
       }
 
       expect(
-        reactionAssetOf(const ValueKey('layered_reaction_bandit')),
-        'assets/bandit_store/reaction_bandit_rose_s5.webp',
+        assetOf(const ValueKey('layered_reaction_bandit')),
+        'assets/bandit_store/reaction_bandit_rose_u13.webp',
       );
       expect(
-        reactionAssetOf(const ValueKey('layered_reaction_chair')),
-        'assets/bandit_store/reaction_chair_classic_s5.webp',
+        assetOf(const ValueKey('layered_chair')),
+        'assets/bandit_store/chair_classic.webp',
       );
       expect(
-        reactionAssetOf(const ValueKey('layered_reaction_book')),
-        'assets/bandit_store/reaction_book_purple_s5.webp',
+        assetOf(const ValueKey('layered_book')),
+        'assets/bandit_store/book_purple.webp',
+      );
+      expect(
+        assetOf(const ValueKey('layered_bandit_hands')),
+        'assets/bandit_store/bandit_hands_rose.webp',
       );
       // After tapDuration the slot is back to the plain layered
-      // view: reaction off and no reaction frames remain.
+      // view: reaction off and no reaction frame remains.
       await tester.pump(const Duration(milliseconds: 700));
       expect(
         tester
@@ -634,10 +640,10 @@ void main() {
       );
       expect(find.byKey(const ValueKey('layered_reaction_bandit')),
           findsNothing);
-      expect(find.byKey(const ValueKey('layered_reaction_chair')),
-          findsNothing);
-      expect(find.byKey(const ValueKey('layered_reaction_book')),
-          findsNothing);
+      expect(
+        assetOf(const ValueKey('layered_bandit_base')),
+        'assets/bandit_store/bandit_rose.webp',
+      );
       await tester.pumpWidget(const MaterialApp(home: SizedBox()));
     });
 

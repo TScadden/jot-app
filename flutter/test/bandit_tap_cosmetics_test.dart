@@ -6,28 +6,34 @@ import 'package:tabs_lab/src/data/cosmetics_service.dart';
 import 'package:tabs_lab/src/features/home/bandit_reading_slot.dart';
 import 'package:tabs_lab/src/features/home/layered_bandit_view.dart';
 
-/// Bandit tap reaction with cosmetics equipped (Dec 1, 2026) —
-/// acceptance coverage for the layered reaction that replaced
-/// the Nov 27 Otto deferral (taps with any cosmetic equipped did
-/// nothing). Revision round 4: the reaction is per-layer
-/// authored animation — each layer renders its OWN per-variant
-/// reaction frames (tool/generate_bandit_reaction.py), stepped
-/// by the one _reactionStep in LayeredBanditView; there is no
-/// group transform and no chair follow transform anywhere in
-/// the reaction path:
+/// Bandit tap reaction with cosmetics equipped — Variant B
+/// (blink + ear flick), founder-approved Dec 2, 2026
+/// (SHIP-STAGE). While the reaction plays, the
+/// [BanditTapReaction] table steps the BODY layer through the
+/// equipped colorway's B-segment frames (30 slots, 42/42/41 ms
+/// repeating, exactly 1250 ms); the frames carry the blink, so
+/// the eye-band patch is suppressed, and the chair / book /
+/// shades layers render their stills while the hands layer
+/// renders above the book exactly as at rest. Coverage:
 ///
-/// * the BanditTapReaction table sums to exactly
-///   BanditReadingSlot.tapDuration (1250 ms), its depth column
-///   peaks at 0.035 across the two state-4 steps;
+/// * the table: 30 steps, durations 42/42/41 repeating summing
+///   to exactly BanditReadingSlot.tapDuration; the slot→unique
+///   maps pinned to the measured tables (Original AND the
+///   shared batch table the other four colorways resolve to);
+/// * the stepper walks all 30 slots in order for the Original
+///   and for a batch colorway, asserting the body assetName at
+///   every slot — including an ascent frame, the peak (slot
+///   15), and the descent-only slot 19 (Original unique 17,
+///   batch unique 13);
+/// * hands layer present above the book in stack order at rest
+///   AND during the reaction; eye patch suppressed while
+///   reacting, present at rest;
 /// * a tap plays the reaction for a fully mixed look (incl.
 ///   shades) and for looks where ONLY bandit / chair / book /
-///   shades is non-default — at each step every layer's frame
-///   is that layer's equipped variant's asset for that step
-///   (asserted at an early step AND at the peak, V-R4-3);
+///   shades is non-default;
 /// * a mid-reaction re-tap does not restart the reaction — it
 ///   ends 1250 ms after the FIRST tap;
-/// * after 1250 ms the slot is back to the plain layered view
-///   (shipped stills, no reaction frames, no eye patch);
+/// * after 1250 ms the slot is back to the plain layered view;
 /// * reduced motion: no reaction, taps do nothing.
 void main() {
   CosmeticsService serviceWith(BanditSelection selection) {
@@ -63,15 +69,49 @@ void main() {
     return (image.image as AssetImage).assetName;
   }
 
-  void expectNoTransforms(WidgetTester tester) {
-    expect(
+  /// The body asset the B table predicts for [slot] of the
+  /// colorway [suffix]: the master still for unique 0, the
+  /// stored reaction frame otherwise.
+  String bodyAssetFor(String suffix, int slot) {
+    final unique = BanditTapReaction.uniqueAt(suffix, slot);
+    return unique == 0
+        ? 'assets/bandit_store/bandit_$suffix.webp'
+        : 'assets/bandit_store/reaction_bandit_${suffix}_u'
+            '${unique.toString().padLeft(2, '0')}.webp';
+  }
+
+  /// Keys of the layered stack's Image children, bottom to top.
+  List<String> stackOrder(WidgetTester tester) {
+    final stack = tester.widget<Stack>(
       find.descendant(
         of: find.byType(LayeredBanditView),
-        matching: find.byType(Transform),
+        matching: find.byType(Stack),
       ),
-      findsNothing,
-      reason: 'no Transform may exist in the layered view',
     );
+    return [
+      for (final child in stack.children)
+        if (child is Image && child.key is ValueKey<String>)
+          (child.key! as ValueKey<String>).value,
+    ];
+  }
+
+  void expectHandsAboveBook(WidgetTester tester) {
+    final order = stackOrder(tester);
+    final book = order.indexOf('layered_book');
+    final hands = order.indexOf('layered_bandit_hands');
+    expect(book, greaterThanOrEqualTo(0), reason: 'book in stack: $order');
+    expect(hands, greaterThan(book),
+        reason: 'hands render above the book: $order');
+  }
+
+  void expectNoEyePatch(WidgetTester tester) {
+    for (var state = 1; state <= 4; state++) {
+      expect(
+        find.byKey(ValueKey('layered_bandit_eyes_$state')),
+        findsNothing,
+        reason: 'eye patch state $state must be suppressed',
+      );
+    }
   }
 
   Future<void> pumpSlot(
@@ -99,13 +139,32 @@ void main() {
     await tester.pump();
   }
 
+  /// Advances the fake clock from reaction slot [from] to slot
+  /// [to] (the sum of the intervening step durations).
+  Future<void> advanceSlots(WidgetTester tester, int from, int to) async {
+    var ms = 0;
+    for (var i = from; i < to; i++) {
+      ms += BanditTapReaction.stepDurationsMs[i];
+    }
+    await tester.pump(Duration(milliseconds: ms));
+  }
+
   tearDown(() {
     debugBanditSlotMotionOverride = null;
     debugLayeredBanditMotionOverride = null;
   });
 
-  group('BanditTapReaction timeline', () {
-    test('durations sum to exactly 1250 ms == tapDuration', () {
+  group('BanditTapReaction timeline (Variant B)', () {
+    test('30 steps; durations 42/42/41 repeating sum to 1250 ms', () {
+      expect(BanditTapReaction.stepCount, 30);
+      expect(BanditTapReaction.stepDurationsMs, hasLength(30));
+      for (var i = 0; i < 30; i++) {
+        expect(
+          BanditTapReaction.stepDurationsMs[i],
+          [42, 42, 41][i % 3],
+          reason: 'step $i duration',
+        );
+      }
       expect(BanditTapReaction.totalMs, 1250);
       expect(
         BanditTapReaction.totalMs,
@@ -113,30 +172,133 @@ void main() {
       );
     });
 
-    test('shape: 10 steps, state-0 ends, depth peak 0.035', () {
-      final steps = BanditTapReaction.steps;
-      expect(steps, hasLength(10));
-      expect(steps.first.eyeState, 0);
-      expect(steps.first.depth, 0.0);
-      expect(steps.last.eyeState, 0);
-      expect(steps.last.depth, 0.0);
-      for (final s in steps) {
-        expect(s.depth, inInclusiveRange(0.0, 0.035));
+    test('slot→unique maps pinned to the measured tables', () {
+      expect(BanditTapReaction.originalSlotToUnique, [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, //
+        10, 11, 12, 13, 14, 15, 14, 13, 16, 17, //
+        18, 19, 20, 21, 22, 0, 0, 0, 0, 0,
+      ]);
+      expect(BanditTapReaction.batchSlotToUnique, [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, //
+        10, 11, 12, 13, 13, 13, 13, 13, 13, 13, //
+        13, 13, 13, 14, 15, 0, 0, 0, 0, 0,
+      ]);
+      // The Original resolves to its own table; every other
+      // colorway resolves to the shared batch table.
+      expect(BanditTapReaction.slotToUniqueFor('original'),
+          BanditTapReaction.originalSlotToUnique);
+      for (final suffix in ['mint', 'rose', 'sky', 'sunset']) {
+        expect(BanditTapReaction.slotToUniqueFor(suffix),
+            BanditTapReaction.batchSlotToUnique,
+            reason: '$suffix uses the batch table');
       }
-      final maxDepth =
-          steps.map((s) => s.depth).reduce((a, b) => a > b ? a : b);
-      expect(maxDepth, 0.035);
-      // The peak depth (step 5, index 4) and the second-deepest
-      // step (index 5) are exactly the two state-4 steps — the
-      // full blink is held across the deepest warp.
-      final state4 = steps.where((s) => s.eyeState == 4).toList();
-      expect(state4, hasLength(2));
-      expect(steps[4].eyeState, 4);
-      expect(steps[4].depth, 0.035);
-      expect(steps[5].eyeState, 4);
-      expect(steps[5].depth, 0.031);
-      // A smaller second settle dip at step 9 (index 8).
-      expect(steps[8].depth, 0.012);
+      expect(BanditTapReaction.storedFrameCount('original'), 22);
+      for (final suffix in ['mint', 'rose', 'sky', 'sunset']) {
+        expect(BanditTapReaction.storedFrameCount(suffix), 15,
+            reason: '$suffix stores 15 frames');
+      }
+      // The named slots the widget tests assert below.
+      expect(BanditTapReaction.uniqueAt('original', 15), 15);
+      expect(BanditTapReaction.uniqueAt('original', 19), 17);
+      expect(BanditTapReaction.uniqueAt('mint', 15), 13);
+      expect(BanditTapReaction.uniqueAt('mint', 19), 13);
+    });
+  });
+
+  group('stepper walk', () {
+    // A non-default look whose bandit is the ORIGINAL colorway
+    // (only the chair is non-default, so the layered path runs
+    // with the Original's own table).
+    final originalLook = BanditSelection.defaults
+        .withItem(CosmeticCatalog.chairCrimson, CosmeticSlot.chair);
+    final mintLook = BanditSelection.defaults
+        .withItem(CosmeticCatalog.banditMint, CosmeticSlot.bandit);
+
+    for (final (name, look, suffix) in [
+      ('original', originalLook, 'original'),
+      ('mint (batch table)', mintLook, 'mint'),
+    ]) {
+      testWidgets('walks all 30 slots in order — $name', (tester) async {
+        await pumpSlot(tester, look);
+        // At rest: master still body, hands above book.
+        expect(
+          assetOf(const ValueKey('layered_bandit_base'), tester),
+          'assets/bandit_store/bandit_$suffix.webp',
+        );
+        expect(
+          assetOf(const ValueKey('layered_bandit_hands'), tester),
+          'assets/bandit_store/bandit_hands_$suffix.webp',
+        );
+        expectHandsAboveBook(tester);
+
+        await tapBandit(tester);
+        expect(reactionPlaying(tester), isTrue);
+        // Every slot, in order: the body renders the slot's
+        // predicted frame keyed layered_reaction_bandit, the eye
+        // patch stays suppressed, and the hands layer stays
+        // above the book.
+        for (var slot = 0; slot < 30; slot++) {
+          if (slot > 0) await advanceSlots(tester, slot - 1, slot);
+          expect(
+            assetOf(const ValueKey('layered_reaction_bandit'), tester),
+            bodyAssetFor(suffix, slot),
+            reason: '$name slot $slot',
+          );
+          expectNoEyePatch(tester);
+          expectHandsAboveBook(tester);
+          // Chair and book render their stills throughout.
+          expect(
+            assetOf(const ValueKey('layered_chair'), tester),
+            'assets/bandit_store/chair_${look.chair.assetSuffix}.webp',
+          );
+          expect(
+            assetOf(const ValueKey('layered_book'), tester),
+            'assets/bandit_store/book_${look.book.assetSuffix}.webp',
+          );
+        }
+        // Named slots, asserted explicitly: an ascent frame
+        // (slot 3), the peak (slot 15), and the descent-only
+        // slot 19 — Original unique 17, batch unique 13.
+        expect(bodyAssetFor(suffix, 3),
+            'assets/bandit_store/reaction_bandit_${suffix}_u03.webp');
+        expect(
+          bodyAssetFor(suffix, 15),
+          suffix == 'original'
+              ? 'assets/bandit_store/reaction_bandit_original_u15.webp'
+              : 'assets/bandit_store/reaction_bandit_mint_u13.webp',
+        );
+        expect(
+          bodyAssetFor(suffix, 19),
+          suffix == 'original'
+              ? 'assets/bandit_store/reaction_bandit_original_u17.webp'
+              : 'assets/bandit_store/reaction_bandit_mint_u13.webp',
+        );
+        // Run out the clock: back to the rest composite.
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(reactionPlaying(tester), isFalse);
+        expect(find.byKey(const ValueKey('layered_reaction_bandit')),
+            findsNothing);
+        expect(
+          assetOf(const ValueKey('layered_bandit_base'), tester),
+          'assets/bandit_store/bandit_$suffix.webp',
+        );
+        await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      });
+    }
+
+    testWidgets('eye patch present at rest (blink loop)', (tester) async {
+      await pumpSlot(tester, mintLook);
+      expectNoEyePatch(tester);
+      // The blink loop's first blink starts at 2291 ms
+      // (BanditTimeline step 1, eye state 1).
+      await tester.pump(const Duration(milliseconds: 2300));
+      expect(find.byKey(const ValueKey('layered_bandit_eyes_1')),
+          findsOneWidget);
+      expect(
+        assetOf(const ValueKey('layered_bandit_eyes_1'), tester),
+        'assets/bandit_store/bandit_eyes_mint_1.webp',
+      );
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
     });
   });
 
@@ -151,61 +313,56 @@ void main() {
         (tester) async {
       await pumpSlot(tester, mixed);
       expect(reactionPlaying(tester), isFalse);
-      expectNoTransforms(tester);
       expect(find.byKey(const ValueKey('layered_reaction_bandit')),
           findsNothing);
+      expect(
+        assetOf(const ValueKey('layered_shades'), tester),
+        'assets/bandit_store/shades_rose.webp',
+      );
       await tapBandit(tester);
       expect(reactionPlaying(tester), isTrue);
-      // Early step (step 1, ~160 ms in): the body layer renders
-      // its OWN mint frame for step 1 (V-R4-3 step indexing).
-      await tester.pump(const Duration(milliseconds: 160));
+      // Ascent (slot 3 at 125 ms): the body renders mint's u03;
+      // chair / book / shades stills unchanged; no eye patch.
+      await advanceSlots(tester, 0, 3);
       expect(
         assetOf(const ValueKey('layered_reaction_bandit'), tester),
-        'assets/bandit_store/reaction_bandit_mint_s1.webp',
+        'assets/bandit_store/reaction_bandit_mint_u03.webp',
       );
-      expect(find.byKey(const ValueKey('layered_bandit_eyes_1')),
-          findsOneWidget);
-      // Peak (step 5th entry, index 4; 500 ms in): every layer
-      // renders its own equipped variant's s4 frame, the full
-      // blink patch is shown, and no Transform exists.
-      await tester.pump(const Duration(milliseconds: 340));
+      expectNoEyePatch(tester);
+      // Peak (slot 15 at 625 ms): the batch plateau unique 13.
+      await advanceSlots(tester, 3, 15);
       expect(reactionPlaying(tester), isTrue);
       expect(
         assetOf(const ValueKey('layered_reaction_bandit'), tester),
-        'assets/bandit_store/reaction_bandit_mint_s4.webp',
+        'assets/bandit_store/reaction_bandit_mint_u13.webp',
       );
       expect(
-        assetOf(const ValueKey('layered_reaction_chair'), tester),
-        'assets/bandit_store/reaction_chair_crimson_s4.webp',
+        assetOf(const ValueKey('layered_chair'), tester),
+        'assets/bandit_store/chair_crimson.webp',
       );
       expect(
-        assetOf(const ValueKey('layered_reaction_book'), tester),
-        'assets/bandit_store/reaction_book_gold_s4.webp',
+        assetOf(const ValueKey('layered_book'), tester),
+        'assets/bandit_store/book_gold.webp',
       );
       expect(
-        assetOf(const ValueKey('layered_reaction_shades'), tester),
-        'assets/bandit_store/reaction_shades_rose_s4.webp',
+        assetOf(const ValueKey('layered_shades'), tester),
+        'assets/bandit_store/shades_rose.webp',
       );
-      expect(find.byKey(const ValueKey('layered_bandit_eyes_4')),
-          findsOneWidget);
-      expectNoTransforms(tester);
-      // After 1250 ms total: back to the plain layered view —
-      // no reaction frames and no eye patch at rest.
-      await tester.pump(const Duration(milliseconds: 750));
+      expect(
+        assetOf(const ValueKey('layered_bandit_hands'), tester),
+        'assets/bandit_store/bandit_hands_mint.webp',
+      );
+      expectHandsAboveBook(tester);
+      expectNoEyePatch(tester);
+      // After 1250 ms total: back to the plain layered view.
+      await tester.pump(const Duration(milliseconds: 700));
       expect(reactionPlaying(tester), isFalse);
-      for (final key in const [
-        ValueKey('layered_reaction_bandit'),
-        ValueKey('layered_reaction_chair'),
-        ValueKey('layered_reaction_book'),
-        ValueKey('layered_reaction_shades'),
-      ]) {
-        expect(find.byKey(key), findsNothing);
-      }
-      expect(find.byKey(const ValueKey('layered_bandit_eyes_4')),
+      expect(find.byKey(const ValueKey('layered_reaction_bandit')),
           findsNothing);
-      expect(find.byKey(const ValueKey('layered_bandit_eyes_1')),
-          findsNothing);
-      expectNoTransforms(tester);
+      expect(
+        assetOf(const ValueKey('layered_bandit_base'), tester),
+        'assets/bandit_store/bandit_mint.webp',
+      );
       await tester.pumpWidget(const MaterialApp(home: SizedBox()));
     });
 
@@ -215,9 +372,10 @@ void main() {
       await tapBandit(tester);
       await tester.pump(const Duration(milliseconds: 600));
       expect(reactionPlaying(tester), isTrue);
+      // 600 ms in is slot 14 (583–625 ms): batch unique 13.
       expect(
         assetOf(const ValueKey('layered_reaction_bandit'), tester),
-        'assets/bandit_store/reaction_bandit_mint_s5.webp',
+        'assets/bandit_store/reaction_bandit_mint_u13.webp',
       );
       // Second tap mid-reaction: ignored on the layered path too.
       await tapBandit(tester);
@@ -248,29 +406,17 @@ void main() {
         await pumpSlot(tester, entry.value);
         await tapBandit(tester);
         expect(reactionPlaying(tester), isTrue);
-        await tester.pump(const Duration(milliseconds: 500));
-        // At the peak every layer renders its equipped variant's
-        // s4 frame — including the non-default slot's own asset.
+        // Advance to the peak slot (15).
+        await advanceSlots(tester, 0, 15);
         final sel = entry.value;
         expect(
           assetOf(const ValueKey('layered_reaction_bandit'), tester),
-          'assets/bandit_store/reaction_bandit_${sel.bandit.assetSuffix}_s4.webp',
+          bodyAssetFor(sel.bandit.assetSuffix, 15),
+          reason: 'peak body frame for ${sel.bandit.assetSuffix}',
         );
-        expect(
-          assetOf(const ValueKey('layered_reaction_chair'), tester),
-          'assets/bandit_store/reaction_chair_${sel.chair.assetSuffix}_s4.webp',
-        );
-        expect(
-          assetOf(const ValueKey('layered_reaction_book'), tester),
-          'assets/bandit_store/reaction_book_${sel.book.assetSuffix}_s4.webp',
-        );
-        if (sel.shades != null) {
-          expect(
-            assetOf(const ValueKey('layered_reaction_shades'), tester),
-            'assets/bandit_store/reaction_shades_${sel.shades!.assetSuffix}_s4.webp',
-          );
-        }
-        await tester.pump(const Duration(milliseconds: 750));
+        expectNoEyePatch(tester);
+        expectHandsAboveBook(tester);
+        await tester.pump(const Duration(milliseconds: 700));
         expect(reactionPlaying(tester), isFalse);
         expect(find.byKey(const ValueKey('layered_reaction_bandit')),
             findsNothing);
@@ -290,9 +436,7 @@ void main() {
       expect(reactionPlaying(tester), isFalse);
       expect(find.byKey(const ValueKey('layered_reaction_bandit')),
           findsNothing);
-      expect(find.byKey(const ValueKey('layered_bandit_eyes_1')),
-          findsNothing);
-      expectNoTransforms(tester);
+      expectNoEyePatch(tester);
       await tester.pumpWidget(const MaterialApp(home: SizedBox()));
     });
   });

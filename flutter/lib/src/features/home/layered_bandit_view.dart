@@ -70,58 +70,76 @@ abstract final class BanditTimeline {
       steps.fold(0, (sum, s) => sum + s.durationMs);
 }
 
-/// The tap reaction's timeline (Bandit tap cosmetics, Dec 1,
-/// 2026; revision round 4): while the Home slot plays the
-/// reaction, this table drives the eye-band patch state and
-/// indexes each layer's own per-variant reaction frames
-/// (generated offline from the shipped stills by
-/// tool/generate_bandit_reaction.py — see DESIGN-R4). The
-/// [depth] column is a normalized warp-depth parameter
-/// (depth = 1 − the rounds 1–3 squash values): step depth
-/// scales each layer's authored vertical warp field. There
-/// are NO transforms in the reaction path: the body settles
-/// inside a torso/belly band below the head (head, seat rows
-/// and the chair backrest sit in zero-displacement zones),
-/// the chair dimples in its cushion, the book is warped by
-/// the body's exact field, and the shades sit in the head's
-/// zero-field zone. Steps 0 and 9 have depth 0 and render the
-/// shipped stills themselves. Eyes open at rest, one full
-/// blink (state 4) held across the two deepest steps, then a
-/// rebound, a smaller second settle dip, and back to the
-/// exact state-0 composite. Durations sum to exactly 1250 ms
-/// == BanditReadingSlot.tapDuration — the slot's timer owns
-/// the reaction's start/stop; this table only steps while
-/// the slot holds the reaction open. Pinned by
-/// bandit_tap_cosmetics_test.dart and
-/// bandit_reaction_assets_test.dart.
+/// The tap reaction's timeline — Variant B (blink + ear
+/// flick), founder-approved Dec 2, 2026 (SHIP-STAGE): 30
+/// slots at 24 fps stepped by the slot's existing tap timer.
+/// Each slot names a UNIQUE FRAME of the equipped colorway's
+/// B segment; unique 0 IS the colorway's master still, so the
+/// first and last slots render the still itself and the
+/// reaction starts and ends on the exact rest composite.
+///
+/// The slot→unique maps were MEASURED on the approved
+/// segments (spike/seg_ship_B_`<suffix>`): the Original's blink
+/// plateau frames are per-frame AI transplants, so it has 23
+/// uniques (22 stored frames); the four batch colorways'
+/// blink is a pure function of the eye state, so their plateau
+/// collapses to one frame — 16 uniques (15 stored frames) on
+/// one shared table. What reproduces exactly across colorways
+/// is the TIMING: 30 slots, step durations 42/42/41 ms
+/// repeating, summing to exactly 1250 ms ==
+/// BanditReadingSlot.tapDuration — the slot's timer owns the
+/// reaction's start/stop; this table only steps while the
+/// slot holds the reaction open.
+///
+/// The frames carry the blink and the ear flick baked in, so
+/// while the reaction plays the eye-band patch layer is
+/// suppressed and the chair / book / shades layers render
+/// their stills; the hands layer renders above the book
+/// exactly as at rest. Pinned by bandit_tap_cosmetics_test.dart
+/// and bandit_reaction_assets_test.dart.
 abstract final class BanditTapReaction {
-  static const List<({int durationMs, int eyeState, double depth})> steps = [
-    (durationMs: 150, eyeState: 0, depth: 0.000),
-    (durationMs: 80, eyeState: 1, depth: 0.006),
-    (durationMs: 80, eyeState: 2, depth: 0.016),
-    (durationMs: 85, eyeState: 3, depth: 0.027),
-    (durationMs: 140, eyeState: 4, depth: 0.035),
-    (durationMs: 110, eyeState: 4, depth: 0.031),
-    (durationMs: 80, eyeState: 3, depth: 0.019),
-    (durationMs: 80, eyeState: 2, depth: 0.007),
-    (durationMs: 95, eyeState: 1, depth: 0.012),
-    (durationMs: 350, eyeState: 0, depth: 0.000),
+  static const int stepCount = 30;
+
+  /// Step durations: 42/42/41 ms repeating ×10 = 1250 ms.
+  static const List<int> stepDurationsMs = [
+    42, 42, 41, 42, 42, 41, 42, 42, 41, 42, //
+    42, 41, 42, 42, 41, 42, 42, 41, 42, 42, //
+    41, 42, 42, 41, 42, 42, 41, 42, 42, 41,
   ];
 
-  static int get totalMs =>
-      steps.fold(0, (sum, s) => sum + s.durationMs);
-}
+  /// Slot→unique map for the Original colorway (23 uniques;
+  /// uniques 1–22 are stored reaction frames).
+  static const List<int> originalSlotToUnique = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, //
+    10, 11, 12, 13, 14, 15, 14, 13, 16, 17, //
+    18, 19, 20, 21, 22, 0, 0, 0, 0, 0,
+  ];
 
-/// Storage rects (frame coordinates, 832×992) of the per-layer
-/// reaction frames, mirroring [BanditBandRect]'s role for the
-/// eye band. Body and chair frames are full-width bands whose
-/// edges lie in zero-displacement rows; book and shades frames
-/// are bounding-box crops whose edges lie in zero-alpha rows.
-abstract final class BanditReactionRects {
-  static const Rect banditBand = Rect.fromLTWH(0, 456, 832, 300);
-  static const Rect chairBand = Rect.fromLTWH(0, 736, 832, 88);
-  static const Rect bookCrop = Rect.fromLTWH(256, 480, 320, 216);
-  static const Rect shadesCrop = Rect.fromLTWH(176, 264, 480, 140);
+  /// Slot→unique map shared by the batch colorways (mint,
+  /// rose, sky, sunset): 16 uniques; uniques 1–15 are stored
+  /// reaction frames.
+  static const List<int> batchSlotToUnique = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, //
+    10, 11, 12, 13, 13, 13, 13, 13, 13, 13, //
+    13, 13, 13, 14, 15, 0, 0, 0, 0, 0,
+  ];
+
+  static List<int> slotToUniqueFor(String assetSuffix) =>
+      assetSuffix == 'original' ? originalSlotToUnique : batchSlotToUnique;
+
+  /// The unique-frame index [step] renders for the colorway
+  /// named by [assetSuffix].
+  static int uniqueAt(String assetSuffix, int step) =>
+      slotToUniqueFor(assetSuffix)[step];
+
+  /// How many reaction frames are stored for the colorway
+  /// (every unique except 0, which is the master still):
+  /// 22 for the Original, 15 per batch colorway.
+  static int storedFrameCount(String assetSuffix) =>
+      slotToUniqueFor(assetSuffix).toSet().length - 1;
+
+  static int get totalMs =>
+      stepDurationsMs.fold(0, (sum, d) => sum + d);
 }
 
 /// The eye-band rectangle in the 832×992 frame, from the art
@@ -142,7 +160,7 @@ abstract final class BanditBandRect {
 /// Layered Bandit (Gem Store, Nov 27, 2026): ONE widget serving
 /// Home and the store for ANY selection mix. The frame stack is
 /// chair → Bandit base → eye-band patch for the current blink
-/// state → book → shades (when selected), all full-frame
+/// state → book → hands → shades (when selected), all full-frame
 /// 832×992 layers except the eye patches, which are positioned
 /// over [BanditBandRect]. A single timeline stepper drives the
 /// 33-step blink loop ([BanditTimeline]) so every layer stays in
@@ -154,15 +172,15 @@ abstract final class BanditBandRect {
 /// the reading loop (blink only — the v9 audit), so the shades
 /// layer is a static overlay and blinks happen under the lenses.
 ///
-/// Tap reaction (Dec 1, 2026, revision round 4): the Home
+/// Tap reaction (Variant B, Dec 2, 2026 — SHIP-STAGE): the Home
 /// slot may opt in via [LayeredBanditView.reactionPlaying] —
-/// while it plays, the [BanditTapReaction] timeline steps each
-/// layer's own per-variant reaction frames (chair, body, book
-/// and shades are separate assets on the one shared stepper;
-/// there is no group transform and no chair follow transform).
-/// The eye patches remain a runtime layer, stepped by the
-/// same table. At rest the shipped stills render exactly as
-/// before. Store previews never opt in.
+/// while it plays, the [BanditTapReaction] table steps the BODY
+/// layer through the equipped colorway's B-segment frames
+/// (blink + ear flick baked in); the chair / book / shades
+/// layers render their stills, the eye-band patch is suppressed
+/// (the frames carry the blink), and the hands layer renders
+/// above the book exactly as at rest. At rest the shipped stills
+/// render exactly as before. Store previews never opt in.
 class LayeredBanditView extends StatefulWidget {
   final BanditSelection selection;
 
@@ -180,20 +198,20 @@ class LayeredBanditView extends StatefulWidget {
 
   /// Opt-in tap reaction (the Home slot only — Gem Store hero /
   /// card / detail previews leave this false and are unaffected).
-  /// While true, the [BanditTapReaction] timeline supersedes the
-  /// blink loop: the eye-band patch follows the reaction step and
-  /// each layer renders its own per-variant reaction frame for
-  /// that step, all indexed by the one reaction stepper. The
-  /// caller owns the duration — the Home slot passes its
-  /// tap-playing state, driven by BanditReadingSlot.tapDuration.
-  /// When this goes false the reaction state clears and the
-  /// blink loop resumes.
+  /// While true, the [BanditTapReaction] table supersedes the
+  /// blink loop: the body renders the reaction step's B-segment
+  /// frame for the equipped colorway and the eye-band patch is
+  /// suppressed. The caller owns the duration — the Home slot
+  /// passes its tap-playing state, driven by
+  /// BanditReadingSlot.tapDuration. When this goes false the
+  /// reaction state clears and the blink loop resumes.
   final bool reactionPlaying;
 
-  /// Opt-in precache of the equipped selection's reaction frames
-  /// (the Home slot passes true; Gem Store surfaces never do, so
-  /// store cards pay nothing). When set, the view precaches the
-  /// equipped selection's layers × steps 1–8 on first build and
+  /// Opt-in precache of the equipped colorway's stored reaction
+  /// frames (the Home slot passes true; Gem Store surfaces never
+  /// do, so store cards pay nothing). When set, the view
+  /// precaches the equipped colorway's stored frames only (22
+  /// for the Original, 15 per batch colorway) on first build and
   /// on selection change, so step 1 never waits on a decode.
   final bool precacheReaction;
 
@@ -219,14 +237,15 @@ class LayeredBanditView extends StatefulWidget {
       'assets/bandit_store/book_${book.assetSuffix}.webp';
   static String shadesAsset(CosmeticItem shades) =>
       'assets/bandit_store/shades_${shades.assetSuffix}.webp';
-  static String chairReactionAsset(CosmeticItem chair, int step) =>
-      'assets/bandit_store/reaction_chair_${chair.assetSuffix}_s$step.webp';
-  static String banditReactionAsset(CosmeticItem bandit, int step) =>
-      'assets/bandit_store/reaction_bandit_${bandit.assetSuffix}_s$step.webp';
-  static String bookReactionAsset(CosmeticItem book, int step) =>
-      'assets/bandit_store/reaction_book_${book.assetSuffix}_s$step.webp';
-  static String shadesReactionAsset(CosmeticItem shades, int step) =>
-      'assets/bandit_store/reaction_shades_${shades.assetSuffix}_s$step.webp';
+  static String handsAsset(CosmeticItem bandit) =>
+      'assets/bandit_store/bandit_hands_${bandit.assetSuffix}.webp';
+
+  /// The stored B-segment frame for unique-frame index [unique]
+  /// (>= 1) of [bandit]'s colorway. Unique 0 is the master still
+  /// itself — see [banditAsset].
+  static String banditReactionAsset(CosmeticItem bandit, int unique) =>
+      'assets/bandit_store/reaction_bandit_${bandit.assetSuffix}'
+      '_u${unique.toString().padLeft(2, '0')}.webp';
 
   @override
   State<LayeredBanditView> createState() => _LayeredBanditViewState();
@@ -254,21 +273,18 @@ class _LayeredBanditViewState extends State<LayeredBanditView> {
   void _maybePrecacheReaction() {
     if (!widget.precacheReaction) return;
     final s = widget.selection;
-    final key = '${s.bandit.assetSuffix}|${s.chair.assetSuffix}|'
-        '${s.book.assetSuffix}|${s.shades?.assetSuffix}';
+    final key = s.bandit.assetSuffix;
     if (_precachedReactionKey == key) return;
     _precachedReactionKey = key;
-    for (var step = 1; step <= 8; step++) {
-      final assets = <String>[
-        LayeredBanditView.chairReactionAsset(s.chair, step),
-        LayeredBanditView.banditReactionAsset(s.bandit, step),
-        LayeredBanditView.bookReactionAsset(s.book, step),
-        if (s.shades != null)
-          LayeredBanditView.shadesReactionAsset(s.shades!, step),
-      ];
-      for (final asset in assets) {
-        precacheImage(AssetImage(asset), context).catchError((_) {});
-      }
+    // Only the equipped colorway's stored frames (uniques >= 1;
+    // unique 0 is the master still, already on screen at rest).
+    final stored = BanditTapReaction.slotToUniqueFor(key).toSet();
+    for (final unique in stored) {
+      if (unique == 0) continue;
+      precacheImage(
+        AssetImage(LayeredBanditView.banditReactionAsset(s.bandit, unique)),
+        context,
+      ).catchError((_) {});
     }
   }
 
@@ -328,7 +344,7 @@ class _LayeredBanditViewState extends State<LayeredBanditView> {
     _reactionTimer?.cancel();
     _reactionTimer = Timer(
       Duration(
-        milliseconds: BanditTapReaction.steps[_reactionStep].durationMs,
+        milliseconds: BanditTapReaction.stepDurationsMs[_reactionStep],
       ),
       _advanceReaction,
     );
@@ -338,10 +354,10 @@ class _LayeredBanditViewState extends State<LayeredBanditView> {
     _reactionTimer = null;
     if (!mounted) return;
     final next = _reactionStep + 1;
-    if (next >= BanditTapReaction.steps.length) {
-      // The table is exhausted; the final step IS the state-0
-      // composite, so hold it until the owner (the slot's
-      // tapDuration timer) clears reactionPlaying.
+    if (next >= BanditTapReaction.stepCount) {
+      // The table is exhausted; the final slots render the
+      // master still (unique 0), so hold there until the owner
+      // (the slot's tapDuration timer) clears reactionPlaying.
       return;
     }
     setState(() => _reactionStep = next);
@@ -374,160 +390,52 @@ class _LayeredBanditViewState extends State<LayeredBanditView> {
   Widget build(BuildContext context) {
     final selection = widget.selection;
     final reacting = _reactionStep >= 0;
-    final eyeState = reacting
-        ? BanditTapReaction.steps[_reactionStep].eyeState
-        : BanditTimeline.steps[_step].eyeState;
-    // Reaction frames exist for steps 1–8 only; steps 0 and 9
-    // (depth 0) render the shipped stills themselves.
-    final frameStep =
-        (reacting && _reactionStep >= 1 && _reactionStep <= 8)
-            ? _reactionStep
-            : null;
+    // The eye-band patch belongs to the rest/idle blink loop
+    // only: while the reaction plays it is suppressed — the
+    // B-segment frames carry the blink.
+    final eyeState =
+        reacting ? 0 : BanditTimeline.steps[_step].eyeState;
+    // The body asset while reacting: the slot's unique frame —
+    // the master still for unique 0, the stored reaction frame
+    // otherwise.
+    final reactionUnique = reacting
+        ? BanditTapReaction.uniqueAt(
+            selection.bandit.assetSuffix,
+            _reactionStep,
+          )
+        : 0;
     final stack = AspectRatio(
       aspectRatio: LayeredBanditView.frameAspect,
       child: LayoutBuilder(
         builder: (context, constraints) {
           final w = constraints.maxWidth;
           final h = constraints.maxHeight;
-          double fx(double x) => x / BanditBandRect.frameWidth * w;
-          double fy(double y) => y / BanditBandRect.frameHeight * h;
-
-          // The still, clipped to the frame rect [r] only: an
-          // inner stack the size of [r] holding the full-frame
-          // still offset by −r.topLeft (the stack clips it).
-          Widget stillPieceInner(String asset, Rect r) => Stack(
-                children: [
-                  Positioned(
-                    left: -fx(r.left),
-                    top: -fy(r.top),
-                    width: w,
-                    height: h,
-                    child: Image.asset(
-                      asset,
-                      fit: BoxFit.fill,
-                      semanticLabel: kCoachName,
-                      errorBuilder: (_, _, _) => const SizedBox.expand(),
-                    ),
-                  ),
-                ],
-              );
-          Widget stillPiece(String asset, Rect r) => Positioned(
-                left: fx(r.left),
-                top: fy(r.top),
-                width: fx(r.width),
-                height: fy(r.height),
-                child: stillPieceInner(asset, r),
-              );
-          // A reaction frame inside its storage rect; a failed
-          // frame degrades that layer to its still form for the
-          // step (stillness, never a hole).
-          Widget framePiece(
-            String frameAsset,
-            String stillAsset,
-            Rect r,
-            Key key,
-          ) =>
-              Positioned(
-                left: fx(r.left),
-                top: fy(r.top),
-                width: fx(r.width),
-                height: fy(r.height),
-                child: Image.asset(
-                  frameAsset,
-                  key: key,
-                  fit: BoxFit.fill,
-                  semanticLabel: kCoachName,
-                  errorBuilder: (_, _, _) => stillPieceInner(stillAsset, r),
-                ),
-              );
-          // A band layer while reacting: the still clipped to
-          // OUTSIDE its band + the warped band frame inside it,
-          // so pixels the warp vacates show nothing underneath.
-          Widget bandLayer({
-            required String stillAsset,
-            required String frameAsset,
-            required Rect band,
-            required Key layerKey,
-            required Key frameKey,
-          }) =>
-              Stack(
-                key: layerKey,
-                fit: StackFit.expand,
-                children: [
-                  stillPiece(
-                    stillAsset,
-                    Rect.fromLTWH(0, 0, BanditBandRect.frameWidth, band.top),
-                  ),
-                  stillPiece(
-                    stillAsset,
-                    Rect.fromLTWH(
-                      0,
-                      band.bottom,
-                      BanditBandRect.frameWidth,
-                      BanditBandRect.frameHeight - band.bottom,
-                    ),
-                  ),
-                  framePiece(frameAsset, stillAsset, band, frameKey),
-                ],
-              );
-          Widget cropLayer({
-            required String frameAsset,
-            required String stillAsset,
-            required Rect crop,
-            required Key layerKey,
-            required Key frameKey,
-          }) =>
-              Stack(
-                key: layerKey,
-                fit: StackFit.expand,
-                children: [
-                  framePiece(frameAsset, stillAsset, crop, frameKey),
-                ],
-              );
-
-          final step = frameStep;
           return Stack(
             fit: StackFit.expand,
             children: [
-              // Chair: at rest the shipped still; while reacting
-              // its own band frame (cushion dimple only — the
-              // backrest rows are the still, bit-identical).
-              if (step == null)
-                _layer(
-                  LayeredBanditView.chairAsset(selection.chair),
-                  const ValueKey('layered_chair'),
-                )
-              else
-                bandLayer(
-                  stillAsset: LayeredBanditView.chairAsset(selection.chair),
-                  frameAsset: LayeredBanditView.chairReactionAsset(
-                    selection.chair,
-                    step,
-                  ),
-                  band: BanditReactionRects.chairBand,
-                  layerKey: const ValueKey('layered_chair'),
-                  frameKey: const ValueKey('layered_reaction_chair'),
-                ),
-              // Bandit base: at rest the shipped still; while
-              // reacting its own torso-band frame over the still
-              // clipped outside the band (head and seat rows are
-              // the still itself, in the field's zero zones).
-              if (step == null)
+              // Chair: the completed still, at rest and during
+              // the reaction alike.
+              _layer(
+                LayeredBanditView.chairAsset(selection.chair),
+                const ValueKey('layered_chair'),
+              ),
+              // Bandit body: at rest the master still; while
+              // reacting the slot's B-segment frame (the master
+              // still asset itself when the slot's unique is 0).
+              if (!reacting)
                 _layer(
                   LayeredBanditView.banditAsset(selection.bandit),
                   const ValueKey('layered_bandit_base'),
                 )
               else
-                bandLayer(
-                  stillAsset:
-                      LayeredBanditView.banditAsset(selection.bandit),
-                  frameAsset: LayeredBanditView.banditReactionAsset(
-                    selection.bandit,
-                    step,
-                  ),
-                  band: BanditReactionRects.banditBand,
-                  layerKey: const ValueKey('layered_bandit_base'),
-                  frameKey: const ValueKey('layered_reaction_bandit'),
+                _layer(
+                  reactionUnique == 0
+                      ? LayeredBanditView.banditAsset(selection.bandit)
+                      : LayeredBanditView.banditReactionAsset(
+                          selection.bandit,
+                          reactionUnique,
+                        ),
+                  const ValueKey('layered_reaction_bandit'),
                 ),
               if (eyeState > 0)
                 Positioned(
@@ -541,45 +449,25 @@ class _LayeredBanditViewState extends State<LayeredBanditView> {
                     ValueKey('layered_bandit_eyes_$eyeState'),
                   ),
                 ),
-              // Book: while reacting, its own crop frame (warped
-              // by the body's exact field, so it follows the paws).
-              if (step == null)
-                _layer(
-                  LayeredBanditView.bookAsset(selection.book),
-                  const ValueKey('layered_book'),
-                )
-              else
-                cropLayer(
-                  frameAsset: LayeredBanditView.bookReactionAsset(
-                    selection.book,
-                    step,
-                  ),
-                  stillAsset: LayeredBanditView.bookAsset(selection.book),
-                  crop: BanditReactionRects.bookCrop,
-                  layerKey: const ValueKey('layered_book'),
-                  frameKey: const ValueKey('layered_reaction_book'),
-                ),
-              // Shades: while reacting, their own crop frame
-              // (identical to the still crop — the shades sit in
-              // the head's zero-field zone).
+              // Book: the completed still, at rest and during
+              // the reaction alike.
+              _layer(
+                LayeredBanditView.bookAsset(selection.book),
+                const ValueKey('layered_book'),
+              ),
+              // Hands: the equipped colorway's paw still, above
+              // the book — identical at rest and during the
+              // reaction.
+              _layer(
+                LayeredBanditView.handsAsset(selection.bandit),
+                const ValueKey('layered_bandit_hands'),
+              ),
+              // Shades: the shipped still when selected.
               if (selection.shades != null)
-                if (step == null)
-                  _layer(
-                    LayeredBanditView.shadesAsset(selection.shades!),
-                    const ValueKey('layered_shades'),
-                  )
-                else
-                  cropLayer(
-                    frameAsset: LayeredBanditView.shadesReactionAsset(
-                      selection.shades!,
-                      step,
-                    ),
-                    stillAsset:
-                        LayeredBanditView.shadesAsset(selection.shades!),
-                    crop: BanditReactionRects.shadesCrop,
-                    layerKey: const ValueKey('layered_shades'),
-                    frameKey: const ValueKey('layered_reaction_shades'),
-                  ),
+                _layer(
+                  LayeredBanditView.shadesAsset(selection.shades!),
+                  const ValueKey('layered_shades'),
+                ),
             ],
           );
         },

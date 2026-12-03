@@ -69,16 +69,17 @@ bool _slotMotionEnabled(BuildContext context) {
 /// the equipped selection instead (layered still composite under
 /// reduced motion). The default look's paths are unchanged.
 ///
-/// Tap reaction with cosmetics (Dec 1, 2026; revision round
-/// 4) — a tap on a non-default look plays the layered reaction
-/// inside [LayeredBanditView]: each layer (chair, Bandit body,
-/// book, shades) renders its own per-variant reaction frames,
-/// stepped by the one BanditTapReaction timeline, with the
-/// blink patches as a runtime layer at the peak; there is no
-/// group transform. The reaction plays for exactly
-/// [tapDuration], driven by the same tap timer as the default
-/// path. Taps during playback are ignored on both paths; under
-/// reduced motion taps still do nothing everywhere.
+/// Tap reaction with cosmetics (Dec 1, 2026; Variant B since
+/// Dec 2, 2026) — a tap on a non-default look plays the layered
+/// reaction inside [LayeredBanditView]: the BanditTapReaction
+/// table steps the body through the equipped colorway's
+/// B-segment frames (blink + ear flick baked in; the eye-band
+/// patch is suppressed while it plays) while the chair, book,
+/// hands and shades layers render their stills. The reaction
+/// plays for exactly [tapDuration], driven by the same tap
+/// timer as the default path. Taps during playback are ignored
+/// on both paths; under reduced motion taps still do nothing
+/// everywhere.
 ///
 /// Tap reaction (Nov 20, 2026) — tapping Bandit plays a short
 /// one-shot drawn animation ("he notices you": gaze lifts off the
@@ -169,9 +170,10 @@ class _BanditReadingSlotState extends State<BanditReadingSlot> {
     // Tap reaction (Dec 1, 2026): taps play a reaction on BOTH
     // looks when motion is enabled. The default look plays the
     // shipped bandit_reading_tap_v1 WebP below; a non-default
-    // look plays the layered reaction in LayeredBanditView
-    // (BanditTapReaction), driven by this same tapDuration
-    // timer via _tapPlaying. Taps during playback are ignored
+    // look plays the layered Variant B reaction in
+    // LayeredBanditView (BanditTapReaction), driven by this
+    // same tapDuration timer via _tapPlaying. Taps during
+    // playback are ignored
     // on both paths; reduced motion / motion off: taps do
     // nothing everywhere. (This replaces the Nov 27, 2026 Otto
     // deferral, under which taps with any cosmetic equipped did
