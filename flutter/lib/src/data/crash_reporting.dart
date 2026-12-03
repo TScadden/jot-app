@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show appFlavor;
 import 'package:sentry_flutter/sentry_flutter.dart';
@@ -394,11 +396,14 @@ abstract final class CrashReporting {
     if (effectiveDsn.isEmpty) {
       // C11 inert path: no SDK, no transport, no envelope can be
       // produced. Local handlers still improve on today's silence.
-      _installHandlers(report: _reportLocally);
+      // The Crashlytics fan-out rides BOTH modes (AM-2): a no-DSN
+      // build still reports to Crashlytics — Sentry stays inert,
+      // app behavior is otherwise identical (A-12).
+      _installHandlers(report: _reportInertFanOut);
       final parentZone = Zone.current;
       await runZonedGuarded<Future<void>>(
         () async => appRunner(),
-        _zoneErrorHandler(report: _reportLocally, parentZone: parentZone),
+        _zoneErrorHandler(report: _reportInertFanOut, parentZone: parentZone),
       );
       return;
     }
@@ -410,11 +415,12 @@ abstract final class CrashReporting {
         transport: transportOverride,
       ),
       appRunner: () async {
-        _installHandlers(report: _reportToSentry);
+        _installHandlers(report: _reportEnabledFanOut);
         final parentZone = Zone.current;
         await runZonedGuarded<Future<void>>(
           () async => appRunner(),
-          _zoneErrorHandler(report: _reportToSentry, parentZone: parentZone),
+          _zoneErrorHandler(
+              report: _reportEnabledFanOut, parentZone: parentZone),
         );
       },
     );
@@ -480,6 +486,73 @@ abstract final class CrashReporting {
   /// transport sees it.
   static void _reportToSentry(Object error, StackTrace stackTrace) {
     unawaited(Sentry.captureException(error, stackTrace: stackTrace));
+  }
+
+  // ── Crashlytics fan-out (AM-2, push package Dec 3, 2026) ───────
+  //
+  // ONE handler owner, a SECOND sink: the C6 chain above stays
+  // exactly as it is — Crashlytics never owns FlutterError.onError
+  // and the chaining order is unchanged. The reporting sink fans
+  // out: the same report call that hands an uncaught error to its
+  // primary sink (Sentry when enabled, the local log when inert)
+  // ALSO hands it to Crashlytics via [_reportToCrashlytics].
+  // Scope v1: only these C6 uncaught paths fan out; the 13 C7
+  // [captureError] sites stay Sentry-only. The fan-out sends the
+  // error + stack ONLY — NO custom keys, NO logs, NEVER a user
+  // id (AM-2 defaults, pending the AM-4 Juno ruling).
+
+  /// Ship marker (D-10): the executed literal the shipped-binary
+  /// grep requires in both AABs. Referenced by the fan-out's own
+  /// log line so it survives into the shipped binary.
+  static const String crashlyticsMarker = 'crashlytics_v1';
+
+  /// Test seam: when set, replaces the real Crashlytics sink so
+  /// the fan-out can be proven without a Firebase app. Production
+  /// never sets it.
+  @visibleForTesting
+  static void Function(Object error, StackTrace stackTrace,
+      {required bool fatal})? debugCrashlyticsSink;
+
+  /// Inert-mode fan-out: local log first, then Crashlytics (the
+  /// A-12 posture — no-DSN builds still report to Crashlytics).
+  static void _reportInertFanOut(Object error, StackTrace stackTrace) {
+    _reportLocally(error, stackTrace);
+    _reportToCrashlytics(error, stackTrace, fatal: true);
+  }
+
+  /// Enabled-mode fan-out: Sentry first (unchanged), then
+  /// Crashlytics — the same error and stack the Sentry path
+  /// receives.
+  static void _reportEnabledFanOut(Object error, StackTrace stackTrace) {
+    _reportToSentry(error, stackTrace);
+    _reportToCrashlytics(error, stackTrace, fatal: true);
+  }
+
+  /// The Crashlytics sink. Every C6 path is an UNCAUGHT error, so
+  /// `fatal` is true per the C6 path at both call sites above.
+  /// Never throws: Firebase may be uninitialised (its init failure
+  /// degrades the app to poll-only behavior, and unit tests never
+  /// initialise it) — the fan-out then simply has nowhere to send,
+  /// exactly like the inert Sentry path.
+  static void _reportToCrashlytics(
+    Object error,
+    StackTrace stackTrace, {
+    required bool fatal,
+  }) {
+    try {
+      debugPrint(
+          '[$crashlyticsMarker] fan-out ${error.runtimeType} fatal=$fatal');
+      final override = debugCrashlyticsSink;
+      if (override != null) {
+        override(error, stackTrace, fatal: fatal);
+        return;
+      }
+      if (Firebase.apps.isEmpty) return;
+      unawaited(FirebaseCrashlytics.instance
+          .recordError(error, stackTrace, fatal: fatal));
+    } catch (_) {
+      // Reporting must never become a failure source itself.
+    }
   }
 
   // ── Lab-only forced crash (C6 evidence hook) ────────────────────
