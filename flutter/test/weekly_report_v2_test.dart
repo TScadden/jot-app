@@ -420,7 +420,13 @@ void main() {
   group('Scorecard (Rulings 2, 15, P3)', () {
     test('headers and all 10 rows render with server displays', () {
       final lines = section('Scorecard').lines;
-      expect(lines.first, 'Metric | This week | Last week | His normal | Trend');
+      // Round-3 adjudication item 5 (Dex P1, Juno r3): this
+      // fixture carries no labels block, so the header line
+      // renders the getters' fallback — hardened from the
+      // weekly literals to the range-neutral pair the server
+      // itself falls back to ('This period' / 'Prior period').
+      expect(lines.first,
+          'Metric | This period | Prior period | His normal | Trend');
       expect(lines.length, 1 + 10 + 1);
       expect(lines[1],
           'Daily Score (avg) (Better when: higher) | 45 | 66 | 58 (89-day avg) | Worse');
