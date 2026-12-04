@@ -14,6 +14,7 @@ import 'package:tabs_lab/src/data/migraine_notification.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/shell/main_shell.dart';
+import 'test_helpers.dart';
 
 /// Drawer nav fade — visual capture harness (modeled on
 /// badges_capture_test.dart). Frames @ DPR 3.0 at the founder's
@@ -97,6 +98,9 @@ WeatherApiClient _testWeather() => WeatherApiClient(
     );
 
 void main() {
+  // Intraday gate harness (Dec 4, 2026): fail the HC channel fast so
+  // the background capture's sequential walk leaves no timers pending.
+  setUp(mockHealthConnectUnavailable);
   late Directory outDir;
   final rootKey = GlobalKey();
 

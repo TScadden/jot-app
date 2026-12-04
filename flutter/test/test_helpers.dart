@@ -1,6 +1,34 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
+
+/// Intraday gate harness (Dec 4, 2026): mock the Health Connect method
+/// channel to fail fast with the same UNAVAILABLE [PlatformException]
+/// the heart_sleep_capture harness throws (implementer deviation 2,
+/// generalized). The Home score chain's background capture builds its
+/// own service over the real channel, whose calls never answer in a
+/// test harness; under the day-granular SEQUENTIAL spike-summary walk
+/// those reads can only resolve by their per-window timeouts, leaving
+/// timers pending past disposal. Fail-fast replies complete each read
+/// immediately — the already-declared-unavailable-bridge world these
+/// harnesses' probes model. Call from setUp; unregisters on tearDown.
+void mockHealthConnectUnavailable() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel(HealthConnectService.channelName);
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(channel, (call) async {
+    throw PlatformException(
+      code: 'UNAVAILABLE',
+      message: 'Health Connect unavailable in the test harness.',
+    );
+  });
+  addTearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
+  });
+}
 
 /// HC Grant Hardening — builds the availability snapshot a screen
 /// or repository load would have probed, for tests that used to

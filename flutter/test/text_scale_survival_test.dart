@@ -17,6 +17,7 @@ import 'package:tabs_lab/src/features/onboarding/post_onboarding_notification_ca
 import 'package:tabs_lab/src/features/shell/main_shell.dart';
 import 'package:tabs_lab/src/features/shell/nav_dock_solid.dart';
 import 'package:tabs_lab/src/theme/notel_theme.dart';
+import 'test_helpers.dart';
 
 /// GAP-13 acceptance (break-it fixes): the named surfaces —
 /// Home (Weekly Snapshot header), Tools tiles, Heart rows, the
@@ -92,6 +93,9 @@ WeatherApiClient _testWeather() => WeatherApiClient(
     );
 
 void main() {
+  // Intraday gate harness (Dec 4, 2026): fail the HC channel fast so
+  // the background capture's sequential walk leaves no timers pending.
+  setUp(mockHealthConnectUnavailable);
   setUp(() {
     final mem = <String, String>{};
     HealthHistoryStore.instance.debugSetStore(

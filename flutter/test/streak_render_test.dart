@@ -152,6 +152,9 @@ Future<void> _capture(
 }
 
 void main() {
+  // Intraday gate harness (Dec 4, 2026): fail the HC channel fast so
+  // the background capture's sequential walk leaves no timers pending.
+  setUp(mockHealthConnectUnavailable);
   setUp(TabsBackend.debugResetSharedCaches);
 
   testWidgets('capture Home + streak screens at 1080x2400', (tester) async {

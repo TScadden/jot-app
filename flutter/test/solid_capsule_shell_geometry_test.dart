@@ -16,6 +16,7 @@ import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/shell/main_shell.dart';
 import 'package:tabs_lab/src/features/shell/nav_dock.dart';
 import 'package:tabs_lab/src/features/shell/nav_dock_solid.dart';
+import 'test_helpers.dart';
 
 /// Nav Bar Style Fixes package, Item A — REAL-SHELL geometry
 /// pins for the Solid dock's selection capsule.
@@ -108,6 +109,9 @@ WeatherApiClient _testWeather() => WeatherApiClient(
     );
 
 void main() {
+  // Intraday gate harness (Dec 4, 2026): fail the HC channel fast so
+  // the background capture's sequential walk leaves no timers pending.
+  setUp(mockHealthConnectUnavailable);
   setUp(() {
     final mem = <String, String>{};
     HealthHistoryStore.instance.debugSetStore(

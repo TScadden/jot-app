@@ -169,6 +169,9 @@ Map<String, dynamic> _rectJson(Rect r) => {
 };
 
 void main() {
+  // Intraday gate harness (Dec 4, 2026): fail the HC channel fast so
+  // the background capture's sequential walk leaves no timers pending.
+  setUp(mockHealthConnectUnavailable);
   testWidgets('gem pill fit captures', (tester) async {
     final outDir = Directory(
       Platform.environment['GEM_FIT_OUT'] ??

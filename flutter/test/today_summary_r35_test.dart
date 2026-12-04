@@ -120,6 +120,9 @@ QuickLogEntry entry(String id, String categoryId, String body, DateTime at) =>
     );
 
 void main() {
+  // Intraday gate harness (Dec 4, 2026): fail the HC channel fast so
+  // the background capture's sequential walk leaves no timers pending.
+  setUp(mockHealthConnectUnavailable);
   // Oct 26, 2026 perf package: the sync-pull/habits caches are STATIC
   // and session-keyed, and every case here reuses the token 'tok' —
   // reset between cases so one case's cached pull body cannot be
