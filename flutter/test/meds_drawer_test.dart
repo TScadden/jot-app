@@ -20,8 +20,9 @@ import 'test_helpers.dart';
 /// Medications → drawer (founder, Nov 23, 2026): Medications left
 /// the Tools screen for the Home drawer, alongside AI Advocate,
 /// Event Counters, Community and Badges. This suite pins:
-/// (1) the drawer carries a Medications row (appended last, plain
-/// row pattern) and tapping it lands on the UNCHANGED
+/// (1) the drawer carries a Medications row (plain row pattern;
+/// R5 moved it above Badges, Dec 2026) and tapping it lands on
+/// the UNCHANGED
 /// MedicationsScreen — the same screen the Tools tile opened;
 /// (2) a surveyed alternate medication surface behaves exactly as
 /// before: the Daily Summary / Today Plan medication item's
@@ -73,8 +74,9 @@ Future<void> _drainScoreChain(WidgetTester tester) async {
 
 void main() {
   testWidgets(
-      'drawer: Medications row is present, last, and tapping it '
-      'lands on the unchanged Medications screen', (tester) async {
+      'drawer: Medications row is present above Badges (R5), and '
+      'tapping it lands on the unchanged Medications screen',
+      (tester) async {
     tester.view.physicalSize = const Size(360 * 3, 800 * 3);
     tester.view.devicePixelRatio = 3.0;
     addTearDown(tester.view.reset);
@@ -87,14 +89,17 @@ void main() {
     await tester.pump();
     await _openDrawer(tester);
 
-    // The full drawer order: the four existing rows keep their
-    // relative order; Medications is appended last.
+    // The full drawer order (R5, Wrapped package, Dec 2026):
+    // Medications moved ABOVE Badges, so Badges is last in its
+    // group; the Wrapped entry sits between Community and
+    // Medications.
     const rowKeys = [
       ValueKey('home_drawer_ai_advocate'),
       ValueKey('home_drawer_event_counters'),
       ValueKey('home_drawer_community'),
-      ValueKey('home_drawer_badges'),
+      ValueKey('home_drawer_wrapped'),
       ValueKey('home_drawer_medications'),
+      ValueKey('home_drawer_badges'),
     ];
     var lastDy = double.negativeInfinity;
     for (final key in rowKeys) {

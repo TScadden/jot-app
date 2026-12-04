@@ -48,6 +48,7 @@ import 'package:tabs_lab/src/features/settings/app_background_section.dart';
 import 'package:tabs_lab/src/features/settings/grant_diagnostics.dart';
 import 'package:tabs_lab/src/features/settings/notification_diagnostics.dart';
 import 'package:tabs_lab/src/features/settings/nudge_self_test.dart';
+import 'package:tabs_lab/src/features/wrapped/generate_wrapped_entry.dart';
 import 'package:tabs_lab/src/features/settings/heart_read_diagnostics.dart';
 import 'package:tabs_lab/src/features/settings/workout_sync_diagnostics.dart';
 import 'package:tabs_lab/src/features/settings/streak_restore.dart';
@@ -1722,6 +1723,18 @@ class _SettingsScreenState extends State<SettingsScreen>
           // path (server-side dev_access gate; 403 otherwise).
           // See nudge_self_test.dart.
           const NudgeSelfTestEntry(),
+        ]),
+        const SizedBox(height: 16),
+        _card([
+          // Generate Wrapped (Tabs Wrapped package, Dec 2026):
+          // same dev gate — a tap runs the REAL generation
+          // pipeline for the signed-in account through
+          // POST /api/wrapped/:year/generate-dev (the server
+          // re-checks dev_access; 403 otherwise) and opens the
+          // viewer on the returned payload. See
+          // generate_wrapped_entry.dart. Never named in release
+          // notes (founder rule, Nov 27, 2026).
+          const GenerateWrappedEntry(),
         ]),
       ]);
     }

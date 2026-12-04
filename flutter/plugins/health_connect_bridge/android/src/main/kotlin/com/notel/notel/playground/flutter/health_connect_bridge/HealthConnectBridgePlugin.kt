@@ -23,6 +23,7 @@ import androidx.health.connect.client.records.PowerRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.RespiratoryRateRecord
 import androidx.health.connect.client.records.RestingHeartRateRecord
+import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
@@ -402,6 +403,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             "readHrvRmssd" -> readHrvRmssd(call.argument<String>("dateStr"), result)
             "readHrvSamples" -> readHrvSamples(call.argument<Int>("days"), result)
             "readSleepHistory" -> readSleepHistory(call.argument<Int>("days"), result)
+            "readWrappedYearAggregates" -> readWrappedYearAggregates(call.argument<Int>("year"), result)
             "readSpikeCounts" -> readSpikeCounts(call.argument<Int>("days"), result)
             "readHrSamples" -> readHrSamples(call.argument<Int>("days"), result)
             "readHrSamplesRange" -> readHrSamplesRange(
@@ -2024,6 +2026,214 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     /// is unchanged: a bare list when all chunks read OK,
     /// {items, partialError} when some chunks fail, and
     /// SLEEP_HISTORY_READ_FAILED only when every chunk fails.
+    /// Tabs Wrapped device aggregates (DESIGN §6, Dec 2026) — the
+    /// year-window source data the Dart side reduces into the
+    /// wrapped-device-aggregates upload. Three sections, each in
+    /// its own try/catch so one failing section degrades alone
+    /// (its key ships empty/null and `partialError` names the
+    /// exception class — the house partial contract):
+    ///
+    /// - sleepSessions: SleepSessionRecord reads (chunked at 31
+    ///   days, paginated, nonMock) reduced PER SESSION to stage
+    ///   totals: REM minutes, deep minutes (stage-interval sums,
+    ///   the readSleepStages discipline), the awake-stage segment
+    ///   count (awakenings), and asleep minutes (session span
+    ///   minus merged awake intervals). Session RECORDS are read
+    ///   because HC exposes no stage aggregate; no intraday
+    ///   samples are read anywhere in this method (the R1 rule).
+    /// - exerciseSessions: ExerciseSessionRecord spans only
+    ///   ({startMs, endMs}); distanceMeters is ONE aggregate()
+    ///   over DistanceRecord.DISTANCE_TOTAL for the window, in
+    ///   its own try/catch — READ_DISTANCE is not in the app's
+    ///   declared permission set today, so on current builds this
+    ///   leg fails its permission check and ships null (absent,
+    ///   never fabricated) until a future permission-batched
+    ///   release declares it.
+    /// - hourlyHr: aggregateGroupByDuration on
+    ///   HeartRateRecord.BPM_MAX with a 1-hour slicer, chunked
+    ///   monthly — AGGREGATE buckets only, never raw HR samples.
+    ///   Buckets with a null or 0 max are dropped (0 = failed
+    ///   read, founder rule).
+    ///
+    /// Dart shape: {sleepSessions: [{startMs, endMs, remMinutes,
+    /// deepMinutes, awakeCount, asleepMinutes}], exerciseSessions:
+    /// [{startMs, endMs}], distanceMeters: Long?, hourlyHr:
+    /// [{hourStartMs, maxBpm}], partialError: String?}.
+    private fun readWrappedYearAggregates(year: Int?, result: MethodChannel.Result) {
+        val client = hcClientOrError(result) ?: return
+        val y = (year ?: LocalDate.now().year).coerceIn(2000, 2100)
+        engineScope.launch {
+            val zone = ZoneId.systemDefault()
+            val start = LocalDate.of(y, 1, 1).atStartOfDay(zone).toInstant()
+            val end = LocalDate.of(y + 1, 1, 1).atStartOfDay(zone).toInstant()
+            var partialError: String? = null
+
+            // ── Sleep sessions ──────────────────────────────────
+            val sleepOut = mutableListOf<Map<String, Any?>>()
+            try {
+                val records = mutableListOf<SleepSessionRecord>()
+                var chunkEnd = end
+                while (chunkEnd.isAfter(start)) {
+                    val chunkStart = maxOf(
+                        start,
+                        chunkEnd.minus(31, ChronoUnit.DAYS)
+                    )
+                    var pageToken: String? = null
+                    do {
+                        val response = client.readRecords(
+                            ReadRecordsRequest(
+                                recordType = SleepSessionRecord::class,
+                                timeRangeFilter = TimeRangeFilter.between(chunkStart, chunkEnd),
+                                pageToken = pageToken
+                            )
+                        )
+                        records.addAll(response.records)
+                        pageToken = response.pageToken
+                    } while (pageToken != null)
+                    chunkEnd = chunkStart
+                }
+                fun stageMinutes(session: SleepSessionRecord, vararg types: Int): Long {
+                    var totalMs = 0L
+                    for (stage in session.stages) {
+                        if (stage.stage in types) {
+                            totalMs += stage.endTime.toEpochMilli() -
+                                stage.startTime.toEpochMilli()
+                        }
+                    }
+                    return totalMs / 60000L
+                }
+                for (session in nonMock(records)) {
+                    val awakeTypes = intArrayOf(
+                        SleepSessionRecord.STAGE_TYPE_AWAKE,
+                        SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED,
+                        SleepSessionRecord.STAGE_TYPE_OUT_OF_BED
+                    )
+                    val awakeCount = session.stages.count { it.stage in awakeTypes }
+                    val spanMinutes =
+                        (session.endTime.toEpochMilli() - session.startTime.toEpochMilli()) / 60000L
+                    val awakeMinutes = stageMinutes(session, *awakeTypes)
+                    sleepOut.add(
+                        mapOf(
+                            "startMs" to session.startTime.toEpochMilli(),
+                            "endMs" to session.endTime.toEpochMilli(),
+                            "remMinutes" to stageMinutes(
+                                session,
+                                SleepSessionRecord.STAGE_TYPE_REM
+                            ).toInt(),
+                            "deepMinutes" to stageMinutes(
+                                session,
+                                SleepSessionRecord.STAGE_TYPE_DEEP
+                            ).toInt(),
+                            "awakeCount" to awakeCount,
+                            "asleepMinutes" to maxOf(0L, spanMinutes - awakeMinutes).toInt()
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                if (partialError == null) partialError = hcErrorDetails(e)
+                sleepOut.clear()
+            }
+
+            // ── Exercise sessions + distance ────────────────────
+            val exerciseOut = mutableListOf<Map<String, Any?>>()
+            try {
+                val records = mutableListOf<ExerciseSessionRecord>()
+                var chunkEnd = end
+                while (chunkEnd.isAfter(start)) {
+                    val chunkStart = maxOf(
+                        start,
+                        chunkEnd.minus(31, ChronoUnit.DAYS)
+                    )
+                    var pageToken: String? = null
+                    do {
+                        val response = client.readRecords(
+                            ReadRecordsRequest(
+                                recordType = ExerciseSessionRecord::class,
+                                timeRangeFilter = TimeRangeFilter.between(chunkStart, chunkEnd),
+                                pageToken = pageToken
+                            )
+                        )
+                        records.addAll(response.records)
+                        pageToken = response.pageToken
+                    } while (pageToken != null)
+                    chunkEnd = chunkStart
+                }
+                for (session in nonMock(records)) {
+                    exerciseOut.add(
+                        mapOf(
+                            "startMs" to session.startTime.toEpochMilli(),
+                            "endMs" to session.endTime.toEpochMilli()
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                if (partialError == null) partialError = hcErrorDetails(e)
+                exerciseOut.clear()
+            }
+            var distanceMeters: Long? = null
+            try {
+                val agg = client.aggregate(
+                    AggregateRequest(
+                        metrics = setOf(DistanceRecord.DISTANCE_TOTAL),
+                        timeRangeFilter = TimeRangeFilter.between(start, end)
+                    )
+                )
+                val total = agg[DistanceRecord.DISTANCE_TOTAL]
+                if (total != null && total.inMeters > 0) {
+                    distanceMeters = total.inMeters.roundToInt().toLong()
+                }
+            } catch (e: Exception) {
+                // No READ_DISTANCE grant (not yet declared) or no
+                // distance data: absent, never an error.
+                if (partialError == null) partialError = hcErrorDetails(e)
+            }
+
+            // ── Hourly heart-rate maxima (aggregate only) ───────
+            val hourlyOut = mutableListOf<Map<String, Any?>>()
+            try {
+                var chunkStart = start
+                while (chunkStart.isBefore(end)) {
+                    val chunkEnd = minOf(
+                        chunkStart.plus(31, ChronoUnit.DAYS),
+                        end
+                    )
+                    val agg = client.aggregateGroupByDuration(
+                        AggregateGroupByDurationRequest(
+                            metrics = setOf(HeartRateRecord.BPM_MAX),
+                            timeRangeFilter = TimeRangeFilter.between(chunkStart, chunkEnd),
+                            timeRangeSlicer = Duration.ofHours(1)
+                        )
+                    )
+                    for (bucket in agg) {
+                        val max = bucket.result[HeartRateRecord.BPM_MAX]
+                        if (max != null && max > 0) {
+                            hourlyOut.add(
+                                mapOf(
+                                    "hourStartMs" to bucket.startTime.toEpochMilli(),
+                                    "maxBpm" to max.toInt()
+                                )
+                            )
+                        }
+                    }
+                    chunkStart = chunkEnd
+                }
+            } catch (e: Exception) {
+                if (partialError == null) partialError = hcErrorDetails(e)
+                hourlyOut.clear()
+            }
+
+            result.success(
+                mapOf(
+                    "sleepSessions" to sleepOut,
+                    "exerciseSessions" to exerciseOut,
+                    "distanceMeters" to distanceMeters,
+                    "hourlyHr" to hourlyOut,
+                    "partialError" to partialError
+                )
+            )
+        }
+    }
+
     private fun readSleepHistory(days: Int?, result: MethodChannel.Result) {
         val client = hcClientOrError(result) ?: return
         val n = (days ?: 30).coerceIn(1, 3650)

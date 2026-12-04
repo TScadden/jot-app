@@ -36,6 +36,10 @@ import 'package:tabs_lab/src/data/summary_completeness.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/features/home/friend_streak_goes_up_presenter.dart';
+import 'package:tabs_lab/src/features/wrapped/wrapped_entry_screen.dart';
+import 'package:tabs_lab/src/features/wrapped/wrapped_models.dart';
+import 'package:tabs_lab/src/features/wrapped/wrapped_service.dart';
+import 'package:tabs_lab/src/features/wrapped/wrapped_viewer.dart';
 import 'package:tabs_lab/src/features/home/streak_celebration_presenter.dart';
 import 'package:tabs_lab/src/features/home/streak_celebration_screen.dart';
 import 'package:tabs_lab/src/data/launch_trace.dart';
@@ -286,6 +290,12 @@ class HomeScreen extends StatefulWidget {
   /// leaves the entry dimmed and routing to Membership.
   final Future<bool> Function()? reportMembershipCheck;
 
+  /// Tabs Wrapped (Dec 2026) — injectable for tests; defaults to
+  /// the real payload service. Home reads it for the Wrapped
+  /// banner (shown until the year's Wrapped is viewed) and
+  /// forwards it to the drawer's Wrapped entry screen.
+  final WrappedService? wrappedService;
+
   const HomeScreen(
       {super.key,
       this.email,
@@ -307,6 +317,7 @@ class HomeScreen extends StatefulWidget {
       this.notificationService,
       this.graceController,
       this.reportMembershipCheck,
+      this.wrappedService,
       this.onDrawerOpenChanged});
 
   @override
@@ -1297,6 +1308,7 @@ class _HomeScreenState extends State<HomeScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(_resolveReportMembership());
+    unawaited(_loadWrapped());
     // Midnight Grace: register this Home's closing-day evaluator +
     // end handler with the shell's controller. Home is the only
     // surface that can answer "is the closing day incomplete?" —
@@ -3163,6 +3175,66 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
+  // ── Tabs Wrapped banner (Dec 2026, DESIGN §2) ──────────────
+  WrappedPayload? _wrappedPayload;
+  bool _wrappedViewed = true;
+
+  WrappedService get _wrappedService =>
+      widget.wrappedService ?? WrappedService();
+
+  /// Loads the year's Wrapped (if one exists) and its viewed
+  /// state; the banner renders only for an existing, unviewed
+  /// payload. Failure-silent: no Wrapped, no banner.
+  Future<void> _loadWrapped() async {
+    try {
+      final payload = await _wrappedService.fetchAvailable();
+      if (!mounted) return;
+      if (payload == null) {
+        setState(() => _wrappedPayload = null);
+        return;
+      }
+      final email = widget.email ?? '';
+      final viewed =
+          email.isEmpty ? true : await _wrappedService.isViewed(email, payload);
+      if (!mounted) return;
+      setState(() {
+        _wrappedPayload = payload;
+        _wrappedViewed = viewed;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _openWrappedFromBanner() async {
+    final payload = _wrappedPayload;
+    if (payload == null) return;
+    final email = widget.email ?? '';
+    await WrappedViewerScreen.show(
+      context,
+      payload: payload,
+      onViewed: () {
+        if (email.isNotEmpty) {
+          unawaited(_wrappedService.markViewed(email, payload));
+        }
+        if (mounted) setState(() => _wrappedViewed = true);
+      },
+    );
+  }
+
+  /// Drawer entry destination: this year's Wrapped (the quiet
+  /// permanent entry, DESIGN §2 — the entry screen fetches the
+  /// payload and opens the viewer, or shows its not-ready state).
+  Future<void> _openWrappedFromDrawer() async {
+    Navigator.of(context).pop(); // close the drawer first
+    await Navigator.of(context).push(
+      SlidePageRoute(
+        reducedMotion: animationsDisabled(context),
+        builder: (_) => WrappedEntryScreen(
+          wrappedService: widget.wrappedService,
+        ),
+      ),
+    );
+  }
+
   /// Drawer entry destination: the Badges collection screen.
   Future<void> _openBadgesFromDrawer() async {
     Navigator.of(context).pop(); // close the drawer first
@@ -3793,6 +3865,58 @@ class _HomeScreenState extends State<HomeScreen>
                   ),
                 ),
               ),
+              InkWell(
+                key: const ValueKey('home_drawer_wrapped'),
+                onTap: () => unawaited(_openWrappedFromDrawer()),
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                  child: Row(
+                    children: [
+                      Icon(Icons.celebration,
+                          color: NotelColors.textSecondary, size: 22),
+                      SizedBox(width: 16),
+                      Expanded(
+                        child: Text(
+                          'Wrapped',
+                          style: TextStyle(
+                            color: NotelColors.textPrimary,
+                            fontWeight: FontWeight.w500,
+                            fontSize: 16,
+                          ),
+                        ),
+                      ),
+                      Icon(Icons.chevron_right,
+                          size: 20, color: NotelColors.textSecondary),
+                    ],
+                  ),
+                ),
+              ),
+              InkWell(
+                key: const ValueKey('home_drawer_medications'),
+                onTap: () => unawaited(_openMedicationsFromDrawer()),
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                  child: Row(
+                    children: [
+                      Icon(Icons.medication,
+                          color: NotelColors.textSecondary, size: 22),
+                      SizedBox(width: 16),
+                      Expanded(
+                        child: Text(
+                          'Medications',
+                          style: TextStyle(
+                            color: NotelColors.textPrimary,
+                            fontWeight: FontWeight.w500,
+                            fontSize: 16,
+                          ),
+                        ),
+                      ),
+                      Icon(Icons.chevron_right,
+                          size: 20, color: NotelColors.textSecondary),
+                    ],
+                  ),
+                ),
+              ),
               AnimatedBuilder(
                 animation: BadgeService.instance,
                 builder: (context, _) {
@@ -3849,32 +3973,6 @@ class _HomeScreenState extends State<HomeScreen>
                     ),
                   );
                 },
-              ),
-              InkWell(
-                key: const ValueKey('home_drawer_medications'),
-                onTap: () => unawaited(_openMedicationsFromDrawer()),
-                child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-                  child: Row(
-                    children: [
-                      Icon(Icons.medication,
-                          color: NotelColors.textSecondary, size: 22),
-                      SizedBox(width: 16),
-                      Expanded(
-                        child: Text(
-                          'Medications',
-                          style: TextStyle(
-                            color: NotelColors.textPrimary,
-                            fontWeight: FontWeight.w500,
-                            fontSize: 16,
-                          ),
-                        ),
-                      ),
-                      Icon(Icons.chevron_right,
-                          size: 20, color: NotelColors.textSecondary),
-                    ],
-                  ),
-                ),
               ),
               // Unified Report (Lane 2): the BOTTOM entry, below
               // Medications — "Generate Weekly Report" (founder's
@@ -4312,6 +4410,47 @@ class _HomeScreenState extends State<HomeScreen>
                 staleGrant: _hcStaleGrant,
                 iosState: _healthRepo.hc.isIOS ? _iosHealthState : null,
                 onTap: () => unawaited(_openConnections()),
+              ),
+            // Tabs Wrapped banner (Dec 2026, DESIGN §2): in the
+            // banner slot under the band, it persists until the
+            // year's Wrapped is viewed; after viewing, the quiet
+            // drawer + Tools entries remain.
+            if (_wrappedPayload != null && !_wrappedViewed)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 16.0, vertical: 2.0),
+                child: Material(
+                  color: NotelColors.surface,
+                  borderRadius: BorderRadius.circular(16),
+                  child: InkWell(
+                    key: const ValueKey('home_wrapped_banner'),
+                    borderRadius: BorderRadius.circular(16),
+                    onTap: () => unawaited(_openWrappedFromBanner()),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 14),
+                      child: Row(
+                        children: [
+                          Icon(Icons.celebration,
+                              color: NotelColors.primary, size: 22),
+                          SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              'Your Wrapped is here',
+                              style: TextStyle(
+                                color: NotelColors.textPrimary,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 15,
+                              ),
+                            ),
+                          ),
+                          Icon(Icons.chevron_right,
+                              size: 20, color: NotelColors.textSecondary),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               ),
             // Home polish round 4 (Part B) — Bandit + Today Summary
             // OVERLAP STACK: the card layer paints AFTER (over) the

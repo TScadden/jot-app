@@ -20,6 +20,7 @@ import 'package:tabs_lab/src/features/tools/runs_tool_screen.dart';
 import 'package:tabs_lab/src/features/tools/tips_tricks_screen.dart';
 import 'package:tabs_lab/src/features/tools/tool_placeholder_screen.dart';
 import 'package:tabs_lab/src/features/tools/trends_screen.dart';
+import 'package:tabs_lab/src/features/wrapped/wrapped_entry_screen.dart';
 import 'package:tabs_lab/src/features/shell/tablet_content_shell.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -386,6 +387,53 @@ class _ToolsScreenState extends State<ToolsScreen>
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
             child: _InfoBanner(editMode: _editMode),
           ),
+          // Tabs Wrapped (Dec 2026) — the quiet permanent Tools
+          // entry (DESIGN §2): a plain row above the tile grid,
+          // deliberately NOT a tile (the tile list is the native
+          // DEFAULT_INFO_TILES contract). The entry screen fetches
+          // the year's payload and opens the viewer, or shows its
+          // not-ready state.
+          if (!_editMode)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: Material(
+                color: NotelColors.surface,
+                borderRadius: BorderRadius.circular(16),
+                child: InkWell(
+                  key: const ValueKey('tools_wrapped_entry'),
+                  borderRadius: BorderRadius.circular(16),
+                  onTap: () => Navigator.of(context).push(
+                    SlidePageRoute(
+                      reducedMotion: animationsDisabled(context),
+                      builder: (_) => const WrappedEntryScreen(),
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 14),
+                    child: Row(
+                      children: [
+                        Icon(Icons.celebration,
+                            color: NotelColors.primary, size: 22),
+                        SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            'Wrapped — your year in review',
+                            style: TextStyle(
+                              color: NotelColors.textPrimary,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 15,
+                            ),
+                          ),
+                        ),
+                        Icon(Icons.chevron_right,
+                            size: 20, color: NotelColors.textSecondary),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
           Expanded(
             // MERGE (tablet + GAP-13): column count follows the
             // EFFECTIVE content width (LayoutBuilder constraints, so

@@ -67,6 +67,8 @@ import 'package:tabs_lab/src/features/settings/report_generation_presenter.dart'
 import 'package:tabs_lab/src/features/home/chest_drop_presenter.dart';
 import 'package:tabs_lab/src/features/home/friend_streak_goes_up_presenter.dart';
 import 'package:tabs_lab/src/features/home/streak_celebration_presenter.dart';
+import 'package:tabs_lab/src/features/settings/settings_profile.dart';
+import 'package:tabs_lab/src/features/wrapped/wrapped_presenter.dart';
 import 'package:tabs_lab/src/features/home/daily_score_screen.dart';
 import 'package:tabs_lab/src/features/shell/main_shell.dart';
 import 'package:tabs_lab/src/features/shell/tablet_content_shell.dart';
@@ -568,6 +570,13 @@ class _TabsLabAppState extends State<TabsLabApp>
               // ChestDropPresenter / ChestDropService). Renders its
               // child unchanged.
               child: ChestDropPresenter(
+                // Tabs Wrapped presenter (Dec 2026): stage order
+                // celebration -> goes-up -> chest -> Wrapped; it
+                // presents the Wrapped viewer once on first open
+                // when a payload exists unviewed, and owns the
+                // opportunistic device-aggregate upload. Renders
+                // its child unchanged.
+                child: WrappedPresenter(
                 child: ReportGenerationPresenter(
                   service: ReportGenerationService.instance,
                   // Tablet width adaptation: the content shell wraps
@@ -580,6 +589,7 @@ class _TabsLabAppState extends State<TabsLabApp>
                   child: TabletContentShell(
                     child: child ?? const SizedBox.shrink(),
                   ),
+                ),
                 ),
               ),
               ),
@@ -1200,10 +1210,33 @@ class _AppFlowState extends State<AppFlow>
         _kickFirstRunResync();
         // App-open sync: a cold start landing home is an app open.
         _triggerAppOpenCapture();
+        // R4: re-seed the Connected Apps identity flags from the
+        // profile pull's server truth (restore has no auth
+        // response to seed from).
+        unawaited(_seedIdentityFromProfilePull());
       }
     } catch (_) {
       // Unreadable store → fresh-install behavior (welcome).
     }
+  }
+
+  // R4 (Wrapped package, Dec 2026) — session-restore / login
+  // identity seeding: the restore path has no auth response, so
+  // the Connected Apps flags re-seed from the profile pull, which
+  // carries the server truth (SettingsProfileData.googleConnected
+  // / appleConnected). A field the pull does not carry is unknown
+  // and keeps the current local flag (never false). Best-effort;
+  // never blocks routing.
+  Future<void> _seedIdentityFromProfilePull() async {
+    try {
+      final body = await _tabsBackend.fetchSyncPull();
+      if (body == null) return;
+      final data = SettingsProfileData.fromPull(body);
+      await SettingsStore().seedIdentityFlags(
+        googleConnected: data.googleConnected,
+        appleConnected: data.appleConnected,
+      );
+    } catch (_) {}
   }
 
   // Round 32 — marks a pre-onboarding stored session complete, the
@@ -1525,6 +1558,12 @@ class _AppFlowState extends State<AppFlow>
     // are owner-checked the same way; device-level preferences
     // (theme, nav, check-in toggle) are NOT touched.
     unawaited(SettingsStore().clearIdentityIfOwnerMismatch(email));
+    // R4: seed the Connected Apps flags from the profile pull's
+    // server truth as well (the auth response seed in LoginScreen
+    // covers the sign-in paths; this covers every login uniformly,
+    // and the pull is TTL-cached so it costs no extra fetch in the
+    // common case).
+    unawaited(_seedIdentityFromProfilePull());
     // Round 32 — native parity: email login and Google sign-in (both
     // modes) mark onboarding complete (LoginViewModel.login /
     // loginWithGoogleAccount call setOnboardingComplete(true)), and

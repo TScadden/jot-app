@@ -342,17 +342,17 @@ void main() {
       expect(find.text('Badges'), findsOneWidget);
       expect(find.text('Medications'), findsOneWidget);
       expect(find.byIcon(Icons.medication), findsOneWidget);
-      // Exactly six rows: six tappables inside the drawer, AI
-      // Advocate above Event Counters above Community above
-      // Badges above Medications (BADGES package, Nov 20, 2026;
-      // Medications appended Nov 23, 2026), with the Unified
-      // Report entry "Generate Weekly Report" in the BOTTOM
-      // area below Medications (Lane 2, Nov 29, 2026).
+      // Exactly seven rows: seven tappables inside the drawer —
+      // AI Advocate, Event Counters, Community, Wrapped (Wrapped
+      // package, Dec 2026), Medications, Badges, plus the Unified
+      // Report entry "Generate Weekly Report" in the BOTTOM area
+      // (Lane 2, Nov 29, 2026). R5 moved Medications above Badges.
       expect(find.text('Generate Weekly Report'), findsOneWidget);
+      expect(find.text('Wrapped'), findsOneWidget);
       expect(
         find.descendant(
             of: find.byType(Drawer), matching: find.byType(InkWell)),
-        findsNWidgets(6),
+        findsNWidgets(7),
       );
       expect(
         tester
@@ -374,22 +374,25 @@ void main() {
                 find.byKey(const ValueKey('home_drawer_community')))
             .dy),
       );
+      // R5 (Wrapped package, Dec 2026): Medications moved above
+      // Badges — Badges is last in its group.
       expect(
         tester
             .getTopLeft(
                 find.byKey(const ValueKey('home_drawer_community')))
             .dy,
         lessThan(tester
-            .getTopLeft(find.byKey(const ValueKey('home_drawer_badges')))
+            .getTopLeft(
+                find.byKey(const ValueKey('home_drawer_medications')))
             .dy),
       );
       expect(
         tester
-            .getTopLeft(find.byKey(const ValueKey('home_drawer_badges')))
-            .dy,
-        lessThan(tester
             .getTopLeft(
                 find.byKey(const ValueKey('home_drawer_medications')))
+            .dy,
+        lessThan(tester
+            .getTopLeft(find.byKey(const ValueKey('home_drawer_badges')))
             .dy),
       );
     }
