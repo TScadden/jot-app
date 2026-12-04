@@ -179,6 +179,29 @@ class WrappedCard {
 
   bool get hasShareVariant => shareBody != null || shareRows != null;
 
+  /// J-1.2: the cards whose share form DIFFERS from the in-app
+  /// form — the regimen card (J-2 redacted form) and the five
+  /// mined cards (J-3 count-only form). For these, a populated
+  /// share variant is a hard precondition of sharing.
+  bool get requiresShareVariant =>
+      cardId == 'regimen' || cardId.startsWith('mined_');
+
+  /// Both variant fields populated (J-1.2: "populated
+  /// `shareBody` and `shareRows`" — either one missing or empty
+  /// means the variant is absent; the parser already maps empty
+  /// strings to null, and an empty rows list stays empty here).
+  bool get hasCompleteShareVariant =>
+      shareBody != null && shareRows != null && shareRows!.isNotEmpty;
+
+  /// The effective shareability the UI acts on: the payload's
+  /// [shareable] flag AND, for redacted cards, the J-1.2
+  /// fail-safe — a redacted card missing either variant field is
+  /// NOT shareable, and the app never falls back to exporting the
+  /// in-app form. A missing variant is a server bug, not an app
+  /// decision.
+  bool get isShareable =>
+      shareable && (!requiresShareVariant || hasCompleteShareVariant);
+
   /// The card as it renders on a SHARED image: share-variant fields
   /// substituted where the payload carries them, everything else
   /// identical. The app never edits the content itself (D-3).

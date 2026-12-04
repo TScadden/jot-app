@@ -105,6 +105,101 @@ void main() {
     });
   });
 
+  group('J-1.2 fail-safe for redacted cards (C-A4)', () {
+    Map<String, dynamic> redactedJson(
+      String cardId, {
+      Map<String, dynamic> extra = const {},
+    }) =>
+        _cardJson(cardId: cardId, fieldId: 'g9', extra: extra);
+
+    final fullVariant = <String, dynamic>{
+      'shareBody': 'Redacted share body.',
+      'shareRows': [
+        {'label': 'Total', 'value': '3'},
+      ],
+    };
+
+    test('regimen WITH a complete variant is shareable', () {
+      final card = WrappedCard.fromJson(
+          redactedJson('regimen', extra: fullVariant));
+      expect(card.requiresShareVariant, isTrue);
+      expect(card.hasCompleteShareVariant, isTrue);
+      expect(card.isShareable, isTrue);
+    });
+
+    test('regimen with NO variant fields is NOT shareable — '
+        'never falls back to the in-app form', () {
+      final card = WrappedCard.fromJson(redactedJson('regimen'));
+      expect(card.shareable, isTrue); // the payload flag alone…
+      expect(card.isShareable, isFalse); // …does not carry it
+    });
+
+    test('regimen with only shareBody (shareRows absent) is NOT '
+        'shareable', () {
+      final card = WrappedCard.fromJson(redactedJson('regimen',
+          extra: {'shareBody': 'Redacted share body.'}));
+      expect(card.hasShareVariant, isTrue);
+      expect(card.hasCompleteShareVariant, isFalse);
+      expect(card.isShareable, isFalse);
+    });
+
+    test('regimen with only shareRows (shareBody absent) is NOT '
+        'shareable', () {
+      final card = WrappedCard.fromJson(redactedJson('regimen', extra: {
+        'shareRows': [
+          {'label': 'Total', 'value': '3'},
+        ],
+      }));
+      expect(card.hasCompleteShareVariant, isFalse);
+      expect(card.isShareable, isFalse);
+    });
+
+    test('regimen with an EMPTY shareRows list is NOT shareable',
+        () {
+      final card = WrappedCard.fromJson(redactedJson('regimen', extra: {
+        'shareBody': 'Redacted share body.',
+        'shareRows': <dynamic>[],
+      }));
+      expect(card.hasCompleteShareVariant, isFalse);
+      expect(card.isShareable, isFalse);
+    });
+
+    test('every mined_* card is under the same fail-safe', () {
+      for (final id in [
+        'mined_er',
+        'mined_imaging',
+        'mined_procedures',
+        'mined_hospital',
+        'mined_iv',
+      ]) {
+        final bare = WrappedCard.fromJson(redactedJson(id));
+        expect(bare.requiresShareVariant, isTrue, reason: id);
+        expect(bare.isShareable, isFalse, reason: id);
+        final full = WrappedCard.fromJson(
+            redactedJson(id, extra: fullVariant));
+        expect(full.isShareable, isTrue, reason: id);
+      }
+    });
+
+    test('a non-redacted card needs no variant to share', () {
+      final card = WrappedCard.fromJson(_cardJson());
+      expect(card.requiresShareVariant, isFalse);
+      expect(card.isShareable, isTrue);
+    });
+
+    test('the payload shareable flag still gates redacted cards '
+        'with a complete variant', () {
+      final card = WrappedCard.fromJson(_cardJson(
+        cardId: 'regimen',
+        fieldId: 'g9',
+        shareable: false,
+        extra: fullVariant,
+      ));
+      expect(card.hasCompleteShareVariant, isTrue);
+      expect(card.isShareable, isFalse);
+    });
+  });
+
   group('WrappedPayload.fromJson', () {
     test('parses the deck envelope', () {
       final payload = WrappedPayload.fromJson({

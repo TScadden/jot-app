@@ -17,6 +17,11 @@ import 'wrapped_models.dart';
 class WrappedCardView extends StatelessWidget {
   final WrappedCard card;
 
+  /// The Wrapped year — the J-5 foot line carries it
+  /// ("Tabs · Health Wrapped {year}"), so every render of a
+  /// card face, in-app or exported, needs it (C-A5).
+  final int year;
+
   /// Logical size the card is composed at. Text scales with the
   /// width relative to the story composition (1080 wide), so the
   /// phone-size deck and the 1080×1920 export keep one layout.
@@ -26,6 +31,7 @@ class WrappedCardView extends StatelessWidget {
   const WrappedCardView({
     super.key,
     required this.card,
+    required this.year,
     required this.width,
     required this.height,
   });
@@ -204,10 +210,12 @@ class WrappedCardView extends StatelessWidget {
                 ),
               ],
               const Spacer(),
-              // Tabs branding on every face (SPEC shareable-output
-              // rule: shares carry Tabs branding).
+              // J-5 branding on every face: the ruled foot line,
+              // wordmark + "Tabs · Health Wrapped {year}" — nothing
+              // else, on in-app faces and exports alike (C-A5).
               Text(
-                'Tabs',
+                'Tabs · Health Wrapped $year',
+                key: ValueKey('wrappedFoot_${card.cardId}'),
                 style: TextStyle(
                   fontSize: sp(48),
                   fontWeight: FontWeight.w700,

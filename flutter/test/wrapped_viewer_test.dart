@@ -20,6 +20,8 @@ WrappedCard _card(
   bool shareable = true,
   String? forScale = 'A real-world comparison, with a personal twist.',
   String? sourceLine = 'Estimated from your measured days.',
+  String? shareBody,
+  List<WrappedRow>? shareRows,
 }) {
   return WrappedCard(
     cardId: id,
@@ -36,6 +38,8 @@ WrappedCard _card(
     forScale: forScale,
     sourceLine: sourceLine,
     shareable: shareable,
+    shareBody: shareBody,
+    shareRows: shareRows,
   );
 }
 
@@ -81,6 +85,7 @@ void main() {
         home: Scaffold(
           body: WrappedCardView(
             card: _card('heart', 'g4'),
+            year: 2026,
             width: 540,
             height: 960,
           ),
@@ -105,6 +110,12 @@ void main() {
       );
       expect(find.byKey(const ValueKey('wrappedSource_heart')),
           findsOneWidget);
+      // J-5 foot line (C-A5): the full ruled branding with the
+      // payload's year — not just "Tabs".
+      final foot = find.byKey(const ValueKey('wrappedFoot_heart'));
+      expect(foot, findsOneWidget);
+      expect(tester.widget<Text>(foot).data,
+          'Tabs · Health Wrapped 2026');
     });
 
     testWidgets('adjacent different-topic cards render different fields',
@@ -137,14 +148,14 @@ void main() {
                 width: 300,
                 height: 400,
                 child: WrappedCardView(
-                    card: _card('heart', 'g4'), width: 300, height: 400),
+                    card: _card('heart', 'g4'), year: 2026, width: 300, height: 400),
               ),
               SizedBox(
                 key: const ValueKey('cardHost_sleep'),
                 width: 300,
                 height: 400,
                 child: WrappedCardView(
-                    card: _card('sleep', 'g5'), width: 300, height: 400),
+                    card: _card('sleep', 'g5'), year: 2026, width: 300, height: 400),
               ),
             ],
           ),
@@ -166,6 +177,7 @@ void main() {
         home: Scaffold(
           body: WrappedCardView(
             card: _card('logs', 'g2', forScale: null, sourceLine: null),
+            year: 2026,
             width: 540,
             height: 960,
           ),
@@ -278,6 +290,60 @@ void main() {
       expect(find.byIcon(Icons.ios_share), findsNothing);
       expect(sharedCardIds, ['framing', 'heart']);
     });
+
+    testWidgets(
+        'J-1.2 (C-A4): a redacted card missing its share variant '
+        'shows NO share button; with the variant it shares',
+        (tester) async {
+      await _loadRoboto(tester);
+      tester.view.physicalSize = const Size(540, 960);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final shared = <String>[];
+      // regimen is payload-shareable but carries NO shareBody /
+      // shareRows: the fail-safe treats it as not shareable.
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(fontFamily: 'Roboto'),
+        home: WrappedViewerScreen(
+          payload: _payload([_card('regimen', 'g9')]),
+          shareExecutor: (key, card) async {
+            shared.add(card.cardId);
+            return true;
+          },
+        ),
+      ));
+      await tester.pump();
+      expect(
+          find.byKey(const ValueKey('wrappedShareButton_regimen')),
+          findsNothing);
+      expect(find.byIcon(Icons.ios_share), findsNothing);
+      expect(shared, isEmpty);
+
+      // The same card WITH both variant fields populated shares.
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(fontFamily: 'Roboto'),
+        home: WrappedViewerScreen(
+          payload: _payload([
+            _card(
+              'regimen',
+              'g9',
+              shareBody: 'Redacted share body.',
+              shareRows: const [WrappedRow(label: 'Total', value: '3')],
+            ),
+          ]),
+          shareExecutor: (key, card) async {
+            shared.add(card.cardId);
+            return true;
+          },
+        ),
+      ));
+      await tester.pump();
+      final btn = find.byKey(const ValueKey('wrappedShareButton_regimen'));
+      expect(btn, findsOneWidget);
+      await tester.tap(btn);
+      await tester.pump();
+      expect(shared, ['regimen']);
+    });
   });
 
   group('video export', () {
@@ -358,8 +424,8 @@ void main() {
       await settleExport(tester);
       expect(uploaded, isNotNull);
       expect(uploaded!.map((f) => f.path.split('/').last), [
-        'tabs_wrapped_2026_framing.png',
-        'tabs_wrapped_2026_heart.png',
+        'tabs-wrapped-2026-framing.png',
+        'tabs-wrapped-2026-heart.png',
       ]);
       expect(shared.single.path, mp4.path);
       expect(find.byKey(const ValueKey('wrappedVideoError')), findsNothing);

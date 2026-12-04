@@ -121,7 +121,7 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
   Future<void> _shareCurrent() async {
     if (_sharing) return;
     final card = _payload.cards[_index];
-    if (!card.shareable) return;
+    if (!card.isShareable) return;
     setState(() => _sharing = true);
     try {
       final executor = widget.shareExecutor ??
@@ -143,9 +143,12 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
       final response = await http.get(Uri.parse(url));
       if (response.statusCode != 200) return null;
       final dir = await getTemporaryDirectory();
+      // J-5 ruled filename form: tabs-wrapped-{year}.mp4 — the
+      // local save keeps the hyphenated ruling form rather than
+      // inventing its own (C-A1).
       final file = File(
         '${dir.path}${Platform.pathSeparator}'
-        'tabs_wrapped_${_payload.year}.mp4',
+        'tabs-wrapped-${_payload.year}.mp4',
       );
       await file.writeAsBytes(response.bodyBytes, flush: true);
       return file;
@@ -161,6 +164,16 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
       _videoError = null;
     });
     try {
+      // J-1.2 / J-2.3: the video is an export, so every redacted
+      // card in it renders from its share variant. A redacted
+      // card whose variant is missing has NO safe export form —
+      // fail the export plainly rather than let the in-app form
+      // into a frame.
+      for (final card in _payload.cards) {
+        if (card.requiresShareVariant && !card.hasCompleteShareVariant) {
+          throw StateError('share variant missing for ${card.cardId}');
+        }
+      }
       // Render every card to its story-size PNG, in deck order,
       // from the offscreen share hosts (the same boundaries the
       // per-slide share uses — the video matches the deck, D-2).
@@ -214,6 +227,7 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
             WrappedShareCardHost(
               boundaryKey: _boundaryKeys[i],
               card: _payload.cards[i],
+              year: _payload.year,
             ),
           PageView.builder(
             controller: _pageController,
@@ -224,6 +238,7 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
               final card = _payload.cards[i];
               return WrappedCardView(
                 card: card,
+                year: _payload.year,
                 width: size.width,
                 height: size.height,
               );
@@ -288,7 +303,7 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
           // placement language: a plain header-row icon button).
           // Rendered in the outer stack, above the tap zones, so
           // the tap always lands on the button.
-          if (_payload.cards[_index].shareable)
+          if (_payload.cards[_index].isShareable)
             Positioned(
               top: MediaQuery.paddingOf(context).top + 24,
               right: 16,

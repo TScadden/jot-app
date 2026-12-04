@@ -63,9 +63,11 @@ class WrappedShareService {
     final dir = _dirOverride != null
         ? await _dirOverride!()
         : await getTemporaryDirectory();
+    // J-5 ruled filename form: tabs-wrapped-{year}-{cardId}.png
+    // (hyphens, no user identifier).
     final file = File(
       '${dir.path}${Platform.pathSeparator}'
-      'tabs_wrapped_${year}_${card.cardId}.png',
+      'tabs-wrapped-$year-${card.cardId}.png',
     );
     await file.writeAsBytes(bytes, flush: true);
     return file;
@@ -108,10 +110,15 @@ class WrappedShareCardHost extends StatelessWidget {
   final GlobalKey boundaryKey;
   final WrappedCard card;
 
+  /// The Wrapped year, for the J-5 foot line on the rendered
+  /// card (see [WrappedCardView.year]).
+  final int year;
+
   const WrappedShareCardHost({
     super.key,
     required this.boundaryKey,
     required this.card,
+    required this.year,
   });
 
   @override
@@ -130,6 +137,7 @@ class WrappedShareCardHost extends StatelessWidget {
             key: boundaryKey,
             child: WrappedCardView(
               card: card.shareVariant,
+              year: year,
               width: WrappedCardView.storyWidth,
               height: WrappedCardView.storyHeight,
             ),
