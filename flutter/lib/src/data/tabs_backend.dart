@@ -1535,35 +1535,30 @@ class TabsBackend {
   /// server stitches with ffmpeg and answers a capability
   /// download URL. Returns the URL on success, null on any
   /// failure (the viewer surfaces a plain error — no silent
-  /// no-op). Multipart via [_sendAuthed] so the 401 → refresh →
-  /// retry-once discipline covers this call like every other.
+  /// no-op).
+  ///
+  /// Wire shape (F-A1): the server route parses JSON ONLY
+  /// (wt-server `src/routes/wrapped.js` — `express.json`, no
+  /// multipart parser anywhere) and expects
+  /// `{frames: ["<base64 PNG>", …]}` in deck order, answering
+  /// **201** `{downloadUrl, expiresAt}`. The previous multipart
+  /// upload + 200-only check could never succeed against it.
+  /// Success here = any 2xx with a usable download URL.
   Future<String?> postWrappedVideo(int year, List<File> frames) async {
-    final response = await _sendAuthed((token) async {
-      final request = http.MultipartRequest(
-        'POST',
-        Uri.parse('$_baseUrl/api/wrapped/$year/video'),
-      );
-      request.headers['Authorization'] = 'Bearer $token';
-      for (var i = 0; i < frames.length; i++) {
-        request.files.add(await http.MultipartFile.fromPath(
-          'frames',
-          frames[i].path,
-          filename:
-              'card_${i.toString().padLeft(2, '0')}.png',
-        ));
-      }
-      final streamed = await request.send();
-      return http.Response.fromStream(streamed);
-    });
-    if (response == null || response.statusCode != 200) return null;
-    try {
-      final decoded = jsonDecode(response.body);
-      if (decoded is Map<String, dynamic>) {
-        final url = decoded['url'] ?? decoded['downloadUrl'];
-        if (url is String && url.isNotEmpty) return url;
-      }
-    } catch (_) {}
-    return null;
+    final encoded = <String>[];
+    for (final frame in frames) {
+      encoded.add(base64Encode(await frame.readAsBytes()));
+    }
+    final result = await _postJsonWithStatus(
+      '/api/wrapped/$year/video',
+      {'frames': encoded},
+    );
+    final code = result.statusCode;
+    if (code == null || code < 200 || code >= 300) return null;
+    final body = result.body;
+    if (body == null) return null;
+    final url = body['downloadUrl'] ?? body['url'];
+    return (url is String && url.isNotEmpty) ? url : null;
   }
 
   /// Round 48 — push coach sessions, mirroring native
