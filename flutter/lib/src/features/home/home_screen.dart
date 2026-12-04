@@ -3065,10 +3065,19 @@ class _HomeScreenState extends State<HomeScreen>
         state: engineState,
         now: DateTime.now(),
       );
-      // Chests app-open sync: refresh the pill badge + inbox.
-      // Plain sync (no drop detection): a backlog discovered here
-      // never prompts — prompts belong to live settlements only.
-      unawaited(ChestService.instance.syncInventory());
+      // Chests app-open sync: refresh the pill badge + inventory.
+      // R2 (Dec 3, 2026): the synced UNOPENED inventory is handed
+      // to the chest presenter — this is the re-presentation
+      // trigger for a chest backed out of unengaged in an earlier
+      // run (the Gem Store "Your Chests" inbox it used to wait in
+      // is removed). Presentation is deferred-start: showing the
+      // chest never fires the open call (the engagement gate is
+      // unchanged) and never consumes it. Within this run the
+      // presenter's presented-set still blocks a second showing.
+      final chestInventory = await ChestService.instance.syncInventory();
+      if (chestInventory != null) {
+        ChestDropService.instance.holdInventory(chestInventory);
+      }
       // NOTE (Nov 29, 2026): the Gem Store cosmetics app-open
       // refresh no longer runs here — it fires independently at
       // Home init (see _refreshCosmeticsOnOpen) so this settle
@@ -3198,14 +3207,14 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   /// Gem pill tap: GEM STORE (Nov 27, 2026) retargets the pill
-  /// to the Gem Store screen, which carries the chest inbox row
-  /// ("Your Chests" → [showChestsSheet]), the Streak Freeze card
-  /// and the About-gems footer — so the CHESTS retarget's inbox
-  /// and the scope-#6 surfaces (explainer, balance, freeze buy)
-  /// are not orphaned. The pill itself + its balance display and
-  /// chest badge stay exactly as shipped. On close the gem
-  /// balance re-pulls, mirroring [_openStreakScreen]'s return
-  /// path.
+  /// to the Gem Store screen, which carries the Streak Freeze
+  /// card and the About-gems footer — so the scope-#6 surfaces
+  /// (explainer, balance, freeze buy) are not orphaned. (R2,
+  /// Dec 3, 2026: the store's "Your Chests" inbox row is gone —
+  /// unopened chests re-present on app open instead.) The pill
+  /// itself + its balance display and chest badge stay exactly
+  /// as shipped. On close the gem balance re-pulls, mirroring
+  /// [_openStreakScreen]'s return path.
   Future<void> _openGemStore() async {
     await GemStoreScreen.show(
       context,
