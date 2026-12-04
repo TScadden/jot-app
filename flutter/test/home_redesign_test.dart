@@ -31,6 +31,7 @@ import 'package:tabs_lab/src/features/home/weekly_snapshot_card.dart';
 import 'package:tabs_lab/src/features/settings/settings_screen.dart';
 import 'package:tabs_lab/src/features/tools/community_screen.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/theme/notel_glass.dart';
 
 import 'test_helpers.dart';
 
@@ -514,9 +515,17 @@ void main() {
       expect(rect.height, 40);
       final decoration =
           tester.widget<Container>(circle).decoration as BoxDecoration;
-      expect(decoration.color, NotelColors.surface);
+      // Home finish (Dec 3, 2026): in Dark the circle carries
+      // the shared NotelGlass construction (gradient fill +
+      // glass border) instead of the flat surface fill +
+      // hairline this helper originally pinned. Geometry,
+      // border width, and the same-construction-both-buttons
+      // invariant are unchanged.
+      final gradient = decoration.gradient as LinearGradient;
+      expect(gradient.colors,
+          [NotelGlass.fillTop, NotelGlass.fillBottom]);
       final border = decoration.border as Border;
-      expect(border.top.color, NotelColors.legacyDarkHairline);
+      expect(border.top.color, NotelGlass.borderColor);
       expect(border.top.width, 1);
     }
 
@@ -1115,8 +1124,10 @@ void main() {
     });
 
     testWidgets(
-        'finish flag badge is SOLID primary with an onPrimary flag '
-        '(Nov 10, 2026 see-through fix)', (tester) async {
+        'finish flag badge: fully opaque gradient with the dark '
+        'flag (Nov 10, 2026 see-through invariant, kept; paint '
+        'superseded by the Home finish, Dec 3, 2026)',
+        (tester) async {
       await pumpSeededCard(
         tester,
         plan: const TodayPlanData(
@@ -1135,12 +1146,20 @@ void main() {
       expect(badgeRect.height, 30);
       final badge = tester.widget<Container>(badgeFinder);
       final decoration = badge.decoration as BoxDecoration;
-      // Full opacity — no alpha tint (was primary @ 0.18, which
-      // sampled 1.25:1 against the card on the founder's build).
-      expect(decoration.color, NotelColors.primary);
-      expect(decoration.color!.a, 1.0);
+      // Home finish: the R8 mock's badge — vertical gradient
+      // #9A87FF → #6D57EE + the purple glow.
+      final gradient = decoration.gradient as LinearGradient;
+      expect(gradient.colors,
+          [const Color(0xFF9A87FF), const Color(0xFF6D57EE)]);
+      expect(decoration.boxShadow, isNotEmpty);
+      // The Nov 10, 2026 invariant survives the new paint: the
+      // badge is FULLY OPAQUE — no alpha tint anywhere (the
+      // see-through badge sampled 1.25:1 against the card).
+      for (final stop in gradient.colors) {
+        expect(stop.a, 1.0);
+      }
       final flag = tester.widget<Icon>(find.byIcon(Icons.sports_score));
-      expect(flag.color, NotelColors.onPrimary);
+      expect(flag.color, const Color(0xFF14102A));
       expect(flag.size, 18);
     });
 

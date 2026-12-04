@@ -6,6 +6,7 @@ import 'package:tabs_lab/src/features/home/streak_flame.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/theme/notel_glass.dart';
 
 /// Round 17b — formats sleep minutes exactly like the native
 /// `TodayScreen.kt` vitals strip: "8h42m", "1h0m", "45m" (under an hour).
@@ -69,15 +70,24 @@ class VitalsStrip extends StatelessWidget {
       margin: compact
           ? EdgeInsets.zero
           : const EdgeInsets.symmetric(horizontal: 16.0, vertical: 6.0),
-      decoration: BoxDecoration(
-        color: NotelColors.legacyDarkScrim,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: NotelColors.legacyDarkHairline, width: 1),
+      // Home finish (Dec 3, 2026): the pill takes the shared
+      // NotelGlass treatment in Dark; in Light it keeps the flat
+      // scrim construction below (D-1, Dark-only finish).
+      decoration: NotelGlass.decoration(
+        radius: 12,
+        lightFallback: BoxDecoration(
+          color: NotelColors.legacyDarkScrim,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: NotelColors.legacyDarkHairline, width: 1),
+        ),
       ),
-      padding: compact
-          ? const EdgeInsets.symmetric(horizontal: 15.0, vertical: 8.0)
-          : const EdgeInsets.symmetric(horizontal: 12.0, vertical: 12.0),
-      child: Row(
+      child: CustomPaint(
+        foregroundPainter: NotelGlass.rimPainter(12),
+        child: Padding(
+          padding: compact
+              ? const EdgeInsets.symmetric(horizontal: 15.0, vertical: 8.0)
+              : const EdgeInsets.symmetric(horizontal: 12.0, vertical: 12.0),
+          child: Row(
         mainAxisSize: compact ? MainAxisSize.min : MainAxisSize.max,
         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
         crossAxisAlignment: CrossAxisAlignment.center,
@@ -132,6 +142,8 @@ class VitalsStrip extends StatelessWidget {
             ),
           ),
         ],
+          ),
+        ),
       ),
     );
   }
@@ -188,10 +200,48 @@ class VitalsStrip extends StatelessWidget {
   }
 }
 
-/// One streak pill — the exact construction [HomeStreakRow] has always
-/// used (height 34, radius 8, surfaceHigh @ 15% fill, white @ 8% border,
-/// glyph 12sp + value 12sp bold), shared by the row and the redesign's
-/// vertical stack so the two never drift.
+/// The ONE pill construction both Home pills (streak + gem)
+/// share — height 34, padding h8/v6. Home finish (Dec 3, 2026):
+/// in Dark the pill takes the shared [NotelGlass] treatment
+/// (radius 10, per the R8 mock's chips); in Light it keeps the
+/// flat construction (surfaceHigh @ 15% fill, hairline border,
+/// radius 8) per the D-1 Dark-only ruling.
+///
+/// Before this package the gem pill carried its own inline copy
+/// of this decoration while claiming to match [streakPill] — the
+/// single source here is what keeps the two chips from ever
+/// taking a finish unequally again.
+Widget _homePill({Key? key, required Widget child}) {
+  return Container(
+    key: key,
+    height: 34,
+    decoration: NotelGlass.decoration(
+      radius: 10,
+      lightFallback: BoxDecoration(
+        color: NotelColors.surfaceHigh.withValues(alpha: 0.15),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          // Theme-mode package: hairline token (white @ 10% dark /
+          // black @ 10% light) — the raw white @ 8% literal was
+          // invisible on the light pill.
+          color: NotelColors.legacyDarkHairline,
+          width: 1,
+        ),
+      ),
+    ),
+    child: CustomPaint(
+      foregroundPainter: NotelGlass.rimPainter(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 6.0),
+        child: child,
+      ),
+    ),
+  );
+}
+
+/// One streak pill — the [_homePill] construction [HomeStreakRow]
+/// has always used (glyph 12sp + value 12sp bold), shared by the
+/// row and the redesign's vertical stack so the two never drift.
 ///
 /// The leading slot is the [leading] widget (the current-streak
 /// flame, [StreakPillFlame]).
@@ -203,20 +253,7 @@ class VitalsStrip extends StatelessWidget {
 /// untouched. With the trophy gone, the old text-`glyph` leading
 /// slot had no remaining caller and was removed with it.
 Widget streakPill({required Widget leading, required Widget value}) {
-  return Container(
-    height: 34,
-    decoration: BoxDecoration(
-      color: NotelColors.surfaceHigh.withValues(alpha: 0.15),
-      borderRadius: BorderRadius.circular(8),
-      border: Border.all(
-        // Theme-mode package: hairline token (white @ 10% dark /
-        // black @ 10% light) — the raw white @ 8% literal was
-        // invisible on the light pill.
-        color: NotelColors.legacyDarkHairline,
-        width: 1,
-      ),
-    ),
-    padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 6.0),
+  return _homePill(
     child: Row(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -314,12 +351,14 @@ Color get kGemCountColor => NotelColors.isLight
     : const Color(0xFFB9AFFF);
 
 /// The Home gem pill (gems feature, Nov 19, 2026): directly under
-/// the current-streak pill, same pill construction as [streakPill]
-/// (height 34, radius 8, same fill/border/padding), founder-
-/// approved gem icon v1 + the SERVER balance in lavender, plain
-/// digits (no thousands separator). The pill hugs its content, so
-/// it widens as the count grows. Its semantics label is Juno §1
-/// (`{count} gems` / `1 gem`) via [GemCopy.pillLabel].
+/// the current-streak pill, built on the SAME [_homePill]
+/// construction as [streakPill] (single-sourced by the Home
+/// finish package, Dec 3, 2026 — the inline copy that used to
+/// live here is gone), founder-approved gem icon v1 + the SERVER
+/// balance in lavender, plain digits (no thousands separator).
+/// The pill hugs its content, so it widens as the count grows.
+/// Its semantics label is Juno §1 (`{count} gems` / `1 gem`)
+/// via [GemCopy.pillLabel].
 ///
 /// Added scope #6 (Nov 20, 2026): the pill is TAPPABLE — [onTap]
 /// opens the Gems sheet. The tap target is the pill itself only;
@@ -348,21 +387,8 @@ class HomeGemPill extends StatelessWidget {
       container: true,
       label: GemCopy.pillLabel(gemBalance),
       child: ExcludeSemantics(
-        child: Container(
+        child: _homePill(
           key: const Key('homeGemPill'),
-          height: 34,
-          decoration: BoxDecoration(
-            color: NotelColors.surfaceHigh.withValues(alpha: 0.15),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              // Theme-mode package: hairline token (white @ 10% dark /
-        // black @ 10% light) — the raw white @ 8% literal was
-        // invisible on the light pill.
-        color: NotelColors.legacyDarkHairline,
-              width: 1,
-            ),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 6.0),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.center,

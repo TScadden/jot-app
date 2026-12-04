@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/analytics.dart';
@@ -15,6 +16,7 @@ import 'package:tabs_lab/src/features/home/migraine_block.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/theme/notel_glass.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
 
 /// Today Summary card — port of the native "Expandable Today Summary
@@ -756,12 +758,21 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
   /// primary at 18% alpha with the flag glyph in full primary, so
   /// the glyph's checker holes showed the 18% tint and the badge
   /// itself measured 1.25:1 against the card (sampled badge fill
-  /// RGB 35,33,61 over the card). The badge is now SOLID primary
-  /// and the glyph is [NotelColors.onPrimary] — the measured
-  /// 5.21:1 ink-on-primary — so the checker reads dark squares on
+  /// RGB 35,33,61 over the card). The badge became SOLID primary
+  /// with the glyph in [NotelColors.onPrimary] — the measured
+  /// 5.21:1 ink-on-primary — so the checker read dark squares on
   /// solid purple at full opacity in every progress state (the
   /// badge is state-independent; only the fill/marker move).
   /// Badge size (30dp) and position are unchanged.
+  ///
+  /// Home finish (Dec 3, 2026): the badge takes the R8 mock's
+  /// finish treatment — a vertical gradient (#9A87FF → #6D57EE)
+  /// with a soft purple glow, and the glyph in the mock's dark
+  /// ink #14102A (5.9:1 on the gradient's light stop, 3.1:1 on
+  /// the dark stop; the glyph is decorative beside the bar's own
+  /// fill state). The Nov 10 legibility invariant still holds:
+  /// the badge is fully opaque in every progress state, so the
+  /// checker never shows the card through its holes.
   Widget _progressBar(BuildContext context) {
     final progress = _progress;
     if (progress == null) return const SizedBox.shrink();
@@ -832,14 +843,28 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                         key: const ValueKey('todaySummaryProgressFinish'),
                         width: 30,
                         height: 30,
-                        decoration: const BoxDecoration(
-                          color: NotelColors.primary,
+                        // Home finish (Dec 3, 2026): the R8
+                        // mock's finish badge — vertical
+                        // gradient + purple glow, dark glyph.
+                        decoration: BoxDecoration(
                           shape: BoxShape.circle,
+                          gradient: const LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [Color(0xFF9A87FF), Color(0xFF6D57EE)],
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: const Color(0xFF7D64FF)
+                                  .withValues(alpha: 0.55),
+                              blurRadius: 14,
+                            ),
+                          ],
                         ),
                         child: const Icon(
                           Icons.sports_score,
                           size: 18,
-                          color: NotelColors.onPrimary,
+                          color: Color(0xFF14102A),
                         ),
                       ),
                     ),
@@ -1008,13 +1033,31 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     // summary sheet (see [_openSheet]).
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 6.0),
-      decoration: BoxDecoration(
-        color: NotelColors.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: NotelColors.legacyDarkDivider, width: 1),
+      // Home finish (Dec 3, 2026): the card face takes the
+      // shared NotelGlass treatment in Dark; in Light it keeps
+      // the flat surface construction below (D-1).
+      decoration: NotelGlass.decoration(
+        radius: 18,
+        lightFallback: BoxDecoration(
+          color: NotelColors.surface,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: NotelColors.legacyDarkDivider, width: 1),
+        ),
       ),
       child: Stack(
         children: [
+          // Home finish (Dec 3, 2026): the glass rim (lit top
+          // edge) as a paint overlay — first Stack child, so it
+          // paints over the card's glass fill but under the
+          // content (the content's 16dp padding never enters
+          // the rim's top band). Null painter in Light (D-1).
+          Positioned.fill(
+            child: IgnorePointer(
+              child: CustomPaint(
+                painter: NotelGlass.rimPainter(18),
+              ),
+            ),
+          ),
           Padding(
             padding: const EdgeInsets.all(16.0),
             child: Column(
@@ -1043,10 +1086,31 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                             children: [
                               Row(
                                 children: [
-                                  Icon(
-                                    Icons.today,
-                                    size: 20,
-                                    color: NotelColors.primary,
+                                  // Home finish (Dec 3, 2026):
+                                  // the title icon takes the
+                                  // mock's accent treatment —
+                                  // lavender tint (D-5: the
+                                  // primaryText token, not the
+                                  // mock's raw hex) + a soft
+                                  // glow of the same hue.
+                                  Stack(
+                                    children: [
+                                      ImageFiltered(
+                                        imageFilter: ui.ImageFilter.blur(
+                                            sigmaX: 2.2, sigmaY: 2.2),
+                                        child: Icon(
+                                          Icons.today,
+                                          size: 20,
+                                          color: NotelColors.primaryText
+                                              .withValues(alpha: 0.5),
+                                        ),
+                                      ),
+                                      Icon(
+                                        Icons.today,
+                                        size: 20,
+                                        color: NotelColors.primaryText,
+                                      ),
+                                    ],
                                   ),
                                   SizedBox(width: 8),
                                   Flexible(
