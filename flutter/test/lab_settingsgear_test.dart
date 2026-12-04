@@ -10,6 +10,7 @@ import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/settings/settings_screen.dart';
 import 'package:tabs_lab/src/features/shell/main_shell.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/theme/notel_glass.dart';
 
 /// Settings-gear round (Lab) — NAMED additions of that package:
 /// the Home header gear (presence + numeric placement against
@@ -159,12 +160,14 @@ void main() {
       expect(glyph.size, 24);
       expect(glyph.color, NotelColors.textPrimary);
       // Vera F1: the glyph renders inside a 40dp bordered circle
-      // with the SAME construction as the leading hamburger —
-      // surface fill, 1dp legacyDarkHairline border — centered
-      // in the gear's slot (checked below; the slot widened
-      // 48 → 62dp wide in the Nov 10, 2026 header alignment
-      // package so the gear's axis matches the Daily Score
-      // column under it).
+      // with the SAME construction as the leading hamburger,
+      // centered in the gear's slot (checked below; the slot
+      // widened 48 → 62dp wide in the Nov 10, 2026 header
+      // alignment package so the gear's axis matches the Daily
+      // Score column under it). Home finish (Dec 3, 2026): the
+      // construction itself is now the shared NotelGlass circle
+      // (gradient fill + glass border) in Dark — the paint
+      // superseded, the same-construction invariant kept.
       final gearCircle = find.descendant(
         of: gear(),
         matching: find.byWidgetPredicate((widget) =>
@@ -180,9 +183,12 @@ void main() {
       final gearCircleDecoration = tester
           .widget<Container>(gearCircle)
           .decoration as BoxDecoration;
-      expect(gearCircleDecoration.color, NotelColors.surface);
+      final gearGradient =
+          gearCircleDecoration.gradient as LinearGradient;
+      expect(gearGradient.colors,
+          [NotelGlass.fillTop, NotelGlass.fillBottom]);
       final gearCircleBorder = gearCircleDecoration.border as Border;
-      expect(gearCircleBorder.top.color, NotelColors.legacyDarkHairline);
+      expect(gearCircleBorder.top.color, NotelGlass.borderColor);
       expect(gearCircleBorder.top.width, 1);
       expect(find.byIcon(Icons.person_outlined), findsNothing);
       expect(find.byIcon(Icons.watch), findsNothing);

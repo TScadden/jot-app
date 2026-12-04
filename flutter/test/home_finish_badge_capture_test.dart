@@ -108,8 +108,13 @@ void main() {
     expect(badge, findsOneWidget);
     final badgeRect = tester.getRect(badge);
 
-    final outDir = Platform.environment['HOME_FINISH_CAPTURE_OUT'] ??
-        '/home/hatch/workspace/build-home-finish/captures/after';
+    final outDir = Platform.environment['HOME_FINISH_CAPTURE_OUT'];
+    if (outDir == null) {
+      // Capture harness, not a behavior test: stand down when
+      // no output dir is requested (e.g. the full gate suite).
+      debugPrint('HOME_FINISH_CAPTURE_OUT unset — capture skipped');
+      return;
+    }
     await tester.runAsync(() async {
       final boundary = boundaryKey.currentContext!.findRenderObject()!
           as RenderRepaintBoundary;

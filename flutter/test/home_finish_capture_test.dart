@@ -189,7 +189,13 @@ void main() {
   testWidgets('capture the Home finish frames', (tester) async {
     final outPath = Platform.environment['HOME_FINISH_CAPTURE_OUT'];
     if (outPath == null) {
-      throw StateError('HOME_FINISH_CAPTURE_OUT is required');
+      // Capture harness, not a behavior test: with no output
+      // dir requested (e.g. the full gate suite) there is
+      // nothing to capture — stand down quietly instead of
+      // failing the suite (convicted at the package gate,
+      // Dec 3, 2026).
+      debugPrint('HOME_FINISH_CAPTURE_OUT unset — capture skipped');
+      return;
     }
     final outDir = Directory(outPath);
     outDir.createSync(recursive: true);
@@ -430,7 +436,13 @@ void main() {
   testWidgets('capture the staged chips + weekly frames', (tester) async {
     final outPath = Platform.environment['HOME_FINISH_CAPTURE_OUT'];
     if (outPath == null) {
-      throw StateError('HOME_FINISH_CAPTURE_OUT is required');
+      // Capture harness, not a behavior test: with no output
+      // dir requested (e.g. the full gate suite) there is
+      // nothing to capture — stand down quietly instead of
+      // failing the suite (convicted at the package gate,
+      // Dec 3, 2026).
+      debugPrint('HOME_FINISH_CAPTURE_OUT unset — capture skipped');
+      return;
     }
     final outDir = Directory(outPath);
     outDir.createSync(recursive: true);
