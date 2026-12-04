@@ -19,7 +19,10 @@ import 'package:tabs_lab/src/features/heart/heart_spike_review_screen.dart';
 /// T2 an unknown probe attempts the load and never paints the
 /// Connect view, while a verified-missing HR still does;
 /// T3 the persisted fallback judges against the requestable set;
-/// T4 the day read retries once through the range reader;
+/// T4 the day read runs through the chunked range reader
+/// (intraday heart-read fix, Dec 4, 2026: the F4 full-day range
+/// retry is retired for the Heart screen path — the reader's
+/// per-window retry replaces it);
 /// T5 (data half) stored spike events survive fromStoredSummary.
 
 class _FakeKv {
@@ -68,16 +71,14 @@ class _GateHc extends HealthConnectService {
   _GateHc({
     required this.snapshot,
     this.persisted = false,
-    this.onRead,
     this.onRange,
     this.onRequest,
   });
 
   final HcAvailability snapshot;
   final bool persisted;
-  final Future<HcReadOutcome<List<HrSample>>> Function(String dateStr)?
-      onRead;
-  final Future<HcReadOutcome<List<HrSample>>> Function()? onRange;
+  final Future<HcReadOutcome<List<HrSample>>> Function(
+      int startMs, int endMs)? onRange;
   final Future<Set<String>> Function()? onRequest;
 
   final List<String> readDates = [];
@@ -92,9 +93,9 @@ class _GateHc extends HealthConnectService {
   @override
   Future<HcReadOutcome<List<HrSample>>> readHeartRateSamplesWithOutcome(
       String dateStr) async {
+    // Recorded so tests can prove the Heart screen's load no
+    // longer touches the single-day read at all (Dec 4, 2026).
     readDates.add(dateStr);
-    final f = onRead;
-    if (f != null) return f(dateStr);
     return const HcReadOutcome(value: <HrSample>[]);
   }
 
@@ -103,7 +104,7 @@ class _GateHc extends HealthConnectService {
       {required int startMs, required int endMs}) async {
     rangeArgs.add((startMs, endMs));
     final f = onRange;
-    if (f != null) return f();
+    if (f != null) return f(startMs, endMs);
     return const HcReadOutcome(value: <HrSample>[]);
   }
 
@@ -264,12 +265,21 @@ void main() {
           persistedConnected: false,
         ),
         persisted: false,
-        onRead: (_) async => HcReadOutcome(value: _daySamples(today)),
+        onRange: (startMs, endMs) async => HcReadOutcome(
+          value: _daySamples(today)
+              .where((x) => x.timeMs >= startMs && x.timeMs < endMs)
+              .toList(),
+        ),
       );
 
       await pumpHeart(tester, hc: hc, store: store, initialDate: today);
 
-      expect(hc.readDates, contains(_ds(today)));
+      // The load was attempted (the chunked reader's window
+      // calls cover the day, starting at local midnight).
+      expect(hc.rangeArgs, isNotEmpty);
+      expect(hc.rangeArgs.first.$1,
+          DateTime(today.year, today.month, today.day)
+              .millisecondsSinceEpoch);
       expect(find.text('Connect Vital Signs'), findsNothing);
       expect(find.text('Link Health Connect'), findsNothing);
       expect(find.text('Peak 108 bpm'), findsOneWidget);
@@ -336,55 +346,80 @@ void main() {
     });
 
     testWidgets(
-        'T4a: failed single-day read retries once via the range '
-        'reader over the exact local day window and renders',
-        (tester) async {
+        'T4a (Dec 4, 2026 shape): the day read runs through the '
+        'chunked range reader — 12 windows over the exact local '
+        'day — and renders', (tester) async {
       final today = DateTime.now();
       final store = await _seededStore(_FakeKv(), const []);
       final hc = _GateHc(
         snapshot: _fullGrantSnapshot,
-        onRead: (_) async => const HcReadOutcome(
-          value: <HrSample>[],
-          errorCode: 'HR_SAMPLES_READ_FAILED',
+        onRange: (startMs, endMs) async => HcReadOutcome(
+          value: _daySamples(today)
+              .where((x) => x.timeMs >= startMs && x.timeMs < endMs)
+              .toList(),
         ),
-        onRange: () async => HcReadOutcome(value: _daySamples(today)),
       );
 
       await pumpHeart(tester, hc: hc, store: store, initialDate: today);
 
-      expect(hc.rangeArgs, hasLength(1));
-      final start = DateTime(today.year, today.month, today.day);
-      final end = DateTime(today.year, today.month, today.day + 1);
-      expect(hc.rangeArgs.single,
-          (start.millisecondsSinceEpoch, end.millisecondsSinceEpoch));
+      // The single-day read is no longer this path's read at
+      // all (the F4 retry is retired with it): the day arrived
+      // as 12 sequential 2-hour windows covering exactly the
+      // local day [midnight, next midnight).
+      expect(hc.readDates, isEmpty);
+      expect(hc.rangeArgs, hasLength(12));
+      final dayStart = DateTime(today.year, today.month, today.day);
+      final dayEnd = DateTime(today.year, today.month, today.day + 1);
+      expect(hc.rangeArgs.first,
+          (dayStart.millisecondsSinceEpoch,
+              dayStart.millisecondsSinceEpoch +
+                  const Duration(hours: 2).inMilliseconds));
+      expect(hc.rangeArgs.last.$2, dayEnd.millisecondsSinceEpoch);
       expect(find.text(heartChartSummaryOnlyMessage), findsNothing);
       expect(find.text('Peak 108 bpm'), findsOneWidget);
     });
 
     testWidgets(
-        'T4b: partial-empty single-day read also retries via the '
-        'range reader', (tester) async {
+        'T4b (Dec 4, 2026 shape): a partial-empty window is '
+        'retried as halves, the day finalizes partial, and the '
+        'landed windows render with the partial banner',
+        (tester) async {
       final today = DateTime.now();
       final store = await _seededStore(_FakeKv(), const []);
+      final dayStart = DateTime(today.year, today.month, today.day);
       final hc = _GateHc(
         snapshot: _fullGrantSnapshot,
-        onRead: (_) async => const HcReadOutcome(
-          value: <HrSample>[],
-          errorDetails: 'chunk 2 of 4 failed',
-          partialCode: 'HR_SAMPLES_PARTIAL',
-        ),
-        onRange: () async => HcReadOutcome(value: _daySamples(today)),
+        onRange: (startMs, endMs) async {
+          // The 00:00–02:00 window (and both its halves)
+          // partial-empty; every other window lands its samples.
+          if (startMs < _msOn(today, 2) &&
+              endMs > dayStart.millisecondsSinceEpoch &&
+              startMs >= dayStart.millisecondsSinceEpoch &&
+              endMs <= _msOn(today, 2)) {
+            return const HcReadOutcome(
+              value: <HrSample>[],
+              errorDetails: 'IllegalStateException',
+              partialCode: 'HR_SAMPLES_RANGE_PARTIAL',
+            );
+          }
+          return HcReadOutcome(
+            value: _daySamples(today)
+                .where((x) => x.timeMs >= startMs && x.timeMs < endMs)
+                .toList(),
+          );
+        },
       );
 
       await pumpHeart(tester, hc: hc, store: store, initialDate: today);
 
-      expect(hc.rangeArgs, hasLength(1));
       expect(find.text('Peak 108 bpm'), findsOneWidget);
+      expect(find.text(heartPartialMessage), findsOneWidget);
     });
 
     testWidgets(
-        'T4c: retry also empty — the stored summary-only state '
-        'stands exactly as before', (tester) async {
+        'T4c (Dec 4, 2026 shape): every window failing — the '
+        'stored summary-only state stands exactly as before',
+        (tester) async {
       final yesterday = DateTime.now().subtract(const Duration(days: 1));
       final store = await _seededStore(_FakeKv(), [
         DailyBiometrics(
@@ -398,38 +433,37 @@ void main() {
       ]);
       final hc = _GateHc(
         snapshot: _fullGrantSnapshot,
-        onRead: (_) async => const HcReadOutcome(
+        onRange: (startMs, endMs) async => const HcReadOutcome(
           value: <HrSample>[],
           errorCode: 'HR_SAMPLES_READ_FAILED',
-        ),
-        onRange: () async => const HcReadOutcome(
-          value: <HrSample>[],
-          errorCode: 'HR_SAMPLES_RANGE_FAILED',
         ),
       );
 
       await pumpHeart(tester, hc: hc, store: store, initialDate: yesterday);
 
-      expect(hc.rangeArgs, hasLength(1));
+      // Per-window retry replaced the single F4 retry: 12
+      // windows x (1 window call + 2 half calls) = 36 calls.
+      expect(hc.rangeArgs, hasLength(36));
       expect(find.text(heartChartSummaryOnlyMessage), findsOneWidget);
       expect(find.text('24 significant spikes'), findsOneWidget);
     });
 
     testWidgets(
-        'T4d: an honestly empty day (no error, no partial) never '
-        'pays for the retry', (tester) async {
+        'T4d (Dec 4, 2026 shape): an honestly empty day (no '
+        'error, no partial) never pays for a retry — each window '
+        'is read exactly once', (tester) async {
       final today = DateTime.now();
       final store = await _seededStore(_FakeKv(), const []);
       final hc = _GateHc(
         snapshot: _fullGrantSnapshot,
-        onRead: (_) async =>
+        onRange: (startMs, endMs) async =>
             const HcReadOutcome(value: <HrSample>[]),
-        onRange: () async => HcReadOutcome(value: _daySamples(today)),
       );
 
       await pumpHeart(tester, hc: hc, store: store, initialDate: today);
 
-      expect(hc.rangeArgs, isEmpty);
+      expect(hc.rangeArgs, hasLength(12));
+      expect(find.text(heartNoReadingsTitle), findsOneWidget);
     });
   });
 

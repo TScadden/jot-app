@@ -37,6 +37,14 @@ class FakeHeartHc extends HealthConnectService {
   @override
   Future<List<HrSample>> readHeartRateSamples(String dateStr) async =>
       const [];
+
+  /// Intraday heart-read fix (Dec 4, 2026): the Heart screen's
+  /// load runs the chunked reader over the range path — a clean
+  /// empty day here, exactly the legacy fake's empty day.
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
+          {required int startMs, required int endMs}) async =>
+      const HcReadOutcome(value: <HrSample>[]);
 }
 
 void main() {

@@ -137,6 +137,16 @@ class _CountingHeartHc extends HealthConnectService {
     readCount++;
     return const [];
   }
+
+  /// Intraday heart-read fix (Dec 4, 2026): the Heart screen's
+  /// load runs the chunked day-reader over the range path — each
+  /// window call counts here, so one load pass counts 12.
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
+      {required int startMs, required int endMs}) async {
+    readCount++;
+    return const HcReadOutcome(value: <HrSample>[]);
+  }
 }
 
 int _todayMs(int hour) {
@@ -282,8 +292,12 @@ void main() {
       await tester.pump();
       await tester.pump();
       await tester.pump();
-      expect(hc.readCount, 1,
-          reason: 'outside the fresh window the load runs as before');
+      // One revalidation pass — under the chunked day-reader
+      // (Dec 4, 2026) a pass is 12 window calls, no more: the
+      // freshness skip still gates whether a pass runs at all.
+      expect(hc.readCount, 12,
+          reason: 'outside the fresh window exactly one load '
+              'pass runs (12 windows under the chunked reader)');
     });
   });
 

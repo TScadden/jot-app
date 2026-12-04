@@ -219,25 +219,18 @@ class HealthHistorySync {
       (outcome.errorCode == null || outcome.errorCode!.isEmpty) &&
       (outcome.partialCode == null || outcome.partialCode!.isEmpty);
 
-  /// Heart store-first fix (Nov 24, 2026) — the spike-summary
-  /// leg's chunk-read concurrency cap. The shipped leg issued up
-  /// to 26 simultaneous native range reads over a 180-day window
-  /// on the shared bridge; at most this many chunk reads are now
-  /// in flight at once.
-  ///
-  /// Why 13 and not smaller (flagged for Vera): chunk completions
-  /// are delivered one issuance round per frame in the widget
-  /// harnesses, so a cap of 3 (9 rounds) or 8 (4 rounds) left the
-  /// leg in flight at harness teardown and failed
-  /// celebration_present_repro / drawer_nav_fade_capture /
-  /// header_align_measure / heart_sleep_capture on pending
-  /// bounded-read timers (all green on base and at 13). 13 keeps
-  /// the leg to 2 rounds for the full 180-day window — a 2× cut
-  /// in simultaneous bridge reads, on top of the native per-read
-  /// deadline/page caps and the counts-walk timeout backoff. A
-  /// stricter cap needs the harnesses' settle budgets revisited
-  /// first.
-  static const int spikeSummaryMaxConcurrentChunks = 13;
+  /// Intraday heart-read fix (Dec 4, 2026) — the spike-summary
+  /// leg's budgets. The leg now walks due days ONE at a time
+  /// through the chunked day-reader (concurrency 1 — the old
+  /// chunk-concurrency cap, `spikeSummaryMaxConcurrentChunks`,
+  /// is retired with the 7-day chunk shape it governed): each
+  /// day gets at most [spikeSummaryDayBudget] (a day that
+  /// exhausts it defers and stays due), and the leg stops
+  /// starting new days after [spikeSummaryPassBudget] (unstarted
+  /// days stay due; persisted per-day progress means the
+  /// backlog drains across successive captures).
+  static const Duration spikeSummaryDayBudget = Duration(seconds: 45);
+  static const Duration spikeSummaryPassBudget = Duration(minutes: 4);
 
   static final HealthHistorySync instance = HealthHistorySync._internal();
   HealthHistorySync._internal()
@@ -1399,10 +1392,10 @@ class HealthHistorySync {
       // capture regime (PR #215) that read yields nothing while
       // this leg's chunked reads land, which left Nov 30 – Dec 2
       // rows with summary fields present and spikeCount null.
-      // This leg's per-chunk clean gate applies to the count
+      // This leg's per-day clean gate applies to the count
       // exactly as to the other fields: a count is written only
-      // for days whose chunk read fully clean, never an
-      // understatement from a partial chunk. The bridge counts
+      // for days whose read landed fully clean, never an
+      // understatement from a partial day. The bridge counts
       // leg stays as a redundant writer (it still covers days
       // whose summary chunks fail but whose counts read succeeds,
       // and still owns the spikes diagnostics/coverage contract).
@@ -1414,23 +1407,23 @@ class HealthHistorySync {
       // single read was fully clean — one bad/slow stretch meant
       // partial → nothing filled, on every capture, forever (the
       // founder's VC 100167 store: summary fields NULL on every
-      // row). The leg now walks the window in 7-day chunks over
-      // the range-capable bridge read (readHrSamplesRange); each
-      // chunk is its own boundedRead under the SAME per-read 30 s
-      // bound, and the clean-read gate applies PER CHUNK:
-      // summaries from a fully clean chunk are applied; a chunk
-      // that errors, partials, or times out contributes nothing,
-      // so those days' stored summaries stand untouched — a
-      // partial chunk's surviving samples would UNDERSTATE a
-      // day's max/minutes, and mergeRefresh would overwrite the
-      // stored summary with that understatement (the shipped
-      // rationale, now per chunk). Chunk boundaries are local
-      // midnights, so no day's samples ever split across chunks.
-      // The chunk reads run in capped concurrent batches (see
-      // below), so the leg's worst-case duration is
-      // ceil(chunks / cap) × readTimeout — a fully wedged window
-      // degrades in bounded batches, not in 26 sequential
-      // timeouts.
+      // row). The Nov 23 fix walked the window in 7-day chunks
+      // with a per-chunk clean gate.
+      //
+      // Intraday heart-read fix (Dec 4, 2026): the 7-day chunk
+      // shape failed wholesale on the founder's dense dataset
+      // (Dec 4 probe: due=180, read=0, failed=180 — every chunk
+      // a single paginated read over 7 dense days under one 25 s
+      // native deadline, 13 of them flooding the bridge at
+      // once). The leg now walks DUE DAYS day-granularly through
+      // the chunked day-reader — see the walk below. The clean
+      // gate survives at day granularity: a day's summary is
+      // written only when every window of that day landed, never
+      // an understatement from a partial day (a partial day's
+      // surviving samples would UNDERSTATE its max/minutes, and
+      // mergeRefresh would overwrite the stored summary with
+      // that understatement — the shipped rationale, now per
+      // day).
       //
       // The leg still deliberately does NOT go through noteRead:
       // the counts read above owns the `spikes` metric's
@@ -1441,8 +1434,8 @@ class HealthHistorySync {
       // the no-fill shipped invisibly): the leg's aggregate
       // outcome is recorded below in the capture diagnostics
       // under its OWN `spikeSummary` entry — success, the first
-      // failing chunk's code when no chunk was clean,
-      // SPIKE_SUMMARY_PARTIAL when some chunks failed, plus how
+      // failing day's code when no day was clean,
+      // SPIKE_SUMMARY_PARTIAL when some days failed, plus how
       // many samples were applied and how many days were filled
       // this capture — so the Developer Terminal evidence can say
       // WHY summaries did not fill on a given capture.
@@ -1450,127 +1443,150 @@ class HealthHistorySync {
       // failing the capture: the outcome cores convert channel
       // failures to outcomes, but a read that still throws (a
       // channel that cannot be reached at all, e.g. no platform
-      // binding) degrades here to a failed chunk — never a
+      // binding) degrades here to a failed day — never a
       // capture failure, never a counts disturbance.
       var spikeSummarySamplesApplied = 0;
       var spikeSummaryDaysFilled = 0;
-      var spikeSummaryChunksClean = 0;
-      var spikeSummaryChunksFailed = 0;
+      var spikeSummaryDaysClean = 0;
+      var spikeSummaryDaysFailed = 0;
       String? spikeSummaryFirstFailureCode;
-      // Coverage (DESIGN §1): the dates of the chunks that read
-      // fully clean — the summary leg marks per chunk, so one
-      // failed chunk leaves only its own days due.
+      // Coverage (DESIGN §1): the dates that read fully clean —
+      // the summary leg marks per DAY now, so one failed day
+      // leaves only itself due.
       final spikeSummaryCleanDates = <String>{};
       {
-        // Calendar construction for every anchor (the
-        // hc_coverage pattern): elapsed-time Duration
-        // arithmetic on local midnights lands at 01:00 /
-        // 23:00 across a DST transition, silently shifting
-        // chunk boundaries off the local midnights this
-        // leg's contract requires (the fall-back window
-        // skipped the first day's 00:00–01:00 samples).
-        final windowEnd = DateTime(now.year, now.month, now.day + 1);
-        final ranges = <({int startMs, int endMs})>[];
-        var chunkStart = DateTime(windowEnd.year, windowEnd.month,
-            windowEnd.day - spikeSummaryWindowDays);
-        while (chunkStart.isBefore(windowEnd)) {
-          var chunkEnd =
-              DateTime(chunkStart.year, chunkStart.month, chunkStart.day + 7);
-          if (chunkEnd.isAfter(windowEnd)) chunkEnd = windowEnd;
-          ranges.add((
-            startMs: chunkStart.millisecondsSinceEpoch,
-            endMs: chunkEnd.millisecondsSinceEpoch,
-          ));
-          chunkStart = chunkEnd;
-        }
-        // Chunk reads are issued with BOUNDED concurrency (each
-        // under the same per-read bound): the chunks are
-        // independent, but the shipped leg issued up to 26
-        // SIMULTANEOUS range reads over a 180-day window, and that
-        // flood on the shared Dispatchers.Main bridge starved
-        // interactive reads (the Heart screen's own read timed out
-        // behind it — Heart store-first fix, Nov 24, 2026). At
-        // most [spikeSummaryMaxConcurrentChunks] chunk reads are
-        // in flight at once, in window order; the leg's worst-case
-        // duration on a fully wedged window grows to
-        // ceil(chunks / cap) × readTimeout, the accepted price of
-        // not starving the bridge. Outcomes are applied in window
-        // order once all reads settle.
-        Future<HcReadOutcome<List<HrSample>>> readChunk(
-            ({int startMs, int endMs}) range) async {
+        // Intraday heart-read fix (Dec 4, 2026) — the leg is
+        // DAY-GRANULAR: each due day is read with the chunked
+        // day-reader (2-hour windows, per-window retry as 1-hour
+        // halves), ONE day at a time, under a per-day budget.
+        // The 7-day chunk and its all-or-nothing clean gate are
+        // retired for this leg: the clean gate is preserved at
+        // DAY granularity (anti-understatement doctrine
+        // unchanged — a day's summary is written ONLY when every
+        // window of that day landed; a day with any missing
+        // window contributes nothing and stays due, but it now
+        // holds back only itself, never six neighbouring days).
+        // The 13-way concurrent range reads are gone, so this
+        // leg no longer floods the shared bridge (the contention
+        // accelerant behind the Heart screen's own failures).
+        //
+        // Walk set: the leg's due days inside its read window
+        // (the window still scopes how far back a pass may
+        // reach; forced runs make every window day due). Walk
+        // order: today first (always due, founder-visible),
+        // then the remaining due days oldest → newest, so the
+        // backlog drains chronologically across passes. Each
+        // clean day's summary is written and its coverage
+        // recorded AS IT LANDS, so a pass that is interrupted,
+        // killed, or hits the pass budget keeps every day it
+        // completed. A day that exhausts its per-day budget
+        // defers — stays due, pass moves on; one slow day can
+        // no longer fail, stall, or poison the pass. The leg
+        // stops starting new days after the pass budget;
+        // unstarted days stay due for the next pass.
+        final todayStr = _historyDateStr(now);
+        final windowStart = DateTime(now.year, now.month,
+            now.day - (spikeSummaryWindowDays - 1));
+        final windowStartStr = _historyDateStr(windowStart);
+        final dueInWindow = (dueByType['spikeSummary'] ?? const [])
+            .where((d) =>
+                d.compareTo(windowStartStr) >= 0 &&
+                d.compareTo(todayStr) <= 0)
+            .toSet();
+        final walkDates = <String>[
+          if (dueInWindow.contains(todayStr)) todayStr,
+          ...dueInWindow.where((d) => d != todayStr).toList()..sort(),
+        ];
+        final passStartedAt = _now();
+        for (final dateStr in walkDates) {
+          if (_now().difference(passStartedAt) >=
+              spikeSummaryPassBudget) {
+            break; // unstarted days stay due for the next pass
+          }
+          final parts = dateStr.split('-');
+          final day = DateTime(int.parse(parts[0]),
+              int.parse(parts[1]), int.parse(parts[2]));
+          HcReadOutcome<List<HrSample>> dayOutcome;
           try {
-            return await boundedRead(_hc.readHrSamplesRangeWithOutcome(
-                startMs: range.startMs, endMs: range.endMs));
+            dayOutcome = await _hc.readHrDayChunked(
+              day: day,
+              budget: spikeSummaryDayBudget,
+              clock: _now,
+              // The per-window bound is the reader's 12 s in
+              // production; a test's injected shorter read bound
+              // wins so a wedged-window test does not wait the
+              // production 12 s per window (the old leg's
+              // boundedRead contract, carried over).
+              windowTimeout: _readTimeout <
+                      HealthConnectService.chunkedWindowTimeout
+                  ? _readTimeout
+                  : HealthConnectService.chunkedWindowTimeout,
+            );
           } catch (_) {
-            return HcReadOutcome<List<HrSample>>(
-                value: const [], errorCode: 'HR_SAMPLES_READ_FAILED');
+            dayOutcome = HcReadOutcome<List<HrSample>>(
+                value: const [],
+                errorCode: 'HR_SAMPLES_READ_FAILED');
           }
-        }
-
-        final outcomes = <HcReadOutcome<List<HrSample>>>[];
-        for (var i = 0; i < ranges.length; i += spikeSummaryMaxConcurrentChunks) {
-          final batch = ranges.skip(i).take(spikeSummaryMaxConcurrentChunks);
-          outcomes.addAll(await Future.wait(batch.map(readChunk)));
-        }
-        for (var chunkIndex = 0;
-            chunkIndex < outcomes.length;
-            chunkIndex++) {
-          final chunkOutcome = outcomes[chunkIndex];
-          final chunkError = chunkOutcome.errorCode;
-          final chunkFailed = chunkError != null && chunkError.isNotEmpty;
-          final chunkPartialCode = chunkOutcome.partialCode;
-          final chunkPartial = !chunkFailed &&
-              chunkPartialCode != null &&
-              chunkPartialCode.isNotEmpty;
-          if (chunkFailed || chunkPartial) {
-            spikeSummaryChunksFailed++;
+          // Clean gate, per day: every window landed (no error,
+          // no partial, ledger shows zero missing).
+          final dayClean = _outcomeClean(dayOutcome) &&
+              (dayOutcome.windowsMissing ?? 0) == 0;
+          if (!dayClean) {
+            spikeSummaryDaysFailed++;
             spikeSummaryFirstFailureCode ??=
-                chunkFailed ? chunkError : chunkPartialCode;
-          } else {
-            spikeSummaryChunksClean++;
-            // This chunk's days were successfully read for the
-            // summary leg (chunk range is [startMs, endMs) at
-            // local midnights).
-            final range = ranges[chunkIndex];
-            var dayMs = range.startMs;
-            while (dayMs < range.endMs) {
-              spikeSummaryCleanDates.add(_historyDateStr(
-                  DateTime.fromMillisecondsSinceEpoch(dayMs)));
-              dayMs += 86400000;
-            }
-            spikeSummarySamplesApplied += chunkOutcome.value.length;
-            final samplesByDate = <String, List<HrSample>>{};
-            for (final s in chunkOutcome.value) {
-              final date = _historyDateStr(
-                  DateTime.fromMillisecondsSinceEpoch(s.timeMs));
-              samplesByDate.putIfAbsent(date, () => []).add(s);
-            }
-            for (final entry in samplesByDate.entries) {
-              final summary = computeDailyHrSpikeSummary(entry.value);
-              if (summary == null) continue; // no valid samples that day
-              spikeSummaryDaysFilled++;
-              put(
-                entry.key,
-                maxHr: summary.maxBpm,
-                maxHrAt: summary.maxAtMs,
-                over100: summary.minutesOver100,
-                over120: summary.minutesOver120,
-                spikeEvents: summary.spikeEvents,
-                // Heart fix F6: the summary leg also writes the
-                // count it already computes (dual-writer contract
-                // at the leg's design comment above).
-                spikes: summary.spikeCount,
-              );
+                dayOutcome.errorCode ??
+                    dayOutcome.partialCode ??
+                    'HR_SAMPLES_READ_FAILED';
+            continue; // the day stays due; the pass moves on
+          }
+          spikeSummaryDaysClean++;
+          spikeSummaryCleanDates.add(dateStr);
+          spikeSummarySamplesApplied += dayOutcome.value.length;
+          final summary =
+              computeDailyHrSpikeSummary(dayOutcome.value);
+          if (summary != null) {
+            spikeSummaryDaysFilled++;
+            put(
+              dateStr,
+              maxHr: summary.maxBpm,
+              maxHrAt: summary.maxAtMs,
+              over100: summary.minutesOver100,
+              over120: summary.minutesOver120,
+              spikeEvents: summary.spikeEvents,
+              // Heart fix F6: the summary leg also writes the
+              // count it already computes (dual-writer contract
+              // at the leg's design comment above).
+              spikes: summary.spikeCount,
+            );
+            // Persisted partial progress: this clean day's
+            // summary is written as it lands, not held for the
+            // end-of-capture merge (which still runs below and
+            // re-merges the same rows idempotently).
+            final row = byDate[dateStr];
+            if (row != null) {
+              try {
+                await _store.mergeRefresh([row]);
+              } catch (_) {}
             }
           }
+          // Coverage recorded as the day lands (the bulk mark
+          // below remains as the backstop).
+          try {
+            await _coverage.markRead(
+              dates: {dateStr},
+              type: 'spikeSummary',
+              readAtMs: nowMs,
+              now: now,
+            );
+          } catch (_) {}
         }
       }
       final String? spikeSummaryErrorCode =
-          spikeSummaryChunksFailed > 0 && spikeSummaryChunksClean == 0
+          spikeSummaryDaysFailed > 0 && spikeSummaryDaysClean == 0
               ? (spikeSummaryFirstFailureCode ?? 'HR_SAMPLES_READ_FAILED')
               : null;
       final String? spikeSummaryPartialCode =
-          spikeSummaryChunksFailed > 0 && spikeSummaryChunksClean > 0
+          spikeSummaryDaysFailed > 0 && spikeSummaryDaysClean > 0
               ? 'SPIKE_SUMMARY_PARTIAL'
               : null;
       // Coverage (DESIGN §1): the summary leg settles per

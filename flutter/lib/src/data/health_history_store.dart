@@ -469,6 +469,20 @@ class CaptureDiagnostic {
   /// daily value after Dart-side attribution).
   final int? dayCount;
 
+  /// Intraday heart-read fix (Dec 4, 2026) — the chunked
+  /// day-reader's window ledger on the `heartRead` entry, as
+  /// AGGREGATE integers only (Juno Ruling 3, §3.2 — the entire
+  /// permitted extension): how many windows the day's read was
+  /// divided into, how many landed, how many are missing, and
+  /// the whole load's elapsed ms (a duration, never a reading's
+  /// timestamp). No per-window breakdown, no sample data, no
+  /// health values, no exception text — counts and codes only,
+  /// exactly like every other field of this record.
+  final int? windowsTotal;
+  final int? windowsLanded;
+  final int? windowsMissing;
+  final int? elapsedMs;
+
   final int atMs; // epoch ms of the capture
 
   const CaptureDiagnostic({
@@ -476,6 +490,10 @@ class CaptureDiagnostic {
     this.partialCode,
     this.sampleCount,
     this.dayCount,
+    this.windowsTotal,
+    this.windowsLanded,
+    this.windowsMissing,
+    this.elapsedMs,
     required this.atMs,
   });
 
@@ -484,6 +502,10 @@ class CaptureDiagnostic {
         if (partialCode != null) 'partialCode': partialCode,
         if (sampleCount != null) 'samples': sampleCount,
         if (dayCount != null) 'days': dayCount,
+        if (windowsTotal != null) 'windowsTotal': windowsTotal,
+        if (windowsLanded != null) 'windowsLanded': windowsLanded,
+        if (windowsMissing != null) 'windowsMissing': windowsMissing,
+        if (elapsedMs != null) 'elapsedMs': elapsedMs,
         'atMs': atMs,
       };
 
@@ -502,6 +524,10 @@ class CaptureDiagnostic {
       partialCode: asCode(raw['partialCode']),
       sampleCount: asCount(raw['samples']),
       dayCount: asCount(raw['days']),
+      windowsTotal: asCount(raw['windowsTotal']),
+      windowsLanded: asCount(raw['windowsLanded']),
+      windowsMissing: asCount(raw['windowsMissing']),
+      elapsedMs: asCount(raw['elapsedMs']),
       atMs: at.toInt(),
     );
   }
@@ -513,16 +539,21 @@ class CaptureDiagnostic {
       other.partialCode == partialCode &&
       other.sampleCount == sampleCount &&
       other.dayCount == dayCount &&
+      other.windowsTotal == windowsTotal &&
+      other.windowsLanded == windowsLanded &&
+      other.windowsMissing == windowsMissing &&
+      other.elapsedMs == elapsedMs &&
       other.atMs == atMs;
 
   @override
-  int get hashCode =>
-      Object.hash(errorCode, partialCode, sampleCount, dayCount, atMs);
+  int get hashCode => Object.hash(errorCode, partialCode, sampleCount,
+      dayCount, windowsTotal, windowsLanded, windowsMissing, elapsedMs, atMs);
 
   @override
   String toString() => 'CaptureDiagnostic(code=$errorCode, '
       'partial=$partialCode, samples=$sampleCount, days=$dayCount '
-      '@ $atMs)';
+      'windows=$windowsLanded/$windowsTotal missing=$windowsMissing '
+      'elapsedMs=$elapsedMs @ $atMs)';
 }
 
 /// Per-day Daily Score metadata (server sync, Oct 28, 2026):
@@ -1295,6 +1326,10 @@ class HealthHistoryStore {
     String? heartReadErrorCode,
     int? heartReadSampleCount,
     String? heartReadPartialCode,
+    int? heartReadWindowsTotal,
+    int? heartReadWindowsLanded,
+    int? heartReadWindowsMissing,
+    int? heartReadElapsedMs,
   }) async {
     await _ensureWarmed();
     var changed = false;
@@ -1350,11 +1385,16 @@ class HealthHistoryStore {
     // entry; passing none leaves any prior entry untouched.
     if (heartReadSampleCount != null ||
         heartReadErrorCode != null ||
-        heartReadPartialCode != null) {
+        heartReadPartialCode != null ||
+        heartReadWindowsTotal != null) {
       final next = CaptureDiagnostic(
         errorCode: heartReadErrorCode,
         partialCode: heartReadPartialCode,
         sampleCount: heartReadSampleCount,
+        windowsTotal: heartReadWindowsTotal,
+        windowsLanded: heartReadWindowsLanded,
+        windowsMissing: heartReadWindowsMissing,
+        elapsedMs: heartReadElapsedMs,
         atMs: atMs,
       );
       if (_captureDiagnostics['heartRead'] != next) {

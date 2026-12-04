@@ -68,6 +68,26 @@ const heartNoReadingsTitle = 'No readings were returned for this day.';
 /// §1b.2 line 2 — see [heartNoReadingsTitle].
 const heartNoReadingsBody = "Spikes can't be checked without readings.";
 
+/// Intraday heart-read fix — Juno Ruling 1 (Dec 4, 2026, BINDING):
+/// the loading state for a load in flight with ZERO landed windows
+/// and NO seed data on screen. This string is the state's sole
+/// user-visible copy: the data cards are suppressed (never
+/// placeholder-filled) while it renders, and the state ends the
+/// moment the first window lands. "Updating sync data..." stands
+/// ONLY for the with-data stale-while-revalidate strip — it is
+/// never used for this zero-data state.
+const heartLoadingMessage = 'Loading heart data...';
+
+/// Intraday heart-read fix — Juno Ruling 2 (Dec 4, 2026, BINDING):
+/// the partial banner, REPLACING the former "Some heart rate data
+/// could not be read and may be missing." line everywhere that
+/// line applied (terminal partial with landed samples; a
+/// partial-empty read's error line under Condition 1c; the
+/// in-flight partial line once partial data has landed). A missing
+/// window is a known fact, so the copy states it plainly — no
+/// window counts, hour ranges, or mechanics language, ever.
+const heartPartialMessage = "Some of this day's heart data is missing.";
+
 /// Round 25 — the Heart tab, port of native `FitbitScreen.kt`
 /// (legacy filename; it IS the native Heart screen).
 ///
@@ -152,6 +172,16 @@ class _HeartScreenState extends State<HeartScreen> {
   /// date's key). A picked date now starts its own load; a
   /// same-date duplicate still joins the in-flight one.
   final Set<String> _inFlightDates = <String>{};
+
+  /// Intraday heart-read fix — the dates whose IN-FLIGHT chunked
+  /// load has landed at least one window (progress callback).
+  /// Drives the Juno Ruling 1 loading state: a selected date in
+  /// flight, NOT in this set, and with no seed data on screen
+  /// renders `Loading heart data...` with the data cards
+  /// suppressed; the moment a window lands the date enters this
+  /// set and the progressive fill paints. Entries are removed
+  /// when the date's load finishes.
+  final Set<String> _landedLoadDates = <String>{};
 
   /// Whether a load for the SELECTED date is in flight — the
   /// spinner strip and the refresh button key off this, exactly as
@@ -295,6 +325,10 @@ class _HeartScreenState extends State<HeartScreen> {
     required String? errorCode,
     required int sampleCount,
     String? partialCode,
+    int? windowsTotal,
+    int? windowsLanded,
+    int? windowsMissing,
+    int? elapsedMs,
   }) async {
     try {
       await _store.recordCaptureDiagnostics(
@@ -309,6 +343,14 @@ class _HeartScreenState extends State<HeartScreen> {
         // code too, so a partial-empty read never records
         // identically to a clean-empty read again.
         heartReadPartialCode: partialCode,
+        // Intraday heart-read fix (Dec 4, 2026): the chunked
+        // reader's window ledger, aggregate counts only (Juno
+        // Ruling 3 §3.2 — windows total/landed/missing + elapsed
+        // ms; no per-window breakdown, no sample data).
+        heartReadWindowsTotal: windowsTotal,
+        heartReadWindowsLanded: windowsLanded,
+        heartReadWindowsMissing: windowsMissing,
+        heartReadElapsedMs: elapsedMs,
       );
     } catch (_) {
       // Diagnostics are best-effort; the load's outcome stands.
@@ -508,100 +550,84 @@ class _HeartScreenState extends State<HeartScreen> {
     String? errCode;
     String? partialCode;
     String? errDetails;
+    int? windowsTotal;
+    int? windowsLanded;
+    int? windowsMissing;
+    int? readElapsedMs;
     var threw = false;
     try {
-      // Vera Condition 2 — this load claims its OWN outcome object
-      // (readHeartRateSamplesWithOutcome, the same per-load claim
-      // Home's write-through gate uses), never the service's SHARED
-      // slot fields. Per-date loads now run concurrently, and the
-      // slots are written/reset by every load on the instance: a
-      // sibling load's entry reset could wipe this load's recorded
-      // error before it was captured (a failed read stamped as a
-      // sync), and a sibling's timeout write could land after this
-      // load's reset and be captured as THIS load's outcome (a
-      // successful date marked failed, wrong heartRead diagnostic
-      // for both). The outcome carries this read's own error /
-      // partial / details, so each load's classification,
-      // diagnostics, and cache-apply decision derive from its own
-      // read alone. This load neither resets nor writes the slots.
-      // Subclass fakes that override only the legacy method keep
-      // working: the service reconstructs their outcome from the
-      // slots they set, serialized under its per-instance gate
-      // until the read's box shape is proven (see _outcomeOf).
+      // Intraday heart-read fix (Dec 4, 2026) — this load reads
+      // through the CHUNKED day-reader (health_connect_service):
+      // the day arrives as 12 sequential 2-hour windows over the
+      // range channel path, each window bounded and retried once
+      // as 1-hour halves, the whole load bounded at 90 s. The old
+      // single-day read bet the whole day on one shared deadline
+      // (a slow early chunk starved the later ones and the screen
+      // sat on "--" until the read landed whole or not at all);
+      // the F4 full-day range retry is RETIRED for this path —
+      // the reader's per-window retry replaces it, and the F4
+      // code path stays in the service for legacy callers.
       //
-      // Bounded wait (hardening #2): the bridge read itself had NO
-      // timeout, so a never-returning channel call wedged this
-      // screen's "Updating sync data..." spinner forever (defect
-      // #3). On expiry THIS load fails closed as READ_TIMEOUT via
-      // its own synthesized outcome — the shared slots are not
-      // written, so the timeout can never be attributed to a
-      // sibling load — and the failed-load path below surfaces it:
-      // never a permanent spinner. (The service's outcome path
-      // carries the same bound internally; this caller-side bound
-      // keeps the identical semantics for subclass fakes, whose
-      // futures are theirs alone.)
-      final outcome = await _service
-          .readHeartRateSamplesWithOutcome(dateStr)
-          .timeout(
-            HealthConnectService.readTimeout,
-            onTimeout: () {
-              return const HcReadOutcome<List<HrSample>>(
-                value: <HrSample>[],
-                errorCode: 'READ_TIMEOUT',
-                errorDetails:
-                    'Health Connect did not respond in time. Please try again.',
-              );
-            },
-          );
+      // Vera Condition 2 discipline is preserved: the reader's
+      // terminal outcome is THIS load's own object — its error /
+      // partial / details / window ledger derive from this read
+      // alone, never from the service's shared slot fields, so
+      // concurrent per-date loads cannot cross-attribute.
+      //
+      // Progressive fill: each landed window fires the progress
+      // callback; when the load's date is still the selected
+      // date, the screen rebuilds its day data from the
+      // accumulated samples merged over the cache seed (the same
+      // merge the terminal apply performs) and repaints.
+      // Intermediate paints are DISPLAY-ONLY: they never write
+      // the cache, never stamp freshness, and never record
+      // diagnostics — only the terminal outcome below does.
+      final parts = dateStr.split('-');
+      final dayStart = DateTime(
+          int.parse(parts[0]), int.parse(parts[1]), int.parse(parts[2]));
+      final outcome = await _service.readHrDayChunked(
+        day: dayStart,
+        onProgress: (accumulated, ledger) {
+          if (!mounted) return;
+          if (ledger.landed > 0) _landedLoadDates.add(dateStr);
+          if (dateStr != _dateStr) return;
+          // Merge over the seed exactly as the terminal apply
+          // does: the cache's series is the base, the accumulated
+          // samples win per timestamp; with no series anywhere,
+          // the store seed (already painted at seed time) stands.
+          final base = _cache.snapshot(dateStr)?.samples ?? const [];
+          final byTime = <int, HrSample>{
+            for (final s in base) s.timeMs: s,
+            for (final s in accumulated) s.timeMs: s,
+          };
+          final merged = byTime.values.toList()
+            ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
+          setState(() {
+            if (merged.isNotEmpty) {
+              _data = HeartDayData.fromSamples(merged);
+            }
+            // Juno Ruling 2: while the load is still in flight
+            // with partial data landed and a window already
+            // missing, the partial line may show for the missing
+            // part. The terminal classification below sets the
+            // final line.
+            if (ledger.missing > 0 &&
+                (ledger.landed > 0 || merged.isNotEmpty)) {
+              _error = heartPartialMessage;
+            }
+          });
+        },
+      );
       raw = outcome.value;
       errCode = outcome.errorCode;
       partialCode = outcome.partialCode;
       errDetails = outcome.errorDetails;
+      windowsTotal = outcome.windowsTotal;
+      windowsLanded = outcome.windowsLanded;
+      windowsMissing = outcome.windowsMissing;
+      readElapsedMs = outcome.elapsedMs;
     } catch (_) {
       threw = true;
-    }
-    // Heart fix F4 — the single-day read above is the one HR read
-    // with no second path: when it fails outright or partial-
-    // empties with zero samples (the bridge starved by the capture
-    // pipeline is the documented cause), retry ONCE through the
-    // range reader — the read the spike-summary leg runs
-    // successfully on the same device — over this date's exact
-    // local window [midnight, next midnight), built by calendar
-    // construction (DST-safe; the gate rider's pattern). A
-    // non-empty retry replaces the failed outcome wholesale: its
-    // samples are the day's series and the load classifies by the
-    // retry's own signals (a partial retry keeps its partial
-    // banner). An empty or failed retry changes nothing — the
-    // original outcome's failure semantics stand exactly as
-    // before, and an honestly-empty day (no error, no partial)
-    // never pays for a second read.
-    if (raw.isEmpty && (threw || errCode != null || partialCode != null)) {
-      try {
-        final parts = dateStr.split('-');
-        final dayStart = DateTime(
-            int.parse(parts[0]), int.parse(parts[1]), int.parse(parts[2]));
-        final dayEnd =
-            DateTime(dayStart.year, dayStart.month, dayStart.day + 1);
-        // No caller-side timeout here (the store-first lesson):
-        // a Future.timeout Timer outlives a wedged call and fails
-        // widget-test teardown; the range outcome path carries
-        // its bound INSIDE the service, exactly like the
-        // single-day outcome path above.
-        final retry = await _service.readHrSamplesRangeWithOutcome(
-          startMs: dayStart.millisecondsSinceEpoch,
-          endMs: dayEnd.millisecondsSinceEpoch,
-        );
-        if (retry.value.isNotEmpty) {
-          raw = retry.value;
-          threw = false;
-          errCode = retry.errorCode;
-          partialCode = retry.partialCode;
-          errDetails = retry.errorDetails;
-        }
-      } catch (_) {
-        // The retry is a second chance, never a new failure mode:
-        // any surprise leaves the original outcome untouched.
-      }
     }
     // A hard failure must NOT stamp the cache's lastSyncAt —
     // "Synced just now" over a failed load is founder defect #3 —
@@ -662,9 +688,14 @@ class _HeartScreenState extends State<HeartScreen> {
         errorCode: threw ? 'HEART_READ_FAILED' : errCode,
         sampleCount: raw.length,
         partialCode: partialCode,
+        windowsTotal: windowsTotal,
+        windowsLanded: windowsLanded,
+        windowsMissing: windowsMissing,
+        elapsedMs: readElapsedMs,
       ),
     );
     _inFlightDates.remove(dateStr);
+    _landedLoadDates.remove(dateStr);
     if (!mounted) return;
     setState(() {
       _lastSyncAt = _effectiveLastSyncAt();
@@ -707,10 +738,11 @@ class _HeartScreenState extends State<HeartScreen> {
         if (hardFailed) {
           _error = 'Could not read heart rate data.';
         } else if (partialCode != null) {
-          // Juno J4: partial copy must not claim total failure —
-          // a partial-empty read takes the §1/§2 failure path for
-          // its STATE (Condition 1c) but keeps this sentence.
-          _error = 'Some heart rate data could not be read and may be missing.';
+          // Juno J4 / Ruling 2 (Dec 4, 2026): partial copy must
+          // not claim total failure — a partial-empty read takes
+          // the §1/§2 failure path for its STATE (Condition 1c)
+          // but keeps the ruled partial sentence.
+          _error = heartPartialMessage;
         } else {
           _error = null;
         }
@@ -1407,6 +1439,16 @@ class _HeartScreenState extends State<HeartScreen> {
     final loadFailed = !_loading && _failedDateStr == _dateStr;
     final hasData = data.hasRenderableData;
     final showNoDataFailure = loadFailed && !hasData;
+    // Juno Ruling 1 (Dec 4, 2026) — the A4 loading state: a load
+    // in flight for the selected date, zero windows landed so
+    // far, and no seed data on screen. The strip below carries
+    // heartLoadingMessage as the SOLE state string and the data
+    // cards are suppressed (not placeholder-filled) — bare "--"
+    // stats over an empty chart are never presented as a result.
+    // The state ends the moment the first window lands (the date
+    // enters _landedLoadDates) or data paints.
+    final showLoadingState =
+        _loading && !_landedLoadDates.contains(_dateStr) && !hasData;
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
       child: Column(
@@ -1433,7 +1475,13 @@ class _HeartScreenState extends State<HeartScreen> {
                   ),
                   SizedBox(width: 8),
                   Text(
-                    'Updating sync data...',
+                    // Juno Ruling 1: the zero-data in-flight state
+                    // carries the loading string; "Updating sync
+                    // data..." stands only when data is already on
+                    // screen being refreshed.
+                    showLoadingState
+                        ? heartLoadingMessage
+                        : 'Updating sync data...',
                     style: TextStyle(
                       color: NotelColors.textSecondary,
                       fontSize: 12,
@@ -1482,7 +1530,7 @@ class _HeartScreenState extends State<HeartScreen> {
             ),
             const SizedBox(height: 16),
           ],
-          if (!showNoDataFailure) ...[
+          if (!showNoDataFailure && !showLoadingState) ...[
             _summaryCard(data),
             // HC Grant Hardening §3.3 — the repair card sits above
             // the pattern card, visible without scrolling (the
