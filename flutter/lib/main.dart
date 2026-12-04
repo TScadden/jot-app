@@ -48,6 +48,7 @@ import 'package:tabs_lab/src/data/refresh_keep_alive.dart';
 import 'package:tabs_lab/src/data/daily_summary_open_signal.dart';
 import 'package:tabs_lab/src/data/friend_notification_surfacer.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
+import 'package:tabs_lab/src/data/app_check_service.dart';
 import 'package:tabs_lab/src/data/push_token_service.dart';
 import 'package:tabs_lab/src/data/report_generation_service.dart';
 import 'package:tabs_lab/src/data/onboarding_store.dart';
@@ -114,6 +115,15 @@ Future<void> _bootstrap() async {
   // wiring checks PushBootstrap.isAvailable before touching
   // FirebaseMessaging.
   await PushBootstrap.initialize();
+  // App Check (Dec 3, 2026) — activation inside the Push
+  // package's Firebase init sequence above: prod flavor attests
+  // via Play Integrity, Lab flavor via the debug provider. Only
+  // when a Firebase app is live; any activation failure degrades
+  // silently to today's behavior (no tokens), never a startup
+  // wedge (AC-D7). See app_check_service.dart.
+  if (PushBootstrap.isAvailable) {
+    await AppCheckService.activate();
+  }
   // Round 19c fix (Vera BLOCKING 1) — account-bound warm: read the
   // stored session account first, and warm each cache against it.
   // A blob owned by a different account (or by no recorded account)
