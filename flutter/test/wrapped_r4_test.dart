@@ -168,5 +168,45 @@ void main() {
       expect(absent.googleConnected, isNull);
       expect(absent.appleConnected, isNull);
     });
+
+    test('restore: a pull carrying googleConnected:true in the '
+        'profile payload SEEDS the flag (C-A3 app half)', () async {
+      // The server pull's profile payload is where the R4 server
+      // fix lands the users-table flags (same camelCase key names
+      // as the auth payloads: googleConnected / appleConnected —
+      // verified against wt-server src/routes/sync.js GET /pull +
+      // src/routes/auth.js). This replays main.dart's
+      // _seedIdentityFromProfilePull chain end to end:
+      // pull body → fromPull → seedIdentityFlags → tile flag.
+      final mem = <String, String>{};
+      final store = _store(mem);
+      expect(await store.getGoogleAccountConnected(), isFalse);
+
+      final data = SettingsProfileData.fromPull({
+        'profile': {'googleConnected': true, 'appleConnected': true},
+        'entries': <dynamic>[],
+        'categories': <dynamic>[],
+      });
+      await store.seedIdentityFlags(
+        googleConnected: data.googleConnected,
+        appleConnected: data.appleConnected,
+      );
+      expect(await store.getGoogleAccountConnected(), isTrue);
+      expect(await store.getAppleAccountConnected(), isTrue);
+    });
+
+    test('restore: the top-level placement seeds too', () async {
+      final mem = <String, String>{};
+      final store = _store(mem);
+      final data = SettingsProfileData.fromPull({
+        'googleConnected': true,
+        'profile': <String, dynamic>{},
+      });
+      await store.seedIdentityFlags(
+        googleConnected: data.googleConnected,
+        appleConnected: data.appleConnected,
+      );
+      expect(await store.getGoogleAccountConnected(), isTrue);
+    });
   });
 }
