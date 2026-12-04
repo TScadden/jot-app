@@ -2098,6 +2098,216 @@ class HealthConnectService {
     }
   }
 
+  /// Ship marker for the chunked day-reader below (intraday
+  /// heart-read fix, Dec 4, 2026): referenced by the reader's
+  /// ledger so the string lands in the shipped binary.
+  static const String chunkedReadMarker = 'hr_chunked_read_v1';
+
+  /// Per-window Dart timeout of the chunked day-reader: a 2-hour
+  /// slice of even the densest Fitbit day is a fraction of the
+  /// 6-hour chunk that blew the single-day read's shared native
+  /// deadline, so 12 s per window is generous headroom — and a
+  /// window that cannot land in 12 s is retried smaller instead
+  /// of taking the whole day down with it.
+  static const Duration chunkedWindowTimeout = Duration(seconds: 12);
+
+  /// Whole-load budget of the chunked day-reader: after this the
+  /// reader stops starting windows and finalizes with what
+  /// landed — partial, never a hang.
+  static const Duration chunkedDayBudget = Duration(seconds: 90);
+
+  /// Intraday heart-read fix (Dec 4, 2026) — the chunked
+  /// day-reader: reads ONE calendar day's HR samples as 12
+  /// sequential 2-hour windows over the EXISTING
+  /// [readHrSamplesRangeWithOutcome] channel path (no new channel
+  /// methods, no Kotlin changes).
+  ///
+  /// Why this shape (diagnosis of record,
+  /// build-intraday-read-diagnosis/STAGE-LOG.md): every prior read
+  /// shape bet the whole day on one deadline — the single-day
+  /// read's 4 × 6-hour chunks under one shared 25 s native
+  /// deadline, the summary leg's 7-day chunks under one 25 s
+  /// deadline each, 13 at once. A slow stretch voided everything.
+  /// Here no window is large enough to blow a deadline and no
+  /// shared deadline exists to starve:
+  ///
+  /// - each window call carries a per-window Dart timeout of
+  ///   [windowTimeout] (12 s in production);
+  /// - a window that errors, partials, or times out retries ONCE
+  ///   as two 1-hour half-windows (same per-call timeout); a
+  ///   half that still fails marks its hour missing — the landed
+  ///   half's samples are kept;
+  /// - [onProgress] fires after every resolved window with the
+  ///   accumulated samples and the window ledger so far;
+  /// - after [budget] (90 s in production) no new window or half
+  ///   is started; unread windows are marked missing and the read
+  ///   finalizes with what landed.
+  ///
+  /// Terminal classification (in the returned [HcReadOutcome],
+  /// which also carries the ledger):
+  /// - every window landed → clean (no codes), even with zero
+  ///   samples: an honestly-empty day;
+  /// - some data landed, some windows missing → samples kept,
+  ///   `partialCode` set (`HR_SAMPLES_PARTIAL`);
+  /// - nothing landed at all → the first error's code as
+  ///   `errorCode` (or the partial code when windows only
+  ///   partialled, or `READ_TIMEOUT` when the budget alone
+  ///   stopped the read).
+  ///
+  /// [clock] is injectable so budget behaviour is testable on a
+  /// fake clock; production callers leave it null (wall clock).
+  Future<HcReadOutcome<List<HrSample>>> readHrDayChunked({
+    required DateTime day,
+    void Function(List<HrSample> accumulated, HrWindowLedger ledger)?
+        onProgress,
+    Duration windowTimeout = chunkedWindowTimeout,
+    Duration budget = chunkedDayBudget,
+    DateTime Function()? clock,
+  }) async {
+    final now = clock ?? DateTime.now;
+    final startedAt = now();
+    int elapsedMs() => now().difference(startedAt).inMilliseconds;
+    bool budgetSpent() => elapsedMs() >= budget.inMilliseconds;
+
+    final accumulated = <HrSample>[];
+    String? firstErrorCode;
+    String? firstErrorDetails;
+    String? firstPartialCode;
+    var landedWindows = 0;
+    var missingWindows = 0;
+    var anyHourLanded = false;
+
+    HrWindowLedger ledger() => HrWindowLedger(
+          total: 12,
+          landed: landedWindows,
+          missing: missingWindows,
+          elapsedMs: elapsedMs(),
+          firstErrorCode: firstErrorCode,
+          firstPartialCode: firstPartialCode,
+        );
+
+    // One bounded range read: a wedged call fails closed as
+    // READ_TIMEOUT at [windowTimeout]; a core that throws (a
+    // channel that cannot be reached at all) degrades to a
+    // failed outcome — never an escape from the reader.
+    Future<HcReadOutcome<List<HrSample>>> readWindow(
+        int startMs, int endMs) async {
+      try {
+        return await readHrSamplesRangeWithOutcome(
+                startMs: startMs, endMs: endMs)
+            .timeout(windowTimeout);
+      } on TimeoutException {
+        return HcReadOutcome<List<HrSample>>(
+            value: const [], errorCode: 'READ_TIMEOUT');
+      } catch (_) {
+        return HcReadOutcome<List<HrSample>>(
+            value: const [], errorCode: 'HR_SAMPLES_READ_FAILED');
+      }
+    }
+
+    bool clean(HcReadOutcome<List<HrSample>> o) =>
+        (o.errorCode == null || o.errorCode!.isEmpty) &&
+        (o.partialCode == null || o.partialCode!.isEmpty);
+
+    void noteSignals(HcReadOutcome<List<HrSample>> o) {
+      if (o.errorCode != null && o.errorCode!.isNotEmpty) {
+        firstErrorCode ??= o.errorCode;
+        firstErrorDetails ??= o.errorDetails;
+      } else if (o.partialCode != null && o.partialCode!.isNotEmpty) {
+        firstPartialCode ??= o.partialCode;
+        firstErrorDetails ??= o.errorDetails;
+      }
+    }
+
+    for (var h = 0; h < 24; h += 2) {
+      if (budgetSpent()) {
+        // Budget end: every unread window is missing; the read
+        // finalizes with what landed (partial, never a hang).
+        missingWindows += (24 - h) ~/ 2;
+        break;
+      }
+      final windowStart = DateTime(day.year, day.month, day.day, h);
+      final windowEnd = DateTime(day.year, day.month, day.day, h + 2);
+      final outcome = await readWindow(windowStart.millisecondsSinceEpoch,
+          windowEnd.millisecondsSinceEpoch);
+      if (clean(outcome)) {
+        landedWindows++;
+        accumulated.addAll(outcome.value);
+      } else {
+        noteSignals(outcome);
+        // Retry once as two 1-hour half-windows.
+        var windowMissing = false;
+        for (var half = 0; half < 2; half++) {
+          if (budgetSpent()) {
+            windowMissing = true;
+            break;
+          }
+          final halfStart =
+              DateTime(day.year, day.month, day.day, h + half);
+          final halfEnd =
+              DateTime(day.year, day.month, day.day, h + half + 1);
+          final halfOutcome = await readWindow(
+              halfStart.millisecondsSinceEpoch,
+              halfEnd.millisecondsSinceEpoch);
+          if (clean(halfOutcome)) {
+            anyHourLanded = true;
+            accumulated.addAll(halfOutcome.value);
+          } else {
+            noteSignals(halfOutcome);
+            windowMissing = true;
+          }
+        }
+        if (windowMissing) {
+          missingWindows++;
+        } else {
+          landedWindows++;
+        }
+      }
+      accumulated.sort((a, b) => a.timeMs.compareTo(b.timeMs));
+      onProgress?.call(List.unmodifiable(accumulated), ledger());
+    }
+
+    final sorted = List<HrSample>.of(accumulated)
+      ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
+    final elapsed = elapsedMs();
+    HcReadOutcome<List<HrSample>> terminal(
+            {String? errorCode,
+            String? partialCode,
+            String? errorDetails}) =>
+        HcReadOutcome<List<HrSample>>(
+          value: sorted,
+          errorCode: errorCode,
+          partialCode: partialCode,
+          errorDetails: errorDetails,
+          windowsTotal: 12,
+          windowsLanded: landedWindows,
+          windowsMissing: missingWindows,
+          elapsedMs: elapsed,
+        );
+    if (missingWindows == 0) {
+      // Clean — including a clean zero-sample (honestly-empty) day.
+      return terminal();
+    }
+    if (landedWindows > 0 || anyHourLanded || sorted.isNotEmpty) {
+      // Landed data with missing windows: an honest partial.
+      return terminal(
+          partialCode: 'HR_SAMPLES_PARTIAL',
+          errorDetails: firstErrorDetails);
+    }
+    // Nothing landed at all.
+    if (firstErrorCode != null) {
+      return terminal(
+          errorCode: firstErrorCode, errorDetails: firstErrorDetails);
+    }
+    if (firstPartialCode != null) {
+      return terminal(
+          partialCode: firstPartialCode, errorDetails: firstErrorDetails);
+    }
+    // No window ever answered and no signal was recorded: the
+    // budget alone stopped the read.
+    return terminal(errorCode: 'READ_TIMEOUT');
+  }
+
   /// Round 48 — CSV export hand-off (native `exportMetricsCsvAsync`):
   /// the bridge writes the file to Downloads and opens the share
   /// sheet. True only when the share sheet was launched.
@@ -2477,17 +2687,70 @@ class HcReadOutcome<T> {
   /// data with some chunks missing.
   final String? partialCode;
 
+  /// Intraday chunked day-reader (Dec 4, 2026) — the window
+  /// ledger of a [HealthConnectService.readHrDayChunked] read:
+  /// how many windows the day was divided into, how many landed,
+  /// how many are missing, and the whole load's elapsed ms.
+  /// Null on every non-chunked read. Counts only — the ledger
+  /// reaches persisted diagnostics as these three aggregate
+  /// integers plus the elapsed (Juno Ruling 3, Dec 4, 2026:
+  /// no per-window breakdown, no sample data, no timestamps of
+  /// readings).
+  final int? windowsTotal;
+  final int? windowsLanded;
+  final int? windowsMissing;
+  final int? elapsedMs;
+
   const HcReadOutcome({
     required this.value,
     this.errorCode,
     this.errorDetails,
     this.partialCode,
+    this.windowsTotal,
+    this.windowsLanded,
+    this.windowsMissing,
+    this.elapsedMs,
   });
 
   bool get failed => errorCode != null;
   bool get partial => partialCode != null;
   bool get failedWithSecurityException =>
       errorDetails?.contains('SecurityException') ?? false;
+}
+
+/// The window ledger of one chunked day-read
+/// ([HealthConnectService.readHrDayChunked]): aggregate counts
+/// only — windows total / landed / missing, the load's elapsed
+/// ms, and the first error / partial codes seen. This is the
+/// ONLY form in which the ledger reaches consumers and persisted
+/// diagnostics (Juno Ruling 3, Dec 4, 2026): never a per-window
+/// breakdown, never sample data.
+class HrWindowLedger {
+  final int total;
+  final int landed;
+  final int missing;
+  final int elapsedMs;
+  final String? firstErrorCode;
+  final String? firstPartialCode;
+
+  const HrWindowLedger({
+    required this.total,
+    required this.landed,
+    required this.missing,
+    required this.elapsedMs,
+    this.firstErrorCode,
+    this.firstPartialCode,
+  });
+
+  /// The reader that produced this ledger — the ship marker,
+  /// referenced here so the string is part of the shipped code
+  /// path (binary marker gate, ACCEPTANCE C5).
+  String get marker => HealthConnectService.chunkedReadMarker;
+
+  @override
+  String toString() => 'HrWindowLedger($marker total=$total '
+      'landed=$landed missing=$missing elapsedMs=$elapsedMs '
+      'firstError=$firstErrorCode firstPartial=$firstPartialCode)';
 }
 
 /// Phase 2 (§2) — one availability snapshot from

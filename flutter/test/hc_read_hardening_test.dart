@@ -103,6 +103,32 @@ class PartialFakeHc extends HealthConnectService {
     lastReadErrorDetails = 'IllegalStateException';
     return [HrSample(timeMs: todayMs(8), bpm: 80)];
   }
+
+  /// Intraday heart-read fix (Dec 4, 2026): the screen reads
+  /// through the chunked day-reader over the RANGE path — the
+  /// first window partials (and its halves), every other window
+  /// lands clean, so the day finalizes partial WITH the sample.
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
+      {required int startMs, required int endMs}) async {
+    final now = DateTime.now();
+    final dayStart =
+        DateTime(now.year, now.month, now.day).millisecondsSinceEpoch;
+    if (startMs >= dayStart &&
+        endMs <= dayStart + const Duration(hours: 2).inMilliseconds) {
+      return const HcReadOutcome(
+        value: <HrSample>[],
+        errorDetails: 'IllegalStateException',
+        partialCode: 'HR_SAMPLES_RANGE_PARTIAL',
+      );
+    }
+    final sample = HrSample(timeMs: todayMs(8), bpm: 80);
+    return HcReadOutcome(
+      value: (sample.timeMs >= startMs && sample.timeMs < endMs)
+          ? [sample]
+          : const [],
+    );
+  }
 }
 
 /// Fake service for the B-01 widget test: the HR read is PARTIAL
@@ -121,6 +147,18 @@ class PartialEmptyFakeHc extends HealthConnectService {
     lastReadErrorDetails = 'IllegalStateException';
     return const [];
   }
+
+  /// Intraday heart-read fix: every window (and half) on the
+  /// range path partial-empties too — the day finalizes
+  /// partial-empty with zero samples, the B-01 shape.
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
+          {required int startMs, required int endMs}) async =>
+      const HcReadOutcome(
+        value: <HrSample>[],
+        errorDetails: 'IllegalStateException',
+        partialCode: 'HR_SAMPLES_RANGE_PARTIAL',
+      );
 }
 
 /// Fake HC for the queries-level partial test (F2): sleep history
@@ -152,6 +190,14 @@ class WedgedFakeHc extends HealthConnectService {
   @override
   Future<List<HrSample>> readHeartRateSamples(String dateStr) =>
       Completer<List<HrSample>>().future;
+
+  /// Intraday heart-read fix: the screen's chunked reader
+  /// consumes the range path — it wedges the same way, and the
+  /// reader's per-window timeouts are what resolve the load.
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
+          {required int startMs, required int endMs}) =>
+      Completer<HcReadOutcome<List<HrSample>>>().future;
 }
 
 /// Fake service whose connection check NEVER returns — the stalled
@@ -197,6 +243,20 @@ class StalledCheckFallbackFakeHc extends HealthConnectService {
   @override
   Future<List<HrSample>> readHeartRateSamples(String dateStr) async =>
       [HrSample(timeMs: todayMs(8), bpm: 80)];
+
+  /// Intraday heart-read fix: the load the fallback paints runs
+  /// the chunked reader over the range path — the sample lands
+  /// there, filtered to its window.
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
+      {required int startMs, required int endMs}) async {
+    final sample = HrSample(timeMs: todayMs(8), bpm: 80);
+    return HcReadOutcome(
+      value: (sample.timeMs >= startMs && sample.timeMs < endMs)
+          ? [sample]
+          : const [],
+    );
+  }
 }
 
 /// Fake service for the Heart screen provisional-fallback test: the
@@ -222,6 +282,18 @@ class ProvisionalFakeHc extends HealthConnectService {
     lastReadErrorDetails = 'IllegalStateException';
     return const [];
   }
+
+  /// Intraday heart-read fix: the screen's load runs the chunked
+  /// reader over the range path — every window fails there with
+  /// the same code, so the day finalizes failed.
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
+          {required int startMs, required int endMs}) async =>
+      const HcReadOutcome(
+        value: <HrSample>[],
+        errorCode: 'HR_SAMPLES_READ_FAILED',
+        errorDetails: 'IllegalStateException',
+      );
 }
 
 void main() {
@@ -627,9 +699,11 @@ void main() {
         ),
       ));
       await tester.pumpAndSettle();
+      // Juno Ruling 2 (Dec 4, 2026): the ruled replacement
+      // partial sentence.
+      expect(find.text(heartPartialMessage), findsOneWidget);
       expect(
-        find.textContaining(
-            'Some heart rate data could not be read and may be missing.'),
+        find.textContaining("Some of this day's heart data is missing."),
         findsOneWidget,
       );
       expect(HeartDataCache.instance.lastSyncAt, isNotNull);
@@ -653,8 +727,11 @@ void main() {
         ),
       ));
       await tester.pump();
-      // The read never returns; elapse past the 30s bound.
-      await tester.pump(const Duration(seconds: 31));
+      // The reads never return; the chunked reader resolves the
+      // load through its per-window timeouts (12 windows x
+      // (12 s + two 12 s halves) = 432 s of fake time) — elapse
+      // past the whole cascade.
+      await tester.pump(const Duration(seconds: 500));
       await tester.pumpAndSettle();
       expect(find.textContaining('Could not read heart rate data.'),
           findsOneWidget);
@@ -736,13 +813,10 @@ void main() {
         ),
       ));
       await tester.pumpAndSettle();
-      // The partial banner is unchanged (existing copy, existing
-      // behavior — B-01 does not touch it).
-      expect(
-        find.textContaining(
-            'Some heart rate data could not be read and may be missing.'),
-        findsOneWidget,
-      );
+      // The partial banner shows (its copy is the Juno Ruling 2
+      // replacement string since Dec 4, 2026; the B-01 behavior
+      // it rides on is unchanged).
+      expect(find.text(heartPartialMessage), findsOneWidget);
       // Memory: the cached series survives the partial-empty read.
       expect(
           HeartDataCache.instance.snapshot(todayStr())?.samples,
@@ -793,11 +867,16 @@ void main() {
       // verdict, exactly as before.
       expect(find.byIcon(Icons.refresh), findsNothing);
       // Drain the bound's timer so the test leaves nothing pending:
-      // the check settles into the fallback (this fake's persisted
-      // state is empty → disconnected) and the pill survives that too.
+      // the check settles into the fallback, which (unknown probe)
+      // paints the connected body and attempts the load — its
+      // unmocked channel reads never answer, so the chunked
+      // reader cascades out through its per-window timeouts
+      // (432 s of fake time) before the test ends. The pill
+      // survives all of it.
       await tester.pump(HealthConnectService.readTimeout +
           const Duration(seconds: 1));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 500));
+      await tester.pump();
       expect(datePill(), findsOneWidget);
     });
 

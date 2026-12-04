@@ -422,6 +422,33 @@ class _HeartWedgeHc extends HealthConnectService {
     ];
   }
 
+  /// Intraday heart-read fix (Dec 4, 2026): the Heart screen's
+  /// load runs the chunked reader over the RANGE path — the
+  /// wedge lives there too, with the SecurityException class in
+  /// the outcome's details (the screen's wedge evidence).
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
+      {required int startMs, required int endMs}) async {
+    readCalls++;
+    if (wedged) {
+      return const HcReadOutcome(
+        value: <HrSample>[],
+        errorCode: 'READ_FAILED',
+        errorDetails: 'PlatformException(READ_FAILED, '
+            'java.lang.SecurityException: Permission denied)',
+      );
+    }
+    final samples = [
+      HrSample(timeMs: _todayMs(10), bpm: 70),
+      HrSample(timeMs: _todayMs(12), bpm: 80),
+    ];
+    return HcReadOutcome(
+      value: samples
+          .where((x) => x.timeMs >= startMs && x.timeMs < endMs)
+          .toList(),
+    );
+  }
+
   @override
   Future<Set<String>> requestPermissions() async {
     requestCalls++;

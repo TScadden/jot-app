@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/migraine_attack_store.dart';
 import 'package:tabs_lab/src/data/migraine_controller.dart';
@@ -48,6 +49,22 @@ class _UnavailableHc extends HealthConnectService {
 
   @override
   Future<HcAvailability> probeGrantState() async => _snapshot;
+
+  /// Intraday heart-read fix (Dec 4, 2026): the background
+  /// spike-summary walk now reads day-granular windows through
+  /// the range path. An unavailable bridge fails those reads
+  /// fast (the pre-change chunk calls hung on the unmocked
+  /// channel and the walk's timers outlived this harness's
+  /// flush loop); the captured frames are unaffected — the
+  /// Heart screen itself never loads in the unavailable state.
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
+          {required int startMs, required int endMs}) async =>
+      const HcReadOutcome(
+        value: <HrSample>[],
+        errorCode: 'HR_SAMPLES_READ_FAILED',
+        errorDetails: 'IllegalStateException',
+      );
 }
 
 class _FakeNotifier implements MigraineNotifier {
@@ -174,6 +191,31 @@ void main() {
       tester.view.physicalSize = Size(width * 3, 800 * 3);
       tester.view.devicePixelRatio = 3.0;
       addTearDown(tester.view.reset);
+
+      // Intraday heart-read fix (Dec 4, 2026): the background
+      // spike-summary walk is now day-granular and SEQUENTIAL
+      // (the old leg batched 13 chunk calls concurrently). The
+      // Home score chain's capture builds its own service over
+      // the real channel, whose calls never answer in this
+      // harness — under the sequential walk their timeouts can
+      // no longer overlap, so the capture cannot drain inside
+      // the test's fake time. Mock the HC channel to fail fast,
+      // which is exactly the unavailable-bridge world
+      // _UnavailableHc's probe already declares; the captured
+      // frames (probe-driven Connect states) are unchanged.
+      const hcChannel =
+          MethodChannel(HealthConnectService.channelName);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(hcChannel, (call) async {
+        throw PlatformException(
+          code: 'UNAVAILABLE',
+          message: 'Health Connect unavailable in the capture harness.',
+        );
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(hcChannel, null);
+      });
 
       await tester.pumpWidget(
         RepaintBoundary(

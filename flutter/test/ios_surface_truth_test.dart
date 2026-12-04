@@ -125,6 +125,14 @@ class FakeIosHc extends HealthConnectService {
   @override
   Future<List<HrSample>> readHeartRateSamples(String dateStr) async =>
       const [];
+
+  /// Intraday heart-read fix (Dec 4, 2026): the Heart screen's
+  /// load runs the chunked reader over the range path — a clean
+  /// empty day here, exactly the legacy fake's empty day.
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
+          {required int startMs, required int endMs}) async =>
+      const HcReadOutcome(value: <HrSample>[]);
 }
 
 /// An Android service fake for the Gate 10 twin: full grant, so the
@@ -149,6 +157,13 @@ class FakeAndroidHc extends HealthConnectService {
   @override
   Future<List<HrSample>> readHeartRateSamples(String dateStr) async =>
       const [];
+
+  /// Intraday heart-read fix: the chunked day-reader's range
+  /// path — a clean empty day, as the legacy fake read.
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
+          {required int startMs, required int endMs}) async =>
+      const HcReadOutcome(value: <HrSample>[]);
 }
 
 /// The Health Connect brand-mark image, by asset name — Gate 10's

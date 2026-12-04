@@ -90,6 +90,26 @@ class _ScriptedHc extends HealthConnectService {
     readDates.add(dateStr);
     return HcReadOutcome(value: await handler(dateStr));
   }
+
+  /// Intraday heart-read fix (Dec 4, 2026): the Heart screen now
+  /// reads through the chunked day-reader over the RANGE path —
+  /// the same per-date handler scripts it, filtered to the
+  /// call's window. The handler's future shape (never-completing,
+  /// delayed, immediate) drives the reader's per-window timeout
+  /// and retry exactly as it drove the single-day read before.
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
+      {required int startMs, required int endMs}) async {
+    final dateStr =
+        _ds(DateTime.fromMillisecondsSinceEpoch(startMs));
+    readDates.add(dateStr);
+    final samples = await handler(dateStr);
+    return HcReadOutcome(
+      value: samples
+          .where((x) => x.timeMs >= startMs && x.timeMs < endMs)
+          .toList(),
+    );
+  }
 }
 
 Future<HealthHistoryStore> _seededStore(
@@ -170,11 +190,11 @@ void main() {
       expect(find.text(heartChartSummaryOnlyMessage), findsOneWidget);
       expect(hc.readDates, contains(yStr));
 
-      // Drain the screen's 30 s caller-side timeout timer so the
-      // test does not end with a pending timer. Heart fix F4: the
-      // timed-out load now retries once through the range reader,
-      // whose own in-service bound is a second 30 s — drain both.
-      await tester.pump(const Duration(seconds: 62));
+      // Drain the load's per-window timeout timers so the test
+      // does not end with a pending timer: the chunked reader
+      // resolves a never-answering day through 12 windows x
+      // (12 s window + two 12 s halves) of fake time.
+      await tester.pump(const Duration(seconds: 500));
       await tester.pump();
     });
 
@@ -203,14 +223,12 @@ void main() {
       await pumpHeart(tester, hc: hc, store: store, initialDate: today);
       expect(find.text('3 significant spikes'), findsOneWidget);
 
-      // Advance past the screen's 30 s bound; the fake's 60 s read
-      // has still not answered — the timeout resolves the load.
-      // Heart fix F4: the timed-out load retries once through the
-      // range reader (unmocked channel here, so it answers only
-      // via its own in-service 30 s bound) — advance past both
-      // bounds; the retry comes back empty and the original
-      // timeout's semantics stand, exactly as asserted below.
-      await tester.pump(const Duration(seconds: 62));
+      // Advance past the chunked reader's per-window timeouts:
+      // every window call is the fake's 60 s delayed read, so each
+      // window times out at 12 s and its halves likewise — the
+      // day resolves as READ_TIMEOUT after 12 x 36 s of fake
+      // time, exactly the semantics asserted below.
+      await tester.pump(const Duration(seconds: 440));
       await tester.pump();
       await tester.pump();
 
@@ -226,8 +244,9 @@ void main() {
       expect(diag, isNotNull);
       expect(diag!.errorCode, 'READ_TIMEOUT');
 
-      // Drain the fake's 60 s delayed-read timer.
-      await tester.pump(const Duration(seconds: 30));
+      // Drain the fake's outstanding 60 s delayed-read timers
+      // (the last window's calls answer ~60 s after they start).
+      await tester.pump(const Duration(seconds: 90));
       await tester.pump();
     });
 
@@ -243,10 +262,10 @@ void main() {
       );
 
       await pumpHeart(tester, hc: hc, store: store, initialDate: today);
-      // Heart fix F4: advance past the screen's bound AND the
-      // retry's in-service bound (see 2a) — the retry comes back
-      // empty and the original timeout's semantics stand.
-      await tester.pump(const Duration(seconds: 62));
+      // Advance past the chunked reader's per-window timeouts
+      // (see 2a) — every window times out and the day resolves
+      // failed with the original timeout's semantics.
+      await tester.pump(const Duration(seconds: 440));
       await tester.pump();
       await tester.pump();
 
@@ -259,8 +278,8 @@ void main() {
       expect(find.text('0 significant spikes'), findsNothing);
       expect(find.text("Today’s pattern"), findsNothing);
 
-      // Drain the fake's 60 s delayed-read timer.
-      await tester.pump(const Duration(seconds: 30));
+      // Drain the fake's outstanding 60 s delayed-read timers.
+      await tester.pump(const Duration(seconds: 90));
       await tester.pump();
     });
 
@@ -274,9 +293,12 @@ void main() {
       final store = await _seededStore(_FakeKv(), const []);
       final completers = <String, Completer<List<HrSample>>>{};
       final hc = _ScriptedHc(handler: (dateStr) {
-        final c = Completer<List<HrSample>>();
-        completers[dateStr] = c;
-        return c.future;
+        // ONE completer per date: every window call for the date
+        // awaits the same future (the range fake filters it per
+        // window), so completing it lands the whole day.
+        return completers
+            .putIfAbsent(dateStr, () => Completer<List<HrSample>>())
+            .future;
       });
 
       await pumpHeart(tester, hc: hc, store: store, initialDate: today);
@@ -558,16 +580,20 @@ void main() {
 
       await pumpHeart(tester, hc: hc, store: store, initialDate: today);
 
-      expect(find.text('Updating sync data...'), findsOneWidget);
+      // Juno Ruling 1 (Dec 4, 2026): the zero-data in-flight
+      // state is the ruled loading state — 'Loading heart
+      // data...' as the sole state string, data cards suppressed;
+      // 'Updating sync data...' stands only with data on screen.
+      expect(find.text(heartLoadingMessage), findsOneWidget);
+      expect(find.text('Updating sync data...'), findsNothing);
       expect(find.text('0 significant spikes'), findsNothing);
       expect(find.text('Normal load'), findsNothing);
       expect(find.text(heartNoReadingsTitle), findsNothing);
 
-      // Drain the screen's 30 s caller-side timeout timer. Heart
-      // fix F4: the timed-out load retries once through the range
-      // reader, whose in-service bound is a second 30 s — drain
-      // both so the test does not end with a pending timer.
-      await tester.pump(const Duration(seconds: 62));
+      // Drain the load's per-window timeout timers (12 windows
+      // x 36 s of fake time, as in test 1) so the test does not
+      // end with a pending timer.
+      await tester.pump(const Duration(seconds: 500));
       await tester.pump();
     });
 
@@ -606,12 +632,6 @@ void main() {
       final hc = _PartialEmptyOutcomeHc();
 
       await pumpHeart(tester, hc: hc, store: store, initialDate: today);
-      // Heart fix F4: a partial-empty read retries once through
-      // the range reader; on this fake's unmocked channel the
-      // retry answers only via its in-service 30 s bound and
-      // comes back empty, so the original partial-empty semantics
-      // asserted below stand — advance past the bound first.
-      await tester.pump(const Duration(seconds: 31));
       await tester.pump();
       await tester.pump();
 
@@ -619,10 +639,11 @@ void main() {
       expect(find.text(heartNoDataBody), findsOneWidget);
       expect(find.text('0 significant spikes'), findsNothing);
       expect(find.text('Normal load'), findsNothing);
-      // The error line stays the partial sentence (Juno J4).
+      // The error line stays the partial sentence (Juno J4 /
+      // Ruling 2, Dec 4, 2026 — the ruled replacement string).
+      expect(find.text(heartPartialMessage), findsOneWidget);
       expect(
-          find.text(
-              'Some heart rate data could not be read and may be missing.'),
+          find.text("Some of this day's heart data is missing."),
           findsOneWidget);
     });
 
@@ -645,10 +666,6 @@ void main() {
       final hc = _PartialEmptyOutcomeHc();
 
       await pumpHeart(tester, hc: hc, store: store, initialDate: today);
-      // Heart fix F4: advance past the retry's in-service bound
-      // (see the no-data sibling above) — the retry comes back
-      // empty and the partial-empty semantics stand.
-      await tester.pump(const Duration(seconds: 31));
       await tester.pump();
       await tester.pump();
 
@@ -667,29 +684,41 @@ void main() {
       final yStr = _ds(yesterday);
       final store = await _seededStore(_FakeKv(), const []);
       final channel = MethodChannel(HealthConnectService.channelName);
+      // Intraday heart-read fix: the screen's loads run the
+      // chunked day-reader over the RANGE channel method. The
+      // handler answers per window (samples filtered to the
+      // call's own range, as the real bridge returns them).
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
-        if (call.method == 'readHeartRateSamples') {
-          final ds = (call.arguments as Map)['dateStr'] as String;
+        if (call.method == 'readHrSamplesRange') {
+          final args = call.arguments as Map;
+          final startMs = args['startMs'] as int;
+          final endMs = args['endMs'] as int;
+          final ds =
+              _ds(DateTime.fromMillisecondsSinceEpoch(startMs));
           if (ds == tStr) {
-            // Today's bridge read hangs — the in-service bound
-            // (2 s override) turns it into this load's own
-            // READ_TIMEOUT outcome, AFTER yesterday's load lands.
+            // Today's bridge reads hang — the range core's
+            // in-service bound (2 s override) turns each into a
+            // READ_TIMEOUT outcome; the day resolves failed after
+            // its 12 windows x 3 bounded calls.
             return Future<dynamic>.delayed(const Duration(seconds: 10));
           }
           if (ds == yStr) {
-            // Yesterday answers 800 ms after its read starts. Its
-            // read starts when today's resolves (the service
-            // serializes a first, unproven overlapping pair under
-            // its slot gate — the screen-level loads overlap from
-            // the pick onward), so yesterday lands after today's
-            // bound fires but well inside its own.
+            // Yesterday answers 1.5 s after each window call
+            // (inside its own 2 s bound): its day lands clean
+            // well before today's timeout cascade finishes.
             return Future<dynamic>.delayed(
-                const Duration(milliseconds: 800),
-                () => [
-                      {'t': _msOn(yesterday, 9), 'bpm': 70},
-                      {'t': _msOn(yesterday, 10), 'bpm': 140},
-                    ]);
+                const Duration(milliseconds: 1500), () {
+              final all = [
+                {'t': _msOn(yesterday, 9), 'bpm': 70},
+                {'t': _msOn(yesterday, 10), 'bpm': 140},
+              ];
+              return all
+                  .where((m) =>
+                      (m['t'] as int) >= startMs &&
+                      (m['t'] as int) < endMs)
+                  .toList();
+            });
           }
           return const <dynamic>[];
         }
@@ -720,34 +749,31 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 1300));
+
+      // Let both loads resolve: yesterday lands (~18 s of window
+      // calls), today cascades out at ~72 s.
+      await tester.pump(const Duration(seconds: 80));
+      await tester.pump();
       await tester.pump();
 
-      // Today's bound has fired and today's OWN outcome is the
-      // one recorded: READ_TIMEOUT — under the old shared-slot
-      // claim, the overlapping yesterday load would have inherited
-      // or erased exactly this. No sync was stamped/applied for
-      // the failed date, and yesterday's read is still in flight.
-      final diag = store.lastCaptureDiagnostics['heartRead'];
-      expect(diag, isNotNull);
-      expect(diag!.errorCode, 'READ_TIMEOUT');
-      expect(HeartDataCache.instance.snapshot(tStr), isNull);
-
-      // Yesterday's load now lands with its OWN (successful)
-      // outcome: it paints its data and is NOT marked failed by
-      // today's timeout.
-      await tester.pump(const Duration(milliseconds: 900));
-      await tester.pump();
-      await tester.pump();
+      // Yesterday paints its OWN successful outcome and is NOT
+      // marked failed by today's timeout; today applied nothing.
       expect(find.text('105 bpm'), findsOneWidget);
       expect(find.text(heartStaleDataMessage), findsNothing);
       expect(find.text(heartNoDataTitle), findsNothing);
       expect(HeartDataCache.instance.snapshot(yStr)?.samples,
           hasLength(2));
       expect(HeartDataCache.instance.snapshot(tStr), isNull);
+      // Today's OWN outcome is the last heartRead record:
+      // READ_TIMEOUT — under the old shared-slot claim, the
+      // overlapping yesterday load would have inherited or
+      // erased exactly this.
+      final diag = store.lastCaptureDiagnostics['heartRead'];
+      expect(diag, isNotNull);
+      expect(diag!.errorCode, 'READ_TIMEOUT');
 
-      // Drain today's hung channel future.
-      await tester.pump(const Duration(seconds: 10));
+      // Drain today's hung channel futures.
+      await tester.pump(const Duration(seconds: 15));
       await tester.pump();
     });
 
@@ -763,16 +789,25 @@ void main() {
       final channel = MethodChannel(HealthConnectService.channelName);
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
-        if (call.method == 'readHeartRateSamples') {
-          final ds = (call.arguments as Map)['dateStr'] as String;
+        if (call.method == 'readHrSamplesRange') {
+          final args = call.arguments as Map;
+          final startMs = args['startMs'] as int;
+          final endMs = args['endMs'] as int;
+          final ds =
+              _ds(DateTime.fromMillisecondsSinceEpoch(startMs));
           if (ds == tStr) {
             return Future<dynamic>.delayed(const Duration(seconds: 10));
           }
           if (ds == yStr) {
-            return [
+            final all = [
               {'t': _msOn(yesterday, 9), 'bpm': 70},
               {'t': _msOn(yesterday, 10), 'bpm': 140},
             ];
+            return all
+                .where((m) =>
+                    (m['t'] as int) >= startMs &&
+                    (m['t'] as int) < endMs)
+                .toList();
           }
           return const <dynamic>[];
         }
@@ -793,7 +828,8 @@ void main() {
       expect(HeartDataCache.instance.snapshot(yStr)?.samples,
           hasLength(2));
 
-      // Pick today; its read hangs and times out on its own bound.
+      // Pick today; its reads hang and time out on their own
+      // bound (300 ms core bound x 3 calls x 12 windows).
       await tester.tap(find.byIcon(Icons.keyboard_arrow_down));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
@@ -807,6 +843,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pump();
+      await tester.pump(const Duration(seconds: 15));
       await tester.pump();
 
       // Today resolves to ITS OWN failed state (§2, no stored
@@ -820,8 +857,8 @@ void main() {
       expect(HeartDataCache.instance.snapshot(yStr)?.samples,
           hasLength(2));
 
-      // Drain today's hung channel future.
-      await tester.pump(const Duration(seconds: 10));
+      // Drain today's hung channel futures.
+      await tester.pump(const Duration(seconds: 12));
       await tester.pump();
     });
   });
@@ -850,6 +887,18 @@ class _PartialEmptyOutcomeHc extends HealthConnectService {
         value: <HrSample>[],
         errorDetails: 'IllegalStateException',
         partialCode: 'HR_SAMPLES_PARTIAL',
+      );
+
+  /// Intraday heart-read fix: the chunked reader consumes the
+  /// RANGE path — every window (and half) partial-empties there
+  /// too, so the day finalizes partial-empty with zero samples.
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
+          {required int startMs, required int endMs}) async =>
+      const HcReadOutcome(
+        value: <HrSample>[],
+        errorDetails: 'IllegalStateException',
+        partialCode: 'HR_SAMPLES_RANGE_PARTIAL',
       );
 }
 

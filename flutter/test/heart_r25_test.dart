@@ -54,6 +54,24 @@ class FakeHeartHc extends HealthConnectService {
     readCount++;
     return byDate[dateStr] ?? const [];
   }
+
+  /// Intraday heart-read fix (Dec 4, 2026): the Heart screen
+  /// reads through the chunked day-reader over the RANGE path —
+  /// the same byDate world, filtered to each window.
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
+      {required int startMs, required int endMs}) async {
+    readCount++;
+    final d = DateTime.fromMillisecondsSinceEpoch(startMs);
+    final dateStr = '${d.year.toString().padLeft(4, '0')}-'
+        '${d.month.toString().padLeft(2, '0')}-'
+        '${d.day.toString().padLeft(2, '0')}';
+    return HcReadOutcome(
+      value: (byDate[dateStr] ?? const [])
+          .where((x) => x.timeMs >= startMs && x.timeMs < endMs)
+          .toList(),
+    );
+  }
 }
 
 String _todayStr() {

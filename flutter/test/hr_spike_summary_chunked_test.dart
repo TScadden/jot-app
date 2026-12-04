@@ -7,24 +7,25 @@ import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
 
 /// MCP HR-spike fix package (Nov 23, 2026) — the spike SUMMARY leg
-/// is CHUNKED.
+/// is CHUNKED. Intraday heart-read fix (Dec 4, 2026) — the leg is
+/// now DAY-GRANULAR: each due day is read through the chunked
+/// day-reader (2-hour windows, per-window retry), one day at a
+/// time, and the clean gate applies PER DAY.
 ///
 /// Regression context: the shipped leg (PR #153) made ONE
 /// `readHrSamples` call over the whole spike window (up to 180
 /// days of raw samples as a single MethodChannel list) bounded by
 /// the shared 30 s read timeout, and applied summaries only when
-/// that single read was fully clean. One bad/slow chunk → partial
-/// → ZERO summaries filled, on every capture, forever — and the
-/// leg recorded nothing in the capture diagnostics, so the
-/// no-fill was invisible. On the founder's phone (VC 100167) the
-/// summary fields were NULL on every stored row.
-///
-/// The fixed leg walks the window in 7-day chunks over the
-/// range-capable bridge read (`readHrSamplesRange`); each chunk is
-/// its own bounded read; summaries apply per CLEAN chunk; a chunk
-/// that errors / partials / times out leaves those days' stored
-/// summaries untouched. The leg records its outcome in the capture
-/// diagnostics under its own `spikeSummary` entry.
+/// that single read was fully clean. One bad/slow stretch →
+/// partial → ZERO summaries filled, on every capture, forever —
+/// and the leg recorded nothing in the capture diagnostics, so
+/// the no-fill was invisible. On the founder's phone (VC 100167)
+/// the summary fields were NULL on every stored row. The Nov 23
+/// fix chunked the walk into 7-day chunks; the Dec 4 fix retired
+/// the chunk shape after the Dec 4 probe showed due=180, read=0,
+/// failed=180 (every 7-day chunk a single paginated read over 7
+/// dense days under one 25 s deadline, 13 at once). A day now
+/// holds back only itself.
 
 final _now = DateTime(2026, 11, 20, 12); // local noon
 
@@ -50,9 +51,8 @@ Future<HealthHistoryStore> _memStore(
     write: (k, v) async => values[k] = v,
     delete: (k) async => values.remove(k),
   );
-  // Routine-capture window (31 days) so chunk arithmetic is small
-  // and explicit: [Oct 21, Nov 21) in 7-day chunks starting
-  // Oct 21 / Oct 28 / Nov 4 / Nov 11 / Nov 18.
+  // Routine-capture window (31 days) so day arithmetic is small
+  // and explicit: [Oct 21, Nov 21).
   await store.markSpikeBackfillComplete();
   return store;
 }
@@ -71,13 +71,14 @@ void main() {
   tearDown(HealthHistorySync.debugResetFlight);
 
   test(
-      'REGRESSION (pre-fix filled NOTHING): one failing chunk — '
-      'clean chunks fill, the failed chunk\'s stored summaries '
-      'stand untouched', () async {
+      'REGRESSION (pre-fix filled NOTHING): one failing day — '
+      'clean days fill (including the failed day\'s former '
+      'chunk-mates), the failed day\'s stored summary stands '
+      'untouched', () async {
     final values = <String, String>{};
     final store = await _memStore(values);
-    // A stored summary inside the chunk that will fail — written
-    // by an earlier clean capture. The failed chunk must NOT
+    // A stored summary for the day that will fail — written by
+    // an earlier clean capture. The failed day must NOT
     // overwrite it (and must not erase it).
     final nov12 = DateTime(2026, 11, 12);
     await store.mergeRefresh([
@@ -97,46 +98,50 @@ void main() {
       ),
     ]);
 
-    final nov5 = DateTime(2026, 11, 5); // clean chunk [Nov 4, Nov 11)
-    final nov13 = DateTime(2026, 11, 13); // failed chunk, no prior
-    final nov19 = DateTime(2026, 11, 19); // clean chunk [Nov 18, Nov 21)
+    final nov5 = DateTime(2026, 11, 5);
+    final nov13 = DateTime(2026, 11, 13); // shared Nov 12's chunk
+    final nov19 = DateTime(2026, 11, 19);
     final hc = _ChunkedHc(
       samples: [
         _s(nov5, 0, 110), _s(nov5, 1, 118), _s(nov5, 2, 70),
-        // In the failed chunk: would compute max 150 if applied.
+        // In the failed day: would compute max 150 if applied.
         _s(nov12, 0, 150), _s(nov12, 1, 150),
         _s(nov13, 0, 140), _s(nov13, 1, 70),
         _s(nov19, 0, 125), _s(nov19, 1, 90), _s(nov19, 2, 70),
       ],
-      failChunkStarts: {_ms(DateTime(2026, 11, 11))},
+      failDays: {_ms(DateTime(2026, 11, 12))},
     );
     expect(await _sync(hc, store).capture(force: true), isTrue);
 
-    // The window was read in bounded chunks, none over 7
-    // calendar days. (Spans are counted in calendar days,
-    // not elapsed milliseconds: a 7-calendar-day chunk
-    // crossing the fall-back transition spans 7 days + 1
-    // hour of elapsed time by design — its boundaries are
-    // local midnights.)
-    expect(hc.rangeCalls, hasLength(5));
+    // The window was read day by day in 2-hour windows: no range
+    // call spans more than 2 calendar hours. (Spans are counted
+    // in calendar units, not elapsed milliseconds — the
+    // pre-migration test's measurement, restored per Vera
+    // Condition 1 (Dec 4, 2026): the 00:00–02:00 window on the
+    // Nov 1 fall-back day spans 3 elapsed hours by design, its
+    // boundaries are local calendar hours, and the day's 12
+    // windows still tile it exactly. Half-window retries
+    // measure 1 calendar hour.)
+    expect(hc.rangeCalls, isNotEmpty);
     for (final c in hc.rangeCalls) {
       final s = DateTime.fromMillisecondsSinceEpoch(c.startMs);
       final e = DateTime.fromMillisecondsSinceEpoch(c.endMs);
-      final spanDays = DateTime.utc(e.year, e.month, e.day)
-          .difference(DateTime.utc(s.year, s.month, s.day))
-          .inDays;
-      expect(spanDays, lessThanOrEqualTo(7));
+      final spanCalendar =
+          DateTime.utc(e.year, e.month, e.day, e.hour, e.minute)
+              .difference(
+                  DateTime.utc(s.year, s.month, s.day, s.hour, s.minute));
+      expect(spanCalendar, lessThanOrEqualTo(const Duration(hours: 2)));
     }
 
     final all = await store.readAll();
-    // Clean chunks filled.
+    // Clean days filled — including Nov 13, which the 7-day chunk
+    // shape used to void wholesale beside Nov 12.
     expect(all['2026-11-05']!.maxHrBpm, 118);
+    expect(all['2026-11-13']!.maxHrBpm, 140);
     expect(all['2026-11-19']!.maxHrBpm, 125);
-    // Failed chunk: prior summary stands byte-for-byte; the
-    // never-filled day in it stays null (no understatement).
+    // Failed day: prior summary stands byte-for-byte.
     expect(all['2026-11-12']!.maxHrBpm, 135);
     expect(all['2026-11-12']!.minutesOver100, 9);
-    expect(all['2026-11-13']?.maxHrBpm, isNull);
     // The counts path is untouched by the leg's failure.
     expect(all['2026-11-19']!.spikeCount, 1);
 
@@ -146,23 +151,20 @@ void main() {
     expect(diag, isNotNull);
     expect(diag!.errorCode, isNull);
     expect(diag.partialCode, 'SPIKE_SUMMARY_PARTIAL');
-    expect(diag.dayCount, 2);
+    expect(diag.dayCount, 3);
     // …and it did NOT claim the counts leg's `spikes` entry.
     expect(store.lastCaptureDiagnostics['spikes'], isNull);
   });
 
-  test('every chunk failing: capture still succeeds, counts still '
+  test('every day failing: capture still succeeds, counts still '
       'land, diagnostics carry the failure code', () async {
     final values = <String, String>{};
     final store = await _memStore(values);
     final hc = _ChunkedHc(
       samples: [_s(DateTime(2026, 11, 19), 0, 125)],
-      failChunkStarts: {
-        _ms(DateTime(2026, 10, 21)),
-        _ms(DateTime(2026, 10, 28)),
-        _ms(DateTime(2026, 11, 4)),
-        _ms(DateTime(2026, 11, 11)),
-        _ms(DateTime(2026, 11, 18)),
+      failDays: {
+        for (var d = 21; d <= 31; d++) _ms(DateTime(2026, 10, d)),
+        for (var d = 1; d <= 20; d++) _ms(DateTime(2026, 11, d)),
       },
     );
     expect(await _sync(hc, store).capture(force: true), isTrue);
@@ -176,24 +178,24 @@ void main() {
     expect(diag.dayCount, 0);
   });
 
-  test('a chunk that TIMES OUT degrades like a failed chunk: its '
-      'days are skipped, later chunks still fill', () async {
+  test('a day that TIMES OUT degrades like a failed day: its '
+      'summary is skipped, later days still fill', () async {
     final values = <String, String>{};
     final store = await _memStore(values);
     final nov19 = DateTime(2026, 11, 19);
     final hc = _ChunkedHc(
       samples: [
-        _s(DateTime(2026, 11, 12), 0, 140), // in the hanging chunk
+        _s(DateTime(2026, 11, 12), 0, 140), // in the hanging day
         _s(nov19, 0, 125), _s(nov19, 1, 70),
       ],
-      hangChunkStarts: {_ms(DateTime(2026, 11, 11))},
+      hangDays: {_ms(DateTime(2026, 11, 12))},
     );
     final sync = _sync(hc, store,
         readTimeoutOverride: const Duration(milliseconds: 300));
     expect(await sync.capture(force: true), isTrue);
     final all = await store.readAll();
-    expect(all['2026-11-12']?.maxHrBpm, isNull); // timed-out chunk
-    expect(all['2026-11-19']!.maxHrBpm, 125); // later chunk filled
+    expect(all['2026-11-12']?.maxHrBpm, isNull); // timed-out day
+    expect(all['2026-11-19']!.maxHrBpm, 125); // later day filled
     final diag = store.lastCaptureDiagnostics['spikeSummary'];
     expect(diag, isNotNull);
     expect(diag!.partialCode, 'SPIKE_SUMMARY_PARTIAL');
@@ -235,7 +237,7 @@ void main() {
   });
 
   test('large dataset: ≥100k samples across the window complete '
-      'through the chunked path', () async {
+      'through the day-granular path', () async {
     final values = <String, String>{};
     final store = await _memStore(values);
     // 31 days × 3600 samples (one every 2 s for 2 h) = 111,600.
@@ -257,7 +259,8 @@ void main() {
     expect(samples.length, greaterThanOrEqualTo(100000));
     final hc = _ChunkedHc(samples: samples);
     expect(await _sync(hc, store).capture(force: true), isTrue);
-    expect(hc.rangeCalls, hasLength(5));
+    // 31 days × 12 windows, every call a ≤2-hour window.
+    expect(hc.rangeCalls, hasLength(31 * 12));
     final all = await store.readAll();
     for (var d = 0; d < 31; d++) {
       final date =
@@ -273,26 +276,32 @@ void main() {
   });
 }
 
-/// Capture fake for the chunked summary leg: the bridge count
-/// read and the range sample read describe the same world.
-/// Range reads are keyed by their chunk startMs: a start in
-/// [failChunkStarts] returns an HR_SAMPLES_READ_FAILED outcome; a
-/// start in [hangChunkStarts] never returns (the wedged-read
-/// shape the per-chunk bound exists for). The fake overrides the
-/// outcome variant directly (the _ConcurrentHc pattern — the
-/// range read's overridable surface, since its legacy method
-/// delegates to the outcome variant, never the reverse).
+/// Capture fake for the summary leg: the bridge count read and
+/// the range sample read describe the same world. Range reads are
+/// keyed by their DAY (the local date of the range start): a day
+/// in [failDays] returns an HR_SAMPLES_READ_FAILED outcome for
+/// every window; a day in [hangDays] never returns (the
+/// wedged-read shape the per-window bound exists for). The fake
+/// overrides the outcome variant directly (the _ConcurrentHc
+/// pattern — the range read's overridable surface, since its
+/// legacy method delegates to the outcome variant, never the
+/// reverse).
 class _ChunkedHc extends HealthConnectService {
   _ChunkedHc({
     required this.samples,
-    this.failChunkStarts = const {},
-    this.hangChunkStarts = const {},
+    this.failDays = const {},
+    this.hangDays = const {},
   });
 
   final List<HrSample> samples;
-  final Set<int> failChunkStarts;
-  final Set<int> hangChunkStarts;
+  final Set<int> failDays;
+  final Set<int> hangDays;
   final List<({int startMs, int endMs})> rangeCalls = [];
+
+  int _dayStartMs(int ms) {
+    final d = DateTime.fromMillisecondsSinceEpoch(ms);
+    return _ms(DateTime(d.year, d.month, d.day));
+  }
 
   @override
   Future<List<({String date, int bpm})>> readRestingHrHistory(
@@ -323,10 +332,11 @@ class _ChunkedHc extends HealthConnectService {
   Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
       {required int startMs, required int endMs}) {
     rangeCalls.add((startMs: startMs, endMs: endMs));
-    if (hangChunkStarts.contains(startMs)) {
+    final dayMs = _dayStartMs(startMs);
+    if (hangDays.contains(dayMs)) {
       return Completer<HcReadOutcome<List<HrSample>>>().future;
     }
-    if (failChunkStarts.contains(startMs)) {
+    if (failDays.contains(dayMs)) {
       return Future.value(HcReadOutcome<List<HrSample>>(
         value: const [],
         errorCode: 'HR_SAMPLES_READ_FAILED',
@@ -341,7 +351,7 @@ class _ChunkedHc extends HealthConnectService {
   }
 }
 
-/// Heart fix F6 fake: the chunked range reads behave exactly like
+/// Heart fix F6 fake: the range reads behave exactly like
 /// [_ChunkedHc]'s, but the monolithic bridge counts read yields
 /// nothing — a READ_TIMEOUT outcome with an empty value, the
 /// production failure shape under the post-PR-#215 background
