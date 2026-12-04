@@ -6,6 +6,7 @@ import 'package:tabs_lab/src/data/cosmetics_service.dart';
 import 'package:tabs_lab/src/features/home/layered_bandit_view.dart';
 import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
+import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// Test seam for the slot motion gate (the debugMascotMotionOverride
 /// precedent in coach_mascot.dart). Widget tests run under
@@ -90,6 +91,69 @@ bool _slotMotionEnabled(BuildContext context) {
 /// shift. Taps during playback are ignored. The reaction is
 /// built from drawn frames and whole-layer rigid translates
 /// only — no warping anywhere (see the package audit).
+/// Home finish package (Dec 3, 2026) — the ambient purple glow
+/// behind Bandit, the finish's only new paint. Values are the
+/// R8 mock's `.stage::before` verbatim: a radial ellipse (50% ×
+/// 50% of the glow box) centered at 50% / 55%, Tabs purple at
+/// 34% → 11% at the 55% stop → transparent at the edge. Home
+/// mounts it as the bottom layer of the Bandit/Today overlap
+/// stack, inset 15dp at the sides and extending 20dp below the
+/// slot's bottom edge so its tail tucks behind the Today card.
+///
+/// The glow is static paint — it introduces no motion, so
+/// reduced-motion needs no branch — and it is look-agnostic: the
+/// same glow sits under the default WebP path, the layered
+/// cosmetics composite, the tap reaction, and the poster still.
+///
+/// D-1 (Dark-only finish): in Light the glow is suppressed — a
+/// 34% purple radial on the light page background reads as a
+/// smudge, and no founder-approved Light glow exists.
+class BanditStageGlow extends StatelessWidget {
+  const BanditStageGlow({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    if (NotelColors.isLight) return const SizedBox.shrink();
+    return const IgnorePointer(
+      child: CustomPaint(
+        painter: _BanditStageGlowPainter(),
+        size: Size.infinite,
+      ),
+    );
+  }
+}
+
+class _BanditStageGlowPainter extends CustomPainter {
+  const _BanditStageGlowPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final center = Offset(size.width / 2, size.height * 0.55);
+    // Ellipse with radii (width/2, height/2): draw the radial
+    // gradient as a unit circle in a space scaled per-axis, so
+    // the gradient's stops land on the ellipse exactly as the
+    // CSS `ellipse 50% 50%` falloff does.
+    final paint = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          NotelColors.primary.withValues(alpha: 0.34),
+          NotelColors.primary.withValues(alpha: 0.11),
+          NotelColors.primary.withValues(alpha: 0),
+        ],
+        stops: const [0.0, 0.55, 1.0],
+      ).createShader(Rect.fromCircle(center: Offset.zero, radius: 1));
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.scale(size.width / 2, size.height / 2);
+    canvas.drawCircle(Offset.zero, 1, paint);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_BanditStageGlowPainter oldDelegate) => false;
+}
+
 class BanditReadingSlot extends StatefulWidget {
   /// Gem Store cosmetics source. Tests may inject a fake-backed
   /// service; production leaves null and the slot reads the

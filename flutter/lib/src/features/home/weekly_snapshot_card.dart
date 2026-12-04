@@ -7,6 +7,7 @@ import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
 import 'package:tabs_lab/src/features/home/vitals_strip.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/theme/notel_glass.dart';
 
 /// Round 8 — Weekly Snapshot card.
 ///
@@ -226,14 +227,24 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     final data = _loaded ?? emptyMetricData(_selected);
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 6.0),
-      decoration: BoxDecoration(
-        color: NotelColors.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: NotelColors.legacyDarkDivider, width: 1),
+      // Home finish (Dec 3, 2026): the SAME shared NotelGlass
+      // treatment as the Today card in Dark; in Light the card
+      // keeps the flat surface construction below (D-1). The
+      // blue-glass treatment explored in mock rounds 5–7 was
+      // reverted by the founder and must not come back.
+      decoration: NotelGlass.decoration(
+        radius: 18,
+        lightFallback: BoxDecoration(
+          color: NotelColors.surface,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: NotelColors.legacyDarkDivider, width: 1),
+        ),
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
+      child: CustomPaint(
+        foregroundPainter: NotelGlass.rimPainter(18),
+        child: Padding(
+          padding: const EdgeInsets.all(16.0),
+          child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _header(),
@@ -258,6 +269,7 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
             else
               _emptyState(data),
           ],
+          ),
         ),
       ),
     );
@@ -306,7 +318,12 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
         Expanded(
           child: Row(
             children: [
-              const Icon(Icons.bar_chart, size: 20, color: NotelColors.primary),
+              // Home finish (Dec 3, 2026): the founder's one
+              // keeper from the redesign mocks — the multicolor
+              // bars, DRAWN (a font glyph cannot carry per-bar
+              // color). Ships in both modes (D-1: it is
+              // content, not finish).
+              const WeeklySnapshotBarsIcon(),
               const SizedBox(width: 8),
               Flexible(
                 child: FittedBox(
@@ -1161,4 +1178,81 @@ class _SnapshotChartPainter extends CustomPainter {
       old.data != data ||
       old.selectedIndex != selectedIndex ||
       old.progress != progress;
+}
+
+/// Home finish package (Dec 3, 2026) — the Weekly Snapshot
+/// title icon: the founder's one keeper from the redesign
+/// mocks, three bars in blue / lavender / pink. DRAWN with a
+/// [CustomPaint] because a font glyph (`Icons.bar_chart`) is a
+/// single-color glyph and per-bar color is impossible on an
+/// `Icon`; an SVG would need a new dependency and a PNG would
+/// need retina + mode variants for a 20dp glyph.
+///
+/// Geometry is the R8 mock's 24-unit viewBox verbatim:
+/// bar 1 `x4 y9 w4 h11 rx1` #4DB5FF, bar 2 `x10 y4 w4 h16 rx1`
+/// #A98BFF, bar 3 `x16 y13 w4 h7 rx1` #FF6FA0 — plus the mock's
+/// `.accent` soft glow (rgba(143,123,255,.5), 5px) under the
+/// bars. The glyph is decorative beside the title text (the
+/// title carries the meaning), exactly as the old icon was.
+///
+/// Ships in BOTH modes (D-1: content, not finish). On the
+/// Light card (#FFFFFF) bars 1 and 3 measure ~2.3–2.6:1 —
+/// acceptable for a decorative glyph beside a text title,
+/// recorded here per the inventory's instruction.
+class WeeklySnapshotBarsIcon extends StatelessWidget {
+  /// The rendered box size (the title row's icon slot, 20dp).
+  final double size;
+
+  const WeeklySnapshotBarsIcon({super.key, this.size = 20});
+
+  /// Bar colors, mock order (left → right).
+  static const Color barBlue = Color(0xFF4DB5FF);
+  static const Color barLavender = Color(0xFFA98BFF);
+  static const Color barPink = Color(0xFFFF6FA0);
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      size: Size.square(size),
+      painter: const _WeeklySnapshotBarsPainter(),
+    );
+  }
+}
+
+class _WeeklySnapshotBarsPainter extends CustomPainter {
+  const _WeeklySnapshotBarsPainter();
+
+  // (x, y, width, height, color) in the mock's 24-unit viewBox.
+  static const List<(double, double, double, double, Color)> _bars = [
+    (4, 9, 4, 11, WeeklySnapshotBarsIcon.barBlue),
+    (10, 4, 4, 16, WeeklySnapshotBarsIcon.barLavender),
+    (16, 13, 4, 7, WeeklySnapshotBarsIcon.barPink),
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final scale = size.width / 24;
+    RRect barRect((double, double, double, double, Color) bar) {
+      return RRect.fromRectAndRadius(
+        Rect.fromLTWH(
+            bar.$1 * scale, bar.$2 * scale, bar.$3 * scale, bar.$4 * scale),
+        Radius.circular(1 * scale),
+      );
+    }
+
+    // The mock's accent glow: the bar shapes in the accent hue
+    // at 50%, blurred, under the crisp bars.
+    final glowPaint = Paint()
+      ..color = const Color(0xFF8F7BFF).withValues(alpha: 0.5)
+      ..maskFilter = MaskFilter.blur(BlurStyle.normal, 2.5 * scale);
+    for (final bar in _bars) {
+      canvas.drawRRect(barRect(bar), glowPaint);
+    }
+    for (final bar in _bars) {
+      canvas.drawRRect(barRect(bar), Paint()..color = bar.$5);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_WeeklySnapshotBarsPainter oldDelegate) => false;
 }

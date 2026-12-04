@@ -78,6 +78,7 @@ import 'package:tabs_lab/src/features/home/weather_sheet.dart';
 import 'package:tabs_lab/src/features/home/weekly_snapshot_card.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/theme/notel_glass.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
 
 /// Home polish round 4 (Part B) — how far the Today Summary card's
@@ -3969,16 +3970,26 @@ class _HomeScreenState extends State<HomeScreen>
                                     child: Container(
                                       width: 40,
                                       height: 40,
-                                      decoration: BoxDecoration(
-                                        shape: BoxShape.circle,
-                                        color: NotelColors.surface,
-                                        border: Border.all(
-                                            color:
-                                                NotelColors.legacyDarkHairline,
-                                            width: 1),
+                                      // Home finish (Dec 3, 2026):
+                                      // the shared NotelGlass circle
+                                      // in Dark; the flat surface
+                                      // circle in Light (D-1).
+                                      decoration:
+                                          NotelGlass.circleDecoration(
+                                        lightFallback: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: NotelColors.surface,
+                                          border: Border.all(
+                                              color: NotelColors
+                                                  .legacyDarkHairline,
+                                              width: 1),
+                                        ),
                                       ),
-                                      child: Center(
-                                        child: Column(
+                                      child: CustomPaint(
+                                        foregroundPainter:
+                                            NotelGlass.rimPainter(20),
+                                        child: Center(
+                                          child: Column(
                                           mainAxisSize: MainAxisSize.min,
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
@@ -4005,6 +4016,7 @@ class _HomeScreenState extends State<HomeScreen>
                                               ),
                                             ),
                                           ],
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -4034,17 +4046,27 @@ class _HomeScreenState extends State<HomeScreen>
                       icon: Container(
                         width: 40,
                         height: 40,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: NotelColors.surface,
-                          border: Border.all(
-                              color: NotelColors.legacyDarkHairline,
-                              width: 1),
+                        // Home finish (Dec 3, 2026): the SAME
+                        // NotelGlass circle as the hamburger
+                        // (flat surface circle in Light, D-1).
+                        decoration: NotelGlass.circleDecoration(
+                          lightFallback: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: NotelColors.surface,
+                            border: Border.all(
+                                color: NotelColors.legacyDarkHairline,
+                                width: 1),
+                          ),
                         ),
-                        child: Icon(
-                          Icons.settings,
-                          size: 24,
-                          color: NotelColors.textPrimary,
+                        child: CustomPaint(
+                          foregroundPainter: NotelGlass.rimPainter(20),
+                          child: Center(
+                            child: Icon(
+                              Icons.settings,
+                              size: 24,
+                              color: NotelColors.textPrimary,
+                            ),
+                          ),
                         ),
                       ),
                       tooltip: 'Settings',
@@ -4298,6 +4320,27 @@ class _HomeScreenState extends State<HomeScreen>
             // stagger indices (1 and 2, as before).
             Stack(
               children: [
+                // Home finish (Dec 3, 2026): the ambient glow
+                // behind Bandit — the stack's bottom layer,
+                // riding Bandit's own stagger index (1) so it
+                // fades/rises with him. Geometry per the R8
+                // mock's .stage::before: inset 15dp at the
+                // sides, from the slot's top to 20dp below its
+                // bottom edge (the tail tucks behind the Today
+                // card). Pure paint: no layout participation —
+                // slotHeight and the overlap are unchanged, and
+                // BanditStageGlow is IgnorePointer + Light-
+                // suppressed (D-1) internally.
+                Positioned(
+                  left: 15,
+                  right: 15,
+                  top: 0,
+                  height: BanditReadingSlot.slotHeight + 20,
+                  child: StaggeredEntrance(
+                    index: 1,
+                    child: const BanditStageGlow(),
+                  ),
+                ),
                 StaggeredEntrance(
                   index: 1,
                   child: const BanditReadingSlot(),
