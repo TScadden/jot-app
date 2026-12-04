@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -1485,6 +1486,85 @@ class TabsBackend {
       nudgeFriendStreakSelfTest() =>
           _postJsonWithStatus(
               '/api/friends/streaks/nudge-self-test', const {});
+
+  // ── Tabs Wrapped (Dec 2026, DESIGN.md §9) ─────────────────────
+  // The server computes and composes the whole deck; these calls
+  // only move the payload. Parsing lives in the wrapped feature
+  // module (wrapped_models.dart) so this layer stays DTO-free for
+  // the feature, like the raw sync pull.
+
+  /// Fetches the signed-in user's Wrapped payload for [year]
+  /// (`GET /api/wrapped/:year`). Returns the payload map (the
+  /// server may return it bare or wrapped in a `payload` key —
+  /// both are unwrapped here), or null when no Wrapped exists for
+  /// that year / the read failed.
+  Future<Map<String, dynamic>?> fetchWrapped(int year) async {
+    final body = await _getJson('/api/wrapped/$year');
+    if (body == null) return null;
+    if (body['cards'] is List) return body;
+    final inner = body['payload'] ?? body['wrapped'];
+    if (inner is Map<String, dynamic>) return inner;
+    return body;
+  }
+
+  /// Dev-area generation (`POST /api/wrapped/:year/generate-dev`):
+  /// runs the REAL generation pipeline for the signed-in account
+  /// and returns the composed payload. Status-aware because the
+  /// dev gate answers 403 for non-dev accounts and the dev entry
+  /// must surface that as a plain error (ACCEPTANCE G-3). Only
+  /// ever called from inside the dev gate.
+  Future<({int? statusCode, Map<String, dynamic>? body})>
+      generateWrappedDev(int year) =>
+          _postJsonWithStatus('/api/wrapped/$year/generate-dev', const {});
+
+  /// Uploads the on-device Health Connect year aggregates
+  /// (`POST /api/sync/wrapped-device-aggregates`, DESIGN §6). The
+  /// body is `{year, payload, computedAt, sourceWindowStart,
+  /// sourceWindowEnd}`. True only on HTTP 200 — callers treat this
+  /// as failure-silent (Wrapped works without it; the server
+  /// falls back), so a false is never surfaced to the user.
+  Future<bool> postWrappedDeviceAggregates(
+      Map<String, dynamic> body) async {
+    final result = await _postJsonWithStatus(
+        '/api/sync/wrapped-device-aggregates', body);
+    return result.statusCode == 200;
+  }
+
+  /// Uploads the ordered card PNG sequence for the vertical video
+  /// export (`POST /api/wrapped/:year/video`, DESIGN §1): the
+  /// server stitches with ffmpeg and answers a capability
+  /// download URL. Returns the URL on success, null on any
+  /// failure (the viewer surfaces a plain error — no silent
+  /// no-op). Multipart via [_sendAuthed] so the 401 → refresh →
+  /// retry-once discipline covers this call like every other.
+  Future<String?> postWrappedVideo(int year, List<File> frames) async {
+    final response = await _sendAuthed((token) async {
+      final request = http.MultipartRequest(
+        'POST',
+        Uri.parse('$_baseUrl/api/wrapped/$year/video'),
+      );
+      request.headers['Authorization'] = 'Bearer $token';
+      for (var i = 0; i < frames.length; i++) {
+        request.files.add(await http.MultipartFile.fromPath(
+          'frames',
+          frames[i].path,
+          filename:
+              'card_${i.toString().padLeft(2, '0')}.png',
+        ));
+      }
+      final streamed = await request.send();
+      return http.Response.fromStream(streamed);
+    });
+    if (response == null || response.statusCode != 200) return null;
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) {
+        final url = decoded['url'] ?? decoded['downloadUrl'];
+        if (url is String && url.isNotEmpty) return url;
+      }
+    } catch (_) {}
+    return null;
+  }
 
   /// Round 48 — push coach sessions, mirroring native
   /// `SyncManager.syncCoachSessions` → `POST api/sync/coach_sessions`
