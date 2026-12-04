@@ -115,6 +115,9 @@ TabsBackend _testBackend() {
 }
 
 void main() {
+  // Intraday gate harness (Dec 4, 2026): fail the HC channel fast so
+  // the background capture's sequential walk leaves no timers pending.
+  setUp(mockHealthConnectUnavailable);
   // The Sleep screen paints from the shared history store first;
   // give it an in-memory backing so cases stay isolated and no
   // platform channel is touched (same setUp as tools_r48b).

@@ -183,6 +183,9 @@ class _GatedStreakRepo extends HealthRepository {
 }
 
 void main() {
+  // Intraday gate harness (Dec 4, 2026): fail the HC channel fast so
+  // the background capture's sequential walk leaves no timers pending.
+  setUp(mockHealthConnectUnavailable);
   group('T1 (F1) — cold summary cache seeds the card', () {
     testWidgets('disk blob + pre-frame warm seeds first frame '
         'while the pull is gated', (tester) async {

@@ -150,6 +150,9 @@ Future<void> bridgeRealAsync(WidgetTester tester) async {
 }
 
 void main() {
+  // Intraday gate harness (Dec 4, 2026): fail the HC channel fast so
+  // the background capture's sequential walk leaves no timers pending.
+  setUp(mockHealthConnectUnavailable);
   group('NotificationBootstrap dispatch — Daily Summary branch', () {
     var dailySummaryTaps = 0;
     var scoreTaps = 0;

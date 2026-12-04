@@ -11,6 +11,7 @@ import 'package:tabs_lab/src/features/settings/settings_screen.dart';
 import 'package:tabs_lab/src/features/shell/main_shell.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/notel_glass.dart';
+import 'test_helpers.dart';
 
 /// Settings-gear round (Lab) — NAMED additions of that package:
 /// the Home header gear (presence + numeric placement against
@@ -46,6 +47,9 @@ import 'package:tabs_lab/src/theme/notel_glass.dart';
 /// secure-storage channel mocked to the signed-out answers so
 /// the real backend's loads complete deterministically.
 void main() {
+  // Intraday gate harness (Dec 4, 2026): fail the HC channel fast so
+  // the background capture's sequential walk leaves no timers pending.
+  setUp(mockHealthConnectUnavailable);
   const secureStorageChannel =
       MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
 

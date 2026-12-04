@@ -168,6 +168,9 @@ Future<void> _dismissCelebrationIfShown(WidgetTester tester) async {
 }
 
 void main() {
+  // Intraday gate harness (Dec 4, 2026): fail the HC channel fast so
+  // the background capture's sequential walk leaves no timers pending.
+  setUp(mockHealthConnectUnavailable);
   final outDir = Directory(
     Platform.environment['WEATHER_CORNER_CAPTURE_OUT'] ??
         '${Platform.environment['HOME']}'

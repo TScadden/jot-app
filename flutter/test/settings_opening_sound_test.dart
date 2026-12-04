@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/features/settings/settings_screen.dart';
 import 'package:tabs_lab/src/features/shell/main_shell.dart';
+import 'test_helpers.dart';
 
 /// Opening sound setting (Dec 2, 2026): the SettingsStore side of
 /// the Customize "Opening sound" toggle. Default ON (the shipped
@@ -14,6 +15,9 @@ import 'package:tabs_lab/src/features/shell/main_shell.dart';
 /// over an in-memory SettingsStore, secure-storage channel mocked
 /// to the signed-out answers.
 void main() {
+  // Intraday gate harness (Dec 4, 2026): fail the HC channel fast so
+  // the background capture's sequential walk leaves no timers pending.
+  setUp(mockHealthConnectUnavailable);
   SettingsStore storeOver(Map<String, String> map) =>
       SettingsStore.withStorage(
         read: (k) async => map[k],

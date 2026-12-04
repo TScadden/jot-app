@@ -88,6 +88,9 @@ class _FakeScheduler {
 }
 
 void main() {
+  // Intraday gate harness (Dec 4, 2026): fail the HC channel fast so
+  // the background capture's sequential walk leaves no timers pending.
+  setUp(mockHealthConnectUnavailable);
   final closingStart = DateTime(2026, 11, 5);
   final boundary = DateTime(2026, 11, 6);
   final deadline = DateTime(2026, 11, 6, 0, 1, 30);

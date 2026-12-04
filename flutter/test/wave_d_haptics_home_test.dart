@@ -166,6 +166,9 @@ Future<void> _pumpReal(WidgetTester tester, {int rounds = 12}) async {
 }
 
 void main() {
+  // Intraday gate harness (Dec 4, 2026): fail the HC channel fast so
+  // the background capture's sequential walk leaves no timers pending.
+  setUp(mockHealthConnectUnavailable);
   group('D2c Daily Summary completion haptic (Home level)', () {
     late String todayStr;
     late GlobalKey<NavigatorState> navKey;
