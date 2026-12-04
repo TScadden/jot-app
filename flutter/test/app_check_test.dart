@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -80,6 +81,23 @@ void main() {
       final headers = await svc.creationHeaders();
       expect(headers['X-Tabs-Client'], 'android/100232');
       expect(headers['X-Firebase-AppCheck'], 'tok-x');
+    });
+
+    testWidgets(
+        'C-V3 pin: a never-completing token source cannot hold '
+        'creationHeaders hostage — both attempts time out, the '
+        'signal ships, no token header', (tester) async {
+      final source = FakeTokenSource([
+        () => Completer<String?>().future,
+      ]);
+      final svc = serviceWith(source);
+      final pending = svc.creationHeaders();
+      await tester.pump(AppCheckService.tokenAttemptTimeout);
+      await tester.pump(AppCheckService.tokenAttemptTimeout);
+      final headers = await pending;
+      expect(source.calls, 2, reason: 'one retry, both attempts bounded');
+      expect(headers['X-Tabs-Client'], 'android/100232');
+      expect(headers.containsKey('X-Firebase-AppCheck'), isFalse);
     });
 
     test('creationHeaders omits token when fetch fails, keeps signal',
