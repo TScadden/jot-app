@@ -297,6 +297,7 @@ class _LoginScreenState extends State<LoginScreen> {
             emailVerified: result.emailVerified,
             userId: result.userId,
           );
+          _seedIdentityFromResult(result);
           if (!mounted) return;
           setState(() => _isLoading = false);
           // Analytics (Nov 28, 2026): email sign-in succeeded.
@@ -423,6 +424,7 @@ class _LoginScreenState extends State<LoginScreen> {
             emailVerified: success.emailVerified,
             userId: success.userId,
           );
+          _seedIdentityFromResult(success);
           if (!mounted) return;
           setState(() => _isLoading = false);
           // Analytics (Nov 28, 2026): account creation succeeded
@@ -446,6 +448,26 @@ class _LoginScreenState extends State<LoginScreen> {
         _errorMessage = 'Something went wrong. Please try again.';
       });
     }
+  }
+
+  /// R4 (Wrapped package, Dec 2026) — seeds the SettingsStore
+  /// Connected Apps flags from the auth response's server truth
+  /// (`googleConnected` / `appleConnected` on [LoginSuccess]).
+  /// Best-effort and NOT awaited, exactly like the Round 51
+  /// sign-in seeds: a storage failure must never fail or delay a
+  /// successful sign-in. A field the response did not carry is
+  /// unknown — [SettingsStore.seedIdentityFlags] keeps the
+  /// current flag for it, never reads absence as false.
+  void _seedIdentityFromResult(LoginSuccess result) {
+    final settings = widget.settingsStore ?? SettingsStore();
+    unawaited(() async {
+      try {
+        await settings.seedIdentityFlags(
+          googleConnected: result.googleConnected,
+          appleConnected: result.appleConnected,
+        );
+      } catch (_) {}
+    }());
   }
 
   /// Round 24: real Google sign-in. Mirrors the native flow
@@ -503,6 +525,13 @@ class _LoginScreenState extends State<LoginScreen> {
             try {
               await settings.setGoogleAccountConnected(true);
               await settings.setGoogleAccountEmail(result.email);
+              // R4: the same response's server truth reconciles
+              // the OTHER provider's flag too (a missing field
+              // keeps the current flag — see seedIdentityFlags).
+              await settings.seedIdentityFlags(
+                googleConnected: result.googleConnected,
+                appleConnected: result.appleConnected,
+              );
             } catch (_) {}
           }());
           if (!mounted) return;
@@ -609,6 +638,11 @@ class _LoginScreenState extends State<LoginScreen> {
             try {
               await settings.setAppleAccountConnected(true);
               await settings.setAppleAccountEmail(result.email);
+              // R4: same server-truth reconciliation as Google.
+              await settings.seedIdentityFlags(
+                googleConnected: result.googleConnected,
+                appleConnected: result.appleConnected,
+              );
             } catch (_) {}
           }());
           if (!mounted) return;

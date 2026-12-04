@@ -40,6 +40,14 @@ class SettingsProfileData {
   final String nickname;
   final String tag;
 
+  /// R4 (Wrapped package, Dec 2026) — the server's Connected Apps
+  /// truth, carried on the pull so session restore can re-seed the
+  /// device-only SettingsStore identity flags (the restore path
+  /// has no auth response). Nullable exactly like the auth
+  /// payload's fields: absent = unknown, never false.
+  final bool? googleConnected;
+  final bool? appleConnected;
+
   /// The user's picked profile picture (Nov 23, 2026): one of
   /// `avatar_01`..`avatar_15` from the pull profile map's
   /// `avatarId` key, or '' when no picture is picked — surfaces
@@ -107,6 +115,8 @@ class SettingsProfileData {
     this.isUnlimited = false,
     this.isAdmin = false,
     this.devAccess = false,
+    this.googleConnected,
+    this.appleConnected,
     this.nickname = '',
     this.tag = '',
     this.avatarId = '',
@@ -167,6 +177,8 @@ class SettingsProfileData {
       collectFocusTests(TabsBackend.decodeProfileList(focusStateRaw));
 
   SettingsProfileData copyWith({
+    bool? googleConnected,
+    bool? appleConnected,
     String? nickname,
     String? tag,
     String? avatarId,
@@ -198,6 +210,8 @@ class SettingsProfileData {
     return SettingsProfileData(
       isUnlimited: isUnlimited,
       isAdmin: isAdmin,
+      googleConnected: googleConnected ?? this.googleConnected,
+      appleConnected: appleConnected ?? this.appleConnected,
       devAccess: devAccess,
       nickname: nickname ?? this.nickname,
       tag: tag ?? this.tag,
@@ -259,6 +273,10 @@ class SettingsProfileData {
     return SettingsProfileData(
       isAdmin: isAdmin,
       devAccess: body['dev_access'] == true || p['dev_access'] == true,
+      googleConnected: _asNullableBool(
+          body['googleConnected'] ?? p['googleConnected']),
+      appleConnected:
+          _asNullableBool(body['appleConnected'] ?? p['appleConnected']),
       isUnlimited: body['isUnlimited'] == true || isAdmin,
       nickname: _asString(body['nickname']),
       tag: _asString(body['tag']),
@@ -347,6 +365,14 @@ class SettingsProfileData {
   }
 
   static String _asString(dynamic v) => v == null ? '' : '$v';
+
+  /// R4: only an explicit JSON true/false carries information;
+  /// absent/null/malformed is unknown → null (never false).
+  static bool? _asNullableBool(dynamic v) {
+    if (v == true) return true;
+    if (v == false) return false;
+    return null;
+  }
   static String _asRaw(dynamic v) {
     if (v == null) return '';
     if (v is String) return v;

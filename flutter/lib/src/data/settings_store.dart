@@ -395,6 +395,26 @@ class SettingsStore extends ChangeNotifier {
   Future<void> setAppleAccountEmail(String v) =>
       _write(appleAccountEmailKey, v);
 
+  /// R4 (Wrapped package, Dec 2026) — reconciles the Connected
+  /// Apps flags from SERVER truth (an auth response or the profile
+  /// pull). A null flag means the server response did not carry
+  /// that field: UNKNOWN — the current local flag is kept, never
+  /// overwritten with false. A non-null flag is authoritative and
+  /// is written verbatim. Never throws.
+  Future<void> seedIdentityFlags({
+    bool? googleConnected,
+    bool? appleConnected,
+  }) async {
+    try {
+      if (googleConnected != null) {
+        await setGoogleAccountConnected(googleConnected);
+      }
+      if (appleConnected != null) {
+        await setAppleAccountConnected(appleConnected);
+      }
+    } catch (_) {}
+  }
+
   // ── Round 66 — Progress Reports prefs ───────────────────────────
 
   /// Native default "health" (NotelPreferences.lastReportType).
@@ -784,12 +804,20 @@ class SettingsStore extends ChangeNotifier {
     reportAppointmentsV1Key,
   ];
 
-  /// Wipes ONLY the account-identity keys (+ their owner stamp),
-  /// leaving device-level preferences untouched. Called on a forced
-  /// session expiry, mirroring [clearDeletedCounterIds]. Never
-  /// throws.
+  /// Wipes ONLY the account-identity keys, leaving device-level
+  /// preferences untouched. Called on a forced session expiry,
+  /// mirroring [clearDeletedCounterIds]. Never throws.
+  ///
+  /// R4 (Wrapped package, Dec 2026): the owner stamp itself is NO
+  /// LONGER deleted here. The Dec 3 failure chain ran through this
+  /// delete: forced expiry wiped the stamp, the next Google
+  /// re-login seeded the connected flag, and the login funnel's
+  /// owner-mismatch check — seeing no stamp — wiped the fresh seed
+  /// as foreign residue, so the Connected Apps tile read
+  /// disconnected until a manual re-link. Keeping the stamp lets
+  /// the mismatch check recognise the returning owner.
   Future<void> clearAccountIdentity() async {
-    for (final k in [..._identityKeys, identityOwnerEmailKey]) {
+    for (final k in _identityKeys) {
       try {
         await _delete(k);
       } catch (_) {}
@@ -809,6 +837,21 @@ class SettingsStore extends ChangeNotifier {
       final ownerRaw = await _read(identityOwnerEmailKey);
       final owner = ownerRaw?.trim().toLowerCase();
       if (owner == e) return false;
+      // R4 race close (Wrapped package, Dec 2026): when the stored
+      // identity email (the Google or Apple account email seeded
+      // at sign-in) equals the incoming login email, the identity
+      // on device IS this account's — the wipe must not run, even
+      // when the owner stamp is absent (the Dec 3 sequence: forced
+      // logout wiped the stamp, Google re-login seeded the flag,
+      // then this check wiped the seed). Stamp the owner and keep
+      // the flags.
+      for (final k in [googleAccountEmailKey, appleAccountEmailKey]) {
+        final stored = (await _read(k))?.trim().toLowerCase();
+        if (stored != null && stored.isNotEmpty && stored == e) {
+          await _write(identityOwnerEmailKey, e);
+          return false;
+        }
+      }
       var had = owner != null && owner.isNotEmpty;
       if (!had) {
         for (final k in _identityKeys) {

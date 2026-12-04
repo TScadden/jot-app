@@ -127,6 +127,8 @@ class AuthApiClient {
           // VC 100134 — only an explicit JSON false is unverified;
           // absent/null/malformed means verified (grandfathering).
           emailVerified: body['emailVerified'] != false,
+          googleConnected: asNullableBool(body['googleConnected']),
+          appleConnected: asNullableBool(body['appleConnected']),
         );
       }
       // 200 without a token is a server bug — treat as a server error.
@@ -233,6 +235,8 @@ class AuthApiClient {
           userId: body['userId']?.toString(),
           email: body['email']?.toString() ?? email,
           emailVerified: body['emailVerified'] != false,
+          googleConnected: asNullableBool(body['googleConnected']),
+          appleConnected: asNullableBool(body['appleConnected']),
         );
       }
       return const LoginFailure(
@@ -335,6 +339,8 @@ class AuthApiClient {
           // "Google never sees the code screen" is a client-side
           // invariant, not a server-behaviour assumption.
           emailVerified: true,
+          googleConnected: asNullableBool(body['googleConnected']),
+          appleConnected: asNullableBool(body['appleConnected']),
         );
       }
       // 200 without a token is a server bug — treat as a server error.
@@ -452,6 +458,8 @@ class AuthApiClient {
           refreshToken: body['refreshToken']?.toString() ?? '',
           userId: body['userId']?.toString(),
           email: body['email']?.toString() ?? '',
+          googleConnected: asNullableBool(body['googleConnected']),
+          appleConnected: asNullableBool(body['appleConnected']),
           // Apple sign-in is verified by definition, exactly like
           // Google: Apple proved the identity (and the server
           // requires a verified email for the link path). Force
@@ -687,13 +695,35 @@ class LoginSuccess extends LoginResult {
   /// server) is verified. The Google flow forces this true.
   final bool emailVerified;
 
+  /// R4 (Wrapped package, Dec 2026) — the server's Connected Apps
+  /// truth: whether the account has a Google / Apple identity
+  /// linked (`googleConnected` / `appleConnected` in the auth
+  /// response). NULLABLE by design: some server responses do not
+  /// carry a field (register/login/google responses lack
+  /// `appleConnected`; refresh returns neither), and a missing
+  /// field means UNKNOWN — the caller keeps its current local
+  /// flag and must never read absence as false.
+  final bool? googleConnected;
+  final bool? appleConnected;
+
   const LoginSuccess({
     required this.token,
     required this.refreshToken,
     this.userId,
     required this.email,
     this.emailVerified = true,
+    this.googleConnected,
+    this.appleConnected,
   });
+}
+
+/// Parses a nullable server truth flag: only an explicit JSON
+/// `true`/`false` carries information; anything else (absent,
+/// null, malformed) is unknown → null (R4 rule).
+bool? asNullableBool(dynamic v) {
+  if (v == true) return true;
+  if (v == false) return false;
+  return null;
 }
 
 /// Failed login. [message] is the exact user-facing string to show.
