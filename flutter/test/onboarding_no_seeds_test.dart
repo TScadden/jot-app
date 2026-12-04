@@ -505,7 +505,12 @@ void main() {
         ..[SettingsStore.identityOwnerEmailKey] = 'old@example.com';
       await fakeSettings(map).clearAccountIdentity();
       expect(map[SettingsStore.googleAccountEmailKey], isNull);
-      expect(map[SettingsStore.identityOwnerEmailKey], isNull);
+      // R4 (Wrapped package, Dec 2026): the owner stamp SURVIVES
+      // the identity wipe — deleting it was half the Connected
+      // Apps bug (the re-login seed raced the funnel's mismatch
+      // check and lost). The stamp is bookkeeping, not identity
+      // data; the next funnel check overwrites it.
+      expect(map[SettingsStore.identityOwnerEmailKey], 'old@example.com');
       expect(map[SettingsStore.themeModeKey], 'LIGHT');
     });
   });
@@ -727,10 +732,13 @@ void main() {
           isFalse);
       expect(secure[SettingsStore.themeModeKey], 'LIGHT',
           reason: 'the targeted wipe leaves device prefs alone');
-      // The login/register funnels re-stamp ownership for whoever
-      // signs in next; the expiry wipe also drops the stamp.
-      expect(secure.containsKey(SettingsStore.identityOwnerEmailKey),
-          isFalse);
+      // R4 (Wrapped package, Dec 2026): the expiry wipe KEEPS the
+      // owner stamp — the login/register funnels re-stamp
+      // ownership for whoever signs in next, and keeping the stamp
+      // is what lets a same-account re-login seed survive the
+      // funnel's mismatch check.
+      expect(secure[SettingsStore.identityOwnerEmailKey],
+          'old@example.com');
       await tester.pump(const Duration(milliseconds: 300));
     });
   });

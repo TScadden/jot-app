@@ -425,16 +425,17 @@ void main() {
     expect(counters, findsOneWidget);
     expect(badges, findsOneWidget);
     expect(medications, findsOneWidget);
-    // Badges was appended LAST by its package (order after the
-    // Community merge: AI Advocate, Event Counters, Community,
-    // Badges); the Medications package (Nov 23, 2026) appended
-    // Medications below it, so Badges now sits above Medications.
+    // Drawer order history: Badges was appended LAST by its
+    // package; the Medications package (Nov 23, 2026) appended
+    // Medications below it. R5 (Wrapped package, Dec 2026)
+    // supersedes that: Medications moved ABOVE Badges, so Badges
+    // is last in its group.
     expect(tester.getTopLeft(advocate).dy,
         lessThan(tester.getTopLeft(counters).dy));
     expect(tester.getTopLeft(counters).dy,
-        lessThan(tester.getTopLeft(badges).dy));
-    expect(tester.getTopLeft(badges).dy,
         lessThan(tester.getTopLeft(medications).dy));
+    expect(tester.getTopLeft(medications).dy,
+        lessThan(tester.getTopLeft(badges).dy));
     expect(
       find.descendant(of: badges, matching: find.text('Badges')),
       findsOneWidget,
