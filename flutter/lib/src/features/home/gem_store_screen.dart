@@ -12,7 +12,6 @@ import 'package:tabs_lab/src/data/streak_engine.dart';
 import 'package:tabs_lab/src/data/streak_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/widget_sync.dart';
-import 'package:tabs_lab/src/features/home/chests_sheet.dart';
 import 'package:tabs_lab/src/features/home/gems_sheet.dart'
     show GemsSheetStreakPush;
 import 'package:tabs_lab/src/features/home/layered_bandit_view.dart';
@@ -23,8 +22,7 @@ import 'package:tabs_lab/src/theme/notel_colors.dart';
 /// Home). Structure per the founder-approved mock + Juno's FINAL
 /// ruling (build-gem-store/JUNO-COPY.md — § numbers in comments):
 /// header + balance pill; "Your Bandit" hero (preview selection,
-/// animation playing); "Your Chests" row → the chest inbox;
-/// Streak Freeze card (the EXISTING freeze spend path —
+/// animation playing); Streak Freeze card (the EXISTING freeze spend path —
 /// [GemService.spendOnFreeze] with the gems sheet's
 /// push-settled-first discipline, not a rebuild); item sections
 /// Bandit Colors / Chairs / Books / Sunglasses; and the
@@ -374,8 +372,12 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
           _equipErrorBanner(),
         ],
         const SizedBox(height: 12),
-        _chestsRow(),
-        const SizedBox(height: 12),
+        // R2 (Dec 3, 2026, founder rider): the "Your Chests"
+        // section is REMOVED — an earned chest auto-presents
+        // after the celebration, and a backed-out (unopened)
+        // chest re-presents on the next app open (Home's
+        // app-open sync hands the unopened inventory to
+        // ChestDropService). No store inbox remains.
         _freezeCard(balance),
         _section(
           slot: CosmeticSlot.bandit,
@@ -525,66 +527,6 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
             child: const Text(StoreCopy.laterLabel),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _chestsRow() {
-    final count = _chests.totalCount;
-    return Semantics(
-      label: StoreCopy.chestsRowLabel(count),
-      child: InkWell(
-        key: const Key('gemStoreChestsRow'),
-        borderRadius: BorderRadius.circular(18),
-        onTap: () => unawaited(showChestsSheet(context: context)),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color: NotelColors.surface,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: NotelColors.cardBorder),
-          ),
-          child: Row(
-            children: [
-              Image.asset(
-                'assets/chests/chest_daily.png',
-                width: 44,
-                height: 44,
-                fit: BoxFit.contain,
-                errorBuilder: (_, _, _) => const SizedBox(width: 44, height: 44),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      StoreCopy.chestsRowTitle,
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                        color: NotelColors.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      StoreCopy.chestsRowSubtitle(count),
-                      key: const Key('gemStoreChestsSubtitle'),
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: NotelColors.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(
-                Icons.chevron_right,
-                color: NotelColors.textSecondary,
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }

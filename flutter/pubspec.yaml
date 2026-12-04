@@ -133,6 +133,13 @@ dependencies:
   firebase_core: ^5.2.0
   firebase_messaging: ^17.1.0
   firebase_crashlytics: ^6.1.0
+  # App Check (Dec 3, 2026) — Play Integrity attestation tokens
+  # attached to account-creation calls only (see
+  # lib/src/data/app_check_service.dart). The 0.5.x line is the
+  # one pub resolves against firebase_core ^5.2.0 +
+  # firebase_messaging ^17.1.0 above (0.4.x conflicts on
+  # firebase_core_platform_interface).
+  firebase_app_check: ^0.5.2
   # PostHog product analytics (clean-room build, Nov 28, 2026) —
   # client-only, gated behind POSTHOG_ENABLED + POSTHOG_API_KEY
   # dart-defines (see lib/src/data/analytics.dart). Pinned to the

@@ -294,6 +294,7 @@ class _HeartScreenState extends State<HeartScreen> {
     required bool failed,
     required String? errorCode,
     required int sampleCount,
+    String? partialCode,
   }) async {
     try {
       await _store.recordCaptureDiagnostics(
@@ -304,6 +305,10 @@ class _HeartScreenState extends State<HeartScreen> {
         atMs: DateTime.now().millisecondsSinceEpoch,
         heartReadErrorCode: failed ? (errorCode ?? 'HEART_READ_FAILED') : null,
         heartReadSampleCount: sampleCount,
+        // R1 recording fix (Dec 3, 2026): persist the partial
+        // code too, so a partial-empty read never records
+        // identically to a clean-empty read again.
+        heartReadPartialCode: partialCode,
       );
     } catch (_) {
       // Diagnostics are best-effort; the load's outcome stands.
@@ -656,6 +661,7 @@ class _HeartScreenState extends State<HeartScreen> {
         failed: hardFailed,
         errorCode: threw ? 'HEART_READ_FAILED' : errCode,
         sampleCount: raw.length,
+        partialCode: partialCode,
       ),
     );
     _inFlightDates.remove(dateStr);

@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
+import 'app_check_service.dart';
+
 /// Round 5 — real authentication against the Tabs backend.
 ///
 /// Mirrors the native app's `LoginViewModel.login()` (`LoginScreen.kt`):
@@ -37,8 +39,33 @@ class AuthApiClient {
   final http.Client _client;
   final String _baseUrl;
 
-  AuthApiClient({http.Client? client, this._baseUrl = defaultBaseUrl})
-      : _client = client ?? http.Client();
+  /// App Check (Dec 3, 2026) — the creation-call headers seam:
+  /// production binds [AppCheckService.creationHeaders]; tests
+  /// inject a recording/failing fake. Consulted ONLY by the
+  /// three account-creation calls (register; google/apple in
+  /// register mode) — sign-in calls never touch it (AC-8).
+  final Future<Map<String, String>> Function() _creationHeaders;
+
+  AuthApiClient({
+    http.Client? client,
+    this._baseUrl = defaultBaseUrl,
+    Future<Map<String, String>> Function()? creationHeaders,
+  })  : _client = client ?? http.Client(),
+        _creationHeaders =
+            creationHeaders ?? AppCheckService.instance.creationHeaders;
+
+  /// The creation-call headers, failure-proofed (AC-D7): the
+  /// service already never throws, but a throwing seam must
+  /// still never block a creation call — on any failure the
+  /// call proceeds with NO attestation headers and the server
+  /// decides.
+  Future<Map<String, String>> _creationHeadersOrEmpty() async {
+    try {
+      return await _creationHeaders();
+    } catch (_) {
+      return const {};
+    }
+  }
 
   /// Attempts email+password login.
   ///
@@ -155,12 +182,18 @@ class AuthApiClient {
     required bool ageConfirmed,
   }) async {
     final uri = Uri.parse('$_baseUrl/api/auth/register');
+    // App Check (AC-D2): creation call — attach X-Tabs-Client
+    // (always) + X-Firebase-AppCheck (when a token was obtained).
+    final creationHeaders = await _creationHeadersOrEmpty();
     http.Response response;
     try {
       response = await _client
           .post(
             uri,
-            headers: const {'Content-Type': 'application/json'},
+            headers: {
+              'Content-Type': 'application/json',
+              ...creationHeaders,
+            },
             body: jsonEncode({
               'email': email,
               'password': password,
@@ -242,12 +275,19 @@ class AuthApiClient {
     required bool ageConfirmed,
   }) async {
     final uri = Uri.parse('$_baseUrl/api/auth/google');
+    // App Check (AC-D2): attach ONLY in register mode — the
+    // sign-in call below stays byte-untouched (AC-8).
+    final creationHeaders =
+        isRegisterMode ? await _creationHeadersOrEmpty() : const <String, String>{};
     http.Response response;
     try {
       response = await _client
           .post(
             uri,
-            headers: const {'Content-Type': 'application/json'},
+            headers: {
+              'Content-Type': 'application/json',
+              ...creationHeaders,
+            },
             body: jsonEncode({
               'idToken': idToken,
               'isRegisterMode': isRegisterMode,
@@ -364,12 +404,19 @@ class AuthApiClient {
       'ageConfirmed': isRegisterMode ? ageConfirmed : false,
     };
     if (fullName != null) payload['fullName'] = fullName;
+    // App Check (AC-D2): attach ONLY in register mode — the
+    // sign-in call below stays byte-untouched (AC-8).
+    final creationHeaders =
+        isRegisterMode ? await _creationHeadersOrEmpty() : const <String, String>{};
     http.Response response;
     try {
       response = await _client
           .post(
             uri,
-            headers: const {'Content-Type': 'application/json'},
+            headers: {
+              'Content-Type': 'application/json',
+              ...creationHeaders,
+            },
             body: jsonEncode(payload),
           )
           .timeout(const Duration(seconds: 20));

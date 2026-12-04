@@ -728,6 +728,27 @@ void main() {
       await tester.pumpWidget(const MaterialApp(home: SizedBox()));
     });
 
+    testWidgets('R2: the "Your Chests" section is absent, even with '
+        'unopened chests in inventory', (tester) async {
+      final fake = FakeStoreBackend()
+        ..profileBody = profileWith({'owned': [], 'equipped': {}});
+      await pumpStore(
+        tester,
+        cosmetics: fake.service(),
+        gems: fakeGems(balance: 445),
+        chests: fakeChests([
+          ChestItem(
+              id: 'c1', tier: ChestTier.daily, createdAt: DateTime.utc(2026, 12, 3)),
+        ]),
+        streakState: const StreakState(seeded: true),
+      );
+      expect(find.byKey(const Key('gemStoreChestsRow')), findsNothing);
+      expect(find.text('Your Chests'), findsNothing);
+      // The store itself still renders (non-vacuity).
+      expect(find.byKey(const Key('gemStoreFreezeCard')), findsOneWidget);
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    });
+
     testWidgets('sections, footer and shades None card render (§11, §5)', (
       tester,
     ) async {
@@ -803,16 +824,17 @@ void main() {
       await tester.pumpWidget(const MaterialApp(home: SizedBox()));
     });
 
-    testWidgets('chests row sublabels follow the count (§2)', (tester) async {
+    testWidgets('R2: no chests row at any inventory count (the '
+        '"Your Chests" section is removed)', (tester) async {
       ChestItem chest(String id) => ChestItem(
         id: id,
         tier: ChestTier.daily,
         createdAt: DateTime.utc(2026, 11, 27),
       );
-      for (final (items, expected) in [
-        (const <ChestItem>[], 'No chests yet'),
-        ([chest('a')], '1 unopened, tap to open'),
-        ([chest('a'), chest('b')], '2 unopened, tap to open'),
+      for (final items in [
+        const <ChestItem>[],
+        [chest('a')],
+        [chest('a'), chest('b')],
       ]) {
         final fake = FakeStoreBackend()
           ..profileBody = profileWith({'owned': [], 'equipped': {}});
@@ -822,12 +844,10 @@ void main() {
           gems: fakeGems(balance: 0),
           chests: fakeChests(items),
         );
-        expect(
-          tester
-              .widget<Text>(find.byKey(const Key('gemStoreChestsSubtitle')))
-              .data,
-          expected,
-        );
+        expect(find.byKey(const Key('gemStoreChestsRow')), findsNothing);
+        expect(find.byKey(const Key('gemStoreChestsSubtitle')),
+            findsNothing);
+        expect(find.text('Your Chests'), findsNothing);
         await tester.pumpWidget(const MaterialApp(home: SizedBox()));
       }
     });

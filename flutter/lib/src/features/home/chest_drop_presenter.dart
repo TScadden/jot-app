@@ -82,6 +82,26 @@ class ChestDropService {
     }
   }
 
+  /// R2 re-presentation (Dec 3, 2026): hand the UNOPENED
+  /// inventory over for presentation — the app-open trigger for
+  /// a chest the user backed out of unengaged in an earlier run.
+  /// Before R2 this trigger did NOT exist: the app-open sync was
+  /// a plain inventory refresh whose backlog explicitly never
+  /// prompted, and a backed-out chest was reachable only through
+  /// the Gem Store's "Your Chests" inbox — the section R2
+  /// removes. The [_presentedIds] guard still applies within a
+  /// run (a backed-out chest never re-presents in the SAME run);
+  /// a new run starts with an empty presented set, so the chest
+  /// presents again. Presentation is deferred-start exactly like
+  /// a fresh drop: it NEVER fires the open call — the engagement
+  /// gate is unchanged, and an unopened chest is never consumed
+  /// by being shown.
+  void holdInventory(Iterable<ChestItem> items) {
+    for (final item in items) {
+      hold(ChestDrop(id: item.id, tier: item.tier));
+    }
+  }
+
   void handleResumed() {
     if (_queue.isNotEmpty) _presenter?.call();
   }

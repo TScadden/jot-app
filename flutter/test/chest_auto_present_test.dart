@@ -266,6 +266,53 @@ void main() {
     });
 
     testWidgets(
+        'R2: a backed-out chest re-presents on the next app open '
+        '(a new run), and presentation does not consume it',
+        (tester) async {
+      final fake = FakeChests()
+        ..inventoryResult = [chestItem('a', ChestTier.streak)]
+        ..openResult = scriptFor(ChestTier.streak);
+      await fake.service.syncInventory();
+      await pumpPresenter(tester, chestService: fake.service);
+      // First run: the app-open trigger hands the unopened
+      // inventory to the presenter.
+      ChestDropService.instance.holdInventory(fake.service.inventory);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(ChestOpenScreen), findsOneWidget);
+      expect(fake.openCalls, 0,
+          reason: 'presentation never fires the open call');
+      // Back out unengaged: not consumed, no same-run re-present.
+      await tester.tap(find.byKey(const Key('chestOpenClose')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(ChestOpenScreen), findsNothing);
+      expect(fake.openCalls, 0);
+      expect(fake.service.totalCount, 1);
+      ChestDropService.instance.holdInventory(fake.service.inventory);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(ChestOpenScreen), findsNothing,
+          reason: 'same run: the presented-set still blocks it');
+      // Next app open = a new run (fresh presented set) with the
+      // presenter remounted: the chest presents again. (Unmount
+      // fully first — a same-type pumpWidget would reuse the
+      // presenter State and never re-register.)
+      ChestDropService.instance.debugReset();
+      await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+      await tester.pump();
+      await pumpPresenter(tester, chestService: fake.service);
+      ChestDropService.instance.holdInventory(fake.service.inventory);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(ChestOpenScreen), findsOneWidget);
+      expect(stageTier(tester), 'STREAK');
+      expect(fake.openCalls, 0,
+          reason: 're-presentation still never fires the open call');
+      expect(fake.service.totalCount, 1, reason: 'never consumed');
+    });
+
+    testWidgets(
         'check 5: a drop held while backgrounded presents on '
         'resume, not before', (tester) async {
       final fake = FakeChests()

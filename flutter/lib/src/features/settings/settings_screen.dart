@@ -48,6 +48,7 @@ import 'package:tabs_lab/src/features/settings/app_background_section.dart';
 import 'package:tabs_lab/src/features/settings/grant_diagnostics.dart';
 import 'package:tabs_lab/src/features/settings/notification_diagnostics.dart';
 import 'package:tabs_lab/src/features/settings/nudge_self_test.dart';
+import 'package:tabs_lab/src/features/settings/heart_read_diagnostics.dart';
 import 'package:tabs_lab/src/features/settings/workout_sync_diagnostics.dart';
 import 'package:tabs_lab/src/features/settings/streak_restore.dart';
 import 'package:tabs_lab/src/data/gem_service.dart';
@@ -1691,6 +1692,16 @@ class _SettingsScreenState extends State<SettingsScreen>
           // counts, abort code; no health values). See
           // workout_sync_diagnostics.dart.
           const WorkoutSyncDiagnosticsCard(),
+        ]),
+        const SizedBox(height: 16),
+        _card([
+          // Heart read diagnostics (R1, Dec 3, 2026): same dev
+          // gate — renders the persisted heartRead + spikeSummary
+          // diagnostic records and the last-pass per-type counts,
+          // plus the one-tap A–D intraday probe (counts/codes
+          // only, no health values). See
+          // heart_read_diagnostics.dart.
+          const HeartReadDiagnosticsCard(),
         ]),
         const SizedBox(height: 16),
         _card([
