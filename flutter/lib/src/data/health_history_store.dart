@@ -1294,6 +1294,7 @@ class HealthHistoryStore {
     int? spikeSummaryDayCount,
     String? heartReadErrorCode,
     int? heartReadSampleCount,
+    String? heartReadPartialCode,
   }) async {
     await _ensureWarmed();
     var changed = false;
@@ -1347,9 +1348,12 @@ class HealthHistoryStore {
     // Heart screen coexisted with a healthy-looking capture record.
     // Passing a sample count (every Heart load does) (re)writes the
     // entry; passing none leaves any prior entry untouched.
-    if (heartReadSampleCount != null || heartReadErrorCode != null) {
+    if (heartReadSampleCount != null ||
+        heartReadErrorCode != null ||
+        heartReadPartialCode != null) {
       final next = CaptureDiagnostic(
         errorCode: heartReadErrorCode,
+        partialCode: heartReadPartialCode,
         sampleCount: heartReadSampleCount,
         atMs: atMs,
       );
