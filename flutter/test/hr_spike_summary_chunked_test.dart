@@ -114,11 +114,23 @@ void main() {
     expect(await _sync(hc, store).capture(force: true), isTrue);
 
     // The window was read day by day in 2-hour windows: no range
-    // call spans more than 2 hours.
+    // call spans more than 2 calendar hours. (Spans are counted
+    // in calendar units, not elapsed milliseconds — the
+    // pre-migration test's measurement, restored per Vera
+    // Condition 1 (Dec 4, 2026): the 00:00–02:00 window on the
+    // Nov 1 fall-back day spans 3 elapsed hours by design, its
+    // boundaries are local calendar hours, and the day's 12
+    // windows still tile it exactly. Half-window retries
+    // measure 1 calendar hour.)
     expect(hc.rangeCalls, isNotEmpty);
     for (final c in hc.rangeCalls) {
-      expect(c.endMs - c.startMs,
-          lessThanOrEqualTo(const Duration(hours: 2).inMilliseconds));
+      final s = DateTime.fromMillisecondsSinceEpoch(c.startMs);
+      final e = DateTime.fromMillisecondsSinceEpoch(c.endMs);
+      final spanCalendar =
+          DateTime.utc(e.year, e.month, e.day, e.hour, e.minute)
+              .difference(
+                  DateTime.utc(s.year, s.month, s.day, s.hour, s.minute));
+      expect(spanCalendar, lessThanOrEqualTo(const Duration(hours: 2)));
     }
 
     final all = await store.readAll();
