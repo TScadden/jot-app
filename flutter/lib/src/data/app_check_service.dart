@@ -49,7 +49,10 @@ class AppCheckService {
   AppCheckService({
     required AppCheckTokenSource source,
     required Future<String> Function() loadClientSignal,
-  })  : _source = source,
+  })  :
+        // ignore: prefer_initializing_formals
+        _source = source,
+        // ignore: prefer_initializing_formals
         _loadClientSignal = loadClientSignal;
 
   /// The app-wide production service.

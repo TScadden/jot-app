@@ -69,7 +69,6 @@ import 'package:tabs_lab/src/features/home/home_checkin_strip.dart';
 import 'package:tabs_lab/src/features/home/migraine_block.dart';
 import 'package:tabs_lab/src/data/chest_service.dart';
 import 'package:tabs_lab/src/features/home/chest_drop_presenter.dart';
-import 'package:tabs_lab/src/features/home/chests_sheet.dart';
 import 'package:tabs_lab/src/features/home/gem_store_screen.dart';
 import 'package:tabs_lab/src/features/home/streak_screen.dart';
 import 'package:tabs_lab/src/features/home/today_summary_card.dart';
