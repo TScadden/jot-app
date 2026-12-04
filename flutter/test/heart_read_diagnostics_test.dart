@@ -181,7 +181,10 @@ void main() {
     expect(fake.calls[1], 'B:2026-12-03');
     expect(fake.calls.length, 4);
 
-    expect(find.textContaining('A aggregate: ok code=none'), findsOneWidget);
+    expect(
+        find.textContaining(
+            'A control (resting/aggregate path): ok code=none'),
+        findsOneWidget);
     expect(
         find.textContaining('B today samples: samples=2 '
             'errorCode=HR_SAMPLES_READ_FAILED partialCode=none '

@@ -136,10 +136,12 @@ class _HeartReadDiagnosticsCardState
       // A — aggregate control (values discarded; see doc above).
       try {
         final a = await service.readRestingHrHistoryWithOutcome(1);
-        lines.add('A aggregate: ${a.failed ? 'failed' : 'ok'} '
+        lines.add('A control (resting/aggregate path): '
+            '${a.failed ? 'failed' : 'ok'} '
             'code=${a.errorCode ?? 'none'}');
       } catch (_) {
-        lines.add('A aggregate: failed code=PROBE_EXCEPTION');
+        lines.add(
+            'A control (resting/aggregate path): failed code=PROBE_EXCEPTION');
       }
       if (mounted) setState(() => _probeLines = List.of(lines));
 
