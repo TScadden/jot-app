@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -140,10 +143,124 @@ void main() {
       );
       final body = p.toUploadJson();
       expect(body['year'], 2026);
-      expect(body['sourceWindowStart'], '2026-01-01');
-      expect(body['sourceWindowEnd'], '2026-12-31');
+      // No data read → no window claim at all (C-A2: never an
+      // unconditional full-year window).
+      expect(body['sourceWindowStart'], isNull);
+      expect(body['sourceWindowEnd'], isNull);
       expect(body['computedAt'],
           DateTime(2026, 12, 31, 12).millisecondsSinceEpoch);
+    });
+
+    test('source window is the ACTUAL data span, never the full '
+        'year (C-A2 / B-5)', () {
+      // Partial-window fake: every section's data lives in a
+      // two-day November span — the claimed window must be that
+      // span so the server's ≥90% coverage gate can do its job.
+      final raw = WrappedRawYearData(
+        sleepSessions: [
+          WrappedRawSleepSession(
+            startMs: _ms(2026, 11, 5, 23),
+            endMs: _ms(2026, 11, 6, 7),
+            remMinutes: 95,
+            deepMinutes: 60,
+            awakeCount: 3,
+            asleepMinutes: 450,
+          ),
+        ],
+        exerciseSessions: [
+          WrappedRawExerciseSession(
+              startMs: _ms(2026, 11, 5, 8), endMs: _ms(2026, 11, 5, 9)),
+        ],
+        hourlyHr: [
+          WrappedRawHourlyHr(hourStartMs: _ms(2026, 11, 6, 9), maxBpm: 150),
+          // A failed (0) read carries no data — its day must not
+          // extend the window.
+          WrappedRawHourlyHr(hourStartMs: _ms(2026, 11, 9, 9), maxBpm: 0),
+        ],
+      );
+      final p = computeWrappedDeviceAggregates(
+        year: 2026,
+        raw: raw,
+        computedAt: DateTime(2026, 12, 31),
+      );
+      expect(p.sourceWindowStart, '2026-11-05');
+      expect(p.sourceWindowEnd, '2026-11-06');
+      final body = p.toUploadJson();
+      expect(body['sourceWindowStart'], '2026-11-05');
+      expect(body['sourceWindowEnd'], '2026-11-06');
+    });
+
+    test('upload payload matches the pinned contract fixture '
+        'KEY BY KEY (F-A2)', () {
+      // Fixture source: test/fixtures/
+      // wrapped_device_aggregate_contract.json — the Dart copy of
+      // the package-dir pin
+      // ~/workspace/build-tabs-wrapped/CONTRACT-device-aggregate.json
+      // (server lane). Ground truth for every key is the server
+      // validator in wt-server src/routes/sync.js
+      // (POST /wrapped-device-aggregates): flat heartCoverage
+      // {date: hours 0–24}, sleep/workouts sections, top-level
+      // window fields.
+      final fixture = jsonDecode(
+        File('test/fixtures/wrapped_device_aggregate_contract.json')
+            .readAsStringSync(),
+      ) as Map<String, dynamic>;
+
+      final raw = WrappedRawYearData(
+        sleepSessions: [
+          WrappedRawSleepSession(
+            startMs: _ms(2026, 11, 5, 23),
+            endMs: _ms(2026, 11, 6, 7),
+            remMinutes: 95,
+            deepMinutes: 60,
+            awakeCount: 3,
+            asleepMinutes: 450,
+          ),
+        ],
+        exerciseSessions: [
+          WrappedRawExerciseSession(
+              startMs: _ms(2026, 11, 5, 8), endMs: _ms(2026, 11, 5, 9)),
+        ],
+        distanceMeters: 42195,
+        hourlyHr: [
+          WrappedRawHourlyHr(hourStartMs: _ms(2026, 11, 5, 9), maxBpm: 199),
+          WrappedRawHourlyHr(hourStartMs: _ms(2026, 11, 5, 10), maxBpm: 101),
+          WrappedRawHourlyHr(hourStartMs: _ms(2026, 11, 6, 9), maxBpm: 150),
+        ],
+      );
+      final p = computeWrappedDeviceAggregates(
+        year: 2026,
+        raw: raw,
+        computedAt: DateTime(2026, 12, 31, 12),
+      );
+      final encoded =
+          WrappedDeviceAggregateSync.debugEncodeUpload(p);
+      final body = jsonDecode(encoded) as Map<String, dynamic>;
+
+      // computedAt is a wall-clock stamp: type-checked, not
+      // value-matched against the fixture's placeholder.
+      expect(body['computedAt'], isA<int>());
+      final bodyNoStamp = {...body}..remove('computedAt');
+      final fixtureNoStamp = {...fixture}..remove('computedAt');
+      expect(bodyNoStamp, fixtureNoStamp);
+
+      // The F-A2 regression shape must never come back: no nested
+      // coverage object, no coveredDays list anywhere in the body.
+      expect(encoded.contains('flaggedHoursByDay'), isFalse);
+      expect(encoded.contains('coveredDays'), isFalse);
+
+      // Server-validator discipline (J-8): heartCoverage is a
+      // flat map, every key a yyyy-MM-dd date, every value an
+      // integer hour count in 0–24.
+      final coverage = body['payload']['heartCoverage'];
+      expect(coverage, isA<Map<String, dynamic>>());
+      final dateRe = RegExp(r'^\d{4}-\d{2}-\d{2}$');
+      for (final entry in (coverage as Map<String, dynamic>).entries) {
+        expect(dateRe.hasMatch(entry.key), isTrue,
+            reason: 'coverage key ${entry.key} is not a date');
+        expect(entry.value, isA<int>());
+        expect(entry.value as int, inInclusiveRange(0, 24));
+      }
     });
   });
 

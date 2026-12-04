@@ -172,8 +172,14 @@ class WrappedDeviceAggregatePayload {
   final Set<String> heartCoveredDays;
 
   final DateTime computedAt;
-  final String sourceWindowStart;
-  final String sourceWindowEnd;
+
+  /// The ACTUAL span of the data read (C-A2 / B-5 honesty): the
+  /// earliest and latest local dates carrying any session or
+  /// heart-coverage data in the computed sections — never an
+  /// unconditional full-year claim. Null when the read carried no
+  /// data at all (the sync layer does not upload in that case).
+  final String? sourceWindowStart;
+  final String? sourceWindowEnd;
 
   const WrappedDeviceAggregatePayload({
     required this.year,
@@ -191,6 +197,26 @@ class WrappedDeviceAggregatePayload {
     required this.sourceWindowEnd,
   });
 
+  /// The upload body, key-by-key against the pinned contract
+  /// (CONTRACT-device-aggregate.json; ground truth = the server
+  /// validator in wt-server `src/routes/sync.js`,
+  /// POST /wrapped-device-aggregates):
+  ///
+  /// - `payload.heartCoverage` is the FLAT `{date: flaggedHours}`
+  ///   map (DESIGN §6, J-8) — integer hours 0–24 per `yyyy-MM-dd`
+  ///   date. The server validator rejects any other shape with
+  ///   400 `invalid_device_aggregate` (F-A2: the earlier nested
+  ///   `{flaggedHoursByDay, coveredDays}` object never landed).
+  ///   The covered-day set is NOT uploaded: the server derives
+  ///   coverage from `daily_biometrics`, and no extra key rides
+  ///   without a contract amendment.
+  /// - `payload.sleep` / `payload.workouts` carry the section
+  ///   totals the generation service reads (`sleep.remMinutes`,
+  ///   `sleep.awakenings`, `workouts.sessions/minutes/
+  ///   distanceMeters`).
+  /// - Top level: `{year, payload, computedAt, sourceWindowStart,
+  ///   sourceWindowEnd}` — the window bounds are the real data
+  ///   span (C-A2), null only when no data was read.
   Map<String, dynamic> toUploadJson() => {
         'year': year,
         'payload': {
@@ -207,8 +233,8 @@ class WrappedDeviceAggregatePayload {
               'distanceMeters': workoutDistanceMeters,
           },
           'heartCoverage': {
-            'flaggedHoursByDay': heartFlaggedHoursByDay,
-            'coveredDays': heartCoveredDays.toList()..sort(),
+            for (final day in heartFlaggedHoursByDay.keys.toList()..sort())
+              day: heartFlaggedHoursByDay[day],
           },
         },
         'computedAt': computedAt.millisecondsSinceEpoch,
@@ -263,6 +289,25 @@ WrappedDeviceAggregatePayload computeWrappedDeviceAggregates({
     }
   }
 
+  // C-A2 (B-5 honesty): the source window is the ACTUAL span of
+  // the data read — min/max local dates across every computed
+  // section (sleep sessions span start→end days, exercise
+  // sessions likewise, heart coverage days from buckets that
+  // carried a real read). A full-year claim here would make the
+  // server's ≥90% REM/awakenings coverage gate vacuous.
+  final dataDays = <String>{
+    for (final s in raw.sleepSessions) ...[
+      _dayKey(DateTime.fromMillisecondsSinceEpoch(s.startMs)),
+      _dayKey(DateTime.fromMillisecondsSinceEpoch(s.endMs)),
+    ],
+    for (final e in raw.exerciseSessions) ...[
+      _dayKey(DateTime.fromMillisecondsSinceEpoch(e.startMs)),
+      _dayKey(DateTime.fromMillisecondsSinceEpoch(e.endMs)),
+    ],
+    ...covered,
+  }.toList()
+    ..sort();
+
   return WrappedDeviceAggregatePayload(
     year: year,
     sleepRemMinutes: rem,
@@ -278,8 +323,8 @@ WrappedDeviceAggregatePayload computeWrappedDeviceAggregates({
     heartFlaggedHoursByDay: flagged,
     heartCoveredDays: covered,
     computedAt: computedAt,
-    sourceWindowStart: '$year-01-01',
-    sourceWindowEnd: '$year-12-31',
+    sourceWindowStart: dataDays.isEmpty ? null : dataDays.first,
+    sourceWindowEnd: dataDays.isEmpty ? null : dataDays.last,
   );
 }
 
