@@ -148,13 +148,24 @@ class AppCheckService {
     }
   }
 
-  /// Fetch an attestation token with ONE retry (AC-D7). Returns
-  /// null when both attempts fail or answer empty — the caller
-  /// proceeds without the header. NEVER throws.
+  /// Per-attempt bound on one token fetch (Vera C-V3). A
+  /// stalled App Check channel (Firebase initialized, channel
+  /// never answering) must not hold a creation call hostage:
+  /// a timeout consumes the attempt exactly like a failure, so
+  /// the worst case is two bounded attempts — 20s, the same
+  /// bound the creation POST itself carries in auth_api.dart —
+  /// then the call proceeds without the header.
+  static const Duration tokenAttemptTimeout = Duration(seconds: 10);
+
+  /// Fetch an attestation token with ONE retry (AC-D7). Each
+  /// attempt is bounded by [tokenAttemptTimeout]. Returns null
+  /// when both attempts fail, time out, or answer empty — the
+  /// caller proceeds without the header. NEVER throws, NEVER
+  /// hangs.
   Future<String?> fetchTokenWithRetry() async {
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
-        final token = await _source.getToken();
+        final token = await _source.getToken().timeout(tokenAttemptTimeout);
         if (token != null && token.isNotEmpty) return token;
       } catch (_) {
         // Fall through to the single retry, then to null.
