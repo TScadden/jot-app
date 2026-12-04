@@ -617,7 +617,10 @@ class DesignedReportView extends StatelessWidget {
         out.add(_section(pal, 'Charts', [multiples(card1)]));
       }
       if (card2.isNotEmpty) {
-        out.add(_section(pal, 'Charts, continued', [multiples(card2)]));
+        out.add(_section(
+            pal, card1.isNotEmpty ? 'Charts, continued' : 'Charts', [
+          multiples(card2)
+        ]));
       }
     }
 

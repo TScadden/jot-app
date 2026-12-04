@@ -1094,6 +1094,43 @@ void main() {
       expect(find.textContaining('55.123456789'), findsNothing);
     });
 
+    testWidgets(
+        'R3: a BP-only payload titles its only chart card CHARTS, '
+        'not CHARTS, CONTINUED', (tester) async {
+      tester.view.physicalSize = const Size(800, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final j = fixtureJson();
+      j['charts'] = {
+        'series': {
+          'bloodPressure': [
+            {
+              'date': '2026-11-25',
+              'value': 122,
+              'systolic': 122,
+              'diastolic': 77,
+            }
+          ],
+        },
+      };
+      final metrics = ComputedMetrics.tryParse(j)!;
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(brightness: Brightness.light),
+        home: DesignedReportPage(metrics: metrics),
+      ));
+      await tester.pumpAndSettle();
+      // Bring the chart into view in the report's ListView.
+      await tester.scrollUntilVisible(
+        find.text('BLOOD PRESSURE'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('BLOOD PRESSURE'), findsOneWidget);
+      expect(find.text('CHARTS'), findsOneWidget);
+      expect(find.text('CHARTS, CONTINUED'), findsNothing);
+    });
+
     testWidgets('renders in app Dark mode with the correction affordance',
         (tester) async {
       tester.view.physicalSize = const Size(800, 2400);
