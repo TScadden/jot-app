@@ -65,7 +65,7 @@ void main() {
       expect(s.today.totalMl, 250);
       expect(s.allEntries.single.sourceRoute, RouteSource.summaryRow);
       expect(s.allEntries.single.amountSource, AmountSource.serving);
-      expect(find.text('250 ml of 2.0 L'), findsOneWidget);
+      expect(find.text('250 ml of 2.0 L · 13%'), findsOneWidget);
       expect(find.text(WaterStrings.drinkAdded), findsOneWidget);
       await tester.pump(const Duration(milliseconds: 750)); // snackbar in
 

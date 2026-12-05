@@ -401,6 +401,9 @@ class _WaterScreenState extends State<WaterScreen> {
     final picked = await showTimePicker(
       context: context,
       initialTime: TimeOfDay(hour: minutes ~/ 60, minute: minutes % 60),
+      helpText: start
+          ? WaterStrings.windowStartLabel
+          : WaterStrings.windowEndLabel,
     );
     if (picked == null) return;
     final m = picked.hour * 60 + picked.minute;
@@ -444,7 +447,19 @@ class _WaterScreenState extends State<WaterScreen> {
                     _historyCard(),
                     _settingsCard(),
                   ]
-                : [_featureSwitchCard()],
+                : [
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Text(
+                        WaterStrings.trackingOff,
+                        style: TextStyle(
+                          fontSize: 15,
+                          color: NotelColors.textSecondary,
+                        ),
+                      ),
+                    ),
+                    _featureSwitchCard(),
+                  ],
           );
         },
       ),
@@ -849,7 +864,7 @@ class _WaterScreenState extends State<WaterScreen> {
                       onPressed: () => unawaited(_pickWindowEdge(start: true)),
                       child: Text(hm(r.windowStartMinutes)),
                     ),
-                    Text('–', style: labelStyle),
+                    Text('and', style: labelStyle),
                     TextButton(
                       onPressed: () => unawaited(_pickWindowEdge(start: false)),
                       child: Text(hm(r.windowEndMinutes)),

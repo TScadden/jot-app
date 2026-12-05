@@ -357,12 +357,19 @@ class WaterDayTotal {
   /// Of [entryCount], how many were counted as an assumed glass (D1).
   final int assumedCount;
 
+  /// Volume (ml) inside [totalMl] that came from assumed entries
+  /// (D1) — the server row carries it so the Wrapped assumed-note
+  /// trigger (assumed share > half, Juno item 40) can be computed
+  /// server-side.
+  final int assumedMl;
+
   const WaterDayTotal({
     required this.dayKey,
     required this.totalMl,
     required this.goalMl,
     required this.entryCount,
     required this.assumedCount,
+    required this.assumedMl,
   });
 
   bool get goalHit => goalMl != null && goalMl! > 0 && totalMl >= goalMl!;
@@ -390,6 +397,7 @@ class WaterDayTotal {
     'goal_hit': goalHit,
     'entry_count': entryCount,
     'assumed_count': assumedCount,
+    'assumed_ml': assumedMl,
   };
 }
 

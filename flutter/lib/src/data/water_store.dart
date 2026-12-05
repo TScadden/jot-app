@@ -442,11 +442,15 @@ class WaterStore extends ChangeNotifier {
     var total = 0;
     var count = 0;
     var assumed = 0;
+    var assumedMl = 0;
     for (final e in _entries.values) {
       if (e.tabsDay != dayKey || !e.countsTowardGoal) continue;
       total += e.amountMl;
       count++;
-      if (e.isAssumed) assumed++;
+      if (e.isAssumed) {
+        assumed++;
+        assumedMl += e.amountMl;
+      }
     }
     return WaterDayTotal(
       dayKey: dayKey,
@@ -454,6 +458,7 @@ class WaterStore extends ChangeNotifier {
       goalMl: goalForDay(dayKey),
       entryCount: count,
       assumedCount: assumed,
+      assumedMl: assumedMl,
     );
   }
 

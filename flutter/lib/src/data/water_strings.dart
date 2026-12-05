@@ -19,7 +19,8 @@ import 'package:tabs_lab/src/data/water_models.dart';
 abstract final class WaterStrings {
   // ── Tools tile ──────────────────────────────────────────────────
   static const String tileTitle = 'Water'; // [inv 1]
-  static const String tileDescription = 'Daily drinks & your goal'; // [inv 2]
+  static const String tileDescription =
+      'Log drinks, set a daily goal'; // [inv 2, Juno REWRITE]
 
   // ── Water screen ────────────────────────────────────────────────
   static const String screenTitle = 'Water'; // [inv 3]
@@ -38,8 +39,8 @@ abstract final class WaterStrings {
   static const String goalReached = 'Goal reached'; // [inv 6]
   static const String goalHeading = 'Daily goal'; // [inv 8]
   static const String goalHelper =
-      'Use the number you and your care team use, or any number you '
-      'like.'; // [inv 9]
+      'Tabs does not suggest an amount. Enter a number you choose. '
+      'You can change it at any time.'; // [inv 9, Juno REWRITE]
   static const String goalHint = 'Goal'; // [inv 10]
   static const String goalSave = 'Save'; // [not-inv]
   static const String goalInvalid = 'Enter a number above zero.'; // [not-inv]
@@ -51,17 +52,19 @@ abstract final class WaterStrings {
   static const String customAmount = 'Custom amount'; // [inv 13]
 
   static const String todayHeading = 'Today'; // [inv 14]
-  static const String assumedChip = 'counted as a glass (assumed)'; // [inv 15]
+  static const String assumedChip =
+      'Counted as 1 Glass (assumed)'; // [inv 15, Juno REWRITE]
   static const String assumedEdit = 'Edit'; // [inv 15]
   static const String ivRow =
-      'IV fluids · not counted toward your goal'; // [inv 16]
+      'IV fluids · Not counted in your total'; // [inv 16, Juno REWRITE]
 
   static const String history30Heading = 'Last 30 days'; // [inv 17]
   static const String history7Heading = 'Last 7 days'; // [not-inv]
 
   static const String emptyToday =
       'No drinks logged yet. Add one here, tap a serving in the Daily '
-      'Summary, or write it in a log, like: had a glass of water.'; // [inv 18]
+      'Summary, or write it in a log, like “had a glass of '
+      'water.”'; // [inv 18, Juno REWRITE]
 
   static const String servingsHeading = 'Serving sizes'; // [inv 19]
   static const String unitsLabel = 'Units'; // [inv 20]
@@ -69,11 +72,14 @@ abstract final class WaterStrings {
   static const String unitOz = 'fl oz'; // [inv 20]
   static const String remindersHeading = 'Reminders'; // [inv 21]
   static const String reminderToggle =
-      'Remind me when nothing is logged'; // [inv 22]
+      'Remind me when no drink is logged'; // [inv 22, Juno REWRITE]
   static const String reminderAfter = 'After'; // [inv 23]
   static String reminderHours(int h) => '$h hours'; // [inv 23]
   static const String reminderBetween = 'Between'; // [inv 24]
+  static const String windowStartLabel = 'Start'; // [M3]
+  static const String windowEndLabel = 'End'; // [M3]
   static const String featureSwitch = 'Water tracking'; // [inv 25]
+  static const String trackingOff = 'Water tracking is off.'; // [M7]
 
   static const String delete = 'Delete'; // [inv 26]
   static const String drinkRemoved = 'Drink removed'; // [inv 26]
@@ -119,14 +125,18 @@ abstract final class WaterStrings {
   // ── Daily Summary water row ─────────────────────────────────────
   static const String rowLabel = 'Water'; // [inv 28]
 
-  /// [inv 29] "750 ml of 2.0 L" / [inv 30] "750 ml today" /
-  /// [inv 31] "Nothing logged yet" (goal set, nothing logged).
+  /// [inv 29, Juno REWRITE] "750 ml of 2.0 L · 38%" /
+  /// [inv 30] "750 ml today" / [inv 31] "Nothing logged yet"
+  /// (goal set, nothing logged) / [M5] at or over goal the
+  /// percent is replaced by "Goal reached".
   static String rowProgress(WaterDayTotal day, WaterUnit unit) {
     final goal = day.goalMl;
     final total = formatVolume(day.totalMl, unit);
     if (goal == null || goal <= 0) return '$total today'; // [inv 30]
     if (day.entryCount == 0) return 'Nothing logged yet'; // [inv 31]
-    return '$total of ${formatVolume(goal, unit)}'; // [inv 29]
+    final goalText = formatVolume(goal, unit);
+    if (day.goalHit) return '$total of $goalText · $goalReached'; // [M5]
+    return '$total of $goalText · ${day.percentOfGoal}%'; // [inv 29]
   }
 
   // ── Reminder notification ───────────────────────────────────────
