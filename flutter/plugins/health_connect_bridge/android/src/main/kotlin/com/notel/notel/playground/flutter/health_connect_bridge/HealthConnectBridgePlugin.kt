@@ -38,6 +38,8 @@ import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +48,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -196,6 +199,10 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     companion object {
         const val HC_CHANNEL = "com.notel.notel.playground.flutter/health_connect"
         const val HC_PROVIDER_PACKAGE = "com.google.android.apps.healthdata"
+        // Must stay in sync with DailyScoreBackgroundScheduler.uniqueName
+        // (Dart): the unique-work name whose scheduled state the
+        // HEART RIDER 3 read-back (`getDailyScoreWorkState`) reports.
+        const val DAILY_SCORE_UNIQUE_WORK = "tabs-daily-score-background"
         const val SETTINGS_ACTION = "android.health.connect.action.HEALTH_HOME_SETTINGS"
         // Aligned with the Dart side's request timeout
         // (HealthConnectService.requestTimeout, 4m30s): a pending
@@ -366,6 +373,9 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             )
             "stopRefreshKeepAlive" -> stopRefreshKeepAlive(result)
             "takePendingScoreTap" -> result.success(takePendingScoreTapDate())
+            // HEART RIDER 3 (Dec 5, 2026, F5): scheduled-state
+            // read-back for the Daily Score periodic work.
+            "getDailyScoreWorkState" -> getDailyScoreWorkState(result)
             "isAvailable" -> checkAvailability(result)
             "requestPermissions" -> requestHcPermissions(result)
             "cancelRequest" -> cancelPendingRequest(result)
@@ -427,6 +437,55 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 result
             )
             else -> result.notImplemented()
+        }
+    }
+
+    // ── Daily Score schedule read-back (HEART RIDER 3, F5) ──────
+    // Reports the WorkManager state of the Daily Score periodic
+    // work as ONE coarse code (ACCEPTANCE D1: no payloads, no
+    // timestamps): ENQUEUED / RUNNING / BLOCKED / CANCELLED /
+    // FAILED / NONE / UNKNOWN. The future is awaited off the main
+    // thread with a short bound; any failure (WorkManager not
+    // initialized in this process, a wedged future) answers
+    // UNKNOWN — the Dart side records UNKNOWN and startup never
+    // blocks on this (D3). A unique-work query normally returns
+    // the one live periodic entry; when several infos exist the
+    // most "alive" state wins (RUNNING > BLOCKED > ENQUEUED >
+    // FAILED > CANCELLED). SUCCEEDED-only infos mean the periodic
+    // chain is gone (periodic work never terminates in SUCCEEDED
+    // while scheduled), so they read as NONE — which makes the
+    // Dart verify re-register.
+    private fun getDailyScoreWorkState(result: MethodChannel.Result) {
+        engineScope.launch {
+            val code = try {
+                val infos = withContext(Dispatchers.IO) {
+                    WorkManager.getInstance(applicationContext)
+                        .getWorkInfosForUniqueWork(DAILY_SCORE_UNIQUE_WORK)
+                        .get(5, java.util.concurrent.TimeUnit.SECONDS)
+                }
+                workStateCode(infos)
+            } catch (e: Exception) {
+                "UNKNOWN"
+            }
+            try {
+                result.success(code)
+            } catch (_: Exception) {
+                // Result already consumed / engine gone — the
+                // read-back is best-effort by design.
+            }
+        }
+    }
+
+    private fun workStateCode(infos: List<WorkInfo>): String {
+        if (infos.isEmpty()) return "NONE"
+        val states = infos.map { it.state }
+        return when {
+            WorkInfo.State.RUNNING in states -> "RUNNING"
+            WorkInfo.State.BLOCKED in states -> "BLOCKED"
+            WorkInfo.State.ENQUEUED in states -> "ENQUEUED"
+            WorkInfo.State.FAILED in states -> "FAILED"
+            WorkInfo.State.CANCELLED in states -> "CANCELLED"
+            else -> "NONE" // SUCCEEDED-only: periodic chain is gone
         }
     }
 

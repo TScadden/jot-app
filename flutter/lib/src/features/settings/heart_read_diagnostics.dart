@@ -268,11 +268,25 @@ class _HeartReadDiagnosticsCardState
             Text(
               '$type: due=${pass.perType[type]?.due ?? 'unknown'} '
               'read=${pass.perType[type]?.read ?? 'unknown'} '
-              'failed=${pass.perType[type]?.failed ?? 'unknown'}',
+              'failed=${pass.perType[type]?.failed ?? 'unknown'} '
+              'deferred=${pass.perType[type]?.deferred ?? 'unknown'}',
               style: style,
             ),
           ],
         ],
+        const SizedBox(height: 8),
+        // HEART RIDER 3 (F5): the Daily Score background
+        // schedule's observed WorkManager state, recorded by the
+        // scheduler's app-start verify into the capture
+        // diagnostics (code only).
+        if (history.lastCaptureDiagnostics['backgroundSchedule'] == null)
+          Text('Background schedule: no record yet', style: style)
+        else
+          Text(
+            'Background schedule: '
+            '${history.lastCaptureDiagnostics['backgroundSchedule']?.errorCode ?? 'unknown'}',
+            style: style,
+          ),
         const SizedBox(height: 8),
         Row(
           children: [

@@ -2469,7 +2469,10 @@ class _AppFlowState extends State<AppFlow>
   String? _pendingScoreTapDate;
 
   Future<void> _initScoreBackground() async {
-    unawaited(DailyScoreBackgroundScheduler.register());
+    // HEART RIDER 3 (F5): register, then read the scheduled
+    // state back and repair a missing/cancelled schedule —
+    // one fire-and-forget unit, startup order unchanged.
+    unawaited(DailyScoreBackgroundScheduler.registerAndVerify());
     try {
       _scoreNotifier =
           LocalDailyScoreReadyNotifier(onTap: _onScoreNotificationTap);

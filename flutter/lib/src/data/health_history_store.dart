@@ -1330,6 +1330,7 @@ class HealthHistoryStore {
     int? heartReadWindowsLanded,
     int? heartReadWindowsMissing,
     int? heartReadElapsedMs,
+    String? backgroundScheduleStateCode,
   }) async {
     await _ensureWarmed();
     var changed = false;
@@ -1399,6 +1400,26 @@ class HealthHistoryStore {
       );
       if (_captureDiagnostics['heartRead'] != next) {
         _captureDiagnostics['heartRead'] = next;
+        changed = true;
+      }
+    }
+    // HEART RIDER 3 (Dec 5, 2026, F5) — the Daily Score
+    // background schedule's observed WorkManager state, under
+    // its OWN `backgroundSchedule` key: a coarse code only
+    // (ENQUEUED / RUNNING / BLOCKED / CANCELLED / FAILED /
+    // NONE / UNKNOWN — the code rides in the entry's code slot,
+    // the Juno §3.2 codes-only discipline), written by the
+    // scheduler's app-start verify so the Developer Terminal
+    // card can show whether the periodic work actually exists.
+    // Passing a code (re)writes the entry; passing none leaves
+    // any prior entry untouched.
+    if (backgroundScheduleStateCode != null) {
+      final next = CaptureDiagnostic(
+        errorCode: backgroundScheduleStateCode,
+        atMs: atMs,
+      );
+      if (_captureDiagnostics['backgroundSchedule'] != next) {
+        _captureDiagnostics['backgroundSchedule'] = next;
         changed = true;
       }
     }
