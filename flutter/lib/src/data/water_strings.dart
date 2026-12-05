@@ -165,4 +165,53 @@ abstract final class WaterStrings {
   /// Android notification channel name (shown in system settings).
   static const String reminderChannelName =
       'Water reminders'; // [mini-pass FINAL]
+
+  // ── Log mirror (Dec 5, 2026; JUNO-STRING-PASS.md in
+  // build-water-log-mirror — all FINAL/REWRITE finals) ───────────
+
+  /// The reserved chip tag on every mirrored log entry. [Juno 1
+  /// FINAL]
+  static const String mirrorTag = 'Water log';
+
+  /// [Juno 2a FINAL] A named serving of water: the serving word
+  /// carries the amount, no number is shown. [servingWord] is
+  /// 'sip' / 'glass' / 'bottle'.
+  static String mirrorServedWater(String servingWord) =>
+      'Drank a $servingWord of water';
+
+  /// [Juno 2e FINAL] An assumed glass: "(assumed)" is never
+  /// dropped and no numeric amount is ever added.
+  static const String mirrorAssumedWater =
+      'Drank a glass of water (assumed)';
+
+  /// [Juno 2b FINAL / 2c REWRITE] A stated amount of a drink:
+  /// "Drank 750 ml of water". [noun] is the per-type drink noun
+  /// (see mirrorDrinkNoun); [amount] renders through formatVolume
+  /// in the user's display unit — the ONLY amount rendering.
+  static String mirrorDrank(String amount, String noun) =>
+      'Drank $amount of $noun';
+
+  /// [Juno 2d REWRITE] IV fluids are received, never drank.
+  static String mirrorIvFluids(String amount) =>
+      'Received $amount of IV fluids';
+
+  /// The drink noun for the mirror body shapes (Juno 2c). These
+  /// are prose nouns, deliberately NOT the D6 chip labels (the
+  /// chips keep the exact D6 spellings).
+  static String mirrorDrinkNoun(DrinkType t) => switch (t) {
+    DrinkType.water => 'water',
+    DrinkType.electrolyte => 'electrolyte drink',
+    DrinkType.coffeeTea => 'coffee/tea',
+    DrinkType.juiceSoda => 'juice/soda',
+    DrinkType.milk => 'milk',
+    DrinkType.other => 'other drink',
+    DrinkType.ivFluids => 'IV fluids',
+  };
+
+  /// [Juno 3 REWRITE] The History detail-dialog note on a mirrored
+  /// entry: managed-on wording, true for every route (a quick-add
+  /// mirror did not "come from" the Water screen).
+  static const String mirrorManagedNote =
+      'This entry is managed on the Water screen. To change it, '
+      'open Tools, then Water.';
 }

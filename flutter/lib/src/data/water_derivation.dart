@@ -27,6 +27,7 @@ import 'dart:async';
 
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/water_log_mirror.dart';
 import 'package:tabs_lab/src/data/water_models.dart';
 import 'package:tabs_lab/src/data/water_parse.dart';
 import 'package:tabs_lab/src/data/water_store.dart';
@@ -51,6 +52,10 @@ String logEntryFingerprint(QuickLogEntry e) {
 
 /// The drink a log entry stands for, or null.
 WaterParseResult? deriveDrink(QuickLogEntry e, WaterServings servings) {
+  // Mirror identity first (water_log_mirror, Dec 5, 2026): a
+  // mirrored entry's drink is the water entry itself — deriving
+  // from its body would count the same intake twice.
+  if (isWaterMirrorEntry(e)) return null;
   if (isIntakeEntry(e)) {
     final p = IntakePayload.tryParse(e.manualText);
     if (p == null) return null;
@@ -198,6 +203,9 @@ class WaterDerivation {
     final ownerAtStart = store.ownerEmail;
     for (final e in work.values) {
       if (store.ownerEmail != ownerAtStart) return;
+      // A mirrored entry is managed by the mirror service; the
+      // derivation never touches it (see deriveDrink's guard).
+      if (isWaterMirrorEntry(e)) continue;
       final fp = logEntryFingerprint(e);
       if (store.derivedFingerprint(e.id) == fp) continue;
       if (store.dismissedFingerprint(e.id) == fp) continue;

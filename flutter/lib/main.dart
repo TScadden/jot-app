@@ -32,6 +32,7 @@ import 'package:tabs_lab/src/data/launch_trace.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/data/water_derivation.dart';
+import 'package:tabs_lab/src/data/water_log_mirror.dart';
 import 'package:tabs_lab/src/data/water_reminders.dart';
 import 'package:tabs_lab/src/data/water_store.dart';
 import 'package:tabs_lab/src/data/water_sync.dart';
@@ -69,6 +70,8 @@ import 'package:tabs_lab/src/features/auth/email_verification_screen.dart';
 import 'package:tabs_lab/src/features/auth/login_screen.dart';
 import 'package:tabs_lab/src/features/settings/report_generation_presenter.dart';
 import 'package:tabs_lab/src/features/home/chest_drop_presenter.dart';
+import 'package:tabs_lab/src/features/home/intake_logging.dart'
+    show resolveIntakeCategoryId;
 import 'package:tabs_lab/src/features/home/friend_streak_goes_up_presenter.dart';
 import 'package:tabs_lab/src/features/home/streak_celebration_presenter.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
@@ -1775,6 +1778,7 @@ class _AppFlowState extends State<AppFlow>
   WaterDerivation? _waterDerivation;
   WaterSync? _waterSync;
   WaterReminders? _waterReminders;
+  WaterLogMirror? _waterLogMirror;
 
   void _startWater() {
     final store = WaterStore.instance;
@@ -1789,11 +1793,46 @@ class _AppFlowState extends State<AppFlow>
       store: store,
       notifications: LocalReminderNotificationService(),
     )..attach();
+    // Water log mirror (Dec 5, 2026): drinks logged on the Water
+    // screen / quick adds also appear in the normal logs. Ports
+    // follow the intake precedent: ids and staging go through the
+    // outbox's backend-bound wrappers, deletes through the same
+    // backend call History uses, and the category is the account's
+    // Hydration category resolved by NAME only.
+    _waterLogMirror = WaterLogMirror(
+      store: store,
+      outbox: LogEntryOutbox.instance,
+      allocateId: () =>
+          LogEntryOutbox.instance.allocateEntryIdForBackend(
+            backend: _tabsBackend,
+          ),
+      stage: (entry, {required serverKnown}) => LogEntryOutbox.instance
+          .stageForBackend(entry, backend: _tabsBackend, serverKnown: serverKnown),
+      cancel: (id) =>
+          LogEntryOutbox.instance.cancelForBackend(id, backend: _tabsBackend),
+      restore: (record) async {
+        String? email;
+        try {
+          email = await _tabsBackend.readEmail();
+        } catch (_) {
+          email = null;
+        }
+        return LogEntryOutbox.instance.restore(record, ownerEmail: email);
+      },
+      deleteRemote: (id) => _tabsBackend.deleteLogEntry(id),
+      resolveCategoryId: () async {
+        final categories = await _tabsBackend.fetchLogCategories();
+        return resolveIntakeCategoryId(categories);
+      },
+    )..attach();
   }
 
   void _triggerWaterAppOpen() {
     unawaited(_waterSync?.syncNow().catchError((_) => false));
     unawaited(_waterReminders?.rearm().catchError((_) => null));
+    // Water log mirror (Dec 5, 2026): an app open is an external
+    // trigger — pending mirror deletes retry on it.
+    unawaited(_waterLogMirror?.reconcileNow().catchError((_) => null));
   }
 
   void _triggerAppOpenCapture() {
@@ -2766,6 +2805,7 @@ class _AppFlowState extends State<AppFlow>
     _waterDerivation?.detach();
     _waterSync?.detach();
     _waterReminders?.detach();
+    _waterLogMirror?.detach();
     // Same ownership end for the RevenueCat sync.
     _revenueCatSync?.dispose();
     // Round 31 — don't leave this flow's handler registered on the
