@@ -55,10 +55,23 @@ bool _isCalendar(DateTime now, DateTime? cutover) =>
     cutover != null && !now.isBefore(cutover);
 
 /// The Tabs-day anchor for [now] under an explicit [cutover]:
-/// legacy rule → [now] shifted back 4 hours (the calendar date of
-/// the anchor is the Tabs day); calendar rule → [now] itself.
+/// legacy rule → [now]'s WALL-CLOCK time shifted back 4 hours (the
+/// calendar date of the anchor is the Tabs day); calendar rule →
+/// [now] itself.
+///
+/// A1 DST (HELD for Vera's Gate 0 ruling): the legacy shift is
+/// wall-clock −4h by calendar construction, not elapsed −4h. The
+/// elapsed shift disagreed with [dayStartFor]'s 04:00 wall-clock
+/// boundary on DST nights: Nov 1 03:00–03:59 keyed to Nov 1 (a day
+/// whose 04:00 start had not yet arrived) and Mar 8 04:00–04:59
+/// keyed to Mar 7 (after Mar 8's 04:00 start had passed). Outside
+/// those two windows the result is identical. `DateTime` field
+/// normalization carries `hour − 4 < 0` back to the previous date.
 DateTime anchorFor(DateTime now, DateTime? cutover) =>
-    _isCalendar(now, cutover) ? now : now.subtract(const Duration(hours: 4));
+    _isCalendar(now, cutover)
+        ? now
+        : DateTime(now.year, now.month, now.day, now.hour - 4, now.minute,
+            now.second, now.millisecond, now.microsecond);
 
 /// The start instant of the Tabs day containing [now] under an
 /// explicit [cutover]: legacy rule → 04:00 local on the anchor's
