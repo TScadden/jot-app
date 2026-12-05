@@ -3346,6 +3346,46 @@ class TabsBackend {
     }
   }
 
+  /// Labs (DRAFT, Dec 2026) — the ONE passthrough the Labs API client
+  /// (labs_api.dart) needs: an authed JSON request through the shared
+  /// 401 → refresh → retry-once path ([_sendAuthed]). Returns null on
+  /// no session / transport failure; otherwise the status and the
+  /// decoded object body (null when the body is not a JSON object).
+  /// [path] must carry ids only — never an analyte name or any lab
+  /// text (server request logs record the URL). The body is never
+  /// logged here.
+  Future<({int status, Map<String, dynamic>? body})?> labsJsonRequest(
+    String method,
+    String path, {
+    Map<String, dynamic>? body,
+  }) async {
+    final uri = Uri.parse('$_baseUrl$path');
+    final response = await _sendAuthed((token) {
+      final headers = <String, String>{
+        'Authorization': 'Bearer $token',
+        if (body != null) 'Content-Type': 'application/json',
+      };
+      final encoded = body == null ? null : jsonEncode(body);
+      switch (method) {
+        case 'POST':
+          return _client.post(uri, headers: headers, body: encoded);
+        case 'PUT':
+          return _client.put(uri, headers: headers, body: encoded);
+        case 'DELETE':
+          return _client.delete(uri, headers: headers);
+        default:
+          return _client.get(uri, headers: headers);
+      }
+    });
+    if (response == null) return null;
+    Map<String, dynamic>? decoded;
+    try {
+      final d = jsonDecode(response.body);
+      if (d is Map<String, dynamic>) decoded = d;
+    } catch (_) {}
+    return (status: response.statusCode, body: decoded);
+  }
+
   static int? _asInt(dynamic v) {
     if (v is num) return v.toInt();
     if (v is String) return int.tryParse(v);

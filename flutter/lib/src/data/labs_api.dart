@@ -1,0 +1,187 @@
+import 'package:tabs_lab/src/data/labs_document_classifier.dart';
+import 'package:tabs_lab/src/data/labs_models.dart';
+import 'package:tabs_lab/src/data/tabs_backend.dart';
+
+/// Labs (DRAFT) — client for jot-server `/api/labs` (src/routes/labs.js).
+///
+/// Every call goes through [TabsBackend.labsJsonRequest] (the shared
+/// 401 → refresh → retry-once path). Paths carry ids only.
+///
+/// Telemetry (A4): failures surface as [LabsApiException] with a CODE.
+/// Nothing in this file logs, prints, or reports a payload, and no lab
+/// field ever becomes part of an exception message.
+class LabsApiException implements Exception {
+  /// `NO_SESSION_OR_NETWORK`, `NOT_FOUND`, `INVALID`, `FILE_NOT_ACCEPTED`,
+  /// `SERVER`, `BAD_RESPONSE`.
+  final String code;
+  const LabsApiException(this.code);
+
+  @override
+  String toString() => 'LabsApiException($code)';
+}
+
+/// One analyte's trend as served by GET /api/labs/results/:id/trend.
+class LabTrend {
+  final String analyteName;
+  final String units;
+
+  /// Oldest first. ONLY parsed draws on file (ACCEPTANCE B7).
+  final List<LabTrendPoint> points;
+
+  const LabTrend({
+    required this.analyteName,
+    required this.units,
+    required this.points,
+  });
+
+  @override
+  String toString() => 'LabTrend(points: ${points.length})';
+}
+
+class LabsApi {
+  final TabsBackend backend;
+  LabsApi({TabsBackend? backend}) : backend = backend ?? TabsBackend();
+
+  Future<Map<String, dynamic>> _call(String method, String path,
+      {Map<String, dynamic>? body}) async {
+    final res = await backend.labsJsonRequest(method, path, body: body);
+    if (res == null) throw const LabsApiException('NO_SESSION_OR_NETWORK');
+    if (res.status == 404) throw const LabsApiException('NOT_FOUND');
+    if (res.status == 400) {
+      final code = res.body?['code'];
+      throw LabsApiException(
+          code == 'FILE_NOT_ACCEPTED' ? 'FILE_NOT_ACCEPTED' : 'INVALID');
+    }
+    if (res.status != 200) throw const LabsApiException('SERVER');
+    final b = res.body;
+    if (b == null) throw const LabsApiException('BAD_RESPONSE');
+    return b;
+  }
+
+  Future<List<LabReportSummary>> listReports() async {
+    final b = await _call('GET', '/api/labs/reports');
+    final raw = b['reports'];
+    if (raw is! List) throw const LabsApiException('BAD_RESPONSE');
+    final out = <LabReportSummary>[];
+    for (final r in raw) {
+      final s = LabReportSummary.fromJson(r);
+      if (s != null) out.add(s);
+    }
+    // Newest draw first (server already orders; re-sorted defensively).
+    out.sort((a, b) => b.drawDate.compareTo(a.drawDate));
+    return out;
+  }
+
+  Future<LabReportDetail> fetchReport(String id) async {
+    final b = await _call('GET', '/api/labs/reports/${Uri.encodeComponent(id)}');
+    final summary = LabReportSummary.fromJson(b['report']);
+    final raw = b['results'];
+    if (summary == null || raw is! List) {
+      throw const LabsApiException('BAD_RESPONSE');
+    }
+    final rows = <LabResultRow>[];
+    for (final r in raw) {
+      final row = LabResultRow.fromJson(r);
+      if (row != null) rows.add(row);
+    }
+    return LabReportDetail(summary: summary, results: rows);
+  }
+
+  /// Sends the PARSED report only — [LabReportDraft.toImportJson] has
+  /// no file name and no file bytes (A5).
+  Future<LabImportReceipt> importReport(LabReportDraft draft) async {
+    final b = await _call('POST', '/api/labs/import', body: draft.toImportJson());
+    final receipt = LabImportReceipt.fromJson(b);
+    if (receipt == null) throw const LabsApiException('BAD_RESPONSE');
+    return receipt;
+  }
+
+  Future<void> deleteReport(String id) async {
+    await _call('DELETE', '/api/labs/reports/${Uri.encodeComponent(id)}');
+  }
+
+  Future<void> setIncludeInReports(String id, bool enabled) async {
+    await _call('PUT',
+        '/api/labs/reports/${Uri.encodeComponent(id)}/include-in-reports',
+        body: {'enabled': enabled});
+  }
+
+  Future<void> setIncludeInFriendSharing(String id, bool enabled) async {
+    await _call(
+        'PUT',
+        '/api/labs/reports/${Uri.encodeComponent(id)}'
+            '/include-in-friend-sharing',
+        body: {'enabled': enabled});
+  }
+
+  Future<LabTrend> fetchTrend(String resultId) async {
+    final b = await _call(
+        'GET', '/api/labs/results/${Uri.encodeComponent(resultId)}/trend');
+    final raw = b['points'];
+    if (raw is! List) throw const LabsApiException('BAD_RESPONSE');
+    final points = <LabTrendPoint>[];
+    for (final p in raw) {
+      final tp = LabTrendPoint.fromJson(p);
+      if (tp != null) points.add(tp);
+    }
+    points.sort((a, b) => a.drawDate.compareTo(b.drawDate));
+    return LabTrend(
+      analyteName: '${b['analyte_name'] ?? ''}',
+      units: '${b['units'] ?? ''}',
+      points: points,
+    );
+  }
+}
+
+/// Ship marker for the Labs feature (PORT-PLAN §4.7): referenced by
+/// the gate code below so it compiles into the shipped binary and can
+/// be grepped from libapp.so to prove the feature is in a build.
+const String labsFeatureMarker = 'labs_feature_v1';
+
+/// Labs visibility gate (ACCEPTANCE A1: internal track, founder-only).
+/// Client side this is a DISPLAY gate only — the server gate
+/// (jot-server src/middleware/labsAccess.js) is the real one.
+///
+/// GATE FIX (PORT-PLAN §3.1, Dec 4, 2026): the display gate is the
+/// pulled server flag (`dev_access`) ONLY. The draft ALSO required
+/// the Lab build flavor, which would have hidden Labs in the
+/// prod-flavor internal build it ships in (com.notel.notel). No
+/// flavor condition remains anywhere in this gate.
+abstract final class LabsGate {
+  /// Test seam: when set, replaces the pulled-flag evaluation.
+  static bool Function()? debugOverride;
+
+  static bool _decide(bool devAccess) {
+    // The marker reference keeps labsFeatureMarker in the shipped
+    // binary (an unreferenced const would be tree-shaken away).
+    final on = labsFeatureMarker.isNotEmpty && devAccess;
+    LabsAiGuard.accountGateOn = on;
+    return on;
+  }
+
+  /// For callers that already hold the pulled `dev_access` flag
+  /// (Settings' SettingsProfileData.devAccess).
+  static bool enabledForDevAccess(bool devAccess) =>
+      debugOverride?.call() ?? _decide(devAccess);
+
+  /// [pullBody] is a GET /api/sync/pull body (or null).
+  static bool enabledForPull(Map<String, dynamic>? pullBody) {
+    if (debugOverride != null) return debugOverride!.call();
+    if (pullBody == null) return _decide(false);
+    final profile = pullBody['profile'];
+    return _decide(pullBody['dev_access'] == true ||
+        (profile is Map && profile['dev_access'] == true));
+  }
+
+  /// Convenience: reads the (TTL-cached) sync pull. False on any
+  /// failure — Labs stays hidden rather than guessing.
+  static Future<bool> isEnabled({TabsBackend? backend}) async {
+    if (debugOverride != null) return debugOverride!.call();
+    try {
+      final body = await (backend ?? TabsBackend()).fetchSyncPull();
+      return enabledForPull(body);
+    } catch (_) {
+      return _decide(false);
+    }
+  }
+}

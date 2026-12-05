@@ -165,6 +165,23 @@ dependencies:
   mobile_scanner: ^7.5.0
   google_mlkit_text_recognition: ^1.0.3
   image_picker: ^1.2.4
+  # Labs (Dec 2026) — PDF text-layer extraction, engine API only
+  # (decision record 2026-12-04-labs-pdf-library-pdfrx). pdfrx 3.x
+  # requires Dart >=3.14; this app's SDK is Dart 3.13.5, so 2.4.5 is
+  # the newest pdfrx that resolves.
+  pdfrx: ^2.4.5
+
+dependency_overrides:
+  # Labs (Dec 2026) — pdfrx 2.4.5's default engine (pdfrx_engine
+  # 0.4.4) does not compile under Dart 3.13 (a captured-parameter
+  # promotion error in pdf_file_cache.dart). Engine 0.4.7 — inside
+  # pdfrx's own ^0.4.4 constraint — compiles and runs against this
+  # app's pinned image/archive lines, so only the engine is lifted;
+  # image stays on its deliberate 4.3.0 pin (see the image comment
+  # above) and archive stays 3.6.1.
+  pdfrx_engine: 0.4.7
+  image: 4.3.0
+  archive: 3.6.1
 
 dev_dependencies:
   flutter_test:
