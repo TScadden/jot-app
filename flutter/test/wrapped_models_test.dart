@@ -228,11 +228,15 @@ void main() {
   });
 
   group('per-topic color fields (SPEC table, F-10)', () {
-    test('all 12 fields exist with the table stops', () {
+    test('all 13 fields exist with the table stops', () {
       expect(kWrappedFields.keys.toSet(), {
         'g1', 'g2', 'g3', 'g4', 'g5', 'g6',
-        'g7', 'g8', 'g9', 'g10', 'g11', 'g12',
+        'g7', 'g8', 'g9', 'g10', 'g11', 'g12', 'g13',
       });
+      // g13 is the water field, added by the water intake package
+      // (MERGE-CHECKLIST g13 palette).
+      expect(kWrappedFields['g13']!.stops,
+          [const Color(0xFF082F49), const Color(0xFF0369A1), const Color(0xFF22D3EE)]);
       expect(kWrappedFields['g4']!.stops,
           [const Color(0xFF500724), const Color(0xFFBE123C), const Color(0xFFFB7185)]);
       expect(kWrappedFields['g5']!.stops,
