@@ -139,6 +139,14 @@ class HeartScreen extends StatefulWidget {
   /// the AppBar calls it to switch the slot to the Sleep screen.
   final VoidCallback? onShowSleep;
 
+  /// HEART RIDER 3 (Dec 5, 2026, F6) — test seam for the
+  /// stale-stamp capture trigger: production leaves it null and
+  /// the screen calls the SAME foreground capture entry Home's
+  /// app-open path uses (`HealthHistorySync.captureOnAppOpen`,
+  /// main.dart) — identical throttle/floor/single-flight
+  /// semantics, no second capture stack.
+  final Future<bool> Function()? staleCaptureTrigger;
+
   const HeartScreen({
     super.key,
     this.email,
@@ -147,6 +155,7 @@ class HeartScreen extends StatefulWidget {
     this.historyStore,
     this.initialDate,
     this.onShowSleep,
+    this.staleCaptureTrigger,
   });
 
   @override
@@ -315,6 +324,34 @@ class _HeartScreenState extends State<HeartScreen> {
     return t;
   }
 
+  /// HEART RIDER 3 (Dec 5, 2026, F6) — the stale-stamp horizon:
+  /// a Heart open whose effective sync stamp is older than this
+  /// triggers a foreground capture behind the painted screen.
+  static const Duration staleStampHorizon = Duration(minutes: 60);
+
+  bool _staleCaptureFired = false;
+
+  /// Fires the app-open capture entry ONCE per screen open when
+  /// the effective sync stamp is older than [staleStampHorizon]
+  /// (ACCEPTANCE E1/E2: a stamp 60 minutes old or fresher — or
+  /// no stamp at all — triggers nothing extra; the entry's own
+  /// 30-minute floor and single-flight semantics still govern
+  /// whether a capture actually runs). The screen paints
+  /// store-first regardless; nothing here blocks on the capture.
+  /// Evaluated at init and again when the history store's warm
+  /// lands (a cold start's stamp may only exist on disk).
+  void _maybeTriggerStaleCapture() {
+    if (_staleCaptureFired) return;
+    final stamp = _effectiveLastSyncAt();
+    if (stamp == null) return;
+    final age = DateTime.now().difference(stamp);
+    if (age <= staleStampHorizon) return;
+    _staleCaptureFired = true;
+    final trigger = widget.staleCaptureTrigger ??
+        HealthHistorySync.instance.captureOnAppOpen;
+    unawaited(trigger());
+  }
+
   /// Records this screen's own live-read outcome into the capture
   /// diagnostics (a `heartRead` entry — see
   /// [HealthHistoryStore.recordCaptureDiagnostics]). Fire-and-
@@ -369,6 +406,9 @@ class _HeartScreenState extends State<HeartScreen> {
     // store-first seed. The live read refreshes BEHIND this paint.
     _seedFromLocalSources();
     _lastSyncAt = _effectiveLastSyncAt();
+    // HEART RIDER 3 (F6): a stale effective stamp at open fires
+    // the foreground capture behind this first paint.
+    _maybeTriggerStaleCapture();
     unawaited(_init());
   }
 
@@ -393,6 +433,10 @@ class _HeartScreenState extends State<HeartScreen> {
     unawaited(
       _store.warmFromDisk(currentEmail: widget.email).then((_) {
         if (!mounted) return;
+        // The warm may be the first moment the persisted capture
+        // stamp is readable — re-evaluate the F6 stale trigger
+        // against it (no-op once fired, or while fresh).
+        _maybeTriggerStaleCapture();
         final d = _data;
         if (d == null || d.storedSummaryOnly || d.samples.isEmpty) {
           setState(() {
