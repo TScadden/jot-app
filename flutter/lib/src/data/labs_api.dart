@@ -126,6 +126,7 @@ class LabsApi {
         enabled: enabled,
         affected: affected.toInt());
     lastSharingDecision = decision;
+    if (!decision.recorded) throw const LabsApiException('BAD_RESPONSE');
     return decision.affected;
   }
 
@@ -139,6 +140,7 @@ class LabsApi {
         enabled: enabled,
         affected: affected.toInt());
     lastSharingDecision = decision;
+    if (!decision.recorded) throw const LabsApiException('BAD_RESPONSE');
     return decision.affected;
   }
 
@@ -175,6 +177,21 @@ class LabsSharingDecision {
   });
 
   String get marker => labsSharingDefaultsMarker;
+
+  /// Whether this decision stands as recorded — evaluated through
+  /// the runtime [marker] getter on the live bulk-call path and
+  /// consumed by both bulk methods before they return (mirrors
+  /// `LabsGateDecision.on`, the PR #248 shape whose string survived
+  /// AOT in the shipped binary).
+  ///
+  /// MARKER FIX (Dec 5, 2026): this class's first shape fed
+  /// [marker] only into [toString], which no live path calls, and
+  /// [LabsApi.lastSharingDecision] was written but never read — so
+  /// the AOT compiler tree-shook the string and the VC 100239 CI
+  /// AAB's marker gate read 0 hits on every ABI while the feature
+  /// itself was present (the labs_feature_v1 Attempt-2 failure mode
+  /// exactly). The consumed [recorded] getter is the fix.
+  bool get recorded => marker.isNotEmpty && affected >= 0;
 
   @override
   String toString() =>
