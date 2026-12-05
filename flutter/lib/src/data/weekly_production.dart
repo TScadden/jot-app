@@ -268,7 +268,8 @@ ReportGenerationPipeline buildWeeklyPipeline({
         await store.load(await backend.readEmail());
         return [
           for (final d in docs)
-            if (store.textFor(d.id) case final t? when t.trim().isNotEmpty) t,
+            // Labs (DRAFT) D3: aiTextFor withholds lab text from AI.
+            if (store.aiTextFor(d.id) case final t? when t.trim().isNotEmpty) t,
         ];
       },
     ),

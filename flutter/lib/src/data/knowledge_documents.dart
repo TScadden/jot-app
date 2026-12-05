@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'package:tabs_lab/src/data/labs_document_classifier.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 
 /// Round 65 — Digital Knowledge Extraction (native parity).
@@ -377,6 +378,18 @@ class KnowledgeExtractionStore {
 
   String? textFor(String id) => _texts[id];
 
+  /// Labs (DRAFT, SPEC "Smart routing" D3) — the extracted text for an
+  /// AI surface (coach context, weekly production, progress reports).
+  /// Null when the text reads as lab results: a detected lab NEVER
+  /// enters the coach text index, including docs filed before routing
+  /// existed (DRAFT-STATUS R4). [textFor] stays the owner-only viewer
+  /// read. Every AI read of extracted text must go through here.
+  String? aiTextFor(String id) {
+    final t = _texts[id];
+    if (t == null || LabsAiGuard.withhold(t)) return null;
+    return t;
+  }
+
   KnowledgeExtractionState stateFor(String id) {
     final t = _texts[id];
     if (t != null && t.trim().isNotEmpty) {
@@ -461,7 +474,7 @@ class KnowledgeExtractionStore {
   String joinedExtractedTexts(List<KnowledgeDocumentMeta> docs) {
     final parts = <String>[];
     for (final d in docs) {
-      final t = _texts[d.id];
+      final t = aiTextFor(d.id); // Labs (DRAFT) D3 guard
       if (t != null && t.trim().isNotEmpty) parts.add(t.trim());
     }
     return parts.join('\n\n');
