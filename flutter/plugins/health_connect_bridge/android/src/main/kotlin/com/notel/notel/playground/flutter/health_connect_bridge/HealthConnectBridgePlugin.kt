@@ -2059,6 +2059,19 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     /// deepMinutes, awakeCount, asleepMinutes}], exerciseSessions:
     /// [{startMs, endMs}], distanceMeters: Long?, hourlyHr:
     /// [{hourStartMs, maxBpm}], partialError: String?}.
+    ///
+    /// Wedge fix (Dec 4, 2026): this read previously carried NO
+    /// deadline and NO cancellation check, so on a dense store it
+    /// wedged unboundedly and the Dart caller (the Developer
+    /// Terminal's Generate Wrapped tap) never returned. It now
+    /// carries the hardened-read discipline of
+    /// readHeartRateSamples / readExerciseSessionsRich: an overall
+    /// deadline (75 s — below the Dart side's 90 s pre-step
+    /// timeout, so this partial return normally wins) with a
+    /// cooperative check between chunks and between pages. A
+    /// breach keeps the data read so far, skips the remaining
+    /// sections, sets `partialError`, and returns the partial
+    /// result in the same shape — it never throws for a breach.
     private fun readWrappedYearAggregates(year: Int?, result: MethodChannel.Result) {
         val client = hcClientOrError(result) ?: return
         val y = (year ?: LocalDate.now().year).coerceIn(2000, 2100)
@@ -2067,13 +2080,32 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             val start = LocalDate.of(y, 1, 1).atStartOfDay(zone).toInstant()
             val end = LocalDate.of(y + 1, 1, 1).atStartOfDay(zone).toInstant()
             var partialError: String? = null
+            val deadlineMs = SystemClock.elapsedRealtime() + 75_000L
+            var deadlineBreached = false
+            suspend fun deadlineHit(): Boolean {
+                if (deadlineBreached) return true
+                if (!currentCoroutineContext().isActive ||
+                    SystemClock.elapsedRealtime() > deadlineMs
+                ) {
+                    deadlineBreached = true
+                    if (partialError == null) {
+                        partialError = hcErrorDetails(
+                            IllegalStateException(
+                                "readWrappedYearAggregates deadline exceeded"
+                            )
+                        )
+                    }
+                    return true
+                }
+                return false
+            }
 
             // ── Sleep sessions ──────────────────────────────────
             val sleepOut = mutableListOf<Map<String, Any?>>()
             try {
                 val records = mutableListOf<SleepSessionRecord>()
                 var chunkEnd = end
-                while (chunkEnd.isAfter(start)) {
+                while (chunkEnd.isAfter(start) && !deadlineHit()) {
                     val chunkStart = maxOf(
                         start,
                         chunkEnd.minus(31, ChronoUnit.DAYS)
@@ -2089,7 +2121,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         )
                         records.addAll(response.records)
                         pageToken = response.pageToken
-                    } while (pageToken != null)
+                    } while (pageToken != null && !deadlineHit())
                     chunkEnd = chunkStart
                 }
                 fun stageMinutes(session: SleepSessionRecord, vararg types: Int): Long {
@@ -2139,7 +2171,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             try {
                 val records = mutableListOf<ExerciseSessionRecord>()
                 var chunkEnd = end
-                while (chunkEnd.isAfter(start)) {
+                while (chunkEnd.isAfter(start) && !deadlineHit()) {
                     val chunkStart = maxOf(
                         start,
                         chunkEnd.minus(31, ChronoUnit.DAYS)
@@ -2155,7 +2187,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         )
                         records.addAll(response.records)
                         pageToken = response.pageToken
-                    } while (pageToken != null)
+                    } while (pageToken != null && !deadlineHit())
                     chunkEnd = chunkStart
                 }
                 for (session in nonMock(records)) {
@@ -2171,28 +2203,30 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 exerciseOut.clear()
             }
             var distanceMeters: Long? = null
-            try {
-                val agg = client.aggregate(
-                    AggregateRequest(
-                        metrics = setOf(DistanceRecord.DISTANCE_TOTAL),
-                        timeRangeFilter = TimeRangeFilter.between(start, end)
+            if (!deadlineHit()) {
+                try {
+                    val agg = client.aggregate(
+                        AggregateRequest(
+                            metrics = setOf(DistanceRecord.DISTANCE_TOTAL),
+                            timeRangeFilter = TimeRangeFilter.between(start, end)
+                        )
                     )
-                )
-                val total = agg[DistanceRecord.DISTANCE_TOTAL]
-                if (total != null && total.inMeters > 0) {
-                    distanceMeters = total.inMeters.roundToInt().toLong()
+                    val total = agg[DistanceRecord.DISTANCE_TOTAL]
+                    if (total != null && total.inMeters > 0) {
+                        distanceMeters = total.inMeters.roundToInt().toLong()
+                    }
+                } catch (e: Exception) {
+                    // No READ_DISTANCE grant (not yet declared) or no
+                    // distance data: absent, never an error.
+                    if (partialError == null) partialError = hcErrorDetails(e)
                 }
-            } catch (e: Exception) {
-                // No READ_DISTANCE grant (not yet declared) or no
-                // distance data: absent, never an error.
-                if (partialError == null) partialError = hcErrorDetails(e)
             }
 
             // ── Hourly heart-rate maxima (aggregate only) ───────
             val hourlyOut = mutableListOf<Map<String, Any?>>()
             try {
                 var chunkStart = start
-                while (chunkStart.isBefore(end)) {
+                while (chunkStart.isBefore(end) && !deadlineHit()) {
                     val chunkEnd = minOf(
                         chunkStart.plus(31, ChronoUnit.DAYS),
                         end
