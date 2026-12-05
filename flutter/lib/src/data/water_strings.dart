@@ -43,7 +43,8 @@ abstract final class WaterStrings {
       'You can change it at any time.'; // [inv 9, Juno REWRITE]
   static const String goalHint = 'Goal'; // [inv 10]
   static const String goalSave = 'Save'; // [M2]
-  static const String goalInvalid = 'Enter a number above zero.'; // [not-inv]
+  static const String goalInvalid =
+      'Enter a valid number above zero.'; // [mini-pass REWRITE]
 
   static const String addHeading = 'Add a drink'; // [inv 11]
   static const String sip = 'Sip'; // [inv 12]
@@ -89,20 +90,21 @@ abstract final class WaterStrings {
 
   // Custom-amount / edit dialogs.
   static const String amountLabel = 'Amount'; // [M2]
-  static const String drinkTypeLabel = 'Drink'; // [not-inv]
+  static const String drinkTypeLabel = 'Drink'; // [mini-pass FINAL]
   static const String add = 'Add'; // [M2]
   static const String save = 'Save'; // [M2]
   static const String cancel = 'Cancel'; // [M2]
-  static const String editDrinkTitle = 'Edit drink'; // [not-inv]
+  static const String editDrinkTitle = 'Edit drink'; // [mini-pass FINAL]
   static const String amountInvalid =
-      'Enter an amount above zero.'; // [not-inv]
+      'Enter a valid amount above zero.'; // [mini-pass REWRITE]
 
   // Failure surfaces (house rule: failures are visible, with a code).
   static const String reminderPermissionDenied =
-      'Notifications are off for Tabs, so reminders can’t show. '
-      '[NOTIF_DENIED]'; // [not-inv]
+      'Notifications are off for Tabs, so reminders can’t '
+      'show.'; // [mini-pass REWRITE — no code: a settings state,
+  // not an error]
   static String reminderScheduleFailed(String code) =>
-      'Couldn’t set the reminder. [$code]'; // [not-inv]
+      'Couldn’t set the reminder. [$code]'; // [mini-pass FINAL]
 
   /// Drink type names (ACCEPTANCE D6).
   static String drinkType(DrinkType t) => switch (t) {
@@ -153,5 +155,6 @@ abstract final class WaterStrings {
       'No drinks logged in the last $hours hours.'; // [inv 34]
 
   /// Android notification channel name (shown in system settings).
-  static const String reminderChannelName = 'Water reminders'; // [not-inv]
+  static const String reminderChannelName =
+      'Water reminders'; // [mini-pass FINAL]
 }
