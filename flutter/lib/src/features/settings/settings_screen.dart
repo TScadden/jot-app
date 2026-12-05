@@ -4103,7 +4103,17 @@ class _SettingsScreenState extends State<SettingsScreen>
     // addDocument (server upload) and extractFromBytes (Gemini). A
     // detected lab is routed to the Labs preview and is never filed
     // here, whatever the user does next (OPEN POINT 2 safe posture).
-    final route = await LabsDocumentRouter().decidePicked(picked);
+    // GATE FIX (Dec 4, 2026): the gate is resolved through THIS
+    // screen's backend — the instance that owns the session and that
+    // _kService saves through (its pull is the shared TTL-cached one).
+    // A bare LabsDocumentRouter() evaluates LabsGate against a NEW
+    // default TabsBackend (own secure-storage session + HTTP client):
+    // that backend's platform-channel legs never completed inside the
+    // r65 widget tests, wedging both document flows (VC 100235 gate:
+    // text note saved nothing; picker flow's spinner never settled).
+    final route = await LabsDocumentRouter(
+      labsEnabled: () => LabsGate.isEnabled(backend: _backend),
+    ).decidePicked(picked);
     if (!mounted) return;
     if (route.decision != LabsRouteDecision.fileAsDocument) {
       setState(() => _kProcessing = false);
@@ -4240,7 +4250,11 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (body.trim().isEmpty || !mounted) return;
     // Labs (DRAFT) smart routing, D1/D3: a note that reads as lab
     // results is held out — not stored, not sent for extraction.
-    final route = await LabsDocumentRouter().decideTextNote(body);
+    // Gate resolved through this screen's backend (see the GATE FIX
+    // note at _pickAndAddDocument).
+    final route = await LabsDocumentRouter(
+      labsEnabled: () => LabsGate.isEnabled(backend: _backend),
+    ).decideTextNote(body);
     if (!mounted) return;
     if (route.decision == LabsRouteDecision.holdOut) {
       await showLabsTextHeldOut(context);
