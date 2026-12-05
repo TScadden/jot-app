@@ -76,6 +76,7 @@ import 'package:tabs_lab/src/features/home/chest_drop_presenter.dart';
 import 'package:tabs_lab/src/features/home/gem_store_screen.dart';
 import 'package:tabs_lab/src/features/home/streak_screen.dart';
 import 'package:tabs_lab/src/features/home/today_summary_card.dart';
+import 'package:tabs_lab/src/features/home/water_summary_row.dart';
 import 'package:tabs_lab/src/features/home/vitals_strip.dart';
 import 'package:tabs_lab/src/features/home/weather_sheet.dart';
 import 'package:tabs_lab/src/features/home/weekly_snapshot_card.dart';
@@ -4539,6 +4540,11 @@ class _HomeScreenState extends State<HomeScreen>
                 ),
               ],
             ),
+            // Water / Liquid Intake (Dec 5, 2026, ACCEPTANCE D2):
+            // the slim water row directly under the Today Summary
+            // card. It hides itself when the feature is off and
+            // until a goal is set or a drink is logged (D7).
+            const WaterSummaryRow(),
             // Salt & water card (stagger 3): rendered only once the
             // Hydration category resolves BY NAME, as before.
             if (_intakeCategoryId != null && _intakeTotals != null)

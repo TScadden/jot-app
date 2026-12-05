@@ -106,14 +106,15 @@ void main() {
     test('default tile list carries no lean-test tile', () {
       expect(defaultToolTiles.any((t) => t.id == 'lean_test'), isFalse);
       expect(defaultToolTiles.any((t) => t.title == leanS1Label), isFalse);
-      // 14 since the Runs tool was added (Nov 29, 2026); 13
+      // 15 since the Water tool was added (Dec 5, 2026); 14
+      // since the Runs tool was added (Nov 29, 2026); 13
       // before that since Medications moved out of Tools into
       // the Home drawer (Nov 23, 2026); 14 before that since the
       // Heart/Sleep toggle (Nov 23, 2026) moved Sleep out of
       // Tools into the heart nav slot; 15 before that since
       // added scope #7 (Nov 20, 2026) moved Community out of
       // Tools into the Home drawer (was 16).
-      expect(defaultToolTiles.length, 14);
+      expect(defaultToolTiles.length, 15);
     });
 
     test('a stale saved order cannot resurrect the tile', () {
@@ -121,7 +122,7 @@ void main() {
       // removed id; applyTileOrder drops unknown ids.
       final ordered =
           applyTileOrder(defaultToolTiles, ['lean_test', 'habits']);
-      expect(ordered.length, 14);
+      expect(ordered.length, 15);
       expect(ordered.any((t) => t.id == 'lean_test'), isFalse);
       expect(ordered.first.id, 'habits');
     });

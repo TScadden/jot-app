@@ -1,0 +1,243 @@
+// Water / Liquid Intake — widget tests (SPEC test plan: summary row
+// renders progress + quick-add lands an entry + Undo removes it;
+// water screen fill fraction + text).
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/tabs_day.dart';
+import 'package:tabs_lab/src/data/water_models.dart';
+import 'package:tabs_lab/src/data/water_store.dart';
+import 'package:tabs_lab/src/data/water_strings.dart';
+import 'package:tabs_lab/src/features/home/water_summary_row.dart';
+import 'package:tabs_lab/src/features/tools/tools_screen.dart';
+import 'package:tabs_lab/src/features/tools/water_bottle.dart';
+import 'package:tabs_lab/src/features/tools/water_screen.dart';
+
+Future<WaterStore> _store() async {
+  final disk = <String, String>{};
+  final s = WaterStore.testInstance(
+    clock: () => DateTime(2026, 12, 5, 10),
+    dayKeyOf: tabsDayFormat,
+  );
+  s.debugSetStore(
+    read: (k) async => disk[k],
+    write: (k, v) async => disk[k] = v,
+    delete: (k) async => disk.remove(k),
+  );
+  await s.warmFromDisk(currentEmail: 'me@example.com');
+  return s;
+}
+
+Widget _host(Widget child) => MaterialApp(
+  home: Scaffold(body: SingleChildScrollView(child: child)),
+);
+
+void main() {
+  group('Daily Summary water row', () {
+    testWidgets('hidden until a goal is set or a drink is logged (D7)', (
+      tester,
+    ) async {
+      final s = await _store();
+      await tester.pumpWidget(_host(WaterSummaryRow(store: s)));
+      expect(find.byKey(const ValueKey('water-summary-row')), findsNothing);
+      await tester.runAsync(() => s.setGoal(2000));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('water-summary-row')), findsOneWidget);
+      expect(find.text('Nothing logged yet'), findsOneWidget);
+    });
+
+    testWidgets('renders progress; quick-add lands an entry; Undo removes', (
+      tester,
+    ) async {
+      final s = await _store();
+      await tester.runAsync(() => s.setGoal(2000));
+      await tester.pumpWidget(_host(WaterSummaryRow(store: s)));
+      // Buttons carry their amounts (D2).
+      expect(find.text('Sip'), findsOneWidget);
+      expect(find.text('60 ml'), findsOneWidget);
+      expect(find.text('250 ml'), findsOneWidget);
+      expect(find.text('500 ml'), findsOneWidget);
+
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Glass'));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      });
+      await tester.pump();
+      expect(s.today.totalMl, 250);
+      expect(s.allEntries.single.sourceRoute, RouteSource.summaryRow);
+      expect(s.allEntries.single.amountSource, AmountSource.serving);
+      expect(find.text('250 ml of 2.0 L'), findsOneWidget);
+      expect(find.text(WaterStrings.drinkAdded), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 750)); // snackbar in
+
+      await tester.runAsync(() async {
+        await tester.tap(find.text(WaterStrings.undo));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      });
+      await tester.pump();
+      expect(s.allEntries, isEmpty);
+      expect(find.text('Nothing logged yet'), findsOneWidget);
+    });
+
+    testWidgets('no goal: plain total; feature off hides the row', (
+      tester,
+    ) async {
+      final s = await _store();
+      await tester.runAsync(
+        () => s.addEntry(
+          amountMl: 750,
+          drinkType: DrinkType.water,
+          amountSource: AmountSource.stated,
+          route: RouteSource.waterScreen,
+        ),
+      );
+      await tester.pumpWidget(_host(WaterSummaryRow(store: s)));
+      expect(find.text('750 ml today'), findsOneWidget);
+      await tester.runAsync(() => s.setFeatureOn(false));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('water-summary-row')), findsNothing);
+    });
+  });
+
+  group('Water screen bottle', () {
+    testWidgets('fill fraction = min(total/goal, 1) and text carries it', (
+      tester,
+    ) async {
+      final s = await _store();
+      await tester.runAsync(() async {
+        await s.setGoal(2000);
+        await s.addEntry(
+          amountMl: 1200,
+          drinkType: DrinkType.water,
+          amountSource: AmountSource.stated,
+          route: RouteSource.waterScreen,
+        );
+      });
+      await tester.pumpWidget(MaterialApp(home: WaterScreen(store: s)));
+      await tester.pumpAndSettle();
+      final bottle = tester.widget<WaterBottle>(find.byType(WaterBottle));
+      expect(bottle.targetFill, closeTo(0.6, 1e-9));
+      expect(find.text('1.2 L of 2.0 L · 60%'), findsOneWidget);
+      // Semantics label is the text (fill is never the only carrier).
+      expect(find.bySemanticsLabel('1.2 L of 2.0 L · 60%'), findsOneWidget);
+      // The painter received the settled fill.
+      final paint = tester.widget<CustomPaint>(
+        find.byKey(const ValueKey('water-bottle-paint')),
+      );
+      expect((paint.painter! as WaterBottlePainter).fill, closeTo(0.6, 1e-9));
+      expect((paint.painter! as WaterBottlePainter).check, isNull);
+    });
+
+    testWidgets('over goal: fill capped at 1, "Goal reached" + check', (
+      tester,
+    ) async {
+      final s = await _store();
+      await tester.runAsync(() async {
+        await s.setGoal(2000);
+        await s.addEntry(
+          amountMl: 2300,
+          drinkType: DrinkType.water,
+          amountSource: AmountSource.stated,
+          route: RouteSource.waterScreen,
+        );
+      });
+      await tester.pumpWidget(MaterialApp(home: WaterScreen(store: s)));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<WaterBottle>(find.byType(WaterBottle)).targetFill,
+        1.0,
+      );
+      expect(find.text('2.3 L of 2.0 L · Goal reached'), findsOneWidget);
+      final paint = tester.widget<CustomPaint>(
+        find.byKey(const ValueKey('water-bottle-paint')),
+      );
+      expect((paint.painter! as WaterBottlePainter).check, isNotNull);
+    });
+
+    testWidgets('no goal: empty fill, total only, no percent (D7)', (
+      tester,
+    ) async {
+      final s = await _store();
+      await tester.runAsync(
+        () => s.addEntry(
+          amountMl: 1200,
+          drinkType: DrinkType.water,
+          amountSource: AmountSource.stated,
+          route: RouteSource.waterScreen,
+        ),
+      );
+      await tester.pumpWidget(MaterialApp(home: WaterScreen(store: s)));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<WaterBottle>(find.byType(WaterBottle)).targetFill,
+        0,
+      );
+      expect(find.text('1.2 L today'), findsOneWidget);
+      expect(find.textContaining('%'), findsNothing);
+      expect(find.text(WaterStrings.goalHelper), findsOneWidget);
+    });
+
+    testWidgets('reduced motion: the fill lands without animating', (
+      tester,
+    ) async {
+      final s = await _store();
+      await tester.runAsync(() async {
+        await s.setGoal(1000);
+        await s.addEntry(
+          amountMl: 500,
+          drinkType: DrinkType.water,
+          amountSource: AmountSource.stated,
+          route: RouteSource.waterScreen,
+        );
+      });
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: MaterialApp(home: WaterScreen(store: s)),
+        ),
+      );
+      await tester.pump();
+      final paint = tester.widget<CustomPaint>(
+        find.byKey(const ValueKey('water-bottle-paint')),
+      );
+      expect((paint.painter! as WaterBottlePainter).fill, closeTo(0.5, 1e-9));
+    });
+
+    testWidgets('assumed and IV rows carry their labels', (tester) async {
+      final s = await _store();
+      await tester.runAsync(() async {
+        await s.addEntry(
+          amountMl: 250,
+          drinkType: DrinkType.water,
+          amountSource: AmountSource.assumed,
+          route: RouteSource.logParse,
+        );
+        await s.addEntry(
+          amountMl: 1000,
+          drinkType: DrinkType.ivFluids,
+          amountSource: AmountSource.stated,
+          route: RouteSource.logParse,
+        );
+      });
+      await tester.pumpWidget(MaterialApp(home: WaterScreen(store: s)));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text(WaterStrings.ivRow),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text(WaterStrings.assumedChip), findsOneWidget);
+      expect(find.text(WaterStrings.assumedEdit), findsOneWidget);
+      expect(find.text(WaterStrings.ivRow), findsOneWidget);
+      // IV excluded from the total (D6).
+      expect(find.text('250 ml today'), findsOneWidget);
+    });
+  });
+
+  group('Tools tile', () {
+    test('Water tile is in the default set for all users', () {
+      final tile = defaultToolTiles.singleWhere((t) => t.id == 'water');
+      expect(tile.title, WaterStrings.tileTitle);
+      expect(tile.description, WaterStrings.tileDescription);
+    });
+  });
+}

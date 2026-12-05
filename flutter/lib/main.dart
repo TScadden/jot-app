@@ -31,6 +31,10 @@ import 'package:tabs_lab/src/data/weekly_snapshot_cache.dart';
 import 'package:tabs_lab/src/data/launch_trace.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
+import 'package:tabs_lab/src/data/water_derivation.dart';
+import 'package:tabs_lab/src/data/water_reminders.dart';
+import 'package:tabs_lab/src/data/water_store.dart';
+import 'package:tabs_lab/src/data/water_sync.dart';
 import 'package:tabs_lab/src/data/workout_sync_store.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/medication_change_event_outbox.dart';
@@ -184,6 +188,11 @@ Future<void> _bootstrap() async {
     // windows must be in memory before the first workout sync
     // consults them.
     RunStore.instance.warmFromDisk(currentEmail: sessionEmail),
+    // Water intake (Dec 5, 2026) — same account-bound warm for the
+    // local water store: a previous account's drinks and goal must
+    // never seed this session (Home's water row reads it on the
+    // first frame).
+    WaterStore.instance.warmFromDisk(currentEmail: sessionEmail),
     // Home First-Paint package (Nov 24, 2026) — same account-bound
     // warm for the Today Summary cache: its card seed reads memory
     // only, so without this the disk blob could never paint on a
@@ -1155,6 +1164,9 @@ class _AppFlowState extends State<AppFlow>
       // Runs tool (Nov 29, 2026): same restore-claim enforcement
       // for the local-only runs store.
       unawaited(RunStore.instance.clearIfOwnerMismatch(email));
+      // Water intake (Dec 5, 2026): same restore-claim enforcement
+      // for the local water store.
+      unawaited(WaterStore.instance.clearIfOwnerMismatch(email));
       // VC 100134 — verification gate, AFTER the owner claims and
       // BEFORE the onboarding gate is consulted for routing: an
       // explicitly-unverified stored session restores INTO the
@@ -1459,6 +1471,10 @@ class _AppFlowState extends State<AppFlow>
     // local-only runs store — retained for the SAME account
     // across logout, dropped for a different account.
     unawaited(RunStore.instance.clearIfOwnerMismatch(email));
+    // Water intake (Dec 5, 2026): same enforcement for the local
+    // water store — retained for the SAME account across logout,
+    // dropped for a different account.
+    unawaited(WaterStore.instance.clearIfOwnerMismatch(email));
     // R70 fix pass (Vera F1 / Juno C1) — same owner-mismatch
     // enforcement for the historical health store.
     unawaited(HealthHistoryStore.instance.clearIfOwnerMismatch(email));
@@ -1752,8 +1768,40 @@ class _AppFlowState extends State<AppFlow>
   // execution, and the background runner never uses this path.
   // Fire-and-forget: capture never throws, and landing home is
   // never blocked on a sync.
+  // Water intake (Dec 5, 2026) — startup wiring (SPEC "App startup
+  // wiring"): the log derivation listens to the log-entry outbox,
+  // the sync pushes changed day totals, and the reminder re-arms on
+  // drinks and settings changes. All three are detached in dispose.
+  WaterDerivation? _waterDerivation;
+  WaterSync? _waterSync;
+  WaterReminders? _waterReminders;
+
+  void _startWater() {
+    final store = WaterStore.instance;
+    _waterDerivation =
+        WaterDerivation(store: store, outbox: LogEntryOutbox.instance)
+          ..attach();
+    _waterSync = WaterSync(
+      store: store,
+      push: (rows) => _tabsBackend.postWaterDailyTotals(rows),
+    )..attach();
+    _waterReminders = WaterReminders(
+      store: store,
+      notifications: LocalReminderNotificationService(),
+    )..attach();
+  }
+
+  void _triggerWaterAppOpen() {
+    unawaited(_waterSync?.syncNow().catchError((_) => false));
+    unawaited(_waterReminders?.rearm().catchError((_) => null));
+  }
+
   void _triggerAppOpenCapture() {
     unawaited(HealthHistorySync.instance.captureOnAppOpen());
+    // Water intake (Dec 5, 2026): an app open is a push trigger for
+    // changed day totals and a re-arm point for the reminder (SPEC
+    // water_sync / water_reminders). Both are silent here.
+    _triggerWaterAppOpen();
     // Analytics (Nov 28, 2026): this is the app's own app-open
     // choke point — every cold/warm start that reaches Home lands
     // here (and only here), which is exactly the allowlist's
@@ -1979,6 +2027,9 @@ class _AppFlowState extends State<AppFlow>
     // Background Health Sync (Dec 1, 2026): same enforcement
     // for the HC coverage store as login.
     unawaited(HcCoverageStore.instance.clearIfOwnerMismatch(email));
+    // Water intake (Dec 5, 2026): same enforcement for the local
+    // water store as login.
+    unawaited(WaterStore.instance.clearIfOwnerMismatch(email));
     // Daily Score server sync (Oct 28, 2026): same owner-mismatch
     // enforcement for the pending-push queue as login.
     unawaited(DailyScoreSync.instance.clearIfOwnerMismatch(email));
@@ -2277,6 +2328,7 @@ class _AppFlowState extends State<AppFlow>
     _tabsBackend =
         widget.tabsBackend ?? TabsBackend(sessionStore: _sessionStore);
     TabsBackend.onSessionExpired = _onSessionExpired;
+    _startWater();
     _ownsMigraineController = widget.migraineController == null;
     _migraineController = widget.migraineController ??
         MigraineController.production(backend: _tabsBackend);
@@ -2711,6 +2763,9 @@ class _AppFlowState extends State<AppFlow>
     // Ownership of the single billing service ends here (see
     // _startBillingSync): this is the only dispose of it.
     _billingSync?.dispose();
+    _waterDerivation?.detach();
+    _waterSync?.detach();
+    _waterReminders?.detach();
     // Same ownership end for the RevenueCat sync.
     _revenueCatSync?.dispose();
     // Round 31 — don't leave this flow's handler registered on the
