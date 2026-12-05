@@ -95,7 +95,6 @@ void main() {
   group('no verb, no amount, no serving → null', () {
     for (final text in [
       'water',
-      'some water',
       'coffee',
       'thinking about juice',
       'the tea was cold',
@@ -424,6 +423,54 @@ void main() {
         250,
         AmountSource.assumed,
         DrinkType.coffeeTea,
+      );
+    });
+  });
+
+  group('Dex fix round — parser majors', () {
+    test('M4: a negated drink verb negates every item in its "and"-list', () {
+      expect(_p("I didn't drink a glass of water and a cup of tea"), isNull);
+      expect(_p("didn't drink water and juice"), isNull);
+      // …but a real boundary ends the negation's scope.
+      _expectDrink(
+        "didn't drink coffee but had a glass of water",
+        250,
+        AmountSource.serving,
+        DrinkType.water,
+      );
+    });
+
+    test('M5: the hot water bottle exclusion survives normalization', () {
+      expect(_p('finished filling the hot water bottle'), isNull);
+      expect(_p('finished the hot water bottle'), isNull);
+    });
+
+    test('M5: a negated IV mention derives nothing', () {
+      expect(_p('no IV fluids'), isNull);
+      expect(_p('no iv fluids today'), isNull);
+    });
+
+    test('M6: bare "some water" counts one assumed Glass (D1)', () {
+      _expectDrink('some water', 250, AmountSource.assumed, DrinkType.water);
+      _expectDrink(
+        'some cold water',
+        250,
+        AmountSource.assumed,
+        DrinkType.water,
+      );
+    });
+
+    test('M7: a leading-minus amount derives nothing (not +500)', () {
+      expect(_p('drank -500 ml of water'), isNull);
+      expect(_p('drank - 500 ml of water'), isNull);
+    });
+
+    test('M8: a serving wins over an unrelated trailing volume', () {
+      _expectDrink(
+        'drank a glass of water for a 2 L urine collection',
+        250,
+        AmountSource.serving,
+        DrinkType.water,
       );
     });
   });

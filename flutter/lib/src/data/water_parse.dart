@@ -102,6 +102,10 @@ const Set<String> _weakVerbs = {'had', 'have', 'having'};
 /// the normalized clause and blanked before liquids are looked for.
 final List<RegExp> _nonDrinkPhrases = [
   RegExp(r'\bhot water bottles?\b'),
+  // Dex fix round M5: normalization joins "water bottle" to
+  // water_bottle BEFORE this list runs, so the exclusion must also
+  // match the normalized form or it never fires.
+  RegExp(r'\bhot water_bottle\b'),
   RegExp(r'\bwater retention\b'),
   RegExp(r'\bretaining water\b'),
   RegExp(r'\bholding (?:onto |on to )?water\b'),
@@ -137,7 +141,18 @@ final RegExp _negation = RegExp(
 final RegExp _noLiquid = RegExp(
   r'\bno (?:more )?(?:[a-z_]+ )?(?:'
   'water|water_bottle|electrolytes?|gatorade|powerade|pedialyte|liquid_iv|'
-  r'coffee|tea|juice|soda|pop|milk|smoothies?|protein_shake|broth)\b',
+  r'iv_fluids|coffee|tea|juice|soda|pop|milk|smoothies?|protein_shake|broth)\b',
+);
+
+/// A stated-but-invalid amount: a leading minus on a number+unit
+/// ("drank -500 ml of water"). Dex fix round M7: tokenization strips
+/// the sign, so this is matched on the clause text as written; a hit
+/// makes the mention derive nothing (never +500, never an assumed
+/// glass in its place).
+final RegExp _negativeAmount = RegExp(
+  r'-\s*\d+(?:[.,]\d+)?\s*'
+  r'(?:ml|mls|milliliters?|millilitres?|floz|fl\.? ?oz|ounces?|oz|l|'
+  r'liters?|litres?|cups?)\b',
 );
 
 /// Intent / obligation (conservative addition): "need to drink more
@@ -324,13 +339,15 @@ int _verbBefore(List<String> t, int li, {bool strongOnly = false}) {
 }
 
 /// An explicit amount adjacent to the liquid at [li]: the amount ends
-/// at most 3 words before it ("16 oz of cold water") or starts at most
-/// 2 words after it ("water 500 ml", "water - 16 oz").
+/// at most 3 words before it ("16 oz of cold water") or starts
+/// immediately after it ("water 500 ml"). A later start is not tied
+/// to the mention — "water for a 2 L urine collection" puts a purpose
+/// clause's volume two words after "water" (Dex fix round M8).
 _Amount? _adjacentAmount(List<_Amount> amounts, int li) {
   for (final a in amounts) {
     final before = li - a.end;
     final after = a.start - li;
-    if ((before >= 1 && before <= 3) || (after >= 1 && after <= 2)) return a;
+    if ((before >= 1 && before <= 3) || after == 1) return a;
   }
   return null;
 }
@@ -385,7 +402,21 @@ const _outOfRange = Object();
 
 /// Parses one clause. Returns a [WaterParseResult], null (nothing
 /// here), or [_outOfRange].
+/// Whether [clause] (normalized, as written) carries a negation —
+/// the same §1 check _parseClause applies. Used by the clause-split
+/// driver to carry a negation across an "and"-joined list (M4).
+bool _clauseNegated(String clause) {
+  var c = clause;
+  for (final re in _nonDrinkPhrases) {
+    c = c.replaceAll(re, ' ');
+  }
+  final joined = _tokens(c).join(' ');
+  return _negation.hasMatch(joined) || _noLiquid.hasMatch(joined);
+}
+
 Object? _parseClause(String clause, WaterServings servings) {
+  // M7: a negative stated amount voids the mention outright.
+  if (_negativeAmount.hasMatch(clause)) return _outOfRange;
   var c = clause;
   for (final re in _nonDrinkPhrases) {
     c = c.replaceAll(re, ' ');
@@ -448,11 +479,23 @@ Object? _parseClause(String clause, WaterServings servings) {
     }
 
     final verb = _verbBefore(t, i);
-    if (verb < 0 && adjacent == null && serving == null) continue;
+    if (verb < 0 && adjacent == null && serving == null) {
+      // D1 (Dex fix round M6): a bare "some water" — "some" directly
+      // governing the liquid — counts one assumed Glass even with no
+      // verb, exactly like "drank water".
+      final someGoverns =
+          (i >= 1 && t[i - 1] == 'some') || (i >= 2 && t[i - 2] == 'some');
+      if (!someGoverns) continue;
+      return _result(servings.glassMl.toDouble(), AmountSource.assumed, type) ??
+          _outOfRange;
+    }
 
-    // §4 amount: explicit wins (adjacent first, else any explicit
-    // volume in the clause), then serving, then assumed glass.
-    final explicit = adjacent ?? (amounts.isNotEmpty ? amounts.first : null);
+    // §4 amount: an explicit amount counts only when it is tied to
+    // this mention (adjacent). A volume elsewhere in the clause —
+    // e.g. inside a trailing purpose clause ("…for a 2 L urine
+    // collection", Dex fix round M8) — never overrides a serving
+    // and never becomes the drink's amount.
+    final explicit = adjacent;
     if (explicit != null) {
       return _result(explicit.ml, AmountSource.stated, type) ?? _outOfRange;
     }
@@ -466,13 +509,38 @@ Object? _parseClause(String clause, WaterServings servings) {
   return null;
 }
 
+/// Splits [s] into clauses, remembering for each clause whether it
+/// was joined to the previous one by "and" (vs. sentence punctuation,
+/// a comma, or a contrast/sequence joiner like "but" / "then").
+Iterable<({String text, bool andJoined})> _splitClauses(String s) sync* {
+  var start = 0;
+  var andJoined = false;
+  for (final m in _clauseSplit.allMatches(s)) {
+    yield (text: s.substring(start, m.start), andJoined: andJoined);
+    andJoined = m.group(0)!.trim() == 'and';
+    start = m.end;
+  }
+  yield (text: s.substring(start), andJoined: andJoined);
+}
+
 /// Parses [text] (the log entry text as the log shows it) into at most
 /// one drink, or null. See the library doc for the grammar.
 WaterParseResult? parseWaterText(String text, WaterServings servings) {
   if (text.trim().isEmpty) return null;
   final normalized = _normalize(text);
-  for (final clause in normalized.split(_clauseSplit)) {
-    final r = _parseClause(clause, servings);
+  // M4: a negated drink verb governs its whole "and"-list — "I didn't
+  // drink a glass of water and a cup of tea" derives NOTHING. The
+  // negation carries across "and"-joined fragments until a real
+  // clause boundary (punctuation, comma, "but", "then", …) ends it.
+  var negated = false;
+  for (final clause in _splitClauses(normalized)) {
+    if (!clause.andJoined) negated = false;
+    if (negated) {
+      negated = negated || _clauseNegated(clause.text);
+      continue;
+    }
+    negated = _clauseNegated(clause.text);
+    final r = _parseClause(clause.text, servings);
     if (identical(r, _outOfRange)) return null;
     if (r is WaterParseResult) return r;
   }
