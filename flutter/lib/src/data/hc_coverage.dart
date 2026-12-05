@@ -231,21 +231,38 @@ String hcPruneFloor({required DateTime now}) {
 /// un-read and counted failed here). Counts only — no health
 /// values, no session content, no exception text (Juno ruling
 /// §3.2).
+///
+/// HEART RIDER 3 (Dec 5, 2026, F3): [deferred] separates the
+/// spike legs' budget deferrals from real failures — due days
+/// the walk never STARTED because the pass budget stopped it.
+/// Before this split, `failed = due − clean` counted every
+/// unstarted day as a failure, so a healthy-but-backlogged pass
+/// read as mass failure (the founder's due=24 read=11 failed=13,
+/// at least half of it deferrals). For window-shaped legs that
+/// either read their whole window or fail it, deferred stays 0.
+/// Persisted records written before this field existed decode
+/// with deferred 0 (backward-compatible).
 class HcPassTypeCounts {
   final int due;
   final int read;
   final int failed;
 
+  /// Due days never attempted because the pass budget stopped
+  /// the walk before reaching them (HEART RIDER 3, F3). Always
+  /// 0 for the window-shaped legs.
+  final int deferred;
+
   const HcPassTypeCounts({
     required this.due,
     required this.read,
     required this.failed,
+    this.deferred = 0,
   });
 
   static const zero = HcPassTypeCounts(due: 0, read: 0, failed: 0);
 
   Map<String, dynamic> toJson() =>
-      {'due': due, 'read': read, 'failed': failed};
+      {'due': due, 'read': read, 'failed': failed, 'deferred': deferred};
 
   static HcPassTypeCounts? fromJson(dynamic raw) {
     if (raw is! Map) return null;
@@ -258,6 +275,7 @@ class HcPassTypeCounts {
       due: count('due'),
       read: count('read'),
       failed: count('failed'),
+      deferred: count('deferred'),
     );
   }
 
@@ -266,14 +284,15 @@ class HcPassTypeCounts {
       other is HcPassTypeCounts &&
       other.due == due &&
       other.read == read &&
-      other.failed == failed;
+      other.failed == failed &&
+      other.deferred == deferred;
 
   @override
-  int get hashCode => Object.hash(due, read, failed);
+  int get hashCode => Object.hash(due, read, failed, deferred);
 
   @override
-  String toString() =>
-      'HcPassTypeCounts(due=$due, read=$read, failed=$failed)';
+  String toString() => 'HcPassTypeCounts(due=$due, read=$read, '
+      'failed=$failed, deferred=$deferred)';
 }
 
 /// One completed due-days pass's diagnostics record (DESIGN §5):

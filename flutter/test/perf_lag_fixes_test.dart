@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
@@ -304,62 +305,71 @@ void main() {
   });
 
   group('F2 — spike backfill flag (capture integration)', () {
+    // HEART RIDER 3 (Dec 5, 2026) — this group is REWRITTEN to
+    // the new contract. The Nov 23 rule (flag set by a clean or
+    // partial full-window COUNTS walk, staged here through the
+    // counts outcome) retired with the monolithic counts read:
+    // the capture never calls that read now, and the flag is
+    // set by a pass that finds no spike days due deeper than
+    // the routine 31-day window (ACCEPTANCE A6). The end-to-end
+    // drain (failed deep day holds the flag; healed day sets
+    // it) is pinned in heart_rider3_test.dart (5); the pure
+    // decision above stays as the retired rule's record. This
+    // group pins the capture's side against this file's fake.
     Future<({_CountingHc hc, HealthHistoryStore store})> capture(
-      _CountingHc hc,
-    ) async {
+      _CountingHc hc, {
+      HcCoverageStore? coverage,
+    }) async {
       final store = _fakeStore();
       final sync = HealthHistorySync.withDeps(
         hc: hc,
         store: store,
         now: () => _now,
+        coverageStore: coverage,
       );
       await sync.captureFromHealthConnect(force: true);
       return (hc: hc, store: store);
     }
 
-    test('clean full-window walk sets the flag; next window is 31', () async {
+    test('the capture never calls the counts read, and a pass '
+        'whose deep backlog is still due does not set the flag',
+        () async {
       final hc = _CountingHc();
       final r = await capture(hc);
-      expect(r.hc.spikeWindows, [180]);
-      expect(r.store.spikeBackfillComplete, isTrue);
-      final sync = HealthHistorySync.withDeps(
-        hc: hc,
-        store: r.store,
-        now: () => _now,
-      );
-      await sync.captureFromHealthConnect(force: true);
-      expect(hc.spikeWindows, [180, 31]);
-    });
-
-    test('partial full-window walk sets the flag and keeps the '
-        'counts that did read', () async {
-      final hc = _CountingHc()
-        ..spikePartialCode = 'SPIKE_COUNTS_PARTIAL'
-        ..spikeRows = const [(date: '2026-11-20', count: 2)];
-      final r = await capture(hc);
-      expect(r.hc.spikeWindows, [180]);
-      expect(
-        r.store.spikeBackfillComplete,
-        isTrue,
-        reason: 'a partial walk no longer blocks the flag',
-      );
-      final days = await r.store.readAll();
-      expect(days['2026-11-20']?.spikeCount, 2);
-    });
-
-    test('errored walk does NOT set the flag; next capture '
-        're-walks 180', () async {
-      final hc = _CountingHc()..spikeErrorCode = 'SPIKE_COUNTS_READ_FAILED';
-      final r = await capture(hc);
+      expect(hc.spikeWindows, isEmpty,
+          reason: 'the monolithic counts read is retired (A1)');
       expect(r.store.spikeBackfillComplete, isFalse);
-      hc.spikeErrorCode = null;
-      final sync = HealthHistorySync.withDeps(
-        hc: hc,
-        store: r.store,
-        now: () => _now,
+    });
+
+    test('a pass that finds no deep spike days due sets the '
+        'flag', () async {
+      final hc = _CountingHc();
+      final covDisk = <String, String>{};
+      final coverage = HcCoverageStore.testInstance();
+      coverage.debugSetStore(
+        read: (k) async => covDisk[k],
+        write: (k, v) async => covDisk[k] = v,
+        delete: (k) async => covDisk.remove(k),
       );
-      await sync.captureFromHealthConnect(force: true);
-      expect(hc.spikeWindows, [180, 180]);
+      await coverage.warmFromDisk(currentEmail: 'a@b.c');
+      String ds(DateTime d) =>
+          '${d.year.toString().padLeft(4, '0')}-'
+          '${d.month.toString().padLeft(2, '0')}-'
+          '${d.day.toString().padLeft(2, '0')}';
+      final deepDates = <String>{
+        for (var i = 179; i >= 31; i--)
+          ds(DateTime(_now.year, _now.month, _now.day - i)),
+      };
+      for (final type in const ['spikeSummary', 'spikeCounts']) {
+        await coverage.markRead(
+          dates: deepDates,
+          type: type,
+          readAtMs: _now.millisecondsSinceEpoch,
+          now: _now,
+        );
+      }
+      final r = await capture(hc, coverage: coverage);
+      expect(hc.spikeWindows, isEmpty);
       expect(r.store.spikeBackfillComplete, isTrue);
     });
   });

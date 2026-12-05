@@ -2103,6 +2103,47 @@ class HealthConnectService {
   /// ledger so the string lands in the shipped binary.
   static const String chunkedReadMarker = 'hr_chunked_read_v1';
 
+  /// Ship marker for HEART RIDER 3 (Dec 5, 2026): referenced by
+  /// the capture's pass-diagnostics log line in
+  /// health_history_sync.dart so the string lands in the
+  /// shipped binary.
+  static const String heartRider3Marker = 'heart_rider3_v1';
+
+  /// The coarse WorkManager state codes the bridge's
+  /// `getDailyScoreWorkState` read-back may return (HEART
+  /// RIDER 3, F5 — codes only, no payloads, no timestamps).
+  static const Set<String> dailyScoreWorkStateCodes = {
+    'ENQUEUED',
+    'RUNNING',
+    'BLOCKED',
+    'CANCELLED',
+    'FAILED',
+    'NONE',
+    'UNKNOWN',
+  };
+
+  /// HEART RIDER 3 (Dec 5, 2026, F5) — the scheduled-state
+  /// read-back for the Daily Score periodic work
+  /// (`tabs-daily-score-background`): asks the bridge plugin
+  /// for the WorkManager state of that unique work and returns
+  /// one coarse code from [dailyScoreWorkStateCodes]. Any
+  /// failure — no channel, a platform error, an unrecognized
+  /// payload — reads as UNKNOWN: the read-back is best-effort
+  /// assurance, never a foreground failure (ACCEPTANCE D3).
+  Future<String> dailyScoreWorkState() async {
+    try {
+      final raw =
+          await _channel.invokeMethod<dynamic>('getDailyScoreWorkState');
+      final code = raw?.toString();
+      if (code != null && dailyScoreWorkStateCodes.contains(code)) {
+        return code;
+      }
+      return 'UNKNOWN';
+    } catch (_) {
+      return 'UNKNOWN';
+    }
+  }
+
   /// Per-window Dart timeout of the chunked day-reader: a 2-hour
   /// slice of even the densest Fitbit day is a fraction of the
   /// 6-hour chunk that blew the single-day read's shared native

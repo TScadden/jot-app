@@ -68,4 +68,12 @@ dependencies {
     // ContextCompat.startForegroundService for the refresh
     // keep-alive service start.
     implementation("androidx.core:core:1.13.1")
+    // HEART RIDER 3 (Dec 5, 2026, F5): WorkManager classes for
+    // the Daily Score scheduled-state read-back
+    // (getWorkInfosForUniqueWork). Version 2.11.2 is the
+    // work-runtime the APP resolves through workmanager_android
+    // 0.10.9 (the workmanager 0.10.10 plugin's own dependency),
+    // so the plugin module compiles and links against the same
+    // WorkManager the app ships.
+    implementation("androidx.work:work-runtime:2.11.2")
 }

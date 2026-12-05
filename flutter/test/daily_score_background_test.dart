@@ -654,4 +654,73 @@ void main() {
       expect(await DailyScoreBackgroundScheduler.register(), isFalse);
     });
   });
+
+  group('scheduler verify (HEART RIDER 3, F5)', () {
+    tearDown(() {
+      DailyScoreBackgroundScheduler.debugResetWorkmanagerBridge();
+    });
+
+    /// Wires the injectable bridges: registerPeriodic counts its
+    /// calls, the state probe returns [state] (or throws), and
+    /// the recorder captures the codes verify records.
+    ({List<String> recorded, int Function() registerCalls}) wire(
+      Future<String> Function() readState,
+    ) {
+      var registerCalls = 0;
+      final recorded = <String>[];
+      DailyScoreBackgroundScheduler.debugSetWorkmanagerBridge(
+        initialize: () async {},
+        registerPeriodic: (uniqueName, taskName,
+            {frequency, existingWorkPolicy}) async {
+          registerCalls++;
+        },
+      );
+      DailyScoreBackgroundScheduler.debugSetWorkStateProbe(
+        readState: readState,
+        recordState: (code) async => recorded.add(code),
+      );
+      return (recorded: recorded, registerCalls: () => registerCalls);
+    }
+
+    test('NONE re-registers and the observed code is recorded',
+        () async {
+      final w = wire(() async => 'NONE');
+      expect(await DailyScoreBackgroundScheduler.verifyRegistration(),
+          'NONE');
+      expect(w.registerCalls(), 1);
+      expect(w.recorded, ['NONE']);
+    });
+
+    test('CANCELLED re-registers and is recorded', () async {
+      final w = wire(() async => 'CANCELLED');
+      expect(await DailyScoreBackgroundScheduler.verifyRegistration(),
+          'CANCELLED');
+      expect(w.registerCalls(), 1);
+      expect(w.recorded, ['CANCELLED']);
+    });
+
+    test('ENQUEUED is recorded without re-registering', () async {
+      final w = wire(() async => 'ENQUEUED');
+      expect(await DailyScoreBackgroundScheduler.verifyRegistration(),
+          'ENQUEUED');
+      expect(w.registerCalls(), 0);
+      expect(w.recorded, ['ENQUEUED']);
+    });
+
+    test('a read-back failure records UNKNOWN and never throws',
+        () async {
+      final w = wire(() async => throw StateError('no bridge'));
+      expect(await DailyScoreBackgroundScheduler.verifyRegistration(),
+          'UNKNOWN');
+      expect(w.registerCalls(), 0);
+      expect(w.recorded, ['UNKNOWN']);
+    });
+
+    test('an unrecognized code is recorded as UNKNOWN', () async {
+      final w = wire(() async => 'SOMETHING_ELSE');
+      expect(await DailyScoreBackgroundScheduler.verifyRegistration(),
+          'UNKNOWN');
+      expect(w.recorded, ['UNKNOWN']);
+    });
+  });
 }

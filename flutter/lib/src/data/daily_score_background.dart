@@ -145,6 +145,26 @@ class DailyScoreBackgroundScheduler {
   static void debugResetWorkmanagerBridge() {
     _initializeOverride = null;
     _registerPeriodicOverride = null;
+    _workStateReaderOverride = null;
+    _scheduleStateRecorderOverride = null;
+  }
+
+  // HEART RIDER 3 (Dec 5, 2026, F5) — injectable seams for the
+  // scheduled-state read-back (unit tests): replaces the bridge
+  // state read and the diagnostics record so the verify's
+  // repair + record behavior can be pinned without a platform.
+  // Null in production.
+  static Future<String> Function()? _workStateReaderOverride;
+  static Future<void> Function(String code)?
+      _scheduleStateRecorderOverride;
+
+  @visibleForTesting
+  static void debugSetWorkStateProbe({
+    required Future<String> Function() readState,
+    required Future<void> Function(String code) recordState,
+  }) {
+    _workStateReaderOverride = readState;
+    _scheduleStateRecorderOverride = recordState;
   }
 
   /// Registers the periodic task (foreground call). The policy is
@@ -188,6 +208,73 @@ class DailyScoreBackgroundScheduler {
     } catch (_) {
       return false;
     }
+  }
+
+  /// HEART RIDER 3 (Dec 5, 2026, F5) — scheduled-state
+  /// read-back + repair, run on app start AFTER [register]
+  /// (see [registerAndVerify], the app-start entry).
+  ///
+  /// The Dec 4 audit conviction this answers: registration was
+  /// best-effort and silent, and NOTHING ever read the
+  /// scheduled state back — a periodic work that WorkManager
+  /// had dropped (or that never landed) was indistinguishable
+  /// from a healthy schedule, and the only symptom was a Heart
+  /// stamp going stale for hours. Now the state is observed on
+  /// every start:
+  /// - the bridge reports one coarse code for [uniqueName]
+  ///   (ENQUEUED / RUNNING / BLOCKED / CANCELLED / FAILED /
+  ///   NONE / UNKNOWN — codes only, ACCEPTANCE D1);
+  /// - NONE or CANCELLED re-registers the periodic task (D2);
+  /// - the OBSERVED code (pre-repair) is recorded into the
+  ///   persisted capture diagnostics, so the Developer Terminal
+  ///   card shows the state the start actually found (D2).
+  /// Best-effort exactly like [register]: a read-back or repair
+  /// failure never surfaces in the foreground and never blocks
+  /// startup — the failure is recorded as UNKNOWN rather than
+  /// swallowed silently (D3). Returns the observed code.
+  static Future<String> verifyRegistration() async {
+    var code = 'UNKNOWN';
+    try {
+      final reader = _workStateReaderOverride;
+      code = reader != null
+          ? await reader()
+          : await HealthConnectService().dailyScoreWorkState();
+      if (!HealthConnectService.dailyScoreWorkStateCodes.contains(code)) {
+        code = 'UNKNOWN';
+      }
+    } catch (_) {
+      code = 'UNKNOWN';
+    }
+    if (code == 'NONE' || code == 'CANCELLED') {
+      await register();
+    }
+    try {
+      final recorder = _scheduleStateRecorderOverride;
+      if (recorder != null) {
+        await recorder(code);
+      } else {
+        await HealthHistoryStore.instance.recordCaptureDiagnostics(
+          failures: const {},
+          succeeded: const {},
+          atMs: DateTime.now().millisecondsSinceEpoch,
+          backgroundScheduleStateCode: code,
+        );
+      }
+    } catch (_) {
+      // Recording is diagnostics-only; the observed code still
+      // returns and startup proceeds (D3 posture).
+    }
+    return code;
+  }
+
+  /// The app-start entry (main.dart `_initScoreBackground`):
+  /// register first, then verify — in that order, awaited as
+  /// one fire-and-forget unit by the caller, so the read-back
+  /// always observes the state this start's registration left
+  /// behind and startup ordering is unchanged.
+  static Future<void> registerAndVerify() async {
+    await register();
+    await verifyRegistration();
   }
 }
 

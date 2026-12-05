@@ -101,12 +101,18 @@ class _OutcomeHc extends HealthConnectService {
   Future<HcReadOutcome<List<({String date, int count})>>>
       readSpikeCountsWithOutcome(int days) async => spikesOutcome;
 
+  /// The spike walk's range outcome (HEART RIDER 3: the walk
+  /// is the capture's spike leg now — staging the retired
+  /// counts outcome no longer stages the spike leg).
+  HcReadOutcome<List<HrSample>> hrSamplesRangeOutcome =
+      HcReadOutcome(value: const []);
+
   @override
   Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome({
     required int startMs,
     required int endMs,
   }) async =>
-      HcReadOutcome(value: const []);
+      hrSamplesRangeOutcome;
 }
 
 /// HC fake whose resting-HR read THROWS (a bridge read that
@@ -130,6 +136,11 @@ void _failAllLegs(_OutcomeHc hc) {
   hc.hrvOutcome = HcReadOutcome(value: const [], errorCode: code);
   hc.caloriesOutcome = HcReadOutcome(value: const [], errorCode: code);
   hc.spikesOutcome = HcReadOutcome(value: const [], errorCode: code);
+  // HEART RIDER 3: the spike leg IS the day-walk — failing every
+  // leg must fail its range reads too, or the walk lands
+  // clean-empty and earns the stamp on its own.
+  hc.hrSamplesRangeOutcome =
+      HcReadOutcome(value: const [], errorCode: code);
 }
 
 HealthHistorySync _sync(_OutcomeHc hc, HealthHistoryStore store,

@@ -221,6 +221,50 @@ class _FakeHc extends HealthConnectService {
       _fail('spikes') || modes['spikes'] == _Mode.empty
           ? const []
           : const [(date: _day, count: 2)];
+
+  int rangeCalls = 0;
+
+  /// HEART RIDER 3: the capture's spike leg is the day-walk, so
+  /// the scenario's spikes mode is ALSO staged through the
+  /// walk's range read — same mode, same failure shape (the
+  /// outcome carries the metric's code, and SecurityException
+  /// in its details for the wedge mode) — so the capture-side
+  /// `spikes` evidence describes the same staged state the
+  /// report side reads through the counts path above. In data
+  /// mode the walk gets two ≥100 readings on [_day] (one spike
+  /// event, so the day fills and store presence holds).
+  @override
+  Future<HcReadOutcome<List<HrSample>>>
+      readHrSamplesRangeWithOutcome(
+          {required int startMs, required int endMs}) async {
+    rangeCalls++;
+    switch (modes['spikes']!) {
+      case _Mode.failGeneric:
+        return HcReadOutcome<List<HrSample>>(
+          value: const [],
+          errorCode: _codes['spikes'],
+          errorDetails: 'IOException',
+        );
+      case _Mode.failSecurity:
+        return HcReadOutcome<List<HrSample>>(
+          value: const [],
+          errorCode: _codes['spikes'],
+          errorDetails: 'SecurityException',
+        );
+      case _Mode.empty:
+      case _Mode.partial:
+        return const HcReadOutcome<List<HrSample>>(value: []);
+      case _Mode.data:
+        final dayStart =
+            DateTime(2026, 10, 20).millisecondsSinceEpoch;
+        HrSample sample(int minutes, int bpm) => HrSample(
+            timeMs: dayStart + minutes * 60000, bpm: bpm);
+        final inRange = [sample(0, 130), sample(1, 80)]
+            .where((x) => x.timeMs >= startMs && x.timeMs < endMs)
+            .toList();
+        return HcReadOutcome<List<HrSample>>(value: inRange);
+    }
+  }
 }
 
 void main() {
@@ -493,7 +537,13 @@ void main() {
         reason: 'the triggered capture must run and record its '
             'diagnostics under the stale wedge');
     for (final metric in _codes.keys) {
-      expect(hc.readCounts[metric], greaterThanOrEqualTo(1),
+      // HEART RIDER 3: the spikes leg's read attempt is the
+      // day-walk's range reads (the counts read is retired).
+      expect(
+          metric == 'spikes'
+              ? hc.rangeCalls
+              : (hc.readCounts[metric] ?? 0),
+          greaterThanOrEqualTo(1),
           reason: '$metric: capture attempted its read');
       expect(store.lastCaptureDiagnostics[metric]?.errorCode,
           _codes[metric],

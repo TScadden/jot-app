@@ -75,6 +75,7 @@ void main() {
       spikeSummaryPartialCode: 'SPIKE_SUMMARY_PARTIAL',
       spikeSummarySampleCount: 42,
       spikeSummaryDayCount: 3,
+      backgroundScheduleStateCode: 'ENQUEUED',
     );
     return store;
   }
@@ -145,9 +146,17 @@ void main() {
         findsOneWidget);
     expect(find.textContaining('Spike summary samples: 42'), findsOneWidget);
     expect(find.textContaining('Spike summary days: 3'), findsOneWidget);
-    expect(find.textContaining('spikeCounts: due=5 read=4 failed=1'),
+    expect(
+        find.textContaining(
+            'spikeCounts: due=5 read=4 failed=1 deferred=0'),
         findsOneWidget);
-    expect(find.textContaining('spikeSummary: due=7 read=2 failed=5'),
+    expect(
+        find.textContaining(
+            'spikeSummary: due=7 read=2 failed=5 deferred=0'),
+        findsOneWidget);
+    // HEART RIDER 3 (F5): the observed background-schedule state
+    // code renders on the card.
+    expect(find.textContaining('Background schedule: ENQUEUED'),
         findsOneWidget);
     expect(find.textContaining('999'), findsNothing,
         reason: 'no health values anywhere on the card');
