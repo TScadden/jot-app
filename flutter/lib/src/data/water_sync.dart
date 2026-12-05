@@ -28,11 +28,22 @@ class WaterSync {
   final WaterTotalsPush push;
   final Duration debounce;
 
+  /// Session-owner reader (Dex fix round B3). Defaults to the
+  /// store's owner; tests inject their own. The backend's 401 retry
+  /// can re-send an in-flight request under a DIFFERENT account's
+  /// token, so the owner is captured when a sync starts and
+  /// re-verified before every batch: a change aborts the sync and
+  /// leaves the unsent days dirty.
+  final String? Function()? sessionOwner;
+
   WaterSync({
     required this.store,
     required this.push,
     this.debounce = const Duration(seconds: 2),
+    this.sessionOwner,
   });
+
+  String? get _sessionOwner => sessionOwner?.call() ?? store.ownerEmail;
 
   Timer? _timer;
   bool _attached = false;
@@ -77,9 +88,14 @@ class WaterSync {
     if (!store.isWarmed || !store.featureEnabled) return false;
     final snapshot = store.dirtySnapshot();
     if (snapshot.isEmpty) return true;
+    // B3: capture the session owner before anything is sent.
+    final ownerAtStart = _sessionOwner;
     final days = snapshot.keys.toList()..sort();
     var allOk = true;
     for (var i = 0; i < days.length; i += maxRowsPerBatch) {
+      // B3: the account changed mid-sync — abort; the unsent days
+      // stay dirty for the new owner's own sync.
+      if (_sessionOwner != ownerAtStart) return false;
       final batch = days.sublist(
         i,
         i + maxRowsPerBatch > days.length ? days.length : i + maxRowsPerBatch,
@@ -95,6 +111,8 @@ class WaterSync {
         allOk = false;
         continue;
       }
+      // B3: never acknowledge a batch under a changed session.
+      if (_sessionOwner != ownerAtStart) return false;
       await store.markSynced({for (final d in batch) d: snapshot[d]!});
     }
     return allOk && !store.hasDirtyDays;

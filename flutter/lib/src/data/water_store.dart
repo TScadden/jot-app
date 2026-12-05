@@ -20,6 +20,7 @@
 ///   it never deletes data.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -136,6 +137,12 @@ class WaterStore extends ChangeNotifier {
   /// Reminder fire instants (epoch ms) armed, for the daily cap.
   final List<int> _reminderFires = [];
 
+  /// Tabs days whose goal was reached at any point that day (D5,
+  /// Dex fix round M10). The latch is per-day and one-way: once a
+  /// day's total reaches its goal, later edits (deleting or reducing
+  /// a drink, raising the goal) do NOT un-stop that day's reminders.
+  final Set<String> _goalHitDays = {};
+
   String? _ownerEmail;
   bool _warmed = false;
 
@@ -149,6 +156,7 @@ class WaterStore extends ChangeNotifier {
     _dismissed.clear();
     _dirty.clear();
     _reminderFires.clear();
+    _goalHitDays.clear();
     _ownerEmail = null;
     _warmed = false;
   }
@@ -271,6 +279,15 @@ class WaterStore extends ChangeNotifier {
                 : const []))
           if (f is num) f.toInt(),
       ]);
+    _goalHitDays
+      ..clear()
+      ..addAll([
+        for (final d
+            in (map['goalHitDays'] is List
+                ? map['goalHitDays'] as List
+                : const []))
+          if (d is String) d,
+      ]);
   }
 
   Future<void> _ensureWarmed() async {
@@ -323,6 +340,7 @@ class WaterStore extends ChangeNotifier {
       'dismissed': _dismissed,
       'dirty': _dirty.keys.toList()..sort(),
       'reminderFires': _reminderFires,
+      'goalHitDays': _goalHitDays.toList()..sort(),
     };
   }
 
@@ -452,7 +470,7 @@ class WaterStore extends ChangeNotifier {
         assumedMl += e.amountMl;
       }
     }
-    return WaterDayTotal(
+    final result = WaterDayTotal(
       dayKey: dayKey,
       totalMl: total,
       goalMl: goalForDay(dayKey),
@@ -460,7 +478,19 @@ class WaterStore extends ChangeNotifier {
       assumedCount: assumed,
       assumedMl: assumedMl,
     );
+    // M10 latch: the first computation that sees the goal reached
+    // latches the day for the rest of the day (D5). Memory first;
+    // the persist rides along so a restart keeps the latch.
+    if (result.goalHit && _goalHitDays.add(dayKey) && _warmed) {
+      unawaited(_persist());
+    }
+    return result;
   }
+
+  /// Whether [dayKey]'s goal was reached at any point that day
+  /// (the D5 reminder latch, M10) — edits after the fact do not
+  /// clear it.
+  bool goalHitLatched(String dayKey) => _goalHitDays.contains(dayKey);
 
   WaterDayTotal get today => dayTotal(todayKey);
 
@@ -560,8 +590,21 @@ class WaterStore extends ChangeNotifier {
   /// Puts a deleted entry back exactly (Undo).
   Future<void> restoreEntry(WaterEntry entry) async {
     await _ensureWarmed();
-    _entries[entry.id] = entry;
+    // M13: if the entry's log entry re-derived a replacement while
+    // this one was deleted, the restore REPLACES that replacement
+    // (same logEntryId) — inserting alongside it would double-count
+    // one log entry as two drinks.
     final log = entry.logEntryId;
+    if (log != null) {
+      final replacedDays = <String>{};
+      _entries.removeWhere((id, e) {
+        final match = id != entry.id && e.logEntryId == log;
+        if (match) replacedDays.add(e.tabsDay);
+        return match;
+      });
+      replacedDays.forEach(_markDirty);
+    }
+    _entries[entry.id] = entry;
     if (log != null && _dismissed[log] == entry.sourceFingerprint) {
       _dismissed.remove(log);
     }
@@ -584,17 +627,29 @@ class WaterStore extends ChangeNotifier {
 
   /// Replaces whatever was derived from [logEntryId] with [result]
   /// (null = derive nothing). The log entry itself is never touched.
+  ///
+  /// [expectedOwner] (Dex fix round B2): when the caller captured
+  /// the store's owner at the start of a multi-step pass, a write
+  /// stamped with that owner is REFUSED if the store has since been
+  /// rebound to a different account — a stale pass must never write
+  /// one account's drinks into another account's store.
   Future<void> replaceDerived({
     required String logEntryId,
     required String fingerprint,
     required DateTime loggedAt,
     required WaterParseResult? result,
+    String? expectedOwner,
   }) async {
     await _ensureWarmed();
+    if (expectedOwner != null && expectedOwner != _ownerEmail) return;
     final removedDays = <String>{};
+    String? existingDay;
     _entries.removeWhere((_, e) {
       final match = e.logEntryId == logEntryId;
-      if (match) removedDays.add(e.tabsDay);
+      if (match) {
+        removedDays.add(e.tabsDay);
+        existingDay = e.tabsDay;
+      }
       return match;
     });
     if (_dismissed[logEntryId] != fingerprint) _dismissed.remove(logEntryId);
@@ -603,7 +658,10 @@ class WaterStore extends ChangeNotifier {
       final entry = WaterEntry(
         id: generateUuidV4(),
         timestampMs: loggedAt.millisecondsSinceEpoch,
-        tabsDay: _dayKeyOf(loggedAt),
+        // M15 (D9): a re-derive replaces the drink for the SAME log
+        // entry, whose stored Tabs day is preserved — the day is
+        // never recomputed from the current boundary/timezone.
+        tabsDay: existingDay ?? _dayKeyOf(loggedAt),
         amountMl: result.amountMl,
         amountSource: result.amountSource,
         drinkType: result.drinkType,

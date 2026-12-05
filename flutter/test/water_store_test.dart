@@ -1,5 +1,6 @@
 // Water / Liquid Intake — store, derivation, sync and reminder tests
 // (SPEC "Test plan (app)").
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -66,6 +67,40 @@ class _FakeNotifs implements ReminderNotificationService {
     required bool highImportance,
   }) async {
     if (throwOnSchedule != null) throw throwOnSchedule!;
+    scheduled.add((id, when, body));
+  }
+
+  @override
+  Future<void> cancel(int id) async => cancelled.add(id);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A notification fake whose scheduleOnce can be held open on a gate,
+/// to prove rearms never overlap (M9).
+class _GatedNotifs implements ReminderNotificationService {
+  final List<(int, DateTime, String)> scheduled = [];
+  final List<int> cancelled = [];
+  int inFlight = 0;
+  int maxInFlight = 0;
+  Completer<void>? gate;
+
+  @override
+  Future<void> scheduleOnce({
+    required int id,
+    required String title,
+    required String body,
+    required String channelId,
+    required String channelName,
+    required DateTime when,
+    required bool highImportance,
+  }) async {
+    inFlight++;
+    if (inFlight > maxInFlight) maxInFlight = inFlight;
+    final g = gate;
+    if (g != null) await g.future;
+    inFlight--;
     scheduled.add((id, when, body));
   }
 
@@ -607,6 +642,63 @@ void main() {
         isNot(logEntryFingerprint(entry('e1', 'drank tea'))),
       );
     });
+
+    test(
+      'M12: a stale pass snapshot does not resurrect a Quick Log delete',
+      () async {
+        await outbox.stage(
+          entry('e1', 'drank a glass of water'),
+          serverKnown: false,
+          ownerEmail: owner,
+        );
+        await settle();
+        expect(store.allEntries, hasLength(1));
+        final staleSnapshot = entry('e1', 'drank a glass of water');
+        await outbox.cancel('e1', ownerEmail: owner);
+        await settle();
+        expect(store.allEntries, isEmpty);
+        // The in-flight pass finally reaches its write, still holding
+        // the pre-delete snapshot: the delete must win.
+        await derivation.reconcile([staleSnapshot]);
+        expect(store.allEntries, isEmpty);
+        // An Undo re-stages the entry: it derives again.
+        await outbox.stage(
+          entry('e1', 'drank a glass of water'),
+          serverKnown: false,
+          ownerEmail: owner,
+        );
+        await settle();
+        expect(store.allEntries, hasLength(1));
+      },
+    );
+
+    test(
+      'M14: an edit made while tracking is off replays on re-enable',
+      () async {
+        await outbox.stage(
+          entry('e1', 'drank a glass of water'),
+          serverKnown: false,
+          ownerEmail: owner,
+        );
+        await settle();
+        expect(store.totalForDay('2026-12-05'), 250);
+        await store.setFeatureOn(false);
+        // Edit the drink into a negation while tracking is off.
+        await outbox.stage(
+          entry('e1', "didn't drink any water"),
+          serverKnown: false,
+          ownerEmail: owner,
+        );
+        await settle();
+        expect(store.allEntries, hasLength(1)); // not yet replayed
+        // The edited entry syncs and leaves the outbox entirely.
+        outbox.debugReset();
+        await store.setFeatureOn(true);
+        await settle();
+        // The replay removed the old derived drink.
+        expect(store.allEntries, isEmpty);
+      },
+    );
   });
 
   group('sync (dirty days → POST rows)', () {
@@ -681,6 +773,34 @@ void main() {
       await sync.syncNow();
       expect(calls, 0);
     });
+
+    test(
+      'B3: a session-owner change mid-sync aborts before the next batch',
+      () async {
+        final s = await _store(_Clock(DateTime(2026, 12, 5, 10)));
+        // 367 dirty days → two batches at the 366-row ceiling.
+        for (var i = 0; i < 367; i++) {
+          await _add(s, 100, at: DateTime(2025, 1, 1).add(Duration(days: i)));
+        }
+        expect(s.hasDirtyDays, isTrue);
+        var owner = 'a@example.com';
+        var pushes = 0;
+        final sync = WaterSync(
+          store: s,
+          sessionOwner: () => owner,
+          push: (rows) async {
+            pushes++;
+            // The account switches while the first batch is in
+            // flight (the backend 401-retry hazard).
+            owner = 'b@example.com';
+            return true;
+          },
+        );
+        expect(await sync.syncNow(), isFalse);
+        expect(pushes, 1); // the second batch was never sent
+        expect(s.hasDirtyDays, isTrue); // unsent days stay dirty
+      },
+    );
   });
 
   group('reminders (D5)', () {
@@ -778,6 +898,268 @@ void main() {
           'SCHEDULE_FAILED',
         );
         expect(r.rearm(), throwsA(isA<NotificationServiceException>()));
+      },
+    );
+
+    test(
+      'M9: logging a drink cancels the pending reminder synchronously',
+      () async {
+        final (s, r, n, _) = await setup();
+        r.attach();
+        addTearDown(r.detach);
+        await r.rearm();
+        expect(n.scheduled, hasLength(1));
+        final cancelsAfterArm = n.cancelled.length;
+        // The drink log must issue the cancel NOW — before the
+        // debounce timer could possibly run.
+        await _add(s, 250);
+        expect(n.cancelled.length, greaterThan(cancelsAfterArm));
+        expect(n.cancelled.last, WaterReminders.notificationId);
+      },
+    );
+
+    test('M9: concurrent rearms never overlap scheduleOnce calls', () async {
+      final (s, _, _, _) = await setup();
+      final n = _GatedNotifs();
+      final r = WaterReminders(store: s, notifications: n);
+      n.gate = Completer<void>();
+      final first = r.rearm();
+      // Wait until the first scheduleOnce is actually in flight.
+      while (n.inFlight == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      final second = r.rearm();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(n.maxInFlight, 1); // the second rearm is still queued
+      n.gate!.complete();
+      await first;
+      await second;
+      expect(n.maxInFlight, 1);
+      expect(n.scheduled, hasLength(2));
+    });
+
+    test(
+      'M10: the goal-reached stop latches for the rest of the day (D5)',
+      () async {
+        final disk = _Disk();
+        final clock = _Clock(DateTime(2026, 12, 5, 10));
+        final s = await _store(clock, disk: disk);
+        await s.setReminder(
+          const WaterReminderSettings(
+            enabled: true,
+            intervalHours: 3,
+            windowStartMinutes: 9 * 60,
+            windowEndMinutes: 21 * 60,
+          ),
+        );
+        await s.setGoal(500);
+        final e = await _add(s, 500);
+        final n = _FakeNotifs();
+        final r = WaterReminders(store: s, notifications: n);
+        expect(await r.rearm(), isNull); // goal reached
+        // Deleting the drink drops the total below the goal — the
+        // day stays stopped anyway.
+        await s.deleteEntry(e.id);
+        expect(s.today.goalHit, isFalse);
+        expect(await r.rearm(), isNull);
+        // Raising the goal does not re-arm either.
+        await s.setGoal(5000);
+        await _add(s, 250);
+        expect(await r.rearm(), isNull);
+        // The latch persists across a reload.
+        final s2 = await _store(clock, disk: disk);
+        expect(s2.goalHitLatched('2026-12-05'), isTrue);
+      },
+    );
+
+    test('M17: overnight windows (22:00–06:00) arm correctly', () async {
+      final (s, r, _, clock) = await setup();
+      await s.setReminder(
+        const WaterReminderSettings(
+          enabled: true,
+          intervalHours: 3,
+          windowStartMinutes: 22 * 60,
+          windowEndMinutes: 6 * 60,
+        ),
+      );
+      // Evening: now + interval lands inside tonight's window.
+      clock.now = DateTime(2026, 12, 5, 20);
+      expect(r.nextFireAt(clock.now), DateTime(2026, 12, 5, 23));
+      // Early hours: still inside last night's window.
+      clock.now = DateTime(2026, 12, 5, 2);
+      expect(r.nextFireAt(clock.now), DateTime(2026, 12, 5, 5));
+      // After last night's window closed: tonight's start is next.
+      clock.now = DateTime(2026, 12, 5, 4);
+      expect(r.nextFireAt(clock.now), DateTime(2026, 12, 5, 22));
+    });
+  });
+
+  group('Dex fix round — store / derivation blockers', () {
+    test(
+      'B2 (store): replaceDerived refuses a write stamped with a stale owner',
+      () async {
+        final s = await _store(
+          _Clock(DateTime(2026, 12, 5, 10)),
+          owner: 'a@example.com',
+        );
+        const glass = WaterParseResult(
+          amountMl: 250,
+          amountSource: AmountSource.serving,
+          drinkType: DrinkType.water,
+        );
+        await s.replaceDerived(
+          logEntryId: 'e1',
+          fingerprint: 'f1',
+          loggedAt: DateTime(2026, 12, 5, 9),
+          result: glass,
+          expectedOwner: 'a@example.com',
+        );
+        expect(s.allEntries, hasLength(1));
+        // Account B signs in; the store is rebound.
+        await s.clearIfOwnerMismatch('b@example.com');
+        // A stale pass still stamping account A is refused.
+        await s.replaceDerived(
+          logEntryId: 'e2',
+          fingerprint: 'f2',
+          loggedAt: DateTime(2026, 12, 5, 9),
+          result: glass,
+          expectedOwner: 'a@example.com',
+        );
+        expect(s.allEntries, isEmpty);
+        // A write stamped with the CURRENT owner lands.
+        await s.replaceDerived(
+          logEntryId: 'e2',
+          fingerprint: 'f2',
+          loggedAt: DateTime(2026, 12, 5, 9),
+          result: glass,
+          expectedOwner: 'b@example.com',
+        );
+        expect(s.allEntries, hasLength(1));
+      },
+    );
+
+    test(
+      'B2 (derivation): a mid-pass account switch aborts the pass',
+      () async {
+        final disk = _Disk();
+        late WaterStore s;
+        var flipped = false;
+        Future<void> write(String k, String v) async {
+          disk.data[k] = v;
+          if (!flipped) {
+            flipped = true;
+            // Account B signs in while the pass is writing entry 1.
+            await s.clearIfOwnerMismatch('b@example.com');
+          }
+        }
+
+        s = WaterStore.testInstance(
+          clock: () => DateTime(2026, 12, 5, 10),
+          dayKeyOf: tabsDayFormat,
+        );
+        s.debugSetStore(read: disk.read, write: write, delete: disk.delete);
+        await s.warmFromDisk(currentEmail: 'a@example.com');
+        final outbox = LogEntryOutbox.instance;
+        outbox.debugReset();
+        addTearDown(outbox.debugReset);
+        final derivation = WaterDerivation(store: s, outbox: outbox);
+        QuickLogEntry entry(String id) => QuickLogEntry(
+          id: id,
+          categoryId: 'c1',
+          body: 'drank a glass of water',
+          chips: '',
+          manualText: 'drank a glass of water',
+          timestamp: DateTime(2026, 12, 5, 9).millisecondsSinceEpoch,
+        );
+        await derivation.reconcile([entry('e1'), entry('e2')]);
+        expect(s.ownerEmail, 'b@example.com');
+        // Nothing of account A's remains, and e2 was never written
+        // into account B's store.
+        expect(s.allEntries, isEmpty);
+      },
+    );
+
+    test(
+      'M13: Undo after a re-derive replaces the replacement (no double-count)',
+      () async {
+        final s = await _store(_Clock(DateTime(2026, 12, 5, 10)));
+        const r1 = WaterParseResult(
+          amountMl: 250,
+          amountSource: AmountSource.serving,
+          drinkType: DrinkType.water,
+        );
+        await s.replaceDerived(
+          logEntryId: 'e1',
+          fingerprint: 'f1',
+          loggedAt: DateTime(2026, 12, 5, 9),
+          result: r1,
+        );
+        final original = s.allEntries.single;
+        final removed = await s.deleteEntry(original.id);
+        // The log entry is edited; reconcile derives a replacement
+        // with a new id for the same log entry.
+        await s.replaceDerived(
+          logEntryId: 'e1',
+          fingerprint: 'f2',
+          loggedAt: DateTime(2026, 12, 5, 9),
+          result: const WaterParseResult(
+            amountMl: 500,
+            amountSource: AmountSource.serving,
+            drinkType: DrinkType.water,
+          ),
+        );
+        expect(s.allEntries, hasLength(1));
+        // Undo restores the deleted drink INSTEAD OF the replacement.
+        await s.restoreEntry(removed!);
+        expect(s.allEntries, hasLength(1));
+        expect(s.allEntries.single.id, original.id);
+        expect(s.today.totalMl, 250);
+      },
+    );
+
+    test(
+      'M15: replaceDerived preserves the stored Tabs day on a text edit (D9)',
+      () async {
+        final disk = _Disk();
+        var dayShift = 0;
+        final s = WaterStore.testInstance(
+          clock: () => DateTime(2026, 12, 5, 10),
+          dayKeyOf: (t) => tabsDayFormat(t.subtract(Duration(days: dayShift))),
+        );
+        s.debugSetStore(
+          read: disk.read,
+          write: disk.write,
+          delete: disk.delete,
+        );
+        await s.warmFromDisk(currentEmail: 'me@example.com');
+        const r1 = WaterParseResult(
+          amountMl: 250,
+          amountSource: AmountSource.serving,
+          drinkType: DrinkType.water,
+        );
+        await s.replaceDerived(
+          logEntryId: 'e1',
+          fingerprint: 'f1',
+          loggedAt: DateTime(2026, 12, 5, 9),
+          result: r1,
+        );
+        expect(s.allEntries.single.tabsDay, '2026-12-05');
+        // The boundary rule moves: the same instant would now bucket
+        // to the previous day. A text edit must NOT move the drink.
+        dayShift = 1;
+        await s.replaceDerived(
+          logEntryId: 'e1',
+          fingerprint: 'f2',
+          loggedAt: DateTime(2026, 12, 5, 9),
+          result: const WaterParseResult(
+            amountMl: 500,
+            amountSource: AmountSource.stated,
+            drinkType: DrinkType.water,
+          ),
+        );
+        expect(s.allEntries.single.tabsDay, '2026-12-05');
+        expect(s.totalForDay('2026-12-05'), 500);
+        expect(s.totalForDay('2026-12-04'), 0);
       },
     );
   });

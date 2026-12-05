@@ -89,10 +89,25 @@ class WaterDerivation {
   Future<void>? _running;
   bool _rerun = false;
 
+  /// Log entry ids a delete funnel reported (Dex fix round M12). A
+  /// reconcile pass holding an older snapshot re-checks this set at
+  /// write time: a source deleted mid-pass is never re-derived.
+  final Set<String> _deletedIds = {};
+
+  /// Latest version of each log entry seen while tracking was off
+  /// (Dex fix round M14). An edit made while off still stages and
+  /// syncs (the entry can even leave the outbox confirmed); the
+  /// derivation keeps its copy so re-enabling can replay it.
+  final Map<String, QuickLogEntry> _deferredWhileOff = {};
+
+  bool _featureWasEnabled = true;
+
   void attach() {
     if (_attached) return;
     _attached = true;
+    _featureWasEnabled = store.featureEnabled;
     outbox.addListener(_onOutboxChanged);
+    store.addListener(_onStoreChanged);
     LogEntryOutbox.deletionListeners.add(_onDeleted);
     _onOutboxChanged(); // on start
   }
@@ -101,7 +116,20 @@ class WaterDerivation {
     if (!_attached) return;
     _attached = false;
     outbox.removeListener(_onOutboxChanged);
+    store.removeListener(_onStoreChanged);
     LogEntryOutbox.deletionListeners.remove(_onDeleted);
+  }
+
+  /// M14: re-enabling the feature replays everything seen while it
+  /// was off (plus whatever the outbox still holds) in one full
+  /// reconcile — an edit from a drink to a negation while off must
+  /// remove the old derived drink.
+  void _onStoreChanged() {
+    if (!_attached) return;
+    final enabled = store.featureEnabled;
+    final was = _featureWasEnabled;
+    _featureWasEnabled = enabled;
+    if (enabled && !was) _onOutboxChanged();
   }
 
   /// Coalesces bursts of outbox notifications into one pass (a
@@ -118,6 +146,8 @@ class WaterDerivation {
 
   void _onDeleted(String logEntryId) {
     if (!_attached) return;
+    _deletedIds.add(logEntryId);
+    _deferredWhileOff.remove(logEntryId);
     unawaited(store.removeDerived(logEntryId));
   }
 
@@ -145,19 +175,52 @@ class WaterDerivation {
   }
 
   /// Reconciles [entries] against the derived drinks (exposed for
-  /// tests). Feature off → nothing is derived (D12).
+  /// tests). Feature off → nothing is derived (D12), but the latest
+  /// version of each entry is remembered for the re-enable replay
+  /// (M14).
   Future<void> reconcile(Iterable<QuickLogEntry> entries) async {
-    if (!store.featureEnabled) return;
-    for (final e in entries) {
+    if (!store.featureEnabled) {
+      for (final e in entries) {
+        _deferredWhileOff[e.id] = e;
+      }
+      return;
+    }
+    // M14: fold in everything seen while the feature was off; the
+    // current outbox version wins over the remembered one.
+    final work = <String, QuickLogEntry>{
+      ..._deferredWhileOff,
+      for (final e in entries) e.id: e,
+    };
+    _deferredWhileOff.clear();
+    // B2: the store's owner at pass start. If the account changes
+    // mid-pass, the pass aborts before its next write — account A's
+    // drinks must never land in account B's store.
+    final ownerAtStart = store.ownerEmail;
+    for (final e in work.values) {
+      if (store.ownerEmail != ownerAtStart) return;
       final fp = logEntryFingerprint(e);
       if (store.derivedFingerprint(e.id) == fp) continue;
       if (store.dismissedFingerprint(e.id) == fp) continue;
+      // M12: re-check the source's CURRENT state at write time, not
+      // the pass-start snapshot. A delete reported mid-pass wins;
+      // a newer staged version supersedes this snapshot (its own
+      // pass will derive it).
+      final current = outbox.recordFor(e.id);
+      if (current != null) {
+        _deletedIds.remove(e.id);
+        if (logEntryFingerprint(current.entry) != fp) continue;
+      } else if (_deletedIds.contains(e.id)) {
+        await store.removeDerived(e.id);
+        continue;
+      }
       final result = deriveDrink(e, store.servings);
+      if (store.ownerEmail != ownerAtStart) return;
       await store.replaceDerived(
         logEntryId: e.id,
         fingerprint: fp,
         loggedAt: DateTime.fromMillisecondsSinceEpoch(e.timestamp),
         result: result,
+        expectedOwner: ownerAtStart,
       );
     }
   }
