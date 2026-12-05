@@ -67,6 +67,14 @@ class LabsDocumentRouter {
   /// Whether Labs exists for this account (ACCEPTANCE A1). Routing to
   /// a feature the user cannot see would strand the document; with
   /// Labs off, today's behavior is unchanged (DRAFT-STATUS R2).
+  ///
+  /// GATE FIX (Dec 4, 2026): callers that already hold a backend MUST
+  /// bind this to that instance (`LabsGate.isEnabled(backend: …)`).
+  /// The default evaluates the gate through a NEW default
+  /// [TabsBackend] — a different secure-storage session and HTTP
+  /// client than the caller's flow — whose async legs can stall a
+  /// flow that is awaiting the decision (the VC 100235 gate failure:
+  /// both Settings document flows wedged behind it in the r65 tests).
   final Future<bool> Function() labsEnabled;
 
   LabsDocumentRouter({this.reader, Future<bool> Function()? labsEnabled})
