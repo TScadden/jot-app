@@ -503,12 +503,21 @@ class _LabsBatchImportScreenState extends State<LabsBatchImportScreen> {
       );
 }
 
-class _BatchRow extends StatelessWidget {
+class _BatchRow extends StatefulWidget {
   final _BatchItem item;
   final String label;
   final VoidCallback onTap;
   const _BatchRow({super.key, required this.item, required this.label,
       required this.onTap});
+
+  @override
+  State<_BatchRow> createState() => _BatchRowState();
+}
+
+class _BatchRowState extends State<_BatchRow> {
+  bool _expanded = false;
+
+  _BatchItem get item => widget.item;
 
   bool get _tappable =>
       item.state == LabsBatchItemState.saveFailed ||
@@ -526,7 +535,7 @@ class _BatchRow extends StatelessWidget {
             // For a save failure the ROW ITSELF is the retry tap
             // target (Juno item 7); for an imported file it opens
             // the report detail. All other states are inert.
-            onTap: _tappable ? onTap : null,
+            onTap: _tappable ? widget.onTap : null,
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: Row(
@@ -554,7 +563,7 @@ class _BatchRow extends StatelessWidget {
                                 fontWeight: FontWeight.w600,
                                 color: NotelColors.textPrimary)),
                         const SizedBox(height: 2),
-                        Text(label,
+                        Text(widget.label,
                             style: TextStyle(
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w600,
@@ -580,31 +589,47 @@ class _BatchRow extends StatelessWidget {
               ),
             ),
           ),
-          if (item.lookLines.isNotEmpty)
-            ExpansionTile(
-              title: Text(LabsCopy.needsALook(item.lookLines.length),
-                  style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: NotelColors.warning)),
-              iconColor: NotelColors.warning,
-              collapsedIconColor: NotelColors.warning,
-              children: [
-                for (final line in item.lookLines)
-                  Padding(
-                    padding:
-                        const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(line,
+          if (item.lookLines.isNotEmpty) ...[
+            // B2 expansion, hand-rolled: an ExpansionTile's ListTile
+            // paints on the nearest Material ancestor, which the
+            // LabCard's decorated box hides (framework assertion).
+            InkWell(
+              onTap: () => setState(() => _expanded = !_expanded),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                          LabsCopy.needsALook(item.lookLines.length),
                           style: TextStyle(
-                              fontSize: 12.5,
-                              height: 1.4,
-                              color: NotelColors.textPrimary)),
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: NotelColors.warning)),
                     ),
-                  ),
-              ],
+                    Icon(
+                      _expanded ? Icons.expand_less : Icons.expand_more,
+                      size: 20,
+                      color: NotelColors.warning,
+                    ),
+                  ],
+                ),
+              ),
             ),
+            if (_expanded)
+              for (final line in item.lookLines)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(line,
+                        style: TextStyle(
+                            fontSize: 12.5,
+                            height: 1.4,
+                            color: NotelColors.textPrimary)),
+                  ),
+                ),
+          ],
         ],
       ),
     );

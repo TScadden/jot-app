@@ -205,7 +205,10 @@ class _LabsPickSheetState extends State<LabsPickSheet> {
       ),
       padding: EdgeInsets.fromLTRB(
           20, 10, 20, 22 + MediaQuery.of(context).viewPadding.bottom),
-      child: Column(
+      // Scrollable: a full batch selection (20 files) plus the notes
+      // and actions can exceed a short screen's height.
+      child: SingleChildScrollView(
+        child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -288,6 +291,7 @@ class _LabsPickSheetState extends State<LabsPickSheet> {
             ),
           ),
         ],
+        ),
       ),
     );
   }
