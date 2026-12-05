@@ -634,6 +634,7 @@ void main() {
         'goal_hit': true,
         'entry_count': 2,
         'assumed_count': 1,
+        'assumed_ml': 600,
       });
       expect(rows['2026-12-04']!['goal_ml'], isNull);
       expect(rows['2026-12-04']!['goal_hit'], isFalse);
