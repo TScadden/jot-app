@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/clinician_report.dart';
 import 'package:tabs_lab/src/data/clinician_report_pdf.dart';
+import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart';
@@ -491,12 +492,44 @@ void main() {
               '(2026-10-03 to 2026-11-12). '));
     });
 
+    // HEART RIDER 3 (Dec 5, 2026): the capture's spike leg is
+    // the chunked day-walk now — the monolithic counts read is
+    // never called, the walk's REACH (its earliest range read)
+    // is the window observable, and the backfill flag is set by
+    // the no-deep-due rule (A6). The captures below inject a
+    // warmed coverage store so the walk's marks land.
     Future<({_SpikeHc hc, HealthHistoryStore store})> capture(
-        _SpikeHc hc, HealthHistoryStore store) async {
+        _SpikeHc hc, HealthHistoryStore store,
+        {HcCoverageStore? coverage}) async {
       final sync = HealthHistorySync.withDeps(
-          hc: hc, store: store, now: () => _now);
+          hc: hc, store: store, now: () => _now, coverageStore: coverage);
       await sync.captureFromHealthConnect(force: true);
       return (hc: hc, store: store);
+    }
+
+    Future<HcCoverageStore> freshCoverage() async {
+      final disk = <String, String>{};
+      final store = HcCoverageStore.testInstance();
+      store.debugSetStore(
+        read: (k) async => disk[k],
+        write: (k, v) async => disk[k] = v,
+        delete: (k) async => disk.remove(k),
+      );
+      await store.warmFromDisk(currentEmail: 'a@b.c');
+      return store;
+    }
+
+    /// How far back (in calendar days before [_now]) the walk
+    /// reached: today minus the earliest range-read start.
+    int walkReachDays(_SpikeHc hc) {
+      var earliest = _now.millisecondsSinceEpoch;
+      for (final startMs in hc.rangeStarts) {
+        if (startMs < earliest) earliest = startMs;
+      }
+      final e = DateTime.fromMillisecondsSinceEpoch(earliest);
+      return DateTime.utc(_now.year, _now.month, _now.day)
+          .difference(DateTime.utc(e.year, e.month, e.day))
+          .inDays;
     }
 
     HealthHistoryStore freshStore() {
@@ -511,7 +544,7 @@ void main() {
     }
 
     test('a non-empty store without a completed spike backfill '
-        'still reads the full 180 days (the old isFirst collapse)',
+        'still walks the full 180 days (the old isFirst collapse)',
         () async {
       final store = freshStore();
       // Sibling data lands first — under the old rule this alone
@@ -520,30 +553,46 @@ void main() {
         DailyBiometrics(date: '2026-11-01', sleepMinutes: 420),
       ]);
       final hc = _SpikeHc();
-      await capture(hc, store);
-      expect(hc.spikeWindows, [180]);
+      await capture(hc, store, coverage: await freshCoverage());
+      // The counts read is never called; the WALK reaches the
+      // full 180 days.
+      expect(hc.spikeWindows, isEmpty);
+      expect(walkReachDays(hc), 179);
       expect(store.spikeBackfillComplete, isTrue,
-          reason: 'the clean full-window read stamps the flag');
+          reason: 'the clean full-window walk drained every '
+              'deep due day, so the flag stamps (A6)');
     });
 
-    test('after a clean backfill the routine window is 31',
+    test('after a clean backfill the routine walk window is 31',
         () async {
       final store = freshStore();
+      final coverage = await freshCoverage();
       final hc = _SpikeHc();
-      await capture(hc, store);
-      await capture(hc, store);
-      expect(hc.spikeWindows, [180, 31]);
+      await capture(hc, store, coverage: coverage);
+      expect(walkReachDays(hc), 179);
+      hc.rangeStarts.clear();
+      await capture(hc, store, coverage: coverage);
+      expect(hc.spikeWindows, isEmpty);
+      expect(walkReachDays(hc), 30,
+          reason: 'the second walk reaches only the routine '
+              '31-day window (today + 30 back)');
     });
 
-    test('a failed spike read leaves the flag unset and the '
-        'next capture re-reads 180', () async {
+    test('a failed spike walk leaves the flag unset and the '
+        'next capture re-walks 180', () async {
       final store = freshStore();
+      final coverage = await freshCoverage();
       final hc = _SpikeHc()..spikeFails = true;
-      await capture(hc, store);
+      await capture(hc, store, coverage: coverage);
       expect(store.spikeBackfillComplete, isFalse);
+      expect(walkReachDays(hc), 179);
       hc.spikeFails = false;
-      await capture(hc, store);
-      expect(hc.spikeWindows, [180, 180]);
+      hc.rangeStarts.clear();
+      await capture(hc, store, coverage: coverage);
+      expect(hc.spikeWindows, isEmpty);
+      expect(walkReachDays(hc), 179,
+          reason: 'the flag never set, so the walk still '
+              'reaches the full window');
       expect(store.spikeBackfillComplete, isTrue);
     });
   });
@@ -713,6 +762,7 @@ void main() {
 /// Spike backfill capture behaviour (P4, capture layer).
 class _SpikeHc extends HealthConnectService {
   final List<int> spikeWindows = [];
+  final List<int> rangeStarts = [];
   bool spikeFails = false;
 
   @override
@@ -740,5 +790,22 @@ class _SpikeHc extends HealthConnectService {
       return const [];
     }
     return const [];
+  }
+
+  /// HEART RIDER 3: the walk's range read — records every
+  /// window start (the walk-reach observable) and fails every
+  /// window while [spikeFails] is set.
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
+      {required int startMs, required int endMs}) async {
+    rangeStarts.add(startMs);
+    if (spikeFails) {
+      return HcReadOutcome<List<HrSample>>(
+        value: const [],
+        errorCode: 'HR_SAMPLES_READ_FAILED',
+        errorDetails: 'IOException',
+      );
+    }
+    return const HcReadOutcome<List<HrSample>>(value: []);
   }
 }

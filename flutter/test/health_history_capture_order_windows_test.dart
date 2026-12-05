@@ -162,10 +162,15 @@ void main() {
         'and spikes', () async {
       final run = await _runCapture();
       // Exact order: score-critical reads first, siblings last.
-      expect(run.hc.order, ['restingHr', 'sleep', 'hrv', 'calories', 'spikes']);
+      expect(run.hc.order, ['restingHr', 'sleep', 'hrv', 'calories']);
+      // HEART RIDER 3 (F1): the monolithic spike-counts read is
+      // retired from the capture — it is never invoked, in any
+      // order (the chunked day-walk is the sole spike writer).
+      expect(run.hc.order, isNot(contains('spikes')));
+      expect(run.hc.windows['spikes'], isNull);
       // The spec form of the same claim, stated directly.
       for (final critical in ['restingHr', 'sleep', 'hrv']) {
-        for (final sibling in ['calories', 'spikes']) {
+        for (final sibling in ['calories']) {
           expect(
             run.hc.order.indexOf(critical),
             lessThan(run.hc.order.indexOf(sibling)),
@@ -182,8 +187,10 @@ void main() {
       expect(run.hc.windows['restingHr'], 180);
       expect(run.hc.windows['calories'], 180);
       expect(run.hc.windows['sleep'], 90);
-      // Unchanged legs: first-capture windows as before.
-      expect(run.hc.windows['spikes'], 180);
+      // Unchanged legs: first-capture windows as before. (The
+      // spike leg's window is the day-walk's now — HEART RIDER 3
+      // retired the window-shaped counts read it used to pin.)
+      expect(run.hc.windows['spikes'], isNull);
       expect(run.hc.windows['hrv'], 90);
     });
 
@@ -198,7 +205,7 @@ void main() {
       expect(run.hc.windows['calories'], 31);
       expect(run.hc.windows['sleep'], 31);
       // Unchanged legs: routine windows as before.
-      expect(run.hc.windows['spikes'], 31);
+      expect(run.hc.windows['spikes'], isNull);
       expect(run.hc.windows['hrv'], 31);
     });
 
@@ -212,7 +219,7 @@ void main() {
       expect(run.hc.windows['restingHr'], 62);
       expect(run.hc.windows['calories'], 62);
       expect(run.hc.windows['sleep'], 62);
-      expect(run.hc.windows['spikes'], 31);
+      expect(run.hc.windows['spikes'], isNull);
       expect(run.hc.windows['hrv'], 31);
     });
 
@@ -226,7 +233,7 @@ void main() {
       expect(run.hc.windows['restingHr'], 180);
       expect(run.hc.windows['calories'], 180);
       expect(run.hc.windows['sleep'], 90);
-      expect(run.hc.windows['spikes'], 31);
+      expect(run.hc.windows['spikes'], isNull);
       expect(run.hc.windows['hrv'], 31);
     });
 
@@ -246,7 +253,7 @@ void main() {
       expect(run.hc.windows['calories'], 103);
       expect(run.hc.windows['sleep'], 90);
       // Unchanged legs: routine windows as before.
-      expect(run.hc.windows['spikes'], 31);
+      expect(run.hc.windows['spikes'], isNull);
       expect(run.hc.windows['hrv'], 31);
     });
 
@@ -264,7 +271,7 @@ void main() {
       expect(run.hc.windows['calories'], 31);
       expect(run.hc.windows['sleep'], 31);
       // Unchanged legs: routine windows as before.
-      expect(run.hc.windows['spikes'], 31);
+      expect(run.hc.windows['spikes'], isNull);
       expect(run.hc.windows['hrv'], 31);
     });
 

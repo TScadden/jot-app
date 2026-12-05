@@ -348,5 +348,32 @@ void main() {
       expect(HcPassDiagnostics.fromJson(record.toJson())!.perType['sleep'],
           const HcPassTypeCounts(due: 90, read: 0, failed: 90));
     });
+
+    test(
+        'pass diagnostics deferred count round-trips, and a '
+        'pre-Rider-3 record without the field decodes as 0 '
+        '(HEART RIDER 3, F3)', () async {
+      const record = HcPassDiagnostics(atMs: 123457, perType: {
+        'spikeSummary':
+            HcPassTypeCounts(due: 24, read: 11, failed: 4, deferred: 9),
+      });
+      final roundTripped =
+          HcPassDiagnostics.fromJson(record.toJson())!.perType['spikeSummary'];
+      expect(
+          roundTripped,
+          const HcPassTypeCounts(
+              due: 24, read: 11, failed: 4, deferred: 9));
+
+      // A blob written before the deferred field existed.
+      final legacy = HcPassDiagnostics.fromJson({
+        'marker': 'HC_DUE_PASS',
+        'atMs': 123458,
+        'perType': {
+          'spikeSummary': {'due': 24, 'read': 11, 'failed': 13},
+        },
+      })!;
+      expect(legacy.perType['spikeSummary']!.deferred, 0);
+      expect(legacy.perType['spikeSummary']!.failed, 13);
+    });
   });
 }

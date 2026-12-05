@@ -142,7 +142,8 @@ void main() {
     // Failed day: prior summary stands byte-for-byte.
     expect(all['2026-11-12']!.maxHrBpm, 135);
     expect(all['2026-11-12']!.minutesOver100, 9);
-    // The counts path is untouched by the leg's failure.
+    // The count for a clean day lands from the walk itself
+    // (HEART RIDER 3: the walk is the sole count writer).
     expect(all['2026-11-19']!.spikeCount, 1);
 
     // The leg left its OWN diagnostics trace: partial, with the
@@ -152,12 +153,17 @@ void main() {
     expect(diag!.errorCode, isNull);
     expect(diag.partialCode, 'SPIKE_SUMMARY_PARTIAL');
     expect(diag.dayCount, 3);
-    // …and it did NOT claim the counts leg's `spikes` entry.
-    expect(store.lastCaptureDiagnostics['spikes'], isNull);
+    // HEART RIDER 3 (F1): the walk now also feeds the `spikes`
+    // entry — as a partial (clean days + one failed day), the
+    // partial code riding the entry's code slot per the B-02
+    // failures-map contract.
+    expect(store.lastCaptureDiagnostics['spikes']?.errorCode,
+        'SPIKE_SUMMARY_PARTIAL');
   });
 
-  test('every day failing: capture still succeeds, counts still '
-      'land, diagnostics carry the failure code', () async {
+  test('every day failing: capture still succeeds, no counts '
+      'land (HEART RIDER 3: the walk is the only count writer), '
+      'diagnostics carry the failure code', () async {
     final values = <String, String>{};
     final store = await _memStore(values);
     final hc = _ChunkedHc(
@@ -169,13 +175,20 @@ void main() {
     );
     expect(await _sync(hc, store).capture(force: true), isTrue);
     final all = await store.readAll();
-    expect(all['2026-11-19']!.spikeCount, 1); // counts path intact
-    expect(all['2026-11-19']!.maxHrBpm, isNull); // nothing filled
+    // Nothing landed for the failed day: no summary AND no
+    // count — a count is written only for a fully clean day
+    // (anti-understatement), and the retired counts read no
+    // longer backstops a failed walk.
+    expect(all['2026-11-19']?.spikeCount, isNull);
+    expect(all['2026-11-19']?.maxHrBpm, isNull); // nothing filled
     final diag = store.lastCaptureDiagnostics['spikeSummary'];
     expect(diag, isNotNull);
     expect(diag!.errorCode, 'HR_SAMPLES_READ_FAILED');
     expect(diag.partialCode, isNull);
     expect(diag.dayCount, 0);
+    // The `spikes` entry is fed from the same walk outcome.
+    expect(store.lastCaptureDiagnostics['spikes']?.errorCode,
+        'HR_SAMPLES_READ_FAILED');
   });
 
   test('a day that TIMES OUT degrades like a failed day: its '
@@ -202,9 +215,10 @@ void main() {
     expect(diag.dayCount, 1);
   });
 
-  test('F6 REGRESSION: the monolithic counts read yields nothing '
-      '(the post-PR-#215 background regime) — the summary leg\'s '
-      'own count still lands for its clean days', () async {
+  test('F6 REGRESSION, Rider-3 form: the monolithic counts read '
+      'is retired from the capture — the walk\'s own count lands '
+      'for its clean days and the counts read is never consulted',
+      () async {
     final values = <String, String>{};
     final store = await _memStore(values);
     final nov5 = DateTime(2026, 11, 5);
@@ -222,14 +236,14 @@ void main() {
     expect(await _sync(hc, store).capture(force: true), isTrue);
 
     final all = await store.readAll();
-    // The counts leg recorded its failure…
-    final spikesDiag = store.lastCaptureDiagnostics['spikes'];
-    expect(spikesDiag, isNotNull);
-    expect(spikesDiag!.errorCode, 'READ_TIMEOUT');
-    // …but the stored counts are the Dart walk's, written by the
-    // summary leg — the Nov 30 – Dec 2 production signature
-    // (summary fields present, spikeCount null) cannot recur from
-    // a counts-leg failure alone.
+    // The counts read was never consulted (it would have failed
+    // with READ_TIMEOUT) and no `spikes` failure is recorded —
+    // the walk's clean outcome owns the entry now.
+    expect(hc.countsOutcomeCalls, 0);
+    expect(store.lastCaptureDiagnostics['spikes'], isNull);
+    // The stored counts are the Dart walk's — the Nov 30 – Dec 2
+    // production signature (summary fields present, spikeCount
+    // null) cannot recur from a counts-leg failure alone.
     expect(all['2026-11-05']!.spikeCount, 2);
     expect(all['2026-11-19']!.spikeCount, 1);
     expect(all['2026-11-05']!.maxHrBpm, 118);
@@ -360,13 +374,17 @@ class _ChunkedHc extends HealthConnectService {
 class _CountsDownHc extends _ChunkedHc {
   _CountsDownHc({required super.samples});
 
+  int countsOutcomeCalls = 0;
+
   @override
   Future<HcReadOutcome<List<({String date, int count})>>>
-      readSpikeCountsWithOutcome(int days) async =>
-          HcReadOutcome<List<({String date, int count})>>(
-            value: const [],
-            errorCode: 'READ_TIMEOUT',
-            errorDetails:
-                'Health Connect did not respond in time. Please try again.',
-          );
+      readSpikeCountsWithOutcome(int days) async {
+    countsOutcomeCalls++;
+    return HcReadOutcome<List<({String date, int count})>>(
+      value: const [],
+      errorCode: 'READ_TIMEOUT',
+      errorDetails:
+          'Health Connect did not respond in time. Please try again.',
+    );
+  }
 }

@@ -122,8 +122,12 @@ class _Rig {
     );
   }
 
-  /// Close every spikeSummary day in the 31-day sweep EXCEPT
+  /// Close every spike day in the 31-day sweep EXCEPT
   /// [keepDue], so the walk's due set is exactly [keepDue].
+  /// HEART RIDER 3 (F1): the walk set is the UNION of the
+  /// spikeSummary and spikeCounts due sets, so both types are
+  /// closed here — closing only spikeSummary would leave every
+  /// sweep day counts-due and in the walk.
   Future<void> closeAllExcept(Set<String> keepDue) async {
     final dates = <String>{
       for (var i = 30; i >= 0; i--)
@@ -132,6 +136,12 @@ class _Rig {
     await coverage.markRead(
       dates: dates,
       type: 'spikeSummary',
+      readAtMs: now.millisecondsSinceEpoch,
+      now: now,
+    );
+    await coverage.markRead(
+      dates: dates,
+      type: 'spikeCounts',
       readAtMs: now.millisecondsSinceEpoch,
       now: now,
     );

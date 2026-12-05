@@ -1,7 +1,9 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/health_data.dart' show HrSample;
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/metrics_csv_import.dart';
@@ -55,6 +57,19 @@ class _FakeHc extends HealthConnectService {
     calls.add('spikes$days');
     spikeDayArgs.add(days);
     return spikes;
+  }
+
+  /// HEART RIDER 3: the spike leg is the day-walk — record its
+  /// window starts (the reach observable). Clean + empty,
+  /// exactly what the unhandled-channel null already produced
+  /// for this fake's captures.
+  final List<int> rangeStarts = [];
+
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
+      {required int startMs, required int endMs}) async {
+    rangeStarts.add(startMs);
+    return const HcReadOutcome<List<HrSample>>(value: []);
   }
 
   @override
@@ -354,12 +369,36 @@ void main() {
       final hc = _FakeHc();
       hc.hr = const [(date: '2026-10-16', bpm: 63)];
       var now = DateTime(2026, 10, 16, 12);
-      final sync =
-          HealthHistorySync.withDeps(hc: hc, store: store, now: () => now);
+      // HEART RIDER 3: the spike window is the day-walk's reach
+      // now (the counts read is retired — spikeDayArgs must stay
+      // empty), and the backfill flag completes through the
+      // coverage marks, so the sync gets a warmed coverage
+      // store for them to land in.
+      final covDisk = <String, String>{};
+      final coverage = HcCoverageStore.testInstance();
+      coverage.debugSetStore(
+        read: (k) async => covDisk[k],
+        write: (k, v) async => covDisk[k] = v,
+        delete: (k) async => covDisk.remove(k),
+      );
+      await coverage.warmFromDisk(currentEmail: 'a@b.c');
+      final sync = HealthHistorySync.withDeps(
+          hc: hc, store: store, now: () => now, coverageStore: coverage);
+      int reachDays() {
+        var earliest = now.millisecondsSinceEpoch;
+        for (final startMs in hc.rangeStarts) {
+          if (startMs < earliest) earliest = startMs;
+        }
+        final e = DateTime.fromMillisecondsSinceEpoch(earliest);
+        return DateTime.utc(now.year, now.month, now.day)
+            .difference(DateTime.utc(e.year, e.month, e.day))
+            .inDays;
+      }
 
       // First-ever capture on an empty store runs even unforced.
       expect(await sync.captureFromHealthConnect(), isTrue);
-      expect(hc.spikeDayArgs, [180]);
+      expect(hc.spikeDayArgs, isEmpty);
+      expect(reachDays(), 179); // the full 180-day backfill walk
       final callsAfterFirst = hc.calls.length;
 
       // Within 6h: throttled, no further reads.
@@ -367,10 +406,19 @@ void main() {
       expect(await sync.captureFromHealthConnect(), isFalse);
       expect(hc.calls.length, callsAfterFirst);
 
-      // After 6h: runs again, routine spike window.
+      // After 6h: runs again, routine spike window. The flag
+      // completed during the first walk (every deep day
+      // drained), and the walk now visits only the days still
+      // due inside the routine window — today and yesterday
+      // (the final-re-read rule) — so its reach is a day, not
+      // thirty: the window's SHRINK is proven by the flag plus
+      // the bounded reach together.
       now = now.add(const Duration(hours: 5));
+      hc.rangeStarts.clear();
       expect(await sync.captureFromHealthConnect(), isTrue);
-      expect(hc.spikeDayArgs, [180, 31]);
+      expect(hc.spikeDayArgs, isEmpty);
+      expect(store.spikeBackfillComplete, isTrue);
+      expect(reachDays(), lessThanOrEqualTo(30));
 
       // Forced capture ignores the throttle.
       expect(await sync.captureFromHealthConnect(force: true), isTrue);
