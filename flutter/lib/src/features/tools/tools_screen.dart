@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
+import 'package:tabs_lab/src/data/labs_api.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
 import 'package:tabs_lab/src/features/tools/blood_pressure_tool_screen.dart';
 import 'package:tabs_lab/src/features/tools/body_info_screen.dart';
@@ -11,6 +12,8 @@ import 'package:tabs_lab/src/features/tools/food_screen.dart';
 import 'package:tabs_lab/src/features/tools/habits_screen.dart';
 import 'package:tabs_lab/src/features/tools/health_coach_screen.dart';
 import 'package:tabs_lab/src/features/tools/key_metrics_screen.dart';
+import 'package:tabs_lab/src/features/tools/labs_screen.dart';
+import 'package:tabs_lab/src/features/tools/labs_strings.dart';
 import 'package:tabs_lab/src/features/tools/lists_screen.dart';
 import 'package:tabs_lab/src/features/tools/notes_screen.dart';
 import 'package:tabs_lab/src/features/tools/project_focus_screen.dart';
@@ -106,6 +109,32 @@ const List<ToolTile> defaultToolTiles = [
   // Runs tool (Nov 29, 2026) — Juno §E tile copy, verbatim.
   ToolTile('runs', 'Runs', Icons.directions_run, 'Imported runs & heart rate'),
 ];
+
+/// Labs (DRAFT, Dec 2026) — the Labs tile (ACCEPTANCE C1: same tile
+/// pattern, title "Labs", description "Lab results & trends", NO "NEW"
+/// tag). Deliberately NOT in [defaultToolTiles]: it is shown only when
+/// [LabsGate] passes (founder `dev_access` only, ACCEPTANCE A1),
+/// and is placed beside Blood Pressure unless the saved order already
+/// positions it.
+const ToolTile labsToolTile = ToolTile(
+  'labs',
+  LabsCopy.tileTitle,
+  Icons.science,
+  LabsCopy.tileDescription,
+);
+
+/// [ordered] with the Labs tile placed: kept where [savedIds] put it,
+/// otherwise inserted right after Blood Pressure (end if absent).
+List<ToolTile> placeLabsTile(List<ToolTile> ordered, List<String> savedIds) {
+  if (savedIds.contains(labsToolTile.id) &&
+      ordered.any((t) => t.id == labsToolTile.id)) {
+    return ordered;
+  }
+  final without = ordered.where((t) => t.id != labsToolTile.id).toList();
+  final bp = without.indexWhere((t) => t.id == 'blood_pressure');
+  without.insert(bp < 0 ? without.length : bp + 1, labsToolTile);
+  return without;
+}
 
 /// Pure reorder helper: moves [draggedId] to [targetId]'s position.
 /// Returns the original list (same instance) when the move is a no-op.
@@ -216,6 +245,10 @@ class _ToolsScreenState extends State<ToolsScreen>
   List<ToolTile> _tiles = defaultToolTiles;
   bool _editMode = false;
 
+  /// Labs (DRAFT): founder display gate, resolved async ([LabsGate]).
+  bool _labsEnabled = false;
+  List<String> _savedOrder = const [];
+
   late final AnimationController _enter;
   bool _enterScheduled = false;
 
@@ -228,6 +261,25 @@ class _ToolsScreenState extends State<ToolsScreen>
       duration: const Duration(milliseconds: 300),
     );
     _loadOrder();
+    _loadLabsGate();
+  }
+
+  /// Labs (DRAFT): the tile list for this session — defaults, the saved
+  /// order applied, and the Labs tile placed when the gate passed.
+  List<ToolTile> _ordered(List<String> saved) {
+    if (!_labsEnabled) return applyTileOrder(defaultToolTiles, saved);
+    return placeLabsTile(
+        applyTileOrder([...defaultToolTiles, labsToolTile], saved), saved);
+  }
+
+  Future<void> _loadLabsGate() async {
+    final enabled = await LabsGate.isEnabled();
+    if (!mounted || !enabled) return;
+    setState(() {
+      _labsEnabled = true;
+      _tiles = _ordered(
+          _savedOrder.isNotEmpty ? _savedOrder : _tiles.map((t) => t.id).toList());
+    });
   }
 
   @override
@@ -255,7 +307,10 @@ class _ToolsScreenState extends State<ToolsScreen>
     // A saved order from before the Session #1 pull may still carry
     // the removed lean-test tile id; applyTileOrder drops unknown
     // ids, so it can never resurrect the tile.
-    setState(() => _tiles = applyTileOrder(defaultToolTiles, saved));
+    setState(() {
+      _savedOrder = saved;
+      _tiles = _ordered(saved);
+    });
   }
 
   Future<void> _saveOrder() =>
@@ -283,6 +338,7 @@ class _ToolsScreenState extends State<ToolsScreen>
         revenueCatService: widget.revenueCatService,
       ),
       'runs' => const RunsToolScreen(),
+      'labs' => const LabsScreen(),
       _ => ToolPlaceholderScreen(tile: tile),
     };
     Navigator.of(context).push(

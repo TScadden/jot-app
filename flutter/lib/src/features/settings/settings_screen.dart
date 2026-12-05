@@ -20,6 +20,11 @@ import 'package:tabs_lab/src/features/home/hc_repair_card.dart';
 import 'package:tabs_lab/src/data/metrics_csv_import.dart';
 import 'package:tabs_lab/src/data/migration_bundle.dart';
 import 'package:tabs_lab/src/data/knowledge_documents.dart';
+import 'package:tabs_lab/src/data/labs_api.dart';
+import 'package:tabs_lab/src/features/tools/labs_document_router.dart';
+import 'package:tabs_lab/src/features/tools/labs_import_flow.dart';
+import 'package:tabs_lab/src/features/tools/labs_report_detail_screen.dart';
+import 'package:tabs_lab/src/features/tools/labs_strings.dart';
 import 'package:tabs_lab/src/data/apple_sign_in_service.dart';
 import 'package:tabs_lab/src/data/google_sign_in_service.dart';
 import 'package:tabs_lab/src/data/medication_change_events.dart';
@@ -1202,6 +1207,17 @@ class _SettingsScreenState extends State<SettingsScreen>
     }
   }
 
+  /// Labs (DRAFT, C2) — the Settings mirror of the Labs import. Same
+  /// flow object as the Labs screen; "View report" opens the stored
+  /// report's detail.
+  Future<void> _startLabsImport() async {
+    final exit = await LabsImportFlow.start(context);
+    if (exit == null || !exit.viewRequested || !mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => LabsReportDetailScreen(reportId: exit.reportId),
+    ));
+  }
+
   void _showHistoryImportError(String message) {
     if (!mounted) return;
     showDialog<void>(
@@ -2096,6 +2112,46 @@ class _SettingsScreenState extends State<SettingsScreen>
               ),
             ),
           ),
+          // Labs (DRAFT, ACCEPTANCE C2): the LabCorp PDF import mirrored
+          // beside the CSV import, running the SAME three-step flow as
+          // the Labs screen. Founder-gated (A1): pulled dev_access only.
+          if (LabsGate.enabledForDevAccess(_data.devAccess)) ...[
+            Divider(color: NotelColors.divider, height: 1),
+            InkWell(
+              key: const ValueKey('import_lab_results'),
+              onTap: _startLabsImport,
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                child: Row(
+                  children: [
+                    Icon(Icons.science,
+                        color: NotelColors.textSecondary, size: 22),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(LabsCopy.settingsRowTitle,
+                              style: TextStyle(
+                                  color: NotelColors.textPrimary,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w500)),
+                          const SizedBox(height: 2),
+                          Text(LabsCopy.settingsRowSub,
+                              style: TextStyle(
+                                  color: NotelColors.textSecondary,
+                                  fontSize: 12)),
+                        ],
+                      ),
+                    ),
+                    Icon(Icons.chevron_right,
+                        color: NotelColors.textSecondary, size: 20),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ],
         padding: EdgeInsets.zero,
       ),
@@ -4043,6 +4099,22 @@ class _SettingsScreenState extends State<SettingsScreen>
     }
     if (picked == null || !mounted) return; // user cancelled
     setState(() => _kProcessing = true);
+    // Labs (DRAFT) smart routing, D1–D4: classify ON DEVICE before
+    // addDocument (server upload) and extractFromBytes (Gemini). A
+    // detected lab is routed to the Labs preview and is never filed
+    // here, whatever the user does next (OPEN POINT 2 safe posture).
+    final route = await LabsDocumentRouter().decidePicked(picked);
+    if (!mounted) return;
+    if (route.decision != LabsRouteDecision.fileAsDocument) {
+      setState(() => _kProcessing = false);
+      if (route.decision == LabsRouteDecision.routeToLabs) {
+        await runLabsRouting(context,
+            fileName: picked.name, pdfBytes: route.pdfBytes!);
+      } else {
+        await showLabsTextHeldOut(context);
+      }
+      return;
+    }
     try {
       final doc = await _kService.addDocument(
         name: picked.name,
@@ -4166,6 +4238,14 @@ class _SettingsScreenState extends State<SettingsScreen>
     // animation still rebuilds its fields (see the nickname
     // dialog note at _showEditJoinedEntryDialog).
     if (body.trim().isEmpty || !mounted) return;
+    // Labs (DRAFT) smart routing, D1/D3: a note that reads as lab
+    // results is held out — not stored, not sent for extraction.
+    final route = await LabsDocumentRouter().decideTextNote(body);
+    if (!mounted) return;
+    if (route.decision == LabsRouteDecision.holdOut) {
+      await showLabsTextHeldOut(context);
+      return;
+    }
     setState(() {
       _kError = null;
       _kProcessing = true;
