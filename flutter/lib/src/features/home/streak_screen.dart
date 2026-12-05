@@ -2701,8 +2701,10 @@ class _StreakScreenState extends State<StreakScreen> {
   /// refill: the grant renews on the 1st of the next calendar
   /// month (an unused grant expires with its month — no rollover).
   int _refillDays() {
-    final a = DateTime(_anchor.year, _anchor.month, _anchor.day);
-    final next = DateTime(a.year, a.month + 1, 1);
+    // UTC-built dates (A1 M3): local midnights across a
+    // spring-forward differ by 24n−1 h, one day short.
+    final a = DateTime.utc(_anchor.year, _anchor.month, _anchor.day);
+    final next = DateTime.utc(a.year, a.month + 1, 1);
     return next.difference(a).inDays;
   }
 

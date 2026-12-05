@@ -132,7 +132,7 @@ class _TrendsScreenState extends State<TrendsScreen> {
   DateTime get _selectedDate {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    return today.add(Duration(days: _dayOffset));
+    return DateTime(today.year, today.month, today.day + _dayOffset);
   }
 
   bool _isOnSelectedDay(DateTime dt) {
@@ -1188,7 +1188,9 @@ String _dateLabel(DateTime dt) {
   final today = DateTime(now.year, now.month, now.day);
   final d = DateTime(dt.year, dt.month, dt.day);
   if (d == today) return 'Today';
-  if (d == today.subtract(const Duration(days: 1))) return 'Yesterday';
+  if (d == DateTime(today.year, today.month, today.day - 1)) {
+    return 'Yesterday';
+  }
   return '${_trendMonths[dt.month - 1]} ${dt.day}, ${dt.year}';
 }
 

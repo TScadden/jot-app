@@ -140,7 +140,7 @@ WeeklySnapshotMetricData emptyMetricData(SnapshotMetric metric) {
   const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   List<DailySnapshotPoint> points(int nullCount) {
     return List.generate(7, (i) {
-      final d = now.subtract(Duration(days: 6 - i));
+      final d = DateTime(now.year, now.month, now.day - (6 - i));
       final dateStr =
           '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
       return DailySnapshotPoint(
@@ -185,7 +185,7 @@ WeeklySnapshotMetricData emptyMetricData(SnapshotMetric metric) {
       // the raw count even when 0, so this is honest, not a placeholder.
       final now2 = DateTime.now();
       final zeroPoints = List.generate(7, (i) {
-        final d = now2.subtract(Duration(days: 6 - i));
+        final d = DateTime(now2.year, now2.month, now2.day - (6 - i));
         final dateStr =
             '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
         return DailySnapshotPoint(

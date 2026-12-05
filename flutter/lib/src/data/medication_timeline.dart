@@ -385,6 +385,21 @@ class MedicationTimelineData {
 
 DateTime _dayOnly(DateTime d) => DateTime(d.year, d.month, d.day);
 
+/// [d]'s calendar date shifted by [n] days, at local midnight.
+/// Calendar construction, not `±Duration(days:)` (A1 M1/M2): an
+/// elapsed step from a local midnight lands at 23:00 on the wrong
+/// date across a spring-forward and duplicates the fall-back date.
+DateTime _dayPlus(DateTime d, int n) => DateTime(d.year, d.month, d.day + n);
+
+/// Inclusive calendar-day count of [start]..[end], on UTC-built
+/// dates (A1 M3): a local-midnight `.inDays` across a
+/// spring-forward is one day short.
+int _daySpanInclusive(DateTime start, DateTime end) =>
+    DateTime.utc(end.year, end.month, end.day)
+        .difference(DateTime.utc(start.year, start.month, start.day))
+        .inDays +
+    1;
+
 /// Builds the score map (date string → Daily Score or null) from
 /// `HealthHistoryStore.readRange` output — the ONLY score input
 /// the derivation consumes. Days present in the store without a
@@ -452,12 +467,12 @@ bool _sameMed(String aId, String aName, String bId, String bName) {
 /// belongs to its before window).
 DateTime _afterWindowStart(TimelineMarker m) => m.kind.countsChangeDayInAfter
     ? m.date
-    : m.date.add(const Duration(days: 1));
+    : _dayPlus(m.date, 1);
 
 /// The last day of [marker]'s BEFORE regimen (the day before the
 /// change for start-class kinds; the change day for a stop).
 DateTime _beforeWindowEnd(TimelineMarker m) => m.kind.countsChangeDayInAfter
-    ? m.date.subtract(const Duration(days: 1))
+    ? _dayPlus(m.date, -1)
     : m.date;
 
 /// Computes the before/after window result for [marker] at
@@ -529,11 +544,11 @@ TimelineWindowResult computeMedicationWindows({
     if (start.isBefore(seriesStart)) start = seriesStart;
     if (end.isAfter(seriesEnd)) end = seriesEnd;
     if (end.isBefore(start)) return (0, 0, null);
-    final span = end.difference(start).inDays + 1;
+    final span = _daySpanInclusive(start, end);
     var scored = 0;
     var sum = 0;
     for (var i = 0; i < span; i++) {
-      final key = dateStrOf(start.add(Duration(days: i)));
+      final key = dateStrOf(_dayPlus(start, i));
       final score = scoresByDate[key];
       if (score != null) {
         scored++;
@@ -544,14 +559,14 @@ TimelineWindowResult computeMedicationWindows({
   }
 
   final beforeEnd = _beforeWindowEnd(marker);
-  var beforeStart = beforeEnd.subtract(Duration(days: windowDays - 1));
+  var beforeStart = _dayPlus(beforeEnd, -(windowDays - 1));
   var beforeNeighborTruncated = false;
   if (prevBound != null && beforeStart.isBefore(prevBound)) {
     beforeStart = prevBound;
     beforeNeighborTruncated = true;
   }
   final afterStart = _afterWindowStart(marker);
-  var afterEnd = afterStart.add(Duration(days: windowDays - 1));
+  var afterEnd = _dayPlus(afterStart, windowDays - 1);
   var afterNeighborTruncated = false;
   if (nextBound != null && afterEnd.isAfter(nextBound)) {
     afterEnd = nextBound;
@@ -885,11 +900,11 @@ MedicationTimelineData buildMedicationTimeline({
   for (final m in markers) {
     markersByDay.putIfAbsent(dateStrOf(m.date), () => []).add(m);
   }
-  final dayCount = rangeEnd.difference(rangeStart).inDays + 1;
+  final dayCount = _daySpanInclusive(rangeStart, rangeEnd);
   final days = <TimelineDay>[
     for (var i = 0; i < dayCount; i++)
       () {
-        final day = rangeStart.add(Duration(days: i));
+        final day = _dayPlus(rangeStart, i);
         final key = dateStrOf(day);
         return TimelineDay(
           date: day,
@@ -926,7 +941,7 @@ MedicationTimelineData buildMedicationTimeline({
           startDate: medMarkers[i].date,
           endDate: i + 1 < medMarkers.length
               ? medMarkers[i + 1].date
-              : rangeEnd.add(const Duration(days: 1)),
+              : _dayPlus(rangeEnd, 1),
           dose: medMarkers[i].afterDose,
           frequency: medMarkers[i].afterFrequency,
           isPresent: medMarkers[i].afterIsPresent,

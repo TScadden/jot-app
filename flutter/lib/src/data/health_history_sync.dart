@@ -1221,7 +1221,8 @@ class HealthHistorySync {
         final sdnnToday = DateTime(now.year, now.month, now.day);
         final sdnnDates = <String>{
           for (var i = 0; i < sdnnWindowDays; i++)
-            _historyDateStr(sdnnToday.subtract(Duration(days: i))),
+            _historyDateStr(DateTime(
+                sdnnToday.year, sdnnToday.month, sdnnToday.day - i)),
         };
         final sdnnOutcome = await boundedRead(
             _hc.readHrvSdnnSamplesWithOutcome(sdnnWindowDays));
@@ -1283,7 +1284,8 @@ class HealthHistorySync {
         final today = DateTime(now.year, now.month, now.day);
         final hrvDates = <String>{
           for (var i = 0; i < hrvWindowDays; i++)
-            _historyDateStr(today.subtract(Duration(days: i))),
+            _historyDateStr(
+                DateTime(today.year, today.month, today.day - i)),
         };
         final hrvOutcome =
             await boundedRead(_hc.readHrvSamplesWithOutcome(hrvWindowDays));

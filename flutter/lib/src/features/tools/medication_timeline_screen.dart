@@ -1250,7 +1250,7 @@ class MedicationLaneScreen extends StatelessWidget {
             for (final segment in lane.segments)
               Container(
                 width: math.max(
-                  segment.endDate.difference(segment.startDate).inDays *
+                  _calendarDayDiff(segment.startDate, segment.endDate) *
                       MedicationTimelineChart.pxPerDay,
                   72,
                 ),
@@ -1300,3 +1300,11 @@ class MedicationLaneScreen extends StatelessWidget {
     );
   }
 }
+
+/// Whole calendar days from [start] to [end], on UTC-built dates
+/// (A1 M3): a local-midnight `.inDays` across a spring-forward is
+/// one day short, drawing the lane segment one day narrow.
+int _calendarDayDiff(DateTime start, DateTime end) =>
+    DateTime.utc(end.year, end.month, end.day)
+        .difference(DateTime.utc(start.year, start.month, start.day))
+        .inDays;

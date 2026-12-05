@@ -160,7 +160,7 @@ List<WindowDay> sevenDayWindow() {
   final now = DateTime.now();
   const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   return List.generate(7, (i) {
-    final d = now.subtract(Duration(days: 6 - i));
+    final d = DateTime(now.year, now.month, now.day - (6 - i));
     final dateStr =
         '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
     return (dateStr: dateStr, dayLabel: dayNames[d.weekday - 1]);

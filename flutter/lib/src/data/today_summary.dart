@@ -768,8 +768,10 @@ int countSymptomLogs({
   required DateTime now,
 }) {
   final today = DateTime(now.year, now.month, now.day);
+  // Calendar −7 days (A1): an elapsed step from midnight lands at
+  // 01:00 / 23:00 across a DST change, moving the edge by 1 h.
   final startMs =
-      today.subtract(const Duration(days: 7)).millisecondsSinceEpoch;
+      DateTime(today.year, today.month, today.day - 7).millisecondsSinceEpoch;
   final nowMs = now.millisecondsSinceEpoch;
   var count = 0;
   for (final e in entries) {

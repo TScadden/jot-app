@@ -130,7 +130,7 @@ int? sleepWeekAverage(Map<String, int> history, String endDate) {
   var sum = 0;
   var count = 0;
   for (var i = 0; i < 7; i++) {
-    final d = end.subtract(Duration(days: i));
+    final d = DateTime(end.year, end.month, end.day - i);
     final key = _dateKey(d);
     final mins = history[key];
     if (mins != null && mins > 0) {
@@ -390,7 +390,8 @@ class _SleepScreenState extends State<SleepScreen> {
   Future<bool> _loadWindowFromUnion() async {
     final today = DateTime.now();
     final dates = [
-      for (var i = 13; i >= 0; i--) _dateKey(today.subtract(Duration(days: i))),
+      for (var i = 13; i >= 0; i--)
+        _dateKey(DateTime(today.year, today.month, today.day - i)),
     ];
     final union = await _guarded(
       () => _queries.loadDays(90, metrics: {HistoryMetric.sleep}),
@@ -543,7 +544,7 @@ class _SleepScreenState extends State<SleepScreen> {
     if (end != null) {
       await _readMinutesFor([
         for (var i = 9; i >= 0; i--)
-          _dateKey(end.subtract(Duration(days: i))),
+          _dateKey(DateTime(end.year, end.month, end.day - i)),
       ]);
       mins ??= _history[dateStr];
     }
@@ -595,7 +596,7 @@ class _SleepScreenState extends State<SleepScreen> {
       if (end != null) {
         await _readMinutesFor([
           for (var i = 9; i >= 0; i--)
-            _dateKey(end.subtract(Duration(days: i))),
+            _dateKey(DateTime(end.year, end.month, end.day - i)),
         ]);
       }
     }
@@ -656,7 +657,7 @@ class _SleepScreenState extends State<SleepScreen> {
       final picked = await showDateRangePicker(
         context: context,
         initialDateRange: DateTimeRange(
-          start: now.subtract(const Duration(days: 6)),
+          start: DateTime(now.year, now.month, now.day - 6),
           end: now,
         ),
         firstDate: DateTime(now.year - 5),
@@ -668,7 +669,7 @@ class _SleepScreenState extends State<SleepScreen> {
       final end = picked.end;
       await _readMinutesFor([
         for (var i = 6; i >= 0; i--)
-          _dateKey(end.subtract(Duration(days: i))),
+          _dateKey(DateTime(end.year, end.month, end.day - i)),
       ]);
       final avg = sleepWeekAverage(_history, endKey);
       if (!mounted) return;

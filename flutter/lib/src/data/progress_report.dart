@@ -1651,7 +1651,7 @@ class ReportDataCollector {
       final scoreRangeDays = last30Days ? 30 : 180;
       final scoreEndDay = DateTime(n.year, n.month, n.day);
       for (var i = scoreRangeDays - 1; i >= 0; i--) {
-        final key = dateStrOf(scoreEndDay.subtract(Duration(days: i)));
+        final key = dateStrOf(_calendarDayPlus(scoreEndDay, -i));
         final value = storedScores[key];
         if (value != null && value > 0) dailyScoreSeries.add((key, value));
       }

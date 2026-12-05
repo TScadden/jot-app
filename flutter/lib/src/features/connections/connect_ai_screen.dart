@@ -2035,8 +2035,10 @@ class _ShareCard extends StatelessWidget {
 /// compared device-local.
 String _formatShareWhen(DateTime readAt, {DateTime? now}) {
   final n = now ?? DateTime.now();
-  final today = DateTime(n.year, n.month, n.day);
-  final readDay = DateTime(readAt.year, readAt.month, readAt.day);
+  // UTC-built dates (A1 M3): local midnights across a
+  // spring-forward differ by 24n−1 h, one day short.
+  final today = DateTime.utc(n.year, n.month, n.day);
+  final readDay = DateTime.utc(readAt.year, readAt.month, readAt.day);
   final days = today.difference(readDay).inDays;
   if (days <= 0) return 'today';
   if (days == 1) return 'yesterday';

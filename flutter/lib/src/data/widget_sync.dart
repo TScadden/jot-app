@@ -365,7 +365,12 @@ class WidgetSync {
     if (todayDone) {
       // Founder-dictated done copy (widget only — the celebration
       // SCREEN keeps Juno's §9c; see the STAGE-LOG copy note).
-      final dayOfYear = anchor.difference(DateTime(anchor.year)).inDays;
+      // UTC-built dates (A1): an elapsed difference from Jan 1
+      // (standard time) is one short for a DST-season anchor
+      // before 01:00.
+      final dayOfYear = DateTime.utc(anchor.year, anchor.month, anchor.day)
+          .difference(DateTime.utc(anchor.year))
+          .inDays;
       pose = donePosePool[dayOfYear % donePosePool.length];
       greeting = 'See you tomorrow!';
       subline = 'Day $count is locked in.';

@@ -752,11 +752,9 @@ class _HeartScreenState extends State<HeartScreen> {
 
   Future<void> _pickDate() async {
     final today = DateTime.now();
-    final firstDate = DateTime(
-      today.year,
-      today.month,
-      today.day,
-    ).subtract(const Duration(days: 180));
+    // Calendar −180 days (A1 M1), not elapsed: across a
+    // spring-forward the elapsed step lands a date early.
+    final firstDate = DateTime(today.year, today.month, today.day - 180);
     final lastDate = DateTime(today.year, today.month, today.day);
     final initialDate = _selectedDate.isBefore(firstDate)
         ? firstDate
