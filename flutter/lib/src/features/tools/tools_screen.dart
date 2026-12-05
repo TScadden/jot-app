@@ -6,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
+import 'package:tabs_lab/src/data/water_strings.dart';
 import 'package:tabs_lab/src/features/tools/blood_pressure_tool_screen.dart';
 import 'package:tabs_lab/src/features/tools/body_info_screen.dart';
 import 'package:tabs_lab/src/features/tools/food_screen.dart';
@@ -23,6 +24,7 @@ import 'package:tabs_lab/src/features/tools/runs_tool_screen.dart';
 import 'package:tabs_lab/src/features/tools/tips_tricks_screen.dart';
 import 'package:tabs_lab/src/features/tools/tool_placeholder_screen.dart';
 import 'package:tabs_lab/src/features/tools/trends_screen.dart';
+import 'package:tabs_lab/src/features/tools/water_screen.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_entry_screen.dart';
 import 'package:tabs_lab/src/features/shell/tablet_content_shell.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
@@ -108,6 +110,10 @@ const List<ToolTile> defaultToolTiles = [
   ToolTile('research', 'Research', Icons.menu_book, 'Health research library'),
   // Runs tool (Nov 29, 2026) — Juno §E tile copy, verbatim.
   ToolTile('runs', 'Runs', Icons.directions_run, 'Imported runs & heart rate'),
+  // Water / Liquid Intake (Dec 5, 2026) — all users, no gate; copy
+  // lives in water_strings.dart for the Juno pass (inventory 1–2).
+  ToolTile('water', WaterStrings.tileTitle, Icons.water_drop,
+      WaterStrings.tileDescription),
 ];
 
 /// Labs (DRAFT, Dec 2026) — the Labs tile (ACCEPTANCE C1: same tile
@@ -339,6 +345,7 @@ class _ToolsScreenState extends State<ToolsScreen>
       ),
       'runs' => const RunsToolScreen(),
       'labs' => const LabsScreen(),
+      'water' => const WaterScreen(),
       _ => ToolPlaceholderScreen(tile: tile),
     };
     Navigator.of(context).push(

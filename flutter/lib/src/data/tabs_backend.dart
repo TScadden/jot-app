@@ -9,6 +9,7 @@ import 'package:tabs_lab/src/data/auth_api.dart';
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/medication_change_events.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
@@ -2670,8 +2671,29 @@ class TabsBackend {
   /// the deleted row as fresh state.
   Future<bool> deleteLogEntry(String id) async {
     final ok = await _delete('/api/sync/entries/$id');
-    if (ok) _entriesMutationEpoch++;
+    if (ok) {
+      _entriesMutationEpoch++;
+      // Water intake (Dec 5, 2026): a confirmed delete removes the
+      // entry's derived drink (see LogEntryOutbox.deletionListeners).
+      LogEntryOutbox.reportDeleted(id);
+    }
     return ok;
+  }
+
+  /// Water intake (Dec 5, 2026) — push changed Tabs-day totals via
+  /// `POST /api/water/daily-totals` with `{"days": [...]}` →
+  /// `{ok, upserted}` (SPEC server contract). Row shape is
+  /// `WaterDayTotal.toServerRow`. True only when the body proves the
+  /// batch landed: `ok` true and, when present, `upserted` accounting
+  /// for every row (the verified-count pattern from
+  /// [postDailyScores]). False keeps the days dirty for a retry.
+  Future<bool> postWaterDailyTotals(List<Map<String, dynamic>> days) async {
+    if (days.isEmpty) return true;
+    final res = await _postJsonMap('/api/water/daily-totals', {'days': days});
+    if (res == null || res['ok'] != true) return false;
+    final upserted = _asInt(res['upserted']);
+    if (upserted != null) return upserted == days.length;
+    return true;
   }
 
   /// Round 19 — AI chip suggestions via the real backend endpoint.

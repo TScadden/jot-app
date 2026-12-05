@@ -105,6 +105,25 @@ class LogEntryOutbox extends ChangeNotifier {
   static const String storageKey = 'log_entry_outbox_v1';
 
   static final LogEntryOutbox instance = LogEntryOutbox._internal();
+
+  /// Water intake (Dec 5, 2026): listeners told when the user
+  /// DELETES a log entry. Derived views over the log (the water
+  /// derivation) cannot infer a delete from an entry leaving this
+  /// queue — confirmed pushes leave it too — so the two delete
+  /// funnels report here: [cancel] (a local-only delete, or the
+  /// first half of a server delete) and `TabsBackend.deleteLogEntry`
+  /// (the server delete). A failed delete's restore re-stages the
+  /// entry, which notifies normally. Listener errors are contained.
+  static final Set<void Function(String id)> deletionListeners = {};
+
+  /// Fans [id] out to [deletionListeners].
+  static void reportDeleted(String id) {
+    for (final listener in List.of(deletionListeners)) {
+      try {
+        listener(id);
+      } catch (_) {}
+    }
+  }
   LogEntryOutbox._internal();
 
   Future<String?> Function(String key) _read =
@@ -765,6 +784,7 @@ class LogEntryOutbox extends ChangeNotifier {
     });
     // Notify after the persist resolves (see stage).
     notifyListeners();
+    if (result != null) reportDeleted(id);
     return result;
   }
 

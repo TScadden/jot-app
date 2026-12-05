@@ -27,9 +27,9 @@ class WrappedRow {
   const WrappedRow({required this.label, required this.value});
 
   factory WrappedRow.fromJson(Map<String, dynamic> json) => WrappedRow(
-        label: json['label']?.toString() ?? '',
-        value: json['value']?.toString() ?? '',
-      );
+    label: json['label']?.toString() ?? '',
+    value: json['value']?.toString() ?? '',
+  );
 
   Map<String, dynamic> toJson() => {'label': label, 'value': value};
 }
@@ -49,14 +49,13 @@ class WrappedField {
   const WrappedField(this.id, this.stops, {this.darkText = false});
 
   LinearGradient get gradient => LinearGradient(
-        begin: const Alignment(-0.34, -1),
-        end: const Alignment(0.34, 1),
-        colors: stops,
-        stops: const [0, 0.55, 1],
-      );
+    begin: const Alignment(-0.34, -1),
+    end: const Alignment(0.34, 1),
+    colors: stops,
+    stops: const [0, 0.55, 1],
+  );
 
-  Color get textColor =>
-      darkText ? const Color(0xFF1C1503) : Colors.white;
+  Color get textColor => darkText ? const Color(0xFF1C1503) : Colors.white;
 }
 
 const Map<String, WrappedField> kWrappedFields = {
@@ -95,11 +94,11 @@ const Map<String, WrappedField> kWrappedFields = {
     Color(0xFF4D7C0F),
     Color(0xFFA3E635),
   ]),
-  'g8': WrappedField(
-    'g8',
-    [Color(0xFF3B2F0B), Color(0xFFA16207), Color(0xFFFACC15)],
-    darkText: true,
-  ),
+  'g8': WrappedField('g8', [
+    Color(0xFF3B2F0B),
+    Color(0xFFA16207),
+    Color(0xFFFACC15),
+  ], darkText: true),
   'g9': WrappedField('g9', [
     Color(0xFF111827),
     Color(0xFF374151),
@@ -119,6 +118,11 @@ const Map<String, WrappedField> kWrappedFields = {
     Color(0xFF0F0524),
     Color(0xFF312E81),
     Color(0xFF7C3AED),
+  ]),
+  'g13': WrappedField('g13', [
+    Color(0xFF082F49),
+    Color(0xFF0369A1),
+    Color(0xFF22D3EE),
   ]),
 };
 
@@ -252,7 +256,9 @@ class WrappedCard {
       sourceLine: asNullableString(json['sourceLine']),
       shareable: json['shareable'] == true,
       shareBody: asNullableString(json['shareBody']),
-      shareRows: json['shareRows'] == null ? null : parseRows(json['shareRows']),
+      shareRows: json['shareRows'] == null
+          ? null
+          : parseRows(json['shareRows']),
     );
   }
 }
