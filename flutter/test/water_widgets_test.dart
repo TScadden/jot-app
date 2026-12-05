@@ -153,6 +153,35 @@ void main() {
       expect((paint.painter! as WaterBottlePainter).check, isNotNull);
     });
 
+    testWidgets('at goal exactly: label joins the percent (Juno b)', (
+      tester,
+    ) async {
+      final s = await _store();
+      await tester.runAsync(() async {
+        await s.setGoal(2000);
+        await s.addEntry(
+          amountMl: 2000,
+          drinkType: DrinkType.water,
+          amountSource: AmountSource.stated,
+          route: RouteSource.waterScreen,
+        );
+      });
+      await tester.pumpWidget(MaterialApp(home: WaterScreen(store: s)));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<WaterBottle>(find.byType(WaterBottle)).targetFill,
+        1.0,
+      );
+      expect(
+        find.text('2.0 L of 2.0 L · 100% · Goal reached'),
+        findsOneWidget,
+      );
+      expect(
+        find.bySemanticsLabel('2.0 L of 2.0 L · 100% · Goal reached'),
+        findsOneWidget,
+      );
+    });
+
     testWidgets('no goal: empty fill, total only, no percent (D7)', (
       tester,
     ) async {

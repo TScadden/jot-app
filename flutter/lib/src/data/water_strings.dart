@@ -25,14 +25,22 @@ abstract final class WaterStrings {
   // ── Water screen ────────────────────────────────────────────────
   static const String screenTitle = 'Water'; // [inv 3]
 
-  /// [inv 4] "1.2 L of 2.0 L · 60%" / [inv 7] "2.3 L of 2.0 L · Goal
-  /// reached" / [inv 5] "1.2 L today".
+  /// [inv 4] "1.2 L of 2.0 L · 60%" / at goal exactly (Juno
+  /// clarification, mini-pass ruling b): "2.0 L of 2.0 L · 100% ·
+  /// Goal reached" — the label JOINS the percent shape; [inv 7]
+  /// "2.3 L of 2.0 L · Goal reached" (label REPLACES the percent)
+  /// applies only OVER goal / [inv 5] "1.2 L today".
   static String screenProgress(WaterDayTotal day, WaterUnit unit) {
     final total = formatVolume(day.totalMl, unit);
     final goal = day.goalMl;
     if (goal == null || goal <= 0) return '$total today'; // [inv 5]
     final goalText = formatVolume(goal, unit);
-    if (day.goalHit) return '$total of $goalText · $goalReached'; // [inv 7]
+    if (day.totalMl > goal) {
+      return '$total of $goalText · $goalReached'; // [inv 7]
+    }
+    if (day.goalHit) {
+      return '$total of $goalText · ${day.percentOfGoal}% · $goalReached';
+    }
     return '$total of $goalText · ${day.percentOfGoal}%'; // [inv 4]
   }
 
