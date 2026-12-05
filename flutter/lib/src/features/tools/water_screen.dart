@@ -110,6 +110,18 @@ class _AmountDialogState extends State<_AmountDialog> {
 
   void _confirm() {
     final n = num.tryParse(_amount.text.trim().replaceAll(',', '.'));
+    // M16: an UNCHANGED amount field keeps the exact stored ml and
+    // its amount source — the preloaded text is a rounded display
+    // conversion (250 ml shows as "8" fl oz), so converting it back
+    // would corrupt the amount (237 ml) and re-source it as stated.
+    // Only a user-changed value converts.
+    final initial = widget.initialMl;
+    if (initial != null &&
+        n != null &&
+        n == toInputUnit(initial, widget.unit)) {
+      Navigator.of(context).pop(WaterAmountDraft(initial, _type));
+      return;
+    }
     final ml = n == null ? null : fromInputUnit(n, widget.unit);
     if (ml == null || ml <= 0 || ml > kMaxDrinkMl) {
       setState(() => _error = WaterStrings.amountInvalid);
@@ -212,6 +224,12 @@ class _WaterScreenState extends State<WaterScreen> {
   int _historyDays = 30;
   bool _reminderBusy = false;
 
+  /// M16: the goal text as loaded from the store, and the exact ml
+  /// it stands for. Saving the field UNCHANGED keeps that ml (the
+  /// loaded text is a rounded display conversion).
+  String _goalLoadedText = '';
+  int? _goalLoadedMl;
+
   @override
   void initState() {
     super.initState();
@@ -221,6 +239,8 @@ class _WaterScreenState extends State<WaterScreen> {
   void _syncGoalField() {
     final g = _store.todayGoal;
     _goal.text = g == null ? '' : '${toInputUnit(g, _store.displayUnit)}';
+    _goalLoadedText = _goal.text;
+    _goalLoadedMl = g;
   }
 
   @override
@@ -245,7 +265,10 @@ class _WaterScreenState extends State<WaterScreen> {
       borderRadius: BorderRadius.circular(16),
       border: Border.all(color: NotelColors.cardBorder),
     ),
-    child: child,
+    // The cards hold ListTiles (the switches): they need a Material
+    // ancestor inside the DecoratedBox, or their background/ink is
+    // hidden (and debug builds assert on it).
+    child: Material(type: MaterialType.transparency, child: child),
   );
 
   void _showError(String message) {
@@ -260,7 +283,15 @@ class _WaterScreenState extends State<WaterScreen> {
     final text = _goal.text.trim();
     if (text.isEmpty) {
       setState(() => _goalError = null);
+      _goalLoadedText = '';
+      _goalLoadedMl = null;
       await _store.setGoal(null);
+      return;
+    }
+    // M16: unchanged field → keep the exact stored goal.
+    if (text == _goalLoadedText && _goalLoadedMl != null) {
+      setState(() => _goalError = null);
+      FocusScope.of(context).unfocus();
       return;
     }
     final n = num.tryParse(text.replaceAll(',', '.'));
@@ -271,6 +302,8 @@ class _WaterScreenState extends State<WaterScreen> {
     }
     setState(() => _goalError = null);
     FocusScope.of(context).unfocus();
+    _goalLoadedText = text;
+    _goalLoadedMl = ml;
     await _store.setGoal(ml);
   }
 
@@ -943,7 +976,10 @@ class _CommitNumberFieldState extends State<_CommitNumberField> {
 
   void _commit() {
     final n = num.tryParse(_c.text.trim().replaceAll(',', '.'));
-    if (n != null && n > 0) {
+    // M16: an unchanged value is not re-committed — the field shows
+    // a rounded display conversion of the stored ml, and converting
+    // it back would corrupt the stored amount.
+    if (n != null && n > 0 && n != widget.initial) {
       widget.onCommit(n);
     } else {
       _c.text = '${widget.initial}';

@@ -118,8 +118,8 @@ abstract final class WaterStrings {
   };
 
   /// Accessibility label for one history bar day — [M8] rules the
-  /// exact shape: "<date> · <total> of <goal>" with a goal,
-  /// "<date> · <total>" without. No other wording (no percent, no
+  /// exact shape: `<date> · <total> of <goal>` with a goal,
+  /// `<date> · <total>` without. No other wording (no percent, no
   /// "Goal reached", no "today").
   static String historyDaySemantics(
     String dayKey,

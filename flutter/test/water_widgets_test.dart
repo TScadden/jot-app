@@ -233,6 +233,129 @@ void main() {
     });
   });
 
+  group('M16: fl oz round-trip never corrupts an unchanged amount', () {
+    Future<WaterStore> ozStore() async {
+      final disk = <String, String>{};
+      final s = WaterStore.testInstance(
+        clock: () => DateTime(2026, 12, 5, 10),
+        dayKeyOf: tabsDayFormat,
+        defaultUnit: WaterUnit.oz,
+      );
+      s.debugSetStore(
+        read: (k) async => disk[k],
+        write: (k, v) async => disk[k] = v,
+        delete: (k) async => disk.remove(k),
+      );
+      await s.warmFromDisk(currentEmail: 'me@example.com');
+      return s;
+    }
+
+    testWidgets('edit dialog: saving 250 ml unchanged (shown as 8 fl oz) '
+        'keeps 250 ml and the assumed flag', (tester) async {
+      final s = await ozStore();
+      await tester.runAsync(
+        () => s.addEntry(
+          amountMl: 250,
+          drinkType: DrinkType.water,
+          amountSource: AmountSource.assumed,
+          route: RouteSource.logParse,
+        ),
+      );
+      await tester.pumpWidget(MaterialApp(home: WaterScreen(store: s)));
+      await tester.pumpAndSettle();
+      final entry = s.allEntries.single;
+      await tester.scrollUntilVisible(
+        find.byKey(ValueKey('water-entry-${entry.id}')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.byKey(ValueKey('water-entry-${entry.id}')));
+      await tester.pumpAndSettle();
+      // The field preloads the rounded display value.
+      final field = tester.widget<TextField>(
+        find.byKey(const ValueKey('water-amount-field')),
+      );
+      expect(field.controller!.text, '8');
+      await tester.tap(find.byKey(const ValueKey('water-amount-confirm')));
+      await tester.pumpAndSettle();
+      expect(s.allEntries.single.amountMl, 250);
+      expect(s.allEntries.single.amountSource, AmountSource.assumed);
+    });
+
+    testWidgets('edit dialog: a CHANGED amount converts and re-sources', (
+      tester,
+    ) async {
+      final s = await ozStore();
+      await tester.runAsync(
+        () => s.addEntry(
+          amountMl: 250,
+          drinkType: DrinkType.water,
+          amountSource: AmountSource.assumed,
+          route: RouteSource.logParse,
+        ),
+      );
+      await tester.pumpWidget(MaterialApp(home: WaterScreen(store: s)));
+      await tester.pumpAndSettle();
+      final entry = s.allEntries.single;
+      await tester.scrollUntilVisible(
+        find.byKey(ValueKey('water-entry-${entry.id}')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.byKey(ValueKey('water-entry-${entry.id}')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('water-amount-field')),
+        '9',
+      );
+      await tester.tap(find.byKey(const ValueKey('water-amount-confirm')));
+      await tester.pumpAndSettle();
+      expect(s.allEntries.single.amountMl, 266); // 9 fl oz in ml
+      expect(s.allEntries.single.amountSource, AmountSource.stated);
+    });
+
+    testWidgets('goal field: saving unchanged keeps the exact goal ml', (
+      tester,
+    ) async {
+      final s = await ozStore();
+      await tester.runAsync(() => s.setGoal(2000));
+      await tester.pumpWidget(MaterialApp(home: WaterScreen(store: s)));
+      await tester.pumpAndSettle();
+      final field = tester.widget<TextField>(
+        find.byKey(const ValueKey('water-goal-field')),
+      );
+      expect(field.controller!.text, '68'); // 2000 ml ≈ 68 fl oz
+      await tester.tap(find.byKey(const ValueKey('water-goal-save')));
+      await tester.pumpAndSettle();
+      expect(s.todayGoal, 2000); // not 68 fl oz = 2011 ml
+    });
+
+    testWidgets('serving field: committing unchanged keeps the serving ml', (
+      tester,
+    ) async {
+      final s = await ozStore();
+      await tester.pumpWidget(MaterialApp(home: WaterScreen(store: s)));
+      await tester.pumpAndSettle();
+      final fieldFinder = find.byKey(const ValueKey('water-serving-Glass-oz'));
+      await tester.scrollUntilVisible(
+        fieldFinder,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      final field = tester.widget<TextField>(
+        find.descendant(of: fieldFinder, matching: find.byType(TextField)),
+      );
+      expect(field.controller!.text, '8'); // 250 ml ≈ 8 fl oz
+      // Focus the field, then leave it without changing the text:
+      // the focus-loss commit must be a no-op.
+      await tester.tap(fieldFinder);
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('water-serving-Sip-oz')));
+      await tester.pumpAndSettle();
+      expect(s.servings.glassMl, 250); // not 8 fl oz = 237 ml
+    });
+  });
+
   group('Tools tile', () {
     test('Water tile is in the default set for all users', () {
       final tile = defaultToolTiles.singleWhere((t) => t.id == 'water');
