@@ -136,7 +136,52 @@ class LabsApi {
 /// Ship marker for the Labs feature (PORT-PLAN §4.7): referenced by
 /// the gate code below so it compiles into the shipped binary and can
 /// be grepped from libapp.so to prove the feature is in a build.
+///
+/// MARKER FIX (Dec 4, 2026): a bare reference is NOT enough. The
+/// previous shape — this top-level const's only use was
+/// `labsFeatureMarker.isNotEmpty` in `LabsGate._decide` — is a
+/// compile-time-known expression, so the AOT compiler const-folded
+/// it and the string never materialized in libapp.so (HARBOR-SHIP
+/// Attempt 2, Step 6: `labs_feature_v1` = 0 hits on every ABI in the
+/// built VC 100235 AAB, while the Labs feature itself was present).
+/// The marker now flows through [LabsGateDecision] — a runtime
+/// instance getter + `toString()` interpolation on an object the
+/// gate creates and stores on every decision — mirroring the
+/// pattern that DID survive in the same binary for
+/// `hr_chunked_read_v1` (1 hit per ABI): `HealthConnectService.
+/// chunkedReadMarker` (health_connect_service.dart, a static const)
+/// returned through the instance getter `HrWindowLedger.marker`
+/// and interpolated in `HrWindowLedger.toString()`.
 const String labsFeatureMarker = 'labs_feature_v1';
+
+/// The outcome of one [LabsGate] decision: the pulled `dev_access`
+/// flag it was decided from, and the gate state it produced. This
+/// is the Labs analogue of `HrWindowLedger` for the chunked
+/// heart reader — a small runtime object created on the shipped
+/// decision path, so its [marker] getter and [toString] are
+/// runtime code, not const-foldable expressions.
+class LabsGateDecision {
+  /// The pulled `dev_access` flag this decision was made from.
+  final bool devAccess;
+
+  const LabsGateDecision({required this.devAccess});
+
+  /// The feature that produced this decision — the ship marker,
+  /// referenced here so the string is part of the shipped code
+  /// path (binary marker gate). Mirrors `HrWindowLedger.marker`,
+  /// which returns `HealthConnectService.chunkedReadMarker`.
+  String get marker => labsFeatureMarker;
+
+  /// The gate state: EXACTLY the pre-fix decision expression
+  /// (`labsFeatureMarker.isNotEmpty && devAccess`), now evaluated
+  /// through the runtime [marker] getter instead of directly on
+  /// the const, so the AOT compiler cannot fold it away.
+  bool get on => marker.isNotEmpty && devAccess;
+
+  @override
+  String toString() =>
+      'LabsGateDecision($marker devAccess=$devAccess on=$on)';
+}
 
 /// Labs visibility gate (ACCEPTANCE A1: internal track, founder-only).
 /// Client side this is a DISPLAY gate only — the server gate
@@ -151,10 +196,22 @@ abstract final class LabsGate {
   /// Test seam: when set, replaces the pulled-flag evaluation.
   static bool Function()? debugOverride;
 
+  /// The most recent gate decision, recorded on every [_decide]
+  /// call (the [debugOverride] seam replaces the evaluation, so it
+  /// does not record one). Storing the [LabsGateDecision] here is
+  /// what keeps its runtime [LabsGateDecision.marker] path — and
+  /// therefore the `labs_feature_v1` string — reachable from the
+  /// shipped gate code, instead of const-folded away.
+  static LabsGateDecision? lastDecision;
+
   static bool _decide(bool devAccess) {
-    // The marker reference keeps labsFeatureMarker in the shipped
-    // binary (an unreferenced const would be tree-shaken away).
-    final on = labsFeatureMarker.isNotEmpty && devAccess;
+    // Route the decision through a runtime LabsGateDecision: its
+    // marker getter + on getter + toString() carry the ship
+    // marker through non-const-foldable runtime code (see
+    // labsFeatureMarker). Decision semantics are unchanged.
+    final decision = LabsGateDecision(devAccess: devAccess);
+    lastDecision = decision;
+    final on = decision.on;
     LabsAiGuard.accountGateOn = on;
     return on;
   }
