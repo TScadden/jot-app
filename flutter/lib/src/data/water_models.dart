@@ -14,7 +14,15 @@ import 'dart:ui' show PlatformDispatcher;
 /// Drink types (D6). Every type counts at 100% toward the goal except
 /// [ivFluids], which is recorded but excluded from the bottle and the
 /// goal by default (IV fluids are not a drink).
-enum DrinkType { water, electrolyte, coffeeTea, juiceSoda, milk, other, ivFluids }
+enum DrinkType {
+  water,
+  electrolyte,
+  coffeeTea,
+  juiceSoda,
+  milk,
+  other,
+  ivFluids,
+}
 
 /// Where an entry's amount came from (D1): a number the user stated, a
 /// serving word resolved to the user's configured serving, or a
@@ -66,8 +74,11 @@ class WaterServings {
         bottleMl: bottleMl ?? this.bottleMl,
       );
 
-  Map<String, dynamic> toJson() =>
-      {'sipMl': sipMl, 'glassMl': glassMl, 'bottleMl': bottleMl};
+  Map<String, dynamic> toJson() => {
+    'sipMl': sipMl,
+    'glassMl': glassMl,
+    'bottleMl': bottleMl,
+  };
 
   static WaterServings fromJson(Object? raw) {
     if (raw is! Map) return const WaterServings();
@@ -116,20 +127,19 @@ class WaterReminderSettings {
     int? intervalHours,
     int? windowStartMinutes,
     int? windowEndMinutes,
-  }) =>
-      WaterReminderSettings(
-        enabled: enabled ?? this.enabled,
-        intervalHours: intervalHours ?? this.intervalHours,
-        windowStartMinutes: windowStartMinutes ?? this.windowStartMinutes,
-        windowEndMinutes: windowEndMinutes ?? this.windowEndMinutes,
-      );
+  }) => WaterReminderSettings(
+    enabled: enabled ?? this.enabled,
+    intervalHours: intervalHours ?? this.intervalHours,
+    windowStartMinutes: windowStartMinutes ?? this.windowStartMinutes,
+    windowEndMinutes: windowEndMinutes ?? this.windowEndMinutes,
+  );
 
   Map<String, dynamic> toJson() => {
-        'enabled': enabled,
-        'intervalHours': intervalHours,
-        'windowStartMinutes': windowStartMinutes,
-        'windowEndMinutes': windowEndMinutes,
-      };
+    'enabled': enabled,
+    'intervalHours': intervalHours,
+    'windowStartMinutes': windowStartMinutes,
+    'windowEndMinutes': windowEndMinutes,
+  };
 
   static WaterReminderSettings fromJson(Object? raw) {
     if (raw is! Map) return const WaterReminderSettings();
@@ -141,8 +151,7 @@ class WaterReminderSettings {
 
     return WaterReminderSettings(
       enabled: raw['enabled'] == true,
-      intervalHours:
-          intervalChoices.contains(interval) ? interval! : 3,
+      intervalHours: intervalChoices.contains(interval) ? interval! : 3,
       windowStartMinutes: minutes('windowStartMinutes', 9 * 60),
       windowEndMinutes: minutes('windowEndMinutes', 21 * 60),
     );
@@ -157,16 +166,15 @@ class WaterReminderSettings {
       other.windowEndMinutes == windowEndMinutes;
 
   @override
-  int get hashCode => Object.hash(
-      enabled, intervalHours, windowStartMinutes, windowEndMinutes);
+  int get hashCode =>
+      Object.hash(enabled, intervalHours, windowStartMinutes, windowEndMinutes);
 }
 
 /// The display unit a fresh install starts with (D8): fl oz for the
 /// US-style locales, ml / L everywhere else.
 WaterUnit defaultUnitForLocale([String? countryCode]) {
-  final code = countryCode ??
-      PlatformDispatcher.instance.locale.countryCode ??
-      '';
+  final code =
+      countryCode ?? PlatformDispatcher.instance.locale.countryCode ?? '';
   const ozCountries = {'US', 'LR', 'MM'};
   return ozCountries.contains(code.toUpperCase()) ? WaterUnit.oz : WaterUnit.ml;
 }
@@ -191,20 +199,19 @@ class WaterSettings {
     WaterUnit? displayUnit,
     bool? featureOn,
     WaterReminderSettings? reminder,
-  }) =>
-      WaterSettings(
-        servings: servings ?? this.servings,
-        displayUnit: displayUnit ?? this.displayUnit,
-        featureOn: featureOn ?? this.featureOn,
-        reminder: reminder ?? this.reminder,
-      );
+  }) => WaterSettings(
+    servings: servings ?? this.servings,
+    displayUnit: displayUnit ?? this.displayUnit,
+    featureOn: featureOn ?? this.featureOn,
+    reminder: reminder ?? this.reminder,
+  );
 
   Map<String, dynamic> toJson() => {
-        'servings': servings.toJson(),
-        'displayUnit': displayUnit.name,
-        'featureOn': featureOn,
-        'reminder': reminder.toJson(),
-      };
+    'servings': servings.toJson(),
+    'displayUnit': displayUnit.name,
+    'featureOn': featureOn,
+    'reminder': reminder.toJson(),
+  };
 
   static WaterSettings fromJson(Object? raw, {WaterUnit? defaultUnit}) {
     if (raw is! Map) {
@@ -213,7 +220,10 @@ class WaterSettings {
     return WaterSettings(
       servings: WaterServings.fromJson(raw['servings']),
       displayUnit: _enumByName(
-          WaterUnit.values, raw['displayUnit'], defaultUnit ?? WaterUnit.ml),
+        WaterUnit.values,
+        raw['displayUnit'],
+        defaultUnit ?? WaterUnit.ml,
+      ),
       featureOn: raw['featureOn'] != false,
       reminder: WaterReminderSettings.fromJson(raw['reminder']),
     );
@@ -264,32 +274,31 @@ class WaterEntry {
     AmountSource? amountSource,
     DrinkType? drinkType,
     int? updatedAt,
-  }) =>
-      WaterEntry(
-        id: id,
-        timestampMs: timestampMs,
-        tabsDay: tabsDay,
-        amountMl: amountMl ?? this.amountMl,
-        amountSource: amountSource ?? this.amountSource,
-        drinkType: drinkType ?? this.drinkType,
-        sourceRoute: sourceRoute,
-        logEntryId: logEntryId,
-        sourceFingerprint: sourceFingerprint,
-        updatedAt: updatedAt ?? this.updatedAt,
-      );
+  }) => WaterEntry(
+    id: id,
+    timestampMs: timestampMs,
+    tabsDay: tabsDay,
+    amountMl: amountMl ?? this.amountMl,
+    amountSource: amountSource ?? this.amountSource,
+    drinkType: drinkType ?? this.drinkType,
+    sourceRoute: sourceRoute,
+    logEntryId: logEntryId,
+    sourceFingerprint: sourceFingerprint,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'ts': timestampMs,
-        'day': tabsDay,
-        'ml': amountMl,
-        'src': amountSource.name,
-        'type': drinkType.name,
-        'route': sourceRoute.name,
-        if (logEntryId != null) 'log': logEntryId,
-        if (sourceFingerprint != null) 'fp': sourceFingerprint,
-        'upd': updatedAt,
-      };
+    'id': id,
+    'ts': timestampMs,
+    'day': tabsDay,
+    'ml': amountMl,
+    'src': amountSource.name,
+    'type': drinkType.name,
+    'route': sourceRoute.name,
+    if (logEntryId != null) 'log': logEntryId,
+    if (sourceFingerprint != null) 'fp': sourceFingerprint,
+    'upd': updatedAt,
+  };
 
   static WaterEntry? fromJson(Object? raw) {
     if (raw is! Map) return null;
@@ -307,11 +316,17 @@ class WaterEntry {
       timestampMs: ts,
       tabsDay: day,
       amountMl: ml,
-      amountSource:
-          _enumByName(AmountSource.values, raw['src'], AmountSource.stated),
+      amountSource: _enumByName(
+        AmountSource.values,
+        raw['src'],
+        AmountSource.stated,
+      ),
       drinkType: _enumByName(DrinkType.values, raw['type'], DrinkType.water),
       sourceRoute: _enumByName(
-          RouteSource.values, raw['route'], RouteSource.waterScreen),
+        RouteSource.values,
+        raw['route'],
+        RouteSource.waterScreen,
+      ),
       logEntryId: log is String ? log : null,
       sourceFingerprint: fp is String ? fp : null,
       updatedAt: _asIntOrNull(raw['upd']) ?? ts,
@@ -369,13 +384,13 @@ class WaterDayTotal {
 
   /// The server row (SPEC: POST /api/water/daily-totals).
   Map<String, dynamic> toServerRow() => {
-        'day_key': dayKey,
-        'total_ml': totalMl,
-        'goal_ml': goalMl,
-        'goal_hit': goalHit,
-        'entry_count': entryCount,
-        'assumed_count': assumedCount,
-      };
+    'day_key': dayKey,
+    'total_ml': totalMl,
+    'goal_ml': goalMl,
+    'goal_hit': goalHit,
+    'entry_count': entryCount,
+    'assumed_count': assumedCount,
+  };
 }
 
 // ── Unit conversion + display formatting (D8: round at display) ───
@@ -407,6 +422,5 @@ String formatVolume(int ml, WaterUnit unit) {
 }
 
 /// Short serving-amount label for buttons: "60 ml" / "2 fl oz".
-String formatServing(int ml, WaterUnit unit) => unit == WaterUnit.oz
-    ? '${mlToFlOz(ml)} fl oz'
-    : '$ml ml';
+String formatServing(int ml, WaterUnit unit) =>
+    unit == WaterUnit.oz ? '${mlToFlOz(ml)} fl oz' : '$ml ml';

@@ -42,8 +42,7 @@ abstract final class WaterStrings {
       'like.'; // [inv 9]
   static const String goalHint = 'Goal'; // [inv 10]
   static const String goalSave = 'Save'; // [not-inv]
-  static const String goalInvalid =
-      'Enter a number above zero.'; // [not-inv]
+  static const String goalInvalid = 'Enter a number above zero.'; // [not-inv]
 
   static const String addHeading = 'Add a drink'; // [inv 11]
   static const String sip = 'Sip'; // [inv 12]
@@ -100,20 +99,22 @@ abstract final class WaterStrings {
 
   /// Drink type names (ACCEPTANCE D6).
   static String drinkType(DrinkType t) => switch (t) {
-        DrinkType.water => 'Water', // [D6]
-        DrinkType.electrolyte => 'Electrolyte', // [D6]
-        DrinkType.coffeeTea => 'Coffee/Tea', // [D6]
-        DrinkType.juiceSoda => 'Juice/Soda', // [D6]
-        DrinkType.milk => 'Milk', // [D6]
-        DrinkType.other => 'Other', // [D6]
-        DrinkType.ivFluids => 'IV fluids', // [inv 16]
-      };
+    DrinkType.water => 'Water', // [D6]
+    DrinkType.electrolyte => 'Electrolyte', // [D6]
+    DrinkType.coffeeTea => 'Coffee/Tea', // [D6]
+    DrinkType.juiceSoda => 'Juice/Soda', // [D6]
+    DrinkType.milk => 'Milk', // [D6]
+    DrinkType.other => 'Other', // [D6]
+    DrinkType.ivFluids => 'IV fluids', // [inv 16]
+  };
 
   /// Accessibility label for one history bar day (shape reuses the
   /// progress strings; the day label is the date as yyyy-MM-dd).
-  static String historyDaySemantics(String dayKey, WaterDayTotal day,
-          WaterUnit unit) =>
-      '$dayKey: ${screenProgress(day, unit)}'; // [not-inv]
+  static String historyDaySemantics(
+    String dayKey,
+    WaterDayTotal day,
+    WaterUnit unit,
+  ) => '$dayKey: ${screenProgress(day, unit)}'; // [not-inv]
 
   // ── Daily Summary water row ─────────────────────────────────────
   static const String rowLabel = 'Water'; // [inv 28]

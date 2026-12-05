@@ -51,7 +51,8 @@ class WaterFeatureDecision {
   bool get on => marker.isNotEmpty && featureOn;
 
   @override
-  String toString() => 'WaterFeatureDecision($marker featureOn=$featureOn on=$on)';
+  String toString() =>
+      'WaterFeatureDecision($marker featureOn=$featureOn on=$on)';
 }
 
 /// Records the latest [WaterFeatureDecision] (LabsGate.lastDecision
@@ -84,12 +85,12 @@ class WaterStore extends ChangeNotifier {
     return s;
   }
 
-  Future<String?> Function(String key) _read =
-      (key) => const FlutterSecureStorage().read(key: key);
-  Future<void> Function(String key, String value) _write =
-      (key, value) => const FlutterSecureStorage().write(key: key, value: value);
-  Future<void> Function(String key) _delete =
-      (key) => const FlutterSecureStorage().delete(key: key);
+  Future<String?> Function(String key) _read = (key) =>
+      const FlutterSecureStorage().read(key: key);
+  Future<void> Function(String key, String value) _write = (key, value) =>
+      const FlutterSecureStorage().write(key: key, value: value);
+  Future<void> Function(String key) _delete = (key) =>
+      const FlutterSecureStorage().delete(key: key);
 
   DateTime Function() _clock = DateTime.now;
   String Function(DateTime) _dayKeyOf = TabsDayBoundary.instance.key;
@@ -223,8 +224,10 @@ class WaterStore extends ChangeNotifier {
   }
 
   void _applyBlob(Map<String, dynamic> map) {
-    _settings =
-        WaterSettings.fromJson(map['settings'], defaultUnit: _defaultUnit);
+    _settings = WaterSettings.fromJson(
+      map['settings'],
+      defaultUnit: _defaultUnit,
+    );
     _entries.clear();
     final entries = map['entries'];
     if (entries is List) {
@@ -262,9 +265,10 @@ class WaterStore extends ChangeNotifier {
     _reminderFires
       ..clear()
       ..addAll([
-        for (final f in (map['reminderFires'] is List
-            ? map['reminderFires'] as List
-            : const []))
+        for (final f
+            in (map['reminderFires'] is List
+                ? map['reminderFires'] as List
+                : const []))
           if (f is num) f.toInt(),
       ]);
   }
@@ -417,8 +421,9 @@ class WaterStore extends ChangeNotifier {
 
   // ── Entries ────────────────────────────────────────────────────
 
-  List<WaterEntry> get allEntries => _entries.values.toList()
-    ..sort((a, b) => a.timestampMs.compareTo(b.timestampMs));
+  List<WaterEntry> get allEntries =>
+      _entries.values.toList()
+        ..sort((a, b) => a.timestampMs.compareTo(b.timestampMs));
 
   WaterEntry? entryById(String id) => _entries[id];
 
@@ -508,8 +513,11 @@ class WaterStore extends ChangeNotifier {
 
   /// Edits an entry's amount and/or type. A user-edited amount is a
   /// stated amount (D1). The Tabs day never changes (D9).
-  Future<WaterEntry?> updateEntry(String id,
-      {int? amountMl, DrinkType? drinkType}) async {
+  Future<WaterEntry?> updateEntry(
+    String id, {
+    int? amountMl,
+    DrinkType? drinkType,
+  }) async {
     if (amountMl != null && (amountMl <= 0 || amountMl > kMaxDrinkMl)) {
       throw ArgumentError.value(amountMl, 'amountMl');
     }
@@ -665,7 +673,9 @@ class WaterStore extends ChangeNotifier {
     _reminderFires.removeWhere((ms) => ms > now.millisecondsSinceEpoch);
     final day = _dayKeyOf(fireAt);
     final fired = _reminderFires
-        .where((ms) => _dayKeyOf(DateTime.fromMillisecondsSinceEpoch(ms)) == day)
+        .where(
+          (ms) => _dayKeyOf(DateTime.fromMillisecondsSinceEpoch(ms)) == day,
+        )
         .length;
     return fired < reminderDailyCap;
   }
@@ -673,7 +683,9 @@ class WaterStore extends ChangeNotifier {
   Future<void> recordReminderArmed(DateTime fireAt) async {
     _reminderFires.add(fireAt.millisecondsSinceEpoch);
     // Keep only the last two days of instants.
-    final floor = _clock().subtract(const Duration(days: 2)).millisecondsSinceEpoch;
+    final floor = _clock()
+        .subtract(const Duration(days: 2))
+        .millisecondsSinceEpoch;
     _reminderFires.removeWhere((ms) => ms < floor);
     await _persist();
   }

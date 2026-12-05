@@ -81,8 +81,17 @@ const Map<String, DrinkType> _liquidTypes = {
 
 /// Drinking verbs (SPEC §3).
 const Set<String> _drinkVerbs = {
-  'drank', 'drink', 'drinking', 'had', 'have', 'having', 'sipped',
-  'finished', 'downed', 'chugged', 'guzzled',
+  'drank',
+  'drink',
+  'drinking',
+  'had',
+  'have',
+  'having',
+  'sipped',
+  'finished',
+  'downed',
+  'chugged',
+  'guzzled',
 };
 
 /// Possession-ambiguous verbs: "have a water bottle" is an object, not
@@ -125,9 +134,11 @@ final RegExp _negation = RegExp(
 
 /// "no water", "no more coffee", "no juice": a bare "no" directly
 /// before a liquid noun.
-final RegExp _noLiquid = RegExp(r'\bno (?:more )?(?:[a-z_]+ )?(?:'
-    'water|water_bottle|electrolytes?|gatorade|powerade|pedialyte|liquid_iv|'
-    r'coffee|tea|juice|soda|pop|milk|smoothies?|protein_shake|broth)\b');
+final RegExp _noLiquid = RegExp(
+  r'\bno (?:more )?(?:[a-z_]+ )?(?:'
+  'water|water_bottle|electrolytes?|gatorade|powerade|pedialyte|liquid_iv|'
+  r'coffee|tea|juice|soda|pop|milk|smoothies?|protein_shake|broth)\b',
+);
 
 /// Intent / obligation (conservative addition): "need to drink more
 /// water" is a plan, not a drink.
@@ -142,31 +153,75 @@ final RegExp _intent = RegExp(
 const Set<String> _ivTokens = {'iv_fluids'};
 
 const Map<String, num> _numberWords = {
-  'a': 1, 'an': 1, 'one': 1, 'two': 2, 'three': 3, 'four': 4,
-  'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10,
-  'eleven': 11, 'twelve': 12, 'half': 0.5, 'couple': 2,
+  'a': 1,
+  'an': 1,
+  'one': 1,
+  'two': 2,
+  'three': 3,
+  'four': 4,
+  'five': 5,
+  'six': 6,
+  'seven': 7,
+  'eight': 8,
+  'nine': 9,
+  'ten': 10,
+  'eleven': 11,
+  'twelve': 12,
+  'half': 0.5,
+  'couple': 2,
 };
 
 /// Volume units → ml per unit. 'cup' here is the measurement
 /// (236.6 ml, SPEC §4) — "a cup of" is the serving form (240 ml).
 const Map<String, double> _unitMl = {
-  'oz': kMlPerFlOz, 'ounce': kMlPerFlOz, 'ounces': kMlPerFlOz,
+  'oz': kMlPerFlOz,
+  'ounce': kMlPerFlOz,
+  'ounces': kMlPerFlOz,
   'floz': kMlPerFlOz,
-  'ml': 1, 'mls': 1, 'milliliter': 1, 'milliliters': 1,
-  'millilitre': 1, 'millilitres': 1,
-  'l': 1000, 'liter': 1000, 'liters': 1000, 'litre': 1000, 'litres': 1000,
-  'cup': 236.6, 'cups': 236.6,
+  'ml': 1,
+  'mls': 1,
+  'milliliter': 1,
+  'milliliters': 1,
+  'millilitre': 1,
+  'millilitres': 1,
+  'l': 1000,
+  'liter': 1000,
+  'liters': 1000,
+  'litre': 1000,
+  'litres': 1000,
+  'cup': 236.6,
+  'cups': 236.6,
 };
 
 /// Serving words.
 const Set<String> _servingWords = {
-  'glass', 'glasses', 'bottle', 'bottles', 'sip', 'sips', 'cup', 'cups',
+  'glass',
+  'glasses',
+  'bottle',
+  'bottles',
+  'sip',
+  'sips',
+  'cup',
+  'cups',
 };
 
 /// Words that "pop" is a verb before ("had to pop a pill").
 const Set<String> _popVerbContext = {
-  'a', 'an', 'my', 'the', 'some', 'it', 'in', 'up', 'out', 'over', 'by',
-  'pill', 'pills', 'open', 'off',
+  'a',
+  'an',
+  'my',
+  'the',
+  'some',
+  'it',
+  'in',
+  'up',
+  'out',
+  'over',
+  'by',
+  'pill',
+  'pills',
+  'open',
+  'off',
 };
 
 // ── Normalization ─────────────────────────────────────────────────
@@ -183,8 +238,7 @@ String _normalize(String text) {
     RegExp(r'\bfl\.? ?oz\b'): 'floz',
     RegExp(r'\bfluid ounces?\b'): 'floz',
     RegExp(r'\bliquid[- ]i\.?v\.?\b'): 'liquid_iv',
-    RegExp(r'\bi\.?v\.? (?:fluids?|hydration|saline|drip|bag)\b'):
-        'iv_fluids',
+    RegExp(r'\bi\.?v\.? (?:fluids?|hydration|saline|drip|bag)\b'): 'iv_fluids',
     RegExp(r'\bsaline (?:infusion|iv|drip)\b'): 'iv_fluids',
     RegExp(r'\bprotein shakes?\b'): 'protein_shake',
     RegExp(r'\bwater bottles?\b'): 'water_bottle',
@@ -319,7 +373,10 @@ WaterParseResult? _result(double ml, AmountSource src, DrinkType type) {
   final rounded = ml.round();
   if (rounded <= 0 || rounded > kMaxDrinkMl) return null;
   return WaterParseResult(
-      amountMl: rounded, amountSource: src, drinkType: type);
+    amountMl: rounded,
+    amountSource: src,
+    drinkType: type,
+  );
 }
 
 /// Sentinel: a clause produced an out-of-range amount — the entry
@@ -349,12 +406,16 @@ Object? _parseClause(String clause, WaterServings servings) {
   // §2 IV.
   if (hasIv) {
     final ivIdx = t.indexWhere(_ivTokens.contains);
-    final a = _adjacentAmount(amounts, ivIdx) ??
+    final a =
+        _adjacentAmount(amounts, ivIdx) ??
         (amounts.isNotEmpty ? amounts.first : null);
     final r = a != null
         ? _result(a.ml, AmountSource.stated, DrinkType.ivFluids)
-        : _result(servings.glassMl.toDouble(), AmountSource.assumed,
-            DrinkType.ivFluids);
+        : _result(
+            servings.glassMl.toDouble(),
+            AmountSource.assumed,
+            DrinkType.ivFluids,
+          );
     return r ?? _outOfRange;
   }
 
@@ -378,8 +439,11 @@ Object? _parseClause(String clause, WaterServings servings) {
             _outOfRange;
       }
       final qty = _compoundQty(t, i);
-      return _result(qty * servings.bottleMl.toDouble(),
-              AmountSource.serving, type) ??
+      return _result(
+            qty * servings.bottleMl.toDouble(),
+            AmountSource.serving,
+            type,
+          ) ??
           _outOfRange;
     }
 
@@ -396,8 +460,7 @@ Object? _parseClause(String clause, WaterServings servings) {
       return _result(serving.toDouble(), AmountSource.serving, type) ??
           _outOfRange;
     }
-    return _result(
-            servings.glassMl.toDouble(), AmountSource.assumed, type) ??
+    return _result(servings.glassMl.toDouble(), AmountSource.assumed, type) ??
         _outOfRange;
   }
   return null;

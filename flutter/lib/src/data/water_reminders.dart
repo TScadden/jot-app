@@ -80,10 +80,20 @@ class WaterReminders {
     // A drink long ago (or an app open after a gap): count from now.
     if (fire.isBefore(now)) fire = earliest;
     // Calendar construction for the window edges (DST-safe).
-    final windowStart = DateTime(now.year, now.month, now.day,
-        r.windowStartMinutes ~/ 60, r.windowStartMinutes % 60);
-    final windowEnd = DateTime(now.year, now.month, now.day,
-        r.windowEndMinutes ~/ 60, r.windowEndMinutes % 60);
+    final windowStart = DateTime(
+      now.year,
+      now.month,
+      now.day,
+      r.windowStartMinutes ~/ 60,
+      r.windowStartMinutes % 60,
+    );
+    final windowEnd = DateTime(
+      now.year,
+      now.month,
+      now.day,
+      r.windowEndMinutes ~/ 60,
+      r.windowEndMinutes % 60,
+    );
     if (!windowEnd.isAfter(windowStart)) return null; // empty window
     if (fire.isBefore(windowStart)) fire = windowStart;
     if (fire.isAfter(windowEnd)) return null; // next app open re-arms

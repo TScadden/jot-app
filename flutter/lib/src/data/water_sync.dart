@@ -17,7 +17,8 @@ import 'dart:async';
 import 'package:tabs_lab/src/data/water_store.dart';
 
 typedef WaterTotalsPush = Future<bool> Function(
-    List<Map<String, dynamic>> rows);
+  List<Map<String, dynamic>> rows,
+);
 
 class WaterSync {
   /// Server batch ceiling (SPEC: max 366 rows per request).
@@ -80,10 +81,9 @@ class WaterSync {
     var allOk = true;
     for (var i = 0; i < days.length; i += maxRowsPerBatch) {
       final batch = days.sublist(
-          i,
-          i + maxRowsPerBatch > days.length
-              ? days.length
-              : i + maxRowsPerBatch);
+        i,
+        i + maxRowsPerBatch > days.length ? days.length : i + maxRowsPerBatch,
+      );
       final rows = [for (final d in batch) store.dayTotal(d).toServerRow()];
       bool ok;
       try {

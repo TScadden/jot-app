@@ -37,7 +37,8 @@ import 'package:tabs_lab/src/features/quicklog/history_screen.dart'
 
 /// Stable fingerprint of what a log entry says (text + time + category).
 String logEntryFingerprint(QuickLogEntry e) {
-  final s = '${e.categoryId}\u0001${e.timestamp}\u0001${e.chips}\u0001'
+  final s =
+      '${e.categoryId}\u0001${e.timestamp}\u0001${e.chips}\u0001'
       '${e.body}\u0001${e.manualText}';
   // FNV-1a 64-bit, hex — short, deterministic, no dependency.
   var h = 0xcbf29ce484222325;
@@ -62,13 +63,17 @@ WaterParseResult? deriveDrink(QuickLogEntry e, WaterServings servings) {
     final ml = p.fluidMl;
     if (ml == null) {
       return WaterParseResult(
-          amountMl: servings.glassMl,
-          amountSource: AmountSource.assumed,
-          drinkType: type);
+        amountMl: servings.glassMl,
+        amountSource: AmountSource.assumed,
+        drinkType: type,
+      );
     }
     if (ml <= 0 || ml > kMaxDrinkMl) return null;
     return WaterParseResult(
-        amountMl: ml, amountSource: AmountSource.stated, drinkType: type);
+      amountMl: ml,
+      amountSource: AmountSource.stated,
+      drinkType: type,
+    );
   }
   return parseWaterText(entryCombinedText(e), servings);
 }

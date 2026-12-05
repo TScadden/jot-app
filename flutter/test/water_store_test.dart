@@ -36,16 +36,19 @@ Future<WaterStore> _store(_Clock clock, {_Disk? disk, String? owner}) async {
   return s;
 }
 
-Future<WaterEntry> _add(WaterStore s, int ml,
-        {DrinkType type = DrinkType.water,
-        AmountSource src = AmountSource.stated,
-        DateTime? at}) =>
-    s.addEntry(
-        amountMl: ml,
-        drinkType: type,
-        amountSource: src,
-        route: RouteSource.waterScreen,
-        at: at);
+Future<WaterEntry> _add(
+  WaterStore s,
+  int ml, {
+  DrinkType type = DrinkType.water,
+  AmountSource src = AmountSource.stated,
+  DateTime? at,
+}) => s.addEntry(
+  amountMl: ml,
+  drinkType: type,
+  amountSource: src,
+  route: RouteSource.waterScreen,
+  at: at,
+);
 
 class _FakeNotifs implements ReminderNotificationService {
   final List<(int, DateTime, String)> scheduled = [];
@@ -75,8 +78,7 @@ class _FakeNotifs implements ReminderNotificationService {
 
 void main() {
   group('totals derivation (D9: summed, never stored)', () {
-    test('total sums entries per stored Tabs day; IV excluded (D6)',
-        () async {
+    test('total sums entries per stored Tabs day; IV excluded (D6)', () async {
       final clock = _Clock(DateTime(2026, 12, 5, 10));
       final s = await _store(clock);
       await _add(s, 250);
@@ -90,24 +92,26 @@ void main() {
       expect(s.entriesForDay('2026-12-05'), hasLength(3)); // IV recorded
     });
 
-    test('edit and delete recompute the day immediately (fill can drop)',
-        () async {
-      final clock = _Clock(DateTime(2026, 12, 5, 10));
-      final s = await _store(clock);
-      await s.setGoal(1000);
-      final a = await _add(s, 600);
-      await _add(s, 600);
-      expect(s.today.goalHit, isTrue);
-      expect(s.today.fillFraction, 1.0);
-      await s.updateEntry(a.id, amountMl: 100);
-      expect(s.today.totalMl, 700);
-      expect(s.today.goalHit, isFalse);
-      expect(s.today.fillFraction, closeTo(0.7, 1e-9));
-      final removed = await s.deleteEntry(a.id);
-      expect(s.today.totalMl, 600);
-      await s.restoreEntry(removed!);
-      expect(s.today.totalMl, 700);
-    });
+    test(
+      'edit and delete recompute the day immediately (fill can drop)',
+      () async {
+        final clock = _Clock(DateTime(2026, 12, 5, 10));
+        final s = await _store(clock);
+        await s.setGoal(1000);
+        final a = await _add(s, 600);
+        await _add(s, 600);
+        expect(s.today.goalHit, isTrue);
+        expect(s.today.fillFraction, 1.0);
+        await s.updateEntry(a.id, amountMl: 100);
+        expect(s.today.totalMl, 700);
+        expect(s.today.goalHit, isFalse);
+        expect(s.today.fillFraction, closeTo(0.7, 1e-9));
+        final removed = await s.deleteEntry(a.id);
+        expect(s.today.totalMl, 600);
+        await s.restoreEntry(removed!);
+        expect(s.today.totalMl, 700);
+      },
+    );
 
     test('a user-edited amount becomes stated (D1)', () async {
       final s = await _store(_Clock(DateTime(2026, 12, 5, 10)));
@@ -130,22 +134,29 @@ void main() {
       expect(s.today.totalMl, 0);
     });
 
-    test('entries keep the Tabs day stored at write (never re-bucketed)',
-        () async {
-      final disk = _Disk();
-      final clock = _Clock(DateTime(2026, 12, 5, 10));
-      final s = await _store(clock, disk: disk);
-      await _add(s, 250, at: DateTime(2026, 12, 5, 2)); // stored 12-05
-      // A later reload whose day rule would bucket 02:00 to 12-04
-      // (legacy 04:00) still reads the stored day.
-      final s2 = WaterStore.testInstance(
+    test(
+      'entries keep the Tabs day stored at write (never re-bucketed)',
+      () async {
+        final disk = _Disk();
+        final clock = _Clock(DateTime(2026, 12, 5, 10));
+        final s = await _store(clock, disk: disk);
+        await _add(s, 250, at: DateTime(2026, 12, 5, 2)); // stored 12-05
+        // A later reload whose day rule would bucket 02:00 to 12-04
+        // (legacy 04:00) still reads the stored day.
+        final s2 = WaterStore.testInstance(
           clock: clock.call,
-          dayKeyOf: (t) => tabsDayFormat(t.subtract(const Duration(hours: 4))));
-      s2.debugSetStore(read: disk.read, write: disk.write, delete: disk.delete);
-      await s2.warmFromDisk(currentEmail: 'me@example.com');
-      expect(s2.totalForDay('2026-12-05'), 250);
-      expect(s2.totalForDay('2026-12-04'), 0);
-    });
+          dayKeyOf: (t) => tabsDayFormat(t.subtract(const Duration(hours: 4))),
+        );
+        s2.debugSetStore(
+          read: disk.read,
+          write: disk.write,
+          delete: disk.delete,
+        );
+        await s2.warmFromDisk(currentEmail: 'me@example.com');
+        expect(s2.totalForDay('2026-12-05'), 250);
+        expect(s2.totalForDay('2026-12-04'), 0);
+      },
+    );
 
     test('add rejects out-of-range amounts', () async {
       final s = await _store(_Clock(DateTime(2026, 12, 5, 10)));
@@ -155,35 +166,39 @@ void main() {
   });
 
   group('goal snapshots (D9)', () {
-    test('a goal change applies from today forward; history unchanged',
-        () async {
-      final clock = _Clock(DateTime(2026, 12, 1, 10));
-      final s = await _store(clock);
-      await s.setGoal(2000);
-      await _add(s, 500);
-      clock.now = DateTime(2026, 12, 3, 10);
-      expect(s.goalForDay('2026-12-02'), 2000); // carried forward
-      await s.setGoal(3000);
-      expect(s.goalForDay('2026-12-01'), 2000);
-      expect(s.goalForDay('2026-12-02'), 2000);
-      expect(s.goalForDay('2026-12-03'), 3000);
-      expect(s.goalForDay('2026-12-09'), 3000);
-      expect(s.goalForDay('2026-11-30'), isNull); // before any goal
-      expect(s.dayTotal('2026-12-01').percentOfGoal, 25);
-    });
+    test(
+      'a goal change applies from today forward; history unchanged',
+      () async {
+        final clock = _Clock(DateTime(2026, 12, 1, 10));
+        final s = await _store(clock);
+        await s.setGoal(2000);
+        await _add(s, 500);
+        clock.now = DateTime(2026, 12, 3, 10);
+        expect(s.goalForDay('2026-12-02'), 2000); // carried forward
+        await s.setGoal(3000);
+        expect(s.goalForDay('2026-12-01'), 2000);
+        expect(s.goalForDay('2026-12-02'), 2000);
+        expect(s.goalForDay('2026-12-03'), 3000);
+        expect(s.goalForDay('2026-12-09'), 3000);
+        expect(s.goalForDay('2026-11-30'), isNull); // before any goal
+        expect(s.dayTotal('2026-12-01').percentOfGoal, 25);
+      },
+    );
 
-    test('clearing the goal is a snapshot too (history keeps its goal)',
-        () async {
-      final clock = _Clock(DateTime(2026, 12, 1, 10));
-      final s = await _store(clock);
-      await s.setGoal(2000);
-      clock.now = DateTime(2026, 12, 2, 10);
-      await s.setGoal(null);
-      expect(s.goalForDay('2026-12-01'), 2000);
-      expect(s.todayGoal, isNull);
-      expect(s.today.fillFraction, 0);
-      expect(s.today.percentOfGoal, isNull);
-    });
+    test(
+      'clearing the goal is a snapshot too (history keeps its goal)',
+      () async {
+        final clock = _Clock(DateTime(2026, 12, 1, 10));
+        final s = await _store(clock);
+        await s.setGoal(2000);
+        clock.now = DateTime(2026, 12, 2, 10);
+        await s.setGoal(null);
+        expect(s.goalForDay('2026-12-01'), 2000);
+        expect(s.todayGoal, isNull);
+        expect(s.today.fillFraction, 0);
+        expect(s.today.percentOfGoal, isNull);
+      },
+    );
 
     test('goal snapshot persists and reloads', () async {
       final disk = _Disk();
@@ -209,8 +224,13 @@ void main() {
       await s.setGoal(2000);
       final h = s.history(7);
       expect(h.map((d) => d.dayKey).toList(), [
-        '2026-11-29', '2026-11-30', '2026-12-01', '2026-12-02',
-        '2026-12-03', '2026-12-04', '2026-12-05',
+        '2026-11-29',
+        '2026-11-30',
+        '2026-12-01',
+        '2026-12-02',
+        '2026-12-03',
+        '2026-12-04',
+        '2026-12-05',
       ]);
       expect(h[4].totalMl, 400);
       expect(h[4].goalMl, isNull);
@@ -222,7 +242,11 @@ void main() {
       final s = await _store(_Clock(DateTime(2026, 11, 3, 10)));
       final keys = s.history(5).map((d) => d.dayKey).toList();
       expect(keys, [
-        '2026-10-30', '2026-10-31', '2026-11-01', '2026-11-02', '2026-11-03',
+        '2026-10-30',
+        '2026-10-31',
+        '2026-11-01',
+        '2026-11-02',
+        '2026-11-03',
       ]);
     });
   });
@@ -256,38 +280,46 @@ void main() {
   });
 
   group('feature off (D12)', () {
-    test('off keeps data; the switch is read through the marker decision',
-        () async {
-      final s = await _store(_Clock(DateTime(2026, 12, 5, 10)));
-      await _add(s, 250);
-      await s.setFeatureOn(false);
-      expect(s.featureEnabled, isFalse);
-      expect(s.today.totalMl, 250);
-      expect(WaterFeatureGate.lastDecision?.marker, 'water_intake_v1');
-      expect(WaterFeatureGate.lastDecision.toString(),
-          contains('water_intake_v1'));
-      await s.setFeatureOn(true);
-      expect(s.featureEnabled, isTrue);
-    });
+    test(
+      'off keeps data; the switch is read through the marker decision',
+      () async {
+        final s = await _store(_Clock(DateTime(2026, 12, 5, 10)));
+        await _add(s, 250);
+        await s.setFeatureOn(false);
+        expect(s.featureEnabled, isFalse);
+        expect(s.today.totalMl, 250);
+        expect(WaterFeatureGate.lastDecision?.marker, 'water_intake_v1');
+        expect(
+          WaterFeatureGate.lastDecision.toString(),
+          contains('water_intake_v1'),
+        );
+        await s.setFeatureOn(true);
+        expect(s.featureEnabled, isTrue);
+      },
+    );
   });
 
   group('owner binding (sibling-store contract)', () {
-    test('a different account drops the blob; the same account keeps it',
-        () async {
-      final disk = _Disk();
-      final clock = _Clock(DateTime(2026, 12, 5, 10));
-      final a = await _store(clock, disk: disk, owner: 'a@example.com');
-      await _add(a, 250);
-      final same = await _store(clock, disk: disk, owner: 'A@example.com');
-      expect(same.today.totalMl, 250);
-      final other = await _store(clock, disk: disk, owner: 'b@example.com');
-      expect(other.today.totalMl, 0);
-      expect(disk.data.containsKey(WaterStore.storageKey), isFalse);
-    });
+    test(
+      'a different account drops the blob; the same account keeps it',
+      () async {
+        final disk = _Disk();
+        final clock = _Clock(DateTime(2026, 12, 5, 10));
+        final a = await _store(clock, disk: disk, owner: 'a@example.com');
+        await _add(a, 250);
+        final same = await _store(clock, disk: disk, owner: 'A@example.com');
+        expect(same.today.totalMl, 250);
+        final other = await _store(clock, disk: disk, owner: 'b@example.com');
+        expect(other.today.totalMl, 0);
+        expect(disk.data.containsKey(WaterStore.storageKey), isFalse);
+      },
+    );
 
     test('clearIfOwnerMismatch wipes memory for a new account', () async {
-      final s = await _store(_Clock(DateTime(2026, 12, 5, 10)),
-          owner: 'a@example.com');
+      final s = await _store(
+        _Clock(DateTime(2026, 12, 5, 10)),
+        owner: 'a@example.com',
+      );
       await _add(s, 250);
       expect(await s.clearIfOwnerMismatch('a@example.com'), isFalse);
       expect(await s.clearIfOwnerMismatch('b@example.com'), isTrue);
@@ -305,11 +337,14 @@ void main() {
     test('a failed read stays unwarmed and never clobbers disk', () async {
       final disk = _Disk()..data[WaterStore.storageKey] = '{"v":1}';
       final s = WaterStore.testInstance(
-          clock: () => DateTime(2026, 12, 5, 10), dayKeyOf: tabsDayFormat);
+        clock: () => DateTime(2026, 12, 5, 10),
+        dayKeyOf: tabsDayFormat,
+      );
       s.debugSetStore(
-          read: (_) async => throw Exception('channel'),
-          write: disk.write,
-          delete: disk.delete);
+        read: (_) async => throw Exception('channel'),
+        write: disk.write,
+        delete: disk.delete,
+      );
       await s.warmFromDisk(currentEmail: 'a@example.com');
       expect(s.isWarmed, isFalse);
       expect(disk.data[WaterStore.storageKey], '{"v":1}');
@@ -324,21 +359,22 @@ void main() {
     const owner = 'me@example.com';
 
     QuickLogEntry entry(String id, String text, {int? ts}) => QuickLogEntry(
-          id: id,
-          categoryId: 'c1',
-          body: text,
-          chips: '',
-          manualText: text,
-          timestamp: ts ?? DateTime(2026, 12, 5, 9).millisecondsSinceEpoch,
-        );
+      id: id,
+      categoryId: 'c1',
+      body: text,
+      chips: '',
+      manualText: text,
+      timestamp: ts ?? DateTime(2026, 12, 5, 9).millisecondsSinceEpoch,
+    );
 
     setUp(() async {
       outboxDisk = _Disk();
       outbox.debugReset();
       outbox.debugSetStore(
-          read: outboxDisk.read,
-          write: outboxDisk.write,
-          delete: outboxDisk.delete);
+        read: outboxDisk.read,
+        write: outboxDisk.write,
+        delete: outboxDisk.delete,
+      );
       store = await _store(_Clock(DateTime(2026, 12, 5, 10)));
       derivation = WaterDerivation(store: store, outbox: outbox)..attach();
     });
@@ -353,10 +389,15 @@ void main() {
       await derivation.reconcileNow();
     }
 
-    test('create: "drank a glass of water" derives a serving glass',
-        () async {
-      expect(await outbox.stage(entry('e1', 'drank a glass of water'),
-          serverKnown: false, ownerEmail: owner), isTrue);
+    test('create: "drank a glass of water" derives a serving glass', () async {
+      expect(
+        await outbox.stage(
+          entry('e1', 'drank a glass of water'),
+          serverKnown: false,
+          ownerEmail: owner,
+        ),
+        isTrue,
+      );
       await settle();
       final drinks = store.entriesForDay('2026-12-05');
       expect(drinks, hasLength(1));
@@ -369,33 +410,48 @@ void main() {
     });
 
     test('negation derives nothing', () async {
-      await outbox.stage(entry('e1', "didn't drink any water"),
-          serverKnown: false, ownerEmail: owner);
+      await outbox.stage(
+        entry('e1', "didn't drink any water"),
+        serverKnown: false,
+        ownerEmail: owner,
+      );
       await settle();
       expect(store.allEntries, isEmpty);
     });
 
     test('edit re-derives (replace, not add)', () async {
-      await outbox.stage(entry('e1', 'drank a glass of water'),
-          serverKnown: false, ownerEmail: owner);
+      await outbox.stage(
+        entry('e1', 'drank a glass of water'),
+        serverKnown: false,
+        ownerEmail: owner,
+      );
       await settle();
-      await outbox.stage(entry('e1', 'drank 750 ml of water'),
-          serverKnown: false, ownerEmail: owner);
+      await outbox.stage(
+        entry('e1', 'drank 750 ml of water'),
+        serverKnown: false,
+        ownerEmail: owner,
+      );
       await settle();
       final drinks = store.allEntries;
       expect(drinks, hasLength(1));
       expect(drinks.single.amountMl, 750);
       expect(drinks.single.amountSource, AmountSource.stated);
       // Edited to no longer mention a drink → removed.
-      await outbox.stage(entry('e1', 'slept badly'),
-          serverKnown: false, ownerEmail: owner);
+      await outbox.stage(
+        entry('e1', 'slept badly'),
+        serverKnown: false,
+        ownerEmail: owner,
+      );
       await settle();
       expect(store.allEntries, isEmpty);
     });
 
     test('delete (outbox cancel) removes the derived drink', () async {
-      await outbox.stage(entry('e1', 'had a glass of water'),
-          serverKnown: false, ownerEmail: owner);
+      await outbox.stage(
+        entry('e1', 'had a glass of water'),
+        serverKnown: false,
+        ownerEmail: owner,
+      );
       await settle();
       expect(store.allEntries, hasLength(1));
       expect(await outbox.cancel('e1', ownerEmail: owner), isNotNull);
@@ -403,112 +459,153 @@ void main() {
       expect(store.allEntries, isEmpty);
     });
 
-    test('server delete (TabsBackend.deleteLogEntry signal) removes it',
-        () async {
-      await outbox.stage(entry('e1', 'had a glass of water'),
-          serverKnown: true, ownerEmail: owner);
-      await settle();
-      // The push confirmed (entry left the outbox); later the user
-      // deletes the server row from History/Home.
-      outbox.debugReset();
-      await settle();
-      expect(store.allEntries, hasLength(1));
-      LogEntryOutbox.reportDeleted('e1');
-      await settle();
-      expect(store.allEntries, isEmpty);
-    });
+    test(
+      'server delete (TabsBackend.deleteLogEntry signal) removes it',
+      () async {
+        await outbox.stage(
+          entry('e1', 'had a glass of water'),
+          serverKnown: true,
+          ownerEmail: owner,
+        );
+        await settle();
+        // The push confirmed (entry left the outbox); later the user
+        // deletes the server row from History/Home.
+        outbox.debugReset();
+        await settle();
+        expect(store.allEntries, hasLength(1));
+        LogEntryOutbox.reportDeleted('e1');
+        await settle();
+        expect(store.allEntries, isEmpty);
+      },
+    );
 
     test('an entry leaving the outbox WITHOUT a delete (a confirmed push) '
         'keeps its drink', () async {
-      await outbox.stage(entry('e1', 'had a glass of water'),
-          serverKnown: false, ownerEmail: owner);
+      await outbox.stage(
+        entry('e1', 'had a glass of water'),
+        serverKnown: false,
+        ownerEmail: owner,
+      );
       await settle();
       outbox.debugReset(); // records gone, no deletion signal
       await settle();
       expect(store.allEntries, hasLength(1));
     });
 
-    test('a user edit of a derived amount survives re-notification',
-        () async {
-      await outbox.stage(entry('e1', 'drank water'),
-          serverKnown: false, ownerEmail: owner);
+    test('a user edit of a derived amount survives re-notification', () async {
+      await outbox.stage(
+        entry('e1', 'drank water'),
+        serverKnown: false,
+        ownerEmail: owner,
+      );
       await settle();
       final d = store.allEntries.single;
       expect(d.amountSource, AmountSource.assumed);
       await store.updateEntry(d.id, amountMl: 400);
       // Another entry staged → outbox notifies → reconcile pass.
-      await outbox.stage(entry('e2', 'slept fine'),
-          serverKnown: false, ownerEmail: owner);
+      await outbox.stage(
+        entry('e2', 'slept fine'),
+        serverKnown: false,
+        ownerEmail: owner,
+      );
       await settle();
       expect(store.allEntries.single.amountMl, 400);
     });
 
-    test('a derived drink deleted in the Water screen is not resurrected',
-        () async {
-      await outbox.stage(entry('e1', 'drank water'),
-          serverKnown: false, ownerEmail: owner);
-      await settle();
-      await store.deleteEntry(store.allEntries.single.id);
-      await outbox.stage(entry('e2', 'slept fine'),
-          serverKnown: false, ownerEmail: owner);
-      await settle();
-      expect(store.allEntries, isEmpty);
-      // …but editing the log entry re-derives.
-      await outbox.stage(entry('e1', 'drank 2 glasses of water'),
-          serverKnown: false, ownerEmail: owner);
-      await settle();
-      expect(store.allEntries.single.amountMl, 500);
-    });
+    test(
+      'a derived drink deleted in the Water screen is not resurrected',
+      () async {
+        await outbox.stage(
+          entry('e1', 'drank water'),
+          serverKnown: false,
+          ownerEmail: owner,
+        );
+        await settle();
+        await store.deleteEntry(store.allEntries.single.id);
+        await outbox.stage(
+          entry('e2', 'slept fine'),
+          serverKnown: false,
+          ownerEmail: owner,
+        );
+        await settle();
+        expect(store.allEntries, isEmpty);
+        // …but editing the log entry re-derives.
+        await outbox.stage(
+          entry('e1', 'drank 2 glasses of water'),
+          serverKnown: false,
+          ownerEmail: owner,
+        );
+        await settle();
+        expect(store.allEntries.single.amountMl, 500);
+      },
+    );
 
     test('backfilled log entry derives onto its own day', () async {
       await outbox.stage(
-          entry('e1', 'had a glass of water',
-              ts: DateTime(2026, 12, 2, 15).millisecondsSinceEpoch),
-          serverKnown: false,
-          ownerEmail: owner);
+        entry(
+          'e1',
+          'had a glass of water',
+          ts: DateTime(2026, 12, 2, 15).millisecondsSinceEpoch,
+        ),
+        serverKnown: false,
+        ownerEmail: owner,
+      );
       await settle();
       expect(store.totalForDay('2026-12-02'), 250);
     });
 
     test('feature off → nothing derived', () async {
       await store.setFeatureOn(false);
-      await outbox.stage(entry('e1', 'had a glass of water'),
-          serverKnown: false, ownerEmail: owner);
+      await outbox.stage(
+        entry('e1', 'had a glass of water'),
+        serverKnown: false,
+        ownerEmail: owner,
+      );
       await settle();
       expect(store.allEntries, isEmpty);
     });
 
-    test('Intake-card entries derive from their payload, never the JSON',
-        () async {
-      final intake = QuickLogEntry(
-        id: 'i1',
-        categoryId: 'hyd',
-        body: 'Water · 16 fl oz',
-        chips: jsonEncode(['Intake']),
-        manualText: jsonEncode({'v': 1, 'kind': 'Water', 'fluidMl': 473}),
-        timestamp: DateTime(2026, 12, 5, 9).millisecondsSinceEpoch,
-      );
-      final salt = QuickLogEntry(
-        id: 'i2',
-        categoryId: 'hyd',
-        body: 'Salt · 1 g',
-        chips: jsonEncode(['Intake']),
-        manualText: jsonEncode({'v': 1, 'kind': 'Salt', 'saltMg': 1000}),
-        timestamp: DateTime(2026, 12, 5, 9).millisecondsSinceEpoch,
-      );
-      expect(deriveDrink(intake, const WaterServings()),
+    test(
+      'Intake-card entries derive from their payload, never the JSON',
+      () async {
+        final intake = QuickLogEntry(
+          id: 'i1',
+          categoryId: 'hyd',
+          body: 'Water · 16 fl oz',
+          chips: jsonEncode(['Intake']),
+          manualText: jsonEncode({'v': 1, 'kind': 'Water', 'fluidMl': 473}),
+          timestamp: DateTime(2026, 12, 5, 9).millisecondsSinceEpoch,
+        );
+        final salt = QuickLogEntry(
+          id: 'i2',
+          categoryId: 'hyd',
+          body: 'Salt · 1 g',
+          chips: jsonEncode(['Intake']),
+          manualText: jsonEncode({'v': 1, 'kind': 'Salt', 'saltMg': 1000}),
+          timestamp: DateTime(2026, 12, 5, 9).millisecondsSinceEpoch,
+        );
+        expect(
+          deriveDrink(intake, const WaterServings()),
           const WaterParseResult(
-              amountMl: 473,
-              amountSource: AmountSource.stated,
-              drinkType: DrinkType.water));
-      expect(deriveDrink(salt, const WaterServings()), isNull);
-    });
+            amountMl: 473,
+            amountSource: AmountSource.stated,
+            drinkType: DrinkType.water,
+          ),
+        );
+        expect(deriveDrink(salt, const WaterServings()), isNull);
+      },
+    );
 
     test('fingerprint changes with the text, not with re-reads', () {
       final a = entry('e1', 'drank water');
-      expect(logEntryFingerprint(a), logEntryFingerprint(entry('e1', 'drank water')));
-      expect(logEntryFingerprint(a),
-          isNot(logEntryFingerprint(entry('e1', 'drank tea'))));
+      expect(
+        logEntryFingerprint(a),
+        logEntryFingerprint(entry('e1', 'drank water')),
+      );
+      expect(
+        logEntryFingerprint(a),
+        isNot(logEntryFingerprint(entry('e1', 'drank tea'))),
+      );
     });
   });
 
@@ -521,11 +618,12 @@ void main() {
       await _add(s, 200, at: DateTime(2026, 12, 4, 9));
       final pushed = <List<Map<String, dynamic>>>[];
       final sync = WaterSync(
-          store: s,
-          push: (rows) async {
-            pushed.add(rows);
-            return true;
-          });
+        store: s,
+        push: (rows) async {
+          pushed.add(rows);
+          return true;
+        },
+      );
       expect(await sync.syncNow(), isTrue);
       expect(pushed, hasLength(1));
       final rows = {for (final r in pushed.single) r['day_key']: r};
@@ -557,11 +655,12 @@ void main() {
       final s = await _store(_Clock(DateTime(2026, 12, 5, 10)));
       await _add(s, 250);
       final sync = WaterSync(
-          store: s,
-          push: (rows) async {
-            await _add(s, 100); // lands during the push
-            return true;
-          });
+        store: s,
+        push: (rows) async {
+          await _add(s, 100); // lands during the push
+          return true;
+        },
+      );
       await sync.syncNow();
       expect(s.hasDirtyDays, isTrue);
     });
@@ -572,26 +671,31 @@ void main() {
       await s.setFeatureOn(false);
       var calls = 0;
       final sync = WaterSync(
-          store: s,
-          push: (_) async {
-            calls++;
-            return true;
-          });
+        store: s,
+        push: (_) async {
+          calls++;
+          return true;
+        },
+      );
       await sync.syncNow();
       expect(calls, 0);
     });
   });
 
   group('reminders (D5)', () {
-    Future<(WaterStore, WaterReminders, _FakeNotifs, _Clock)> setup(
-        {bool enabled = true}) async {
+    Future<(WaterStore, WaterReminders, _FakeNotifs, _Clock)> setup({
+      bool enabled = true,
+    }) async {
       final clock = _Clock(DateTime(2026, 12, 5, 10));
       final s = await _store(clock);
-      await s.setReminder(WaterReminderSettings(
+      await s.setReminder(
+        WaterReminderSettings(
           enabled: enabled,
           intervalHours: 3,
           windowStartMinutes: 9 * 60,
-          windowEndMinutes: 21 * 60));
+          windowEndMinutes: 21 * 60,
+        ),
+      );
       final n = _FakeNotifs();
       return (s, WaterReminders(store: s, notifications: n), n, clock);
     }
@@ -613,14 +717,16 @@ void main() {
       expect(n.scheduled.single.$3, 'No drinks logged in the last 3 hours.');
     });
 
-    test('nothing logged yet → counts from now; clamps into the window',
-        () async {
-      final (_, r, _, clock) = await setup();
-      clock.now = DateTime(2026, 12, 5, 5);
-      expect(await r.rearm(), DateTime(2026, 12, 5, 9)); // window start
-      clock.now = DateTime(2026, 12, 5, 19);
-      expect(await r.rearm(), isNull); // 22:00 is past the window end
-    });
+    test(
+      'nothing logged yet → counts from now; clamps into the window',
+      () async {
+        final (_, r, _, clock) = await setup();
+        clock.now = DateTime(2026, 12, 5, 5);
+        expect(await r.rearm(), DateTime(2026, 12, 5, 9)); // window start
+        clock.now = DateTime(2026, 12, 5, 19);
+        expect(await r.rearm(), isNull); // 22:00 is past the window end
+      },
+    );
 
     test('stops for the day once the goal is reached', () async {
       final (s, r, n, _) = await setup();
@@ -639,11 +745,14 @@ void main() {
 
     test('at most 4 per day', () async {
       final (s, r, n, clock) = await setup();
-      await s.setReminder(const WaterReminderSettings(
+      await s.setReminder(
+        const WaterReminderSettings(
           enabled: true,
           intervalHours: 2,
           windowStartMinutes: 6 * 60,
-          windowEndMinutes: 23 * 60));
+          windowEndMinutes: 23 * 60,
+        ),
+      );
       // Each reminder fires (clock passes it) before the next arm:
       // 12:00, 14:01, 16:02, 18:03 — the fifth (20:04) is capped.
       for (var i = 0; i < 6; i++) {
@@ -660,11 +769,15 @@ void main() {
       expect(await r.rearm(), isNull);
     });
 
-    test('a scheduling failure propagates its code (for a visible error)',
-        () async {
-      final (_, r, n, _) = await setup();
-      n.throwOnSchedule = const NotificationServiceException('SCHEDULE_FAILED');
-      expect(r.rearm(), throwsA(isA<NotificationServiceException>()));
-    });
+    test(
+      'a scheduling failure propagates its code (for a visible error)',
+      () async {
+        final (_, r, n, _) = await setup();
+        n.throwOnSchedule = const NotificationServiceException(
+          'SCHEDULE_FAILED',
+        );
+        expect(r.rearm(), throwsA(isA<NotificationServiceException>()));
+      },
+    );
   });
 }
