@@ -98,6 +98,9 @@ void main() {
         affected: 3,
       );
       expect(decision.marker, labsSharingDefaultsMarker);
+      // The live bulk-call path consumes this getter (PR #248 shape);
+      // it is what keeps the marker string in the shipped binary.
+      expect(decision.recorded, isTrue);
       expect(decision.toString(), contains('labs_sharing_defaults_v1'));
       expect(decision.toString(), contains('channel=include_in_reports'));
       expect(decision.toString(), contains('enabled=true'));
