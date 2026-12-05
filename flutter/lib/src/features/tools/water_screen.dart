@@ -157,6 +157,38 @@ class _AmountDialogState extends State<_AmountDialog> {
             ),
             onSubmitted: (_) => _confirm(),
           ),
+          // Live conversion hint (founder rider, Dec 5, 2026):
+          // the counterpart-unit equivalent of the typed amount,
+          // display only — the stored value stays integer ml.
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _amount,
+            builder: (context, _, _) {
+              final n = num.tryParse(
+                _amount.text.trim().replaceAll(',', '.'),
+              );
+              final hint = (n == null || n <= 0)
+                  ? null
+                  : waterConversionHint(
+                      fromInputUnit(n, widget.unit),
+                      widget.unit,
+                    );
+              if (hint == null) return const SizedBox.shrink();
+              return Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    hint,
+                    key: const ValueKey('water-amount-conversion'),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: NotelColors.textSecondary,
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
           const SizedBox(height: 12),
           DropdownButtonFormField<DrinkType>(
             key: const ValueKey('water-type-field'),
@@ -523,22 +555,55 @@ class _WaterScreenState extends State<WaterScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
-                child: TextField(
-                  key: const ValueKey('water-goal-field'),
-                  controller: _goal,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  inputFormatters: [
-                    FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]')),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      key: const ValueKey('water-goal-field'),
+                      controller: _goal,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      inputFormatters: [
+                        FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]')),
+                      ],
+                      style: TextStyle(color: NotelColors.textPrimary),
+                      decoration: InputDecoration(
+                        hintText: WaterStrings.goalHint,
+                        suffixText: inputUnitLabel(unit),
+                        errorText: _goalError,
+                      ),
+                      onSubmitted: (_) => unawaited(_saveGoal()),
+                    ),
+                    // Live conversion hint, same as the amount
+                    // dialog (founder rider, Dec 5, 2026).
+                    ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: _goal,
+                      builder: (context, _, _) {
+                        final n = num.tryParse(
+                          _goal.text.trim().replaceAll(',', '.'),
+                        );
+                        final hint = (n == null || n <= 0)
+                            ? null
+                            : waterConversionHint(
+                                fromInputUnit(n, unit),
+                                unit,
+                              );
+                        if (hint == null) return const SizedBox.shrink();
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            hint,
+                            key: const ValueKey('water-goal-conversion'),
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: NotelColors.textSecondary,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
                   ],
-                  style: TextStyle(color: NotelColors.textPrimary),
-                  decoration: InputDecoration(
-                    hintText: WaterStrings.goalHint,
-                    suffixText: inputUnitLabel(unit),
-                    errorText: _goalError,
-                  ),
-                  onSubmitted: (_) => unawaited(_saveGoal()),
                 ),
               ),
               const SizedBox(width: 12),

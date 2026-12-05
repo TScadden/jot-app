@@ -83,4 +83,25 @@ void main() {
       expect(LabsGate.lastDecision!.on, isFalse);
     });
   });
+
+  group('labs sharing defaults ship marker', () {
+    test('marker: labs_sharing_defaults_v1 is the sharing defaults marker', () {
+      expect(labsSharingDefaultsMarker, 'labs_sharing_defaults_v1');
+    });
+
+    // The bulk methods in labs_api.dart construct and record the decision on
+    // success. The ship lane's binary marker gate checks the built libapp.so.
+    test('decision: marker flows through the runtime getter into toString', () {
+      const decision = LabsSharingDecision(
+        channel: 'include_in_reports',
+        enabled: true,
+        affected: 3,
+      );
+      expect(decision.marker, labsSharingDefaultsMarker);
+      expect(decision.toString(), contains('labs_sharing_defaults_v1'));
+      expect(decision.toString(), contains('channel=include_in_reports'));
+      expect(decision.toString(), contains('enabled=true'));
+      expect(decision.toString(), contains('affected=3'));
+    });
+  });
 }

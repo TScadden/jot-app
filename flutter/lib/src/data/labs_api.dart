@@ -40,6 +40,8 @@ class LabTrend {
 
 class LabsApi {
   final TabsBackend backend;
+  LabsSharingDecision? lastSharingDecision;
+
   LabsApi({TabsBackend? backend}) : backend = backend ?? TabsBackend();
 
   Future<Map<String, dynamic>> _call(String method, String path,
@@ -114,6 +116,32 @@ class LabsApi {
         body: {'enabled': enabled});
   }
 
+  Future<int> setAllIncludeInReports(bool enabled) async {
+    final b = await _call('PUT', '/api/labs/sharing/include-in-reports',
+        body: {'enabled': enabled});
+    final affected = b['affected'];
+    if (affected is! num) throw const LabsApiException('BAD_RESPONSE');
+    final decision = LabsSharingDecision(
+        channel: 'include_in_reports',
+        enabled: enabled,
+        affected: affected.toInt());
+    lastSharingDecision = decision;
+    return decision.affected;
+  }
+
+  Future<int> setAllIncludeInFriendSharing(bool enabled) async {
+    final b = await _call('PUT', '/api/labs/sharing/include-in-friend-sharing',
+        body: {'enabled': enabled});
+    final affected = b['affected'];
+    if (affected is! num) throw const LabsApiException('BAD_RESPONSE');
+    final decision = LabsSharingDecision(
+        channel: 'include_in_friend_sharing',
+        enabled: enabled,
+        affected: affected.toInt());
+    lastSharingDecision = decision;
+    return decision.affected;
+  }
+
   Future<LabTrend> fetchTrend(String resultId) async {
     final b = await _call(
         'GET', '/api/labs/results/${Uri.encodeComponent(resultId)}/trend');
@@ -131,6 +159,26 @@ class LabsApi {
       points: points,
     );
   }
+}
+
+const String labsSharingDefaultsMarker = 'labs_sharing_defaults_v1';
+
+class LabsSharingDecision {
+  final String channel;
+  final bool enabled;
+  final int affected;
+
+  const LabsSharingDecision({
+    required this.channel,
+    required this.enabled,
+    required this.affected,
+  });
+
+  String get marker => labsSharingDefaultsMarker;
+
+  @override
+  String toString() =>
+      'LabsSharingDecision($marker channel=$channel enabled=$enabled affected=$affected)';
 }
 
 /// Ship marker for the Labs feature (PORT-PLAN §4.7): referenced by

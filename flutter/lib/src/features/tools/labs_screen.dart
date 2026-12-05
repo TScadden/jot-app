@@ -64,6 +64,37 @@ class _LabsScreenState extends State<LabsScreen> {
     if (mounted) _load(); // a delete or toggle may have happened
   }
 
+  void _snack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> _setAllReports(bool v) async {
+    try {
+      final n = await _api.setAllIncludeInReports(v);
+      if (!mounted) return;
+      await _load();
+      if (!mounted) return;
+      _snack(v ? LabsCopy.masterReportsOn(n) : LabsCopy.masterReportsOff(n));
+    } catch (_) {
+      if (!mounted) return;
+      _snack(LabsCopy.toggleFailed);
+    }
+  }
+
+  Future<void> _setAllFriends(bool v) async {
+    try {
+      final n = await _api.setAllIncludeInFriendSharing(v);
+      if (!mounted) return;
+      await _load();
+      if (!mounted) return;
+      _snack(v ? LabsCopy.masterFriendsOn(n) : LabsCopy.masterFriendsOff(n));
+    } catch (_) {
+      if (!mounted) return;
+      _snack(LabsCopy.toggleFailed);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final reports = _reports;
@@ -183,6 +214,29 @@ class _LabsScreenState extends State<LabsScreen> {
                     ],
                   ),
                 ),
+                const LabSectionLabel(LabsCopy.sharingAllSection),
+                LabRowsCard(
+                  rows: [
+                    _masterSharingRow(
+                      label: LabsCopy.sharingAllInReports,
+                      switchKey: const ValueKey('labs_master_reports_switch'),
+                      flags: reports.map((r) => r.includeInReports),
+                      onChanged: _setAllReports,
+                    ),
+                    _masterSharingRow(
+                      label: LabsCopy.sharingAllInFriendSharing,
+                      switchKey: const ValueKey('labs_master_friends_switch'),
+                      flags: reports.map((r) => r.includeInFriendSharing),
+                      onChanged: _setAllFriends,
+                    ),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
+                  child: Text(LabsCopy.sharingAllHelper,
+                      style: TextStyle(
+                          fontSize: 12, color: NotelColors.textSecondary)),
+                ),
                 const LabSectionLabel(LabsCopy.reportsSection),
                 for (final r in reports)
                   Padding(
@@ -197,6 +251,46 @@ class _LabsScreenState extends State<LabsScreen> {
         const SizedBox(height: 8),
         _ImportButton(onTap: _import),
       ],
+    );
+  }
+
+  Widget _masterSharingRow({
+    required String label,
+    required Key switchKey,
+    required Iterable<bool> flags,
+    required ValueChanged<bool> onChanged,
+  }) {
+    final allOn = flags.every((enabled) => enabled);
+    final allOff = flags.every((enabled) => !enabled);
+    final mixed = !allOn && !allOff;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label,
+                    style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                        color: NotelColors.textPrimary)),
+                if (mixed)
+                  Text(LabsCopy.masterMixedNote,
+                      style: TextStyle(
+                          fontSize: 11.5, color: NotelColors.textSecondary)),
+              ],
+            ),
+          ),
+          Switch(
+            key: switchKey,
+            value: allOn,
+            activeThumbColor: NotelColors.primary,
+            onChanged: onChanged,
+          ),
+        ],
+      ),
     );
   }
 }

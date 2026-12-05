@@ -38,6 +38,9 @@ enum WaterUnit { ml, oz }
 /// US fluid ounce in ml (SPEC parser grammar §4).
 const double kMlPerFlOz = 29.5735;
 
+/// US gallon in ml (display conversion only, rider Dec 5, 2026).
+const double kMlPerGallon = 3785.41;
+
 /// Largest single drink the app accepts, in ml (SPEC §4 clamp).
 const int kMaxDrinkMl = 5000;
 
@@ -432,3 +435,41 @@ String formatVolume(int ml, WaterUnit unit) {
 /// Short serving-amount label for buttons: "60 ml" / "2 fl oz".
 String formatServing(int ml, WaterUnit unit) =>
     unit == WaterUnit.oz ? '${mlToFlOz(ml)} fl oz' : '$ml ml';
+
+/// Gallons for [ml] with up to two decimals, trailing zeros trimmed:
+/// "0.26", "0.4", "1", "1.5" (display only).
+String _formatGallons(int ml) {
+  var s = (ml / kMlPerGallon).toStringAsFixed(2);
+  if (s.contains('.')) {
+    s = s.replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
+  }
+  return s;
+}
+
+/// Live conversion hint for an amount typed in [enteredUnit], shown
+/// under the amount and goal fields (founder rider, Dec 5, 2026:
+/// "if I type in liters, it'll show the gal underneath"). Display
+/// only — the canonical stored value stays integer ml (D8); totals,
+/// goals and sync never read this. Returns null when there is no
+/// useful counterpart to show.
+///
+/// - ml entry: the fl oz equivalent, or from 1000 ml the litre
+///   reading plus the gallon equivalent ("≈ 1.5 L · 0.4 gal").
+/// - fl oz entry: the ml equivalent, or from 1000 ml the litre
+///   reading, plus the gallon equivalent from a full gallon up.
+String? waterConversionHint(int ml, WaterUnit enteredUnit) {
+  if (ml <= 0) return null;
+  final litres = (ml / 100).round() / 10;
+  if (enteredUnit == WaterUnit.ml) {
+    if (ml < 1000) {
+      final oz = mlToFlOz(ml);
+      return oz > 0 ? '≈ $oz fl oz' : null;
+    }
+    return '≈ ${litres.toStringAsFixed(1)} L · ${_formatGallons(ml)} gal';
+  }
+  if (ml < 1000) return '≈ $ml ml';
+  if (ml >= kMlPerGallon.round()) {
+    return '≈ ${litres.toStringAsFixed(1)} L · ${_formatGallons(ml)} gal';
+  }
+  return '≈ ${litres.toStringAsFixed(1)} L';
+}

@@ -34,6 +34,26 @@ abstract final class LabsCopy {
       "Couldn't load your lab reports. Check your connection and try again."; // [draft]
   static const String retry = 'Try again'; // [draft]
 
+  // ── Master sharing switches (Labs sharing defaults package) ────
+  static const String sharingAllSection = 'SHARING FOR ALL REPORTS'; // FINAL — Juno pass, Dec 5, 2026
+  static const String sharingAllInReports = 'Include all in report PDFs'; // FINAL — Juno pass, Dec 5, 2026
+  static const String sharingAllInFriendSharing = 'Include all in friend sharing'; // FINAL — Juno pass, Dec 5, 2026
+  static const String sharingAllHelper =
+      'Applies to every report on file. You can still change individual reports.'; // FINAL — Juno pass, Dec 5, 2026
+  static const String masterMixedNote = 'Some reports on, some off'; // FINAL — Juno pass, Dec 5, 2026
+  static String masterReportsOn(int n) => n == 1
+      ? 'Include in report PDFs turned on for 1 report.'
+      : 'Include in report PDFs turned on for all $n reports.'; // FINAL — Juno pass, Dec 5, 2026
+  static String masterReportsOff(int n) => n == 1
+      ? 'Include in report PDFs turned off for 1 report.'
+      : 'Include in report PDFs turned off for all $n reports.'; // FINAL — Juno pass, Dec 5, 2026
+  static String masterFriendsOn(int n) => n == 1
+      ? 'Include in friend sharing turned on for 1 report.'
+      : 'Include in friend sharing turned on for all $n reports.'; // FINAL — Juno pass, Dec 5, 2026
+  static String masterFriendsOff(int n) => n == 1
+      ? 'Include in friend sharing turned off for 1 report.'
+      : 'Include in friend sharing turned off for all $n reports.'; // FINAL — Juno pass, Dec 5, 2026
+
   // ── Empty state (C4) ────────────────────────────────────────────
   static const String emptyTitle = 'No lab reports yet'; // [draft]
   static const String emptyBody =
@@ -75,7 +95,7 @@ abstract final class LabsCopy {
       'Include in friend sharing'; // [draft] L6
   static const String menuDelete = 'Delete report'; // [draft]
   static const String sharingOffNote =
-      'Off by default. Turning this on is your choice and you can turn it off any time.'; // [draft] L6
+      'Turning this on is your choice and you can turn it off any time.'; // Juno FINAL (Dec 5, 2026 sharing-defaults pass, item 6 rewrite)
   static const String turnOn = 'Turn on'; // [draft] L6 — consent-grade copy pending
   static const String deleteTitle = 'Delete this report?'; // [draft]
   static String deleteBody(int n) =>
