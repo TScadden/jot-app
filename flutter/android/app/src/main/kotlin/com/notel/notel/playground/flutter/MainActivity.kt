@@ -61,6 +61,8 @@ class MainActivity : FlutterFragmentActivity() {
         private const val MAX_CSV_FILE_BYTES = 5 * 1024 * 1024
         // Round 65: knowledge-document pick cap (see doc picker).
         private const val MAX_DOC_FILE_BYTES = 15 * 1024 * 1024
+        // Labs batch import (Dec 2026): max files per multi-pick batch.
+        private const val MAX_BATCH_FILES = 20
         // Runs tool (Nov 29, 2026): run-file pick cap (GPX/TCX/FIT
         // exports; the parser re-checks the same cap in Dart).
         private const val MAX_RUN_FILE_BYTES = 25 * 1024 * 1024
@@ -109,6 +111,16 @@ class MainActivity : FlutterFragmentActivity() {
     // destroy PDFs/images before extraction.
     private lateinit var docPickerLauncher: ActivityResultLauncher<String>
     private var pendingDocResult: MethodChannel.Result? = null
+
+    // Labs batch import (Dec 2026): multi-document picker on the same
+    // file_picker channel. OpenMultipleDocuments returns every picked
+    // Uri at once; per-Uri resolution clones the doc picker's (display
+    // name, MIME with "application/pdf" fallback, off-thread read,
+    // 15 MB MAX_DOC_FILE_BYTES cap). Registered in onCreate via
+    // activityResultRegistry like every launcher here.
+    private lateinit var docMultiPickerLauncher:
+        ActivityResultLauncher<Array<String>>
+    private var pendingDocMultiResult: MethodChannel.Result? = null
 
     // Runs tool (Nov 29, 2026): run-file picker for GPX/TCX
     // import. A GetContent launcher on the file_picker channel,
@@ -371,6 +383,121 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }.start()
         }
+        docMultiPickerLauncher = activityResultRegistry.register(
+            "doc_multi_picker_launcher",
+            ActivityResultContracts.OpenMultipleDocuments()
+        ) { uris ->
+            val r = pendingDocMultiResult
+            pendingDocMultiResult = null
+            if (r == null) return@register // stale (superseded)
+            if (uris.isEmpty()) {
+                // User cancelled the picker — a null success, not an
+                // error (Dart treats null as "no files chosen").
+                try { r.success(null) } catch (_: Exception) { }
+                return@register
+            }
+            // Resolve name/MIME per Uri exactly like the single doc
+            // picker: display name from the content resolver, MIME
+            // from getType with the same "application/pdf" fallback.
+            data class PickedUri(
+                val uri: android.net.Uri,
+                val name: String,
+                val mimeType: String
+            )
+            val picked = uris.map { uri ->
+                val mimeType = contentResolver.getType(uri) ?: "application/pdf"
+                var displayName = "unknown_file"
+                try {
+                    contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                        val idx = cursor.getColumnIndex(
+                            android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0 && cursor.moveToFirst()) {
+                            displayName = cursor.getString(idx) ?: displayName
+                        }
+                    }
+                } catch (_: Exception) { }
+                PickedUri(uri, displayName, mimeType)
+            }
+            // Read off the main thread with the same 15 MB cap, one
+            // file at a time. Every file yields exactly one entry:
+            // {name, mimeType, base64Data} on success or
+            // {name, errorCode} on failure — a failed file never
+            // fails the batch. Files past the batch cap of 20 are
+            // not read at all; they come back as BATCH_LIMIT entries
+            // so the Dart side can give each one an explained row.
+            Thread {
+                val entries = mutableListOf<Map<String, String>>()
+                for ((index, p) in picked.withIndex()) {
+                    if (index >= MAX_BATCH_FILES) {
+                        entries.add(mapOf(
+                            "name" to p.name,
+                            "errorCode" to "BATCH_LIMIT"
+                        ))
+                        continue
+                    }
+                    var failureCode: String? = null
+                    var base64: String? = null
+                    try {
+                        val stream = contentResolver.openInputStream(p.uri)
+                        if (stream == null) {
+                            failureCode = "READ_FAILED"
+                        } else {
+                            stream.use { input ->
+                                val buf = ByteArray(8192)
+                                var total = 0
+                                val out = java.io.ByteArrayOutputStream()
+                                var tooLarge = false
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n == -1) break
+                                    total += n
+                                    if (total > MAX_DOC_FILE_BYTES) {
+                                        tooLarge = true
+                                        break
+                                    }
+                                    out.write(buf, 0, n)
+                                }
+                                if (tooLarge) {
+                                    failureCode = "TOO_LARGE"
+                                } else {
+                                    base64 = android.util.Base64.encodeToString(
+                                        out.toByteArray(),
+                                        android.util.Base64.NO_WRAP)
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        failureCode = "READ_FAILED"
+                    }
+                    val code = failureCode
+                    val b64 = base64
+                    if (code != null) {
+                        entries.add(mapOf(
+                            "name" to p.name,
+                            "errorCode" to code
+                        ))
+                    } else if (b64 == null) {
+                        entries.add(mapOf(
+                            "name" to p.name,
+                            "errorCode" to "READ_FAILED"
+                        ))
+                    } else {
+                        entries.add(mapOf(
+                            "name" to p.name,
+                            "mimeType" to p.mimeType,
+                            "base64Data" to b64
+                        ))
+                    }
+                }
+                runOnUiThread {
+                    try {
+                        r.success(entries)
+                    } catch (_: Exception) {
+                        // Result already consumed — nothing to do.
+                    }
+                }
+            }.start()
+        }
         runPickerLauncher = activityResultRegistry.register(
             "run_picker_launcher",
             ActivityResultContracts.GetContent()
@@ -585,6 +712,10 @@ class MainActivity : FlutterFragmentActivity() {
                     // Round 65: knowledge-document pick (name/MIME/
                     // base64) for Digital Knowledge Extraction.
                     "pickDocumentFile" -> pickDocumentFile(result)
+                    // Labs batch import (Dec 2026): multi-document
+                    // pick (per-file name/MIME/base64 entries) for
+                    // the Labs batch import flow.
+                    "pickDocumentFiles" -> pickDocumentFiles(result)
                     // Runs tool (Nov 29, 2026): run-file pick
                     // (name/MIME/base64) for GPX/TCX import.
                     "pickRunFile" -> pickRunFile(result)
@@ -673,6 +804,29 @@ class MainActivity : FlutterFragmentActivity() {
             docPickerLauncher.launch("*/*")
         } catch (e: Exception) {
             pendingDocResult = null
+            result.error("LAUNCH_FAILED", "Couldn't open the file picker.", null)
+        }
+    }
+
+    /// Labs batch import (Dec 2026): launches the system
+    /// multi-document picker for the Labs batch import flow. Same
+    /// IN_FLIGHT / UNAVAILABLE / LAUNCH_FAILED discipline as
+    /// [pickDocumentFile]; per-file failures come back as per-file
+    /// entries, never as a whole-pick error.
+    private fun pickDocumentFiles(result: MethodChannel.Result) {
+        if (pendingDocMultiResult != null) {
+            result.error("IN_FLIGHT", "A file pick is already in progress", null)
+            return
+        }
+        if (!::docMultiPickerLauncher.isInitialized) {
+            result.error("UNAVAILABLE", "Couldn't open the file picker.", null)
+            return
+        }
+        pendingDocMultiResult = result
+        try {
+            docMultiPickerLauncher.launch(arrayOf("*/*"))
+        } catch (e: Exception) {
+            pendingDocMultiResult = null
             result.error("LAUNCH_FAILED", "Couldn't open the file picker.", null)
         }
     }
