@@ -281,7 +281,8 @@ class LabReportDraft {
 /// collapse the same analyte printed with the same value in two
 /// different panels of ONE report (e.g. an IgG row in both an
 /// immunoglobulin panel and a heavy/light-chain panel) and break the
-/// B1 109-row count. This draft includes the panel name; the crew
+/// B1 count (108 results / 26 panels / 0 unreadable — corrected
+/// reference, Vera VERA-REVIEW.md R-1). This draft includes the panel name; the crew
 /// rules whether to keep it. Must match jot-server
 /// src/utils/labsImport.js ROW_IDENTITY_INCLUDES_PANEL.
 const bool kLabRowIdentityIncludesPanel = true;

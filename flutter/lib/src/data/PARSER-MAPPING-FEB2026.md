@@ -1,13 +1,17 @@
 # PARSER MAPPING — `labs(feb).pdf` (LabCorp, drawn Feb 4, 2026)
 
-**Status: DRAFT, written blind.** No real PDF was staged for the drafting
-lane. This mapping is drafted against the LabCorp structure documented
-in `docs/PARSER-DESIGN.md` §1, the approved mocks (`docs/design/*.html`),
-and the panel list in the drafting brief. **Every row count and layout
-claim below marked TO CONFIRM must be checked against the real file
-before the parser's thresholds are tuned.** Nothing here is evidence for
-ACCEPTANCE B1 — B1 is satisfied only by running the parser on the real
-file and matching the design-stage hand count.
+**Status: CORRECTED (Dec 4, 2026, fix round for Vera condition
+C-APP-2).** This mapping was originally drafted blind (no real PDF was
+staged for the drafting lane) against the LabCorp structure documented
+in `docs/PARSER-DESIGN.md` §1, the approved mocks
+(`docs/design/*.html`), and the panel list in the drafting brief. The
+parser has since been run on the real file (package SPIKE-EVIDENCE.md)
+and the golden reference below has been corrected to the printed
+file's actual contents. **Authority for the corrected numbers: Vera's
+independent recount in VERA-REVIEW.md R-1** (poppler `pdftotext -bbox`
+word-coordinate banding — a different extraction engine from the
+parser's pdfrx/PDFium path), corroborated by the report's own page-1
+"Ordered Items" list (exactly 26 result-bearing orders).
 
 Parser: `labcorp_pdf_parser.dart` (core), `labs_pdf_text_layer.dart`
 (adapter seam — no library wired), `labs_models.dart` (row/report shapes,
@@ -17,17 +21,22 @@ identity keys).
 
 | Measure | Reference | Source |
 |---|---|---|
-| Results | **109** | Design-stage hand count (ACCEPTANCE B1) |
-| Panels | **24** | Design-stage hand count (ACCEPTANCE B1) |
+| Results | **108** | Corrected reference — Vera's independent poppler recount (VERA-REVIEW.md R-1); parser run on the real file (SPIKE-EVIDENCE.md) agrees |
+| Panels | **26** | Corrected reference — Vera R-1 (26 titled panel blocks owning ≥ 1 row; the page-1 "Ordered Items" list enumerates exactly 26 result-bearing orders) |
+| Unreadable rows | **0** | Corrected reference — Vera R-1 (M1 resolved, see §6) |
 | Pages | 7 | Preview mock ("LabCorp Patient Report · 7 pages") — TO CONFIRM |
 | Date collected | Feb 4, 2026 | SPEC / mocks |
 | Date reported | Feb 12, 2026 | detail mock — TO CONFIRM |
 | Ordering clinician | "B. Richards" (mock shows "Ordered by B. Richards · BradsHealth") | detail mock — TO CONFIRM printed form |
 
-What "109 results" means for the parser: `LabParseReadable.report.resultCount`
-(rows that PARSED). If the real file has an unreadable row (the preview
-mock names "Lyme IgG P58 Ab."), the crew must establish whether the hand
-count of 109 **includes** that row. See §6, open question M1.
+The design-stage hand count (109 results / 24 panels) was WRONG and is
+superseded by the corrected reference above. What "108 results" means
+for the parser: `LabParseReadable.report.resultCount` (rows that
+PARSED). The preview mock's "109 found + 1 unreadable Lyme row"
+double-counted the Lyme IgG P58 Ab. band: in the real text layer that
+band prints "Absent" cleanly and parses as a normal row, so the honest
+total is 108 imported + 0 unreadable. A parser that "found" 109 would
+be inventing a row (Vera R-1). See §6, M1 (RESOLVED).
 
 ## 2. Header block → `LabReportDraft` header fields
 
@@ -80,14 +89,20 @@ Tests | Current Result and Flag | Previous Result and Date | Units | Reference I
    against both Elation printouts (Feb 16 / Oct 19, 2026) and a blank
    trailing page, if the Feb file has one.
 
-## 4. Panels (24 by hand count) — structural map
+## 4. Panels (26 by the corrected reference) — structural map
 
 Panel count is a parse OUTPUT: a panel = a printed panel-header line
-that owns ≥ 1 imported row. The brief's panel list names **more than 24
-groupings** once CBC is included (the mocks surface Hematocrit, so a CBC
-is on this report), which means several of these print as ONE LabCorp
-order. The grouping column below is the drafting lane's expectation of
-how LabCorp combines them; **every grouping and row count is TO CONFIRM.**
+that owns ≥ 1 imported row. The drafting lane expected several of the
+brief's groupings to print as ONE LabCorp order (hence the hand
+count's 24); the printed file says otherwise (Vera R-1): CMV prints as
+**two** separately titled orders ("Cytomegalovirus (CMV) Ab, IgG" and
+"…IgM", each with its own column header) and Complement likewise
+("Complement C3, Serum" and "Complement C4, Serum", both separately
+titled) — that is the whole 24 → 26 difference. Conversely the CBC
+prints inside the NK block with no title of its own, so no 27th panel
+arises. The grouping column below is the drafting lane's original
+expectation; where it conflicts with the corrected reference, the
+corrected reference governs.
 
 | # | Expected printed panel (LabCorp order name) | Analytes the design / brief names | Expected rows | Notes |
 |---|---|---|---|---|
@@ -97,11 +112,11 @@ how LabCorp combines them; **every grouping and row count is TO CONFIRM.**
 | 7 | IgG heavy/light chains (kappa/lambda) | — | TO CONFIRM | Row-identity note: an IgG row may repeat across panels → see M3 |
 | 8–9 | NK cells (CD56/CD16) / Activated T cells | — | TO CONFIRM | Flow panels print % and absolute rows |
 | 10 | Interleukin-2 receptor (soluble) | — | TO CONFIRM | |
-| 11 | Lyme disease line blot (IgG / IgM bands) | Lyme IgG P58 Ab. — **unreadable in the preview mock** | TO CONFIRM | Band rows are textual (`Absent`/`Present`); the mock's unreadable-row example lives here |
+| 11 | Lyme disease line blot (IgG / IgM bands) | Lyme IgG P58 Ab. — shown unreadable in the preview mock, but **parses cleanly ("Absent") in the real file** (M1 resolved, Vera R-1) | 15 (per reconciliation below) | Band rows are textual (`Absent`/`Present`); the mock's unreadable-row example lives here |
 | 12 | EBV antibody panel | — | TO CONFIRM | Textual + numeric (U/mL) rows |
-| 13 | CMV antibodies (IgG / IgM) | — | TO CONFIRM | |
+| 13 | CMV antibodies (IgG / IgM) | — | TO CONFIRM | **Prints as TWO separately titled orders** (IgG and IgM, 1 row each) — Vera R-1 |
 | 14 | ANA profile | ANA **Positive**, flag **Abnormal**; mock subtitle "Speckled pattern · titer 1:40" | TO CONFIRM — see M4 | Reflex pattern/titer rows |
-| 15 | Complement C3 and C4 | Complement C4, Serum **10 Low** (12–38 mg/dL) | TO CONFIRM | May print as two orders |
+| 15 | Complement C3 and C4 | Complement C4, Serum **10 Low** (12–38 mg/dL) | TO CONFIRM | **Prints as two separately titled orders** (C3 and C4, 1 row each) — Vera R-1 |
 | 16 | Iron and TIBC | — | TO CONFIRM | Iron, TIBC, UIBC, Iron Saturation typically |
 | 17 | Ferritin | — | 1 | May be combined with 16 |
 | 18 | Vitamin B12 | — | 1 | May be combined with 19 |
@@ -115,13 +130,45 @@ how LabCorp combines them; **every grouping and row count is TO CONFIRM.**
 | 26 | Testosterone, Free and Total | Testosterone, Total **512.2 ng/dL** (264.0–916.0) | 2 | |
 | 27 | SARS-CoV-2 Semi-Quant Total Ab / IgG | — | TO CONFIRM | |
 
-Reconciliation worksheet for the crew (fill from the real file, then
-assert in the B1 fixture test):
+Reconciliation (filled from the real file; authority: Vera's
+independent poppler recount, VERA-REVIEW.md R-1 — the parser's own run
+in SPIKE-EVIDENCE.md agrees row for row):
 
-| Printed panel header | Hand-count rows | Parser rows | Parser unreadable | Match? |
-|---|---|---|---|---|
-| … | … | … | … | … |
-| **Total** | **109** | | | |
+| Printed panel block | Rows |
+|---|---|
+| NK and Activated T Cells/IL2r (incl. the CBC rows printed inside it) | 27 |
+| Lyme, Line Blot, Serum | 15 |
+| Comp. Metabolic Panel (14) | 17 |
+| Iron and TIBC | 4 |
+| IgG Heavy Light Chains (HLC), S | 3 |
+| FSH and LH | 2 |
+| Testosterone, Free+Total LC/MS | 2 |
+| EBV VCA/EA Ab, IgG | 2 |
+| SARS-CoV-2 Antibody, IgG | 2 |
+| ANA 12 Plus Profile (RDL) | 18 |
+| Vitamin B12 | 1 |
+| Immunoglobulin A, Qn, Serum | 1 |
+| Ferritin | 1 |
+| Vitamin C | 1 |
+| Complement C4, Serum (standalone) | 1 |
+| Folate (Folic Acid), Serum | 1 |
+| DHEA-Sulfate | 1 |
+| Estradiol | 1 |
+| Complement C3, Serum (standalone) | 1 |
+| CMV Ab, IgG | 1 |
+| Vitamin D, 25-Hydroxy | 1 |
+| CMV Ab, IgM | 1 |
+| Immunoglobulin E, Total | 1 |
+| Magnesium | 1 |
+| Immunoglobulin M, Qn, Serum | 1 |
+| ANA by IFA Rfx Titer/Pattern | 1 |
+| **Total** | **108 results / 26 panels / 0 unreadable** |
+
+No 109th row exists: the two candidate gaps are the p4 "Note: 04" line
+plus the wrapped Anti-Centromere name (its result `<1:40` sits on the
+continuation band — one row, counted once) and the p5 anti-cardiolipin
+interpretation legend under "ANA 12 Plus Profile (RDL) (Cont.)" (zero
+data rows). The CMP prints no A/G Ratio row (Vera R-1).
 
 ## 5. Spot rows (the four the design surfaces) — expected parser output
 
@@ -142,11 +189,15 @@ header line opens the panel and the row lands in it — one panel, one row.
 
 ## 6. Open mapping questions (flagged, not decided)
 
-- **M1 — does 109 include unreadable rows?** The preview mock shows
-  "109 results found" AND names one unreadable Lyme row, and the import
-  button says "Import 109 results". If the hand count included the Lyme
-  row, a correct parse yields 108 imported + 1 named unreadable. The
-  crew must settle which number B1 asserts.
+- **M1 — RESOLVED (Vera R-1): 108 results / 26 panels / 0 unreadable
+  is the truth, and B1 asserts exactly that.** The preview mock's
+  "109 results found" + one named unreadable Lyme row double-counted
+  the same band: the Lyme IgG P58 Ab. band (p2) prints "Absent"
+  cleanly in the real text layer — it is a normal parsed row, not an
+  unreadable one. With 0 unreadable, the honest total is 108. The
+  design-stage hand count (109/24) is corrected everywhere it appears
+  (ACCEPTANCE B1, PORT-PLAN, this mapping) under Vera conditions
+  C-APP-2 / C-DOC-1.
 - **M2 — CMP14 row count.** Mock header "METABOLIC PANEL (14)" vs. the
   calculated rows LabCorp usually prints under CMP14+eGFR. Whatever the
   file prints is what imports; the mock's "(14)" label may be the order
