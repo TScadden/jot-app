@@ -201,6 +201,12 @@ class HealthHistorySync {
   /// on every capture forever. [partialCode] is accepted so
   /// callers/tests state it explicitly; it deliberately does
   /// not affect the decision.
+  ///
+  /// HEART RIDER 3 (Dec 5, 2026, F2): the capture no longer
+  /// consults this decision — the flag is now set by the
+  /// no-spike-days-due rule at the end of the pass (see
+  /// [captureFromHealthConnect]). The function stays as the
+  /// pinned record of the retired counts-walk rule.
   static bool spikeBackfillShouldComplete({
     required String? errorCode,
     required String? partialCode,
@@ -766,21 +772,21 @@ class HealthHistorySync {
   ///   holds from other metrics (merge-only: stored values are
   ///   never erased, only refreshed/filled).
   /// - calories: full window 180 days (`readCaloriesHistory`)
-  /// - spikes: 180 days until the spike backfill completes,
-  ///   31 days on routine captures after that (`readSpikeCounts`
-  ///   is the expensive raw-sample compute). The same pass also
-  ///   reads the raw HR samples over the same window in 7-day
-  ///   chunks (`readHrSamplesRange`) and computes each day's
-  ///   spike summary (max + when, minutes over 100/120, top-5
-  ///   events) in Dart — applied per fully clean chunk, with the
-  ///   leg's outcome recorded in the capture diagnostics under
-  ///   its own `spikeSummary` entry (see the leg in the method
-  ///   body). VC 100132: the
+  /// - spikes: the chunked day-walk over the raw HR samples
+  ///   (HEART RIDER 3, Dec 5, 2026: the SOLE spike-count writer
+  ///   — the monolithic `readSpikeCounts` window read is retired
+  ///   from the capture, see the leg in the method body) over
+  ///   180 days until the spike backfill completes, 31 days on
+  ///   routine captures after that; each due day's spike summary
+  ///   (count, max + when, minutes over 100/120, top-5 events)
+  ///   is computed in Dart and applied per fully clean day, with
+  ///   the leg's outcome recorded in the capture diagnostics
+  ///   under its own `spikeSummary` entry and the `spikes`
+  ///   entry fed from the same walk. VC 100132: the
   ///   window is keyed off the store's persisted
-  ///   spikeBackfillComplete flag — set by a full-window spike
-  ///   read with no error (perf-lag fix, Nov 23, 2026: a partial
-  ///   counts walk no longer blocks it; see
-  ///   [spikeBackfillShouldComplete]) — not off the
+  ///   spikeBackfillComplete flag — set, since HEART RIDER 3,
+  ///   by a pass that finds no spike days due inside the full
+  ///   180-day sweep (F2) — not off the
   ///   dayCount-derived first-capture test, which collapsed the
   ///   window to 31 days as soon as any sibling metric merged
   ///   data or the first spike read failed, so older spike days
@@ -895,8 +901,14 @@ class HealthHistorySync {
             type,
             hrvBackfillComplete: _store.hrvBackfillComplete,
             spikeBackfillComplete: _store.spikeBackfillComplete,
-            spikeBackfillDeferred: !_store.spikeBackfillComplete &&
-                _store.isSpikeBackfillDeferred(nowMs),
+            // HEART RIDER 3 (Dec 5, 2026, F2): the counts-walk
+            // timeout backoff no longer shrinks any window — the
+            // mechanism retired with the monolithic counts walk
+            // it fed. The store's persisted deferred fields stay
+            // in the tree (and in old blobs) but are never
+            // consulted again; the sweep is keyed off the
+            // backfill flag alone.
+            spikeBackfillDeferred: false,
           );
       final dueByType = <String, List<String>>{
         for (final type in kHcCoverageTypes)
@@ -933,6 +945,10 @@ class HealthHistorySync {
       // recorded whole at the end of the pass.
       final passReadDue = <String, int>{};
       final passFailedDue = <String, int>{};
+      // HEART RIDER 3 (F3): due days a budget-bounded leg never
+      // STARTED — reported separately from attempted-and-failed,
+      // so a backlogged pass no longer reads as mass failure.
+      final passDeferredDue = <String, int>{};
       void settleLeg(String type,
           {required bool clean, required int windowDays}) {
         final due = dueByType[type] ?? const [];
@@ -1327,49 +1343,38 @@ class HealthHistorySync {
       for (final r in calOutcome.value) {
         put(r.date, kcal: r.kcal);
       }
-      // VC 100132: spike window keyed off the persisted
-      // backfill flag (see the method doc). Perf-lag fix
-      // (Nov 23, 2026): the flag decision below is
-      // [spikeBackfillShouldComplete] — no error on a full
-      // 180-day walk; a partial code no longer blocks it (the
-      // native read is now chunk-isolated, so a partial means
-      // some chunks succeeded and their days were covered;
-      // failed chunks' days keep their stored values).
-      // Heart store-first fix (Nov 24, 2026) — timeout backoff:
-      // while a timed-out full-window walk's backoff is outstanding
-      // (see HealthHistoryStore.isSpikeBackfillDeferred), this
-      // capture walks only the routine 31 days instead of
-      // re-flooding the bridge with another 180-day walk. The flag
-      // decision below still requires a 180-day window, so a
-      // deferred walk never marks the backfill complete — when the
-      // backoff expires the full walk runs again (eventual
-      // completeness preserved).
-      final spikeBackfillDeferred =
-          !_store.spikeBackfillComplete &&
-              _store.isSpikeBackfillDeferred(now.millisecondsSinceEpoch);
-      // Due-days scoping (DESIGN §3): the backfill-flag window
-      // widened to each spike leg's own due span, capped at
-      // 180. The counts and summary legs scope independently —
-      // either can owe a deeper retry than the other.
-      final spikeWindowDays = scopedWindow('spikeCounts',
-          (_store.spikeBackfillComplete || spikeBackfillDeferred) ? 31 : 180);
-      final spikeSummaryWindowDays = scopedWindow('spikeSummary',
-          (_store.spikeBackfillComplete || spikeBackfillDeferred) ? 31 : 180);
-      final spikeOutcome = await boundedRead(
-          _hc.readSpikeCountsWithOutcome(spikeWindowDays));
-      noteRead('spikes', spikeOutcome);
-      captureRowCounts['spikes'] = spikeOutcome.value.length;
-      // Coverage (DESIGN §1): a clean counts read marks its
-      // window; a failed/partial read marks nothing (the
-      // backfill-flag rule below is a separate, pre-existing
-      // contract and is unchanged by coverage).
-      final spikeClean = _outcomeClean(spikeOutcome);
-      settleLeg('spikeCounts',
-          clean: spikeClean, windowDays: spikeWindowDays);
-      if (spikeClean) await markLeg('spikeCounts', spikeWindowDays);
-      for (final r in spikeOutcome.value) {
-        put(r.date, spikes: r.count);
-      }
+      // HEART RIDER 3 (Dec 5, 2026, F1) — the monolithic counts
+      // read is RETIRED from the capture. The convicted shape
+      // (STAGE-LOG Q1): one window call for the whole due span
+      // (up to 180 days, ~1M+ samples per native 30-day chunk)
+      // under one 30 s Dart bound — structurally incapable of
+      // succeeding on the founder's dataset, it timed out on
+      // EVERY pass, counted all due days failed, and its
+      // abandoned native pagination kept running underneath the
+      // summary walk and foreground reads (zombie contention).
+      // The chunked summary walk below is now the SOLE
+      // spike-count writer: its day set is the union of the
+      // spikeSummary and spikeCounts due sets, and a fully clean
+      // day settles BOTH coverage types and stores its computed
+      // count (the F6 write). The native `readSpikeCounts`
+      // bridge method and the Dart service wrapper stay in the
+      // tree as a dormant probe surface (ACCEPTANCE A7) — the
+      // capture never calls them on any path.
+      //
+      // Window scoping is unchanged (VC 100132 + DESIGN §3):
+      // the backfill-flag window widened to each spike type's
+      // own due span, capped at 180; the walk reaches as far as
+      // the wider of the two, since it now serves both. The
+      // Nov 24 timeout backoff that used to shrink this window
+      // is retired with the walk that fed it (F2) — the flag
+      // alone keys the window now.
+      final spikeWindowDays = scopedWindow(
+          'spikeCounts', _store.spikeBackfillComplete ? 31 : 180);
+      final spikeSummaryWindowDays = scopedWindow(
+          'spikeSummary', _store.spikeBackfillComplete ? 31 : 180);
+      final spikeWalkWindowDays = spikeWindowDays > spikeSummaryWindowDays
+          ? spikeWindowDays
+          : spikeSummaryWindowDays;
 
       // MCP spike-data package (Nov 23, 2026) — the spike SUMMARY
       // leg, inside the same pass and over the same window as the
@@ -1395,10 +1400,20 @@ class HealthHistorySync {
       // This leg's per-day clean gate applies to the count
       // exactly as to the other fields: a count is written only
       // for days whose read landed fully clean, never an
-      // understatement from a partial day. The bridge counts
-      // leg stays as a redundant writer (it still covers days
-      // whose summary chunks fail but whose counts read succeeds,
-      // and still owns the spikes diagnostics/coverage contract).
+      // understatement from a partial day.
+      //
+      // HEART RIDER 3 (Dec 5, 2026, F1) — the dual-writer
+      // contract is over: the bridge counts leg is retired from
+      // the capture (see the window-scoping comment above), so
+      // this walk is the SOLE spike-count writer, and it now
+      // also owns the `spikes` diagnostics/coverage contract the
+      // counts leg used to own — fed from the walk's aggregate
+      // outcome below, so every existing consumer of the
+      // `spikes` evidence / row counts / diagnostics entry (the
+      // post-grant end states, DailyScoreRefresher's new-failure
+      // scan, the Daily Score screen's failure labels, the
+      // Phase-2 identity derivation) reads the same-named data,
+      // now sourced from the only read that can succeed.
       //
       // MCP HR-spike FIX (Nov 23, 2026): the shipped leg made ONE
       // readHrSamples call over the WHOLE window (up to 180 days
@@ -1425,20 +1440,25 @@ class HealthHistorySync {
       // that understatement — the shipped rationale, now per
       // day).
       //
-      // The leg still deliberately does NOT go through noteRead:
-      // the counts read above owns the `spikes` metric's
-      // evidence/diagnostics (B-02), and a failed samples chunk
-      // must not mark the (successful) counts leg failed or
-      // suppress scoring — the summary is additive. What changed
-      // (the shipped leg's second defect: it recorded NOTHING, so
-      // the no-fill shipped invisibly): the leg's aggregate
-      // outcome is recorded below in the capture diagnostics
-      // under its OWN `spikeSummary` entry — success, the first
-      // failing day's code when no day was clean,
+      // The leg's OWN `spikeSummary` diagnostics entry is
+      // recorded from its aggregate outcome below — success, the
+      // first failing day's code when no day was clean,
       // SPIKE_SUMMARY_PARTIAL when some days failed, plus how
       // many samples were applied and how many days were filled
       // this capture — so the Developer Terminal evidence can say
       // WHY summaries did not fill on a given capture.
+      //
+      // HEART RIDER 3 (F1): the walk ALSO feeds noteRead for the
+      // `spikes` metric, from the same aggregate (all attempted
+      // days failed → the first failure code; some attempted days
+      // failed → SPIKE_SUMMARY_PARTIAL; none failed → clean).
+      // Historically the counts read owned that evidence and the
+      // summary leg deliberately stayed out of noteRead so its
+      // failures could not disturb the counts leg's contract;
+      // with the counts read retired there is one leg and one
+      // contract, and the `spikes` evidence keeps the counts
+      // leg's exact semantics (a partial walk sets
+      // captureHadPartial exactly as SPIKE_COUNTS_PARTIAL did).
       // The leg is additive, so it is wrapped to be incapable of
       // failing the capture: the outcome cores convert channel
       // failures to outcomes, but a read that still throws (a
@@ -1450,10 +1470,22 @@ class HealthHistorySync {
       var spikeSummaryDaysClean = 0;
       var spikeSummaryDaysFailed = 0;
       String? spikeSummaryFirstFailureCode;
+      // HEART RIDER 3: the first failing day's outcome DETAILS
+      // ride along too — the `spikes` evidence's
+      // SecurityException signature (the stale-wedge marker)
+      // derives from them, exactly as it did from the counts
+      // outcome's details.
+      String? spikeSummaryFirstFailureDetails;
       // Coverage (DESIGN §1): the dates that read fully clean —
       // the summary leg marks per DAY now, so one failed day
       // leaves only itself due.
       final spikeSummaryCleanDates = <String>{};
+      // HEART RIDER 3 (F3): the dates the walk actually STARTED,
+      // split by outcome — the pass accounting's attempted set.
+      // Due days outside this set were deferred (budget), never
+      // failed.
+      final spikeWalkAttemptedDates = <String>{};
+      final spikeWalkFailedDates = <String>{};
       {
         // Intraday heart-read fix (Dec 4, 2026) — the leg is
         // DAY-GRANULAR: each due day is read with the chunked
@@ -1484,11 +1516,21 @@ class HealthHistorySync {
         // no longer fail, stall, or poison the pass. The leg
         // stops starting new days after the pass budget;
         // unstarted days stay due for the next pass.
+        //
+        // HEART RIDER 3 (F1, A2/A4): the walk set is the UNION
+        // of the spikeSummary and spikeCounts due sets inside
+        // the walk window — a day due only for its count
+        // (summary already read) is walked and counted exactly
+        // like a summary-due day, and a clean day settles both
+        // coverage types (below).
         final todayStr = _historyDateStr(now);
         final windowStart = DateTime(now.year, now.month,
-            now.day - (spikeSummaryWindowDays - 1));
+            now.day - (spikeWalkWindowDays - 1));
         final windowStartStr = _historyDateStr(windowStart);
-        final dueInWindow = (dueByType['spikeSummary'] ?? const [])
+        final dueInWindow = <String>{
+          ...(dueByType['spikeSummary'] ?? const []),
+          ...(dueByType['spikeCounts'] ?? const []),
+        }
             .where((d) =>
                 d.compareTo(windowStartStr) >= 0 &&
                 d.compareTo(todayStr) <= 0)
@@ -1503,6 +1545,7 @@ class HealthHistorySync {
               spikeSummaryPassBudget) {
             break; // unstarted days stay due for the next pass
           }
+          spikeWalkAttemptedDates.add(dateStr);
           final parts = dateStr.split('-');
           final day = DateTime(int.parse(parts[0]),
               int.parse(parts[1]), int.parse(parts[2]));
@@ -1533,10 +1576,12 @@ class HealthHistorySync {
               (dayOutcome.windowsMissing ?? 0) == 0;
           if (!dayClean) {
             spikeSummaryDaysFailed++;
+            spikeWalkFailedDates.add(dateStr);
             spikeSummaryFirstFailureCode ??=
                 dayOutcome.errorCode ??
                     dayOutcome.partialCode ??
                     'HR_SAMPLES_READ_FAILED';
+            spikeSummaryFirstFailureDetails ??= dayOutcome.errorDetails;
             continue; // the day stays due; the pass moves on
           }
           spikeSummaryDaysClean++;
@@ -1570,11 +1615,22 @@ class HealthHistorySync {
             }
           }
           // Coverage recorded as the day lands (the bulk mark
-          // below remains as the backstop).
+          // below remains as the backstop). HEART RIDER 3 (F1,
+          // A3): a fully clean day settles BOTH spike coverage
+          // types for its date — the walk is the sole count
+          // writer now, so its clean day IS the counts read for
+          // that day. An unclean day settles neither (the failed
+          // branch above marks nothing).
           try {
             await _coverage.markRead(
               dates: {dateStr},
               type: 'spikeSummary',
+              readAtMs: nowMs,
+              now: now,
+            );
+            await _coverage.markRead(
+              dates: {dateStr},
+              type: 'spikeCounts',
               readAtMs: nowMs,
               now: now,
             );
@@ -1592,12 +1648,24 @@ class HealthHistorySync {
       // Coverage (DESIGN §1): the summary leg settles per
       // chunk — due days inside clean chunks are read, due
       // days inside failed/partial chunks stay due.
+      //
+      // HEART RIDER 3 (F1 + F3): the walk settles BOTH spike
+      // types from the same per-day outcomes, and the pass
+      // accounting splits three ways per type — read (due ∩
+      // clean), failed (due ∩ attempted-and-unclean), deferred
+      // (due but never started: the pass budget stopped the
+      // walk first). Before F3, failed was due − clean, which
+      // counted every budget deferral as a failure.
       {
-        final summaryDue = (dueByType['spikeSummary'] ?? const []).toSet();
-        passReadDue['spikeSummary'] =
-            summaryDue.intersection(spikeSummaryCleanDates).length;
-        passFailedDue['spikeSummary'] =
-            summaryDue.difference(spikeSummaryCleanDates).length;
+        for (final type in const ['spikeSummary', 'spikeCounts']) {
+          final due = (dueByType[type] ?? const []).toSet();
+          passReadDue[type] =
+              due.intersection(spikeSummaryCleanDates).length;
+          passFailedDue[type] =
+              due.intersection(spikeWalkFailedDates).length;
+          passDeferredDue[type] =
+              due.difference(spikeWalkAttemptedDates).length;
+        }
         if (spikeSummaryCleanDates.isNotEmpty) {
           try {
             await _coverage.markRead(
@@ -1606,9 +1674,40 @@ class HealthHistorySync {
               readAtMs: nowMs,
               now: now,
             );
+            await _coverage.markRead(
+              dates: spikeSummaryCleanDates,
+              type: 'spikeCounts',
+              readAtMs: nowMs,
+              now: now,
+            );
           } catch (_) {}
         }
       }
+      // HEART RIDER 3 (F1): the `spikes` metric's evidence, row
+      // counts and diagnostics entry — formerly the counts
+      // read's — are fed from the walk's aggregate (see the
+      // leg's design comment): every attempted day failed → the
+      // first failure code; some attempted days failed →
+      // SPIKE_SUMMARY_PARTIAL (the walk's own partial code);
+      // none failed → clean. The row count is the days the walk
+      // filled this pass (the post-grant "data came through"
+      // evidence for the metric).
+      noteRead(
+        'spikes',
+        HcReadOutcome<dynamic>(
+          value: null,
+          errorCode: spikeWalkFailedDates.isNotEmpty &&
+                  spikeSummaryCleanDates.isEmpty
+              ? (spikeSummaryFirstFailureCode ?? 'HR_SAMPLES_READ_FAILED')
+              : null,
+          partialCode: spikeWalkFailedDates.isNotEmpty &&
+                  spikeSummaryCleanDates.isNotEmpty
+              ? 'SPIKE_SUMMARY_PARTIAL'
+              : null,
+          errorDetails: spikeSummaryFirstFailureDetails,
+        ),
+      );
+      captureRowCounts['spikes'] = spikeSummaryDaysFilled;
 
       await _store.mergeRefresh(byDate.values);
       // A failed read leaves a visible trace even though the
@@ -1642,39 +1741,41 @@ class HealthHistorySync {
       if (hrvReadClean) {
         await _store.markHrvBackfillComplete();
       }
-      // Spike backfill (VC 100132, amended perf-lag fix
-      // Nov 23, 2026): the persisted flag is set by a
-      // full-window spike read with NO error — clean OR
-      // partial. Tradeoff, stated explicitly: a partial walk's
-      // failed chunks are NOT re-walked at 180 days; their days
-      // keep their stored spike counts (merge-only, exactly the
-      // summary leg's existing per-chunk contract) and are
-      // refreshed by the routine 31-day window going forward.
-      // The alternative (the shipped behaviour) was worse: one
-      // permanently failing chunk kept BOTH spike legs walking
-      // 180 days on every capture forever. A failed or
-      // timed-out read (errorCode != null — a timeout degrades
-      // to READ_TIMEOUT) still leaves the flag unset, so the
-      // next capture still spans the full 180 days.
-      if (spikeBackfillShouldComplete(
-          errorCode: spikeOutcome.errorCode,
-          partialCode: spikeOutcome.partialCode,
-          windowDays: spikeWindowDays)) {
-        await _store.markSpikeBackfillComplete();
-      }
-      // Heart store-first fix (Nov 24, 2026) — counts-walk timeout
-      // backoff bookkeeping: a full-window walk that TIMED OUT
-      // stamps the attempt so the next captures walk only the
-      // routine window until the backoff expires (see the window
-      // decision above); it does NOT mark the backfill complete.
-      // A full-window walk that returns without a timeout clears
-      // any outstanding backoff. Deferred (31-day) walks touch
-      // neither — their outcome says nothing about the full walk.
-      if (spikeWindowDays == 180) {
-        if (spikeOutcome.errorCode == 'READ_TIMEOUT') {
-          await _store.recordSpikeWalkTimeout(now.millisecondsSinceEpoch);
-        } else if (spikeOutcome.errorCode == null) {
-          await _store.clearSpikeWalkTimeout();
+      // Spike backfill (HEART RIDER 3, Dec 5, 2026, F2 —
+      // supersedes the VC 100132 / Nov 23 rule): the persisted
+      // flag is set when a pass finds NO spike days due inside
+      // the full 180-day sweep, and by nothing else (ACCEPTANCE
+      // A6). The due computation is re-run here, after this
+      // pass's marks have landed, over the coverage store's
+      // current marks. One scoping note, forced by the coverage
+      // rule itself: today is ALWAYS due and yesterday always
+      // owes its PAST_DAY_FINAL re-read (its final threshold is
+      // tomorrow), so a literal zero-due sweep can never occur
+      // — the flag's operative meaning is the one it has always
+      // carried (the window may shrink 180 → 31): no due days
+      // DEEPER than the routine 31-day window, for either spike
+      // type. An unwarmed coverage store reads as all-due, so
+      // the flag can never be set from an empty snapshot. The
+      // retired rule (a full-window counts read with no error)
+      // and the Nov 24 counts-walk timeout backoff
+      // (recordSpikeWalkTimeout / clearSpikeWalkTimeout /
+      // isSpikeBackfillDeferred) are no longer consulted
+      // anywhere in the capture — the mechanism retired with
+      // the monolithic walk, Dec 5, 2026; the store fields and
+      // their persistence stay intact for old blobs.
+      if (!_store.spikeBackfillComplete) {
+        final marksNow = _coverage.marks;
+        final routineFloor = _historyDateStr(
+            DateTime(now.year, now.month, now.day - 30));
+        bool noDeepSpikeDaysDue(String type) => hcDueDays(
+              marks: marksNow,
+              type: type,
+              now: now,
+              sweepDays: 180,
+            ).every((d) => d.compareTo(routineFloor) >= 0);
+        if (noDeepSpikeDaysDue('spikeSummary') &&
+            noDeepSpikeDaysDue('spikeCounts')) {
+          await _store.markSpikeBackfillComplete();
         }
       }
       _lastCaptureRowCounts = captureRowCounts;
@@ -1693,7 +1794,15 @@ class HealthHistorySync {
       // SPIKE_COUNTS_PARTIAL included: a partial spike
       // envelope is NOT a core-read failure). A clean-but-empty
       // run stamps exactly as before.
-      if (captureSucceeded.isNotEmpty || captureHadPartial) {
+      // HEART RIDER 3 (F4, C1): a pass whose summary walk
+      // filled ≥1 day ALSO earns the stamp, on the same terms —
+      // the summary leg is additive and used to feed NEITHER
+      // set, so a pass that demonstrably landed data (the
+      // founder's 10:08 pass: 11 days, 381k samples) left the
+      // Heart stamp stale by design when its core legs failed.
+      if (captureSucceeded.isNotEmpty ||
+          captureHadPartial ||
+          spikeSummaryDaysFilled > 0) {
         await _store.markCaptured(now.millisecondsSinceEpoch);
       }
       // R70 Daily Score — after-capture compute trigger: any day
@@ -1750,12 +1859,14 @@ class HealthHistorySync {
                 due: (dueByType[type] ?? const []).length,
                 read: passReadDue[type] ?? 0,
                 failed: passFailedDue[type] ?? 0,
+                deferred: passDeferredDue[type] ?? 0,
               ),
           },
         );
         thisPassRecord = record;
         _lastPassDiagnostics = record;
-        debugPrint('${HcPassDiagnostics.marker} at=$nowMs '
+        debugPrint('${HcPassDiagnostics.marker} '
+            '${HealthConnectService.heartRider3Marker} at=$nowMs '
             '${record.perType.entries.map((e) => '${e.key}:${e.value.due}/${e.value.read}/${e.value.failed}').join(' ')}');
         try {
           await _coverage.recordPass(record);
