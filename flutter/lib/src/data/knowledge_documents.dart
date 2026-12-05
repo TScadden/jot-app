@@ -537,6 +537,25 @@ class PickedKnowledgeFile {
   });
 }
 
+/// One file's entry from the MULTI-document picker bridge (Labs
+/// batch import, Dec 2026). Exactly one of [file] / [errorCode] is
+/// set: a file that could not be read (or that fell past the batch
+/// cap, `BATCH_LIMIT`) carries its stable error code so the caller
+/// can give it an explained row — a per-file failure never fails
+/// the whole pick and is never silently dropped.
+class PickedDocumentEntry {
+  final String name;
+  final PickedKnowledgeFile? file;
+  final String? errorCode;
+  const PickedDocumentEntry({required this.name, this.file, this.errorCode});
+
+  bool get isSuccess => file != null;
+
+  @override
+  String toString() => 'PickedDocumentEntry($name, '
+      '${isSuccess ? 'ok' : 'error: $errorCode'})';
+}
+
 /// Round 65 — picks ONE document through the Android Storage Access
 /// Framework (the Flutter host's MainActivity registers a second
 /// GetContent launcher on the existing file_picker channel,
@@ -575,6 +594,52 @@ class KnowledgeDocumentPicker {
         mimeType: mime.isEmpty ? 'application/pdf' : mime,
         base64Data: b64,
       );
+    } on PlatformException catch (e) {
+      throw KnowledgePickException(e.code, e.message);
+    } on MissingPluginException {
+      throw const KnowledgePickException(
+          'UNAVAILABLE', "Couldn't open the file picker.");
+    }
+  }
+
+  /// Labs batch import (Dec 2026) — picks SEVERAL documents at once
+  /// through the native multi-document picker (`pickDocumentFiles`
+  /// on this same channel, MainActivity's OpenMultipleDocuments
+  /// launcher). Returns one [PickedDocumentEntry] per picked file,
+  /// successes and failures alike, in pick order; null when the user
+  /// cancels. A whole-pick failure (picker unavailable / already in
+  /// flight / launch failed) throws [KnowledgePickException] with
+  /// the channel's stable code, exactly like [pickDocument].
+  Future<List<PickedDocumentEntry>?> pickDocuments() async {
+    try {
+      final res = await _channel.invokeListMethod<dynamic>('pickDocumentFiles');
+      if (res == null) return null;
+      final entries = <PickedDocumentEntry>[];
+      for (final raw in res) {
+        if (raw is! Map) continue;
+        final name = '${raw['name'] ?? ''}';
+        final errorCode = raw['errorCode'];
+        if (errorCode != null) {
+          entries.add(PickedDocumentEntry(name: name, errorCode: '$errorCode'));
+          continue;
+        }
+        final mime = '${raw['mimeType'] ?? ''}';
+        final b64 = '${raw['base64Data'] ?? ''}';
+        if (name.isEmpty || b64.isEmpty) {
+          entries.add(PickedDocumentEntry(
+              name: name, errorCode: 'READ_FAILED'));
+          continue;
+        }
+        entries.add(PickedDocumentEntry(
+          name: name,
+          file: PickedKnowledgeFile(
+            name: name,
+            mimeType: mime.isEmpty ? 'application/pdf' : mime,
+            base64Data: b64,
+          ),
+        ));
+      }
+      return entries;
     } on PlatformException catch (e) {
       throw KnowledgePickException(e.code, e.message);
     } on MissingPluginException {

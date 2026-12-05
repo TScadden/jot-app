@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -7,17 +6,21 @@ import 'package:tabs_lab/src/data/labcorp_pdf_parser.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
 import 'package:tabs_lab/src/data/labs_models.dart';
 import 'package:tabs_lab/src/data/labs_pdf_text_layer.dart';
+import 'package:tabs_lab/src/features/tools/labs_batch_import.dart';
 import 'package:tabs_lab/src/features/tools/labs_strings.dart';
 import 'package:tabs_lab/src/features/tools/labs_widgets.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
-/// Labs (DRAFT) — the three-step import flow (DESIGN-SUMMARY 4–6,
-/// ACCEPTANCE C2/C3): pick → preview → landed.
+/// Labs (DRAFT) — the import flow (DESIGN-SUMMARY 4–6,
+/// ACCEPTANCE C2/C3).
 ///
 /// ONE flow, two entry points (C2): the Labs screen and the Settings
-/// mirror both call [LabsImportFlow.start]. The smart-routing path
-/// (labs_document_router.dart) enters at the preview step with bytes it
-/// already holds, via [LabsImportFlow.startWithPicked].
+/// mirror both call [LabsImportFlow.start], which runs the
+/// multi-pick sheet → batch review → per-file outcomes
+/// (labs_batch_import.dart). The smart-routing path
+/// (labs_document_router.dart) enters at the single-file preview
+/// step with bytes it already holds, via
+/// [LabsImportFlow.startWithPicked] — that path is unchanged.
 ///
 /// Gates honored here:
 /// - C3: NOTHING is stored before the user taps Import on the preview.
@@ -74,22 +77,34 @@ class LabsImportExit {
 }
 
 abstract final class LabsImportFlow {
-  /// Runs pick → preview → landed. Returns a [LabsImportExit] when a
-  /// report was stored, else null.
+  /// Runs the multi-pick sheet → batch review → per-file outcomes
+  /// (labs_batch_import.dart). The batch screen opens imported
+  /// reports' details itself, so this returns null when it returns:
+  /// the single-exit shape belongs to the smart-routing path
+  /// ([startWithPicked]) only. Callers reload their lists either way.
   static Future<LabsImportExit?> start(
     BuildContext context, {
     LabsApi? api,
     KnowledgeDocumentPicker? picker,
     PdfTextLayerReader? reader,
   }) async {
-    final picked = await showModalBottomSheet<LabsPickedPdf>(
+    final picked = await showModalBottomSheet<List<LabsBatchEntry>>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => LabsPickSheet(picker: picker),
     );
-    if (picked == null || !context.mounted) return null;
-    return startWithPicked(context, picked, api: api, reader: reader);
+    if (picked == null || picked.isEmpty || !context.mounted) return null;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => LabsBatchImportScreen(
+          entries: picked,
+          api: api ?? LabsApi(),
+          reader: reader,
+        ),
+      ),
+    );
+    return null;
   }
 
   /// Enters at the preview step with an already-picked PDF (the
@@ -125,7 +140,7 @@ class LabsPickSheet extends StatefulWidget {
 }
 
 class _LabsPickSheetState extends State<LabsPickSheet> {
-  LabsPickedPdf? _picked;
+  List<LabsBatchEntry> _selected = const [];
   String? _error;
   bool _busy = false;
 
@@ -134,12 +149,13 @@ class _LabsPickSheetState extends State<LabsPickSheet> {
       _error = null;
       _busy = true;
     });
-    PickedKnowledgeFile? f;
+    List<PickedDocumentEntry>? entries;
     try {
-      // The Round 65 document picker (GetContent "*/*"): returns the
-      // bytes in memory. TODO(labs): a PDF-only launcher
-      // ("application/pdf") on the native side would pre-filter.
-      f = await (widget.picker ?? KnowledgeDocumentPicker()).pickDocument();
+      // The native multi-document picker (OpenMultipleDocuments on
+      // the file_picker channel): one entry per picked file,
+      // failures included, bytes in memory only.
+      entries =
+          await (widget.picker ?? KnowledgeDocumentPicker()).pickDocuments();
     } on KnowledgePickException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -156,38 +172,30 @@ class _LabsPickSheetState extends State<LabsPickSheet> {
       return;
     }
     if (!mounted) return;
-    if (f == null) {
+    if (entries == null || entries.isEmpty) {
       setState(() => _busy = false);
       return;
     }
-    final isPdf = f.mimeType == 'application/pdf' ||
-        f.name.toLowerCase().endsWith('.pdf');
-    if (!isPdf) {
-      setState(() {
-        _busy = false;
-        _error = LabsCopy.notAPdf;
-      });
-      return;
-    }
-    Uint8List bytes;
-    try {
-      bytes = base64Decode(f.base64Data);
-    } catch (_) {
-      setState(() {
-        _busy = false;
-        _error = LabsCopy.unrecognizedFile;
-      });
-      return;
-    }
+    // Per-file conversion: a non-PDF or an unreadable file is NOT a
+    // sheet error in the batch flow — it becomes an explained row
+    // on the batch review (ACCEPTANCE B-1).
     setState(() {
       _busy = false;
-      _picked = LabsPickedPdf(name: f!.name, bytes: bytes);
+      _selected = [for (final e in entries!) LabsBatchEntry.fromPick(e)];
     });
+  }
+
+  String _rowMeta(LabsBatchEntry entry) {
+    final picked = entry.picked;
+    if (picked != null) return LabsCopy.fileMeta(picked.sizeLabel);
+    if (entry.errorCode == 'BATCH_LIMIT') return LabsCopy.outcomeBatchLimit;
+    if (!entry.isPdf) return LabsCopy.fileNotPdf;
+    return LabsCopy.unrecognizedFile;
   }
 
   @override
   Widget build(BuildContext context) {
-    final picked = _picked;
+    final selected = _selected;
     return Container(
       decoration: BoxDecoration(
         color: NotelColors.surface,
@@ -197,7 +205,10 @@ class _LabsPickSheetState extends State<LabsPickSheet> {
       ),
       padding: EdgeInsets.fromLTRB(
           20, 10, 20, 22 + MediaQuery.of(context).viewPadding.bottom),
-      child: Column(
+      // Scrollable: a full batch selection (20 files) plus the notes
+      // and actions can exceed a short screen's height.
+      child: SingleChildScrollView(
+        child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -218,24 +229,39 @@ class _LabsPickSheetState extends State<LabsPickSheet> {
                   fontWeight: FontWeight.w700,
                   color: NotelColors.textPrimary)),
           const SizedBox(height: 4),
-          Text(LabsCopy.pickSubtitle,
+          Text(LabsCopy.pickSubtitleBatch,
               style: TextStyle(
                   fontSize: 13, height: 1.38, color: NotelColors.textSecondary)),
           const SizedBox(height: 10),
-          if (picked != null)
-            _FileRow(
-              name: picked.name,
-              meta: LabsCopy.fileMeta(picked.sizeLabel),
-              selected: true,
+          if (selected.isNotEmpty) ...[
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 220),
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final entry in selected) ...[
+                    _FileRow(
+                      name: entry.name,
+                      meta: _rowMeta(entry),
+                      selected: true,
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                ],
+              ),
             ),
-          const SizedBox(height: 10),
+            Text(LabsCopy.selectedCount(selected.length),
+                style: TextStyle(
+                    fontSize: 12.5, color: NotelColors.textSecondary)),
+            const SizedBox(height: 10),
+          ],
           OutlinedButton.icon(
             key: const ValueKey('labs_choose_pdf'),
             onPressed: _busy ? null : _choose,
             icon: const Icon(Icons.picture_as_pdf),
-            label: Text(picked == null
-                ? LabsCopy.chooseFile
-                : LabsCopy.chooseDifferentFile),
+            label: Text(selected.isEmpty
+                ? LabsCopy.chooseFiles
+                : LabsCopy.chooseDifferentFiles),
           ),
           if (_error != null) ...[
             const SizedBox(height: 8),
@@ -252,8 +278,9 @@ class _LabsPickSheetState extends State<LabsPickSheet> {
             height: 52,
             child: FilledButton(
               key: const ValueKey('labs_pick_continue'),
-              onPressed:
-                  picked == null ? null : () => Navigator.of(context).pop(picked),
+              onPressed: selected.isEmpty
+                  ? null
+                  : () => Navigator.of(context).pop(selected),
               style: FilledButton.styleFrom(
                 backgroundColor: NotelColors.primary,
                 shape: RoundedRectangleBorder(
@@ -264,6 +291,7 @@ class _LabsPickSheetState extends State<LabsPickSheet> {
             ),
           ),
         ],
+        ),
       ),
     );
   }
