@@ -103,6 +103,39 @@ abstract final class LabsCopy {
       'Importing a spreadsheet instead? CSV health history lives in '
       'Settings → Import Health History (CSV).'; // [mock]
   static const String continueButton = 'Continue'; // [mock]
+
+  // ── Batch import (Dec 2026) — Juno-ruled FINAL (JUNO-STRING-PASS,
+  // Dec 4, 2026); the [draft-batch] markers are off per that pass.
+  // Binding conditions from the pass: importNReports takes the READY
+  // count only and is hidden at ready 0 (item 6); outcomeSaveFailed
+  // names the row itself as the retry tap target (item 7);
+  // batchReviewSummary never breaks out a pre-import
+  // already-imported count (§C).
+  static const String pickSubtitleBatch =
+      'Pick one or more LabCorp patient reports (PDF). Tabs reads the '
+      'result tables on this phone. The PDFs themselves are never '
+      'uploaded — only the results you confirm are saved to your account.';
+  static const String chooseFiles = 'Choose PDFs';
+  static const String chooseDifferentFiles = 'Choose different PDFs';
+  static String selectedCount(int n) =>
+      n == 1 ? '1 file selected' : '$n files selected';
+  static const String batchReviewTitle = 'Review imports';
+  static String batchReading(int k, int n) => 'Reading file $k of $n…';
+  static String batchImporting(int k, int n) => 'Importing file $k of $n…';
+  static String importNReports(int n) =>
+      n == 1 ? 'Import 1 report' : 'Import $n reports';
+  static const String outcomeImported = 'Imported';
+  static const String outcomeAlreadyImported = 'Already imported';
+  static const String outcomeNotALab = 'Not a lab report';
+  static const String outcomeNotReadable = 'Not readable yet';
+  static const String outcomeUnreadable = "Couldn't be read";
+  static const String outcomeSaveFailed = "Couldn't save — tap to retry";
+  static const String outcomeBatchLimit =
+      'Not added — a batch holds up to 20 files';
+  static const String fileNotPdf = "This file isn't a PDF.";
+  static const String batchNothingReady = 'No reports here can be imported';
+  static String batchReviewSummary(int ready, int total) =>
+      '$ready of $total ready to import';
   static const String notAPdf =
       "That file isn't a PDF. Pick a LabCorp patient report PDF."; // [draft]
   static const String pickFailed = "Couldn't open the file picker."; // [draft]
