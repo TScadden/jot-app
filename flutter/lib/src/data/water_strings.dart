@@ -42,7 +42,7 @@ abstract final class WaterStrings {
       'Tabs does not suggest an amount. Enter a number you choose. '
       'You can change it at any time.'; // [inv 9, Juno REWRITE]
   static const String goalHint = 'Goal'; // [inv 10]
-  static const String goalSave = 'Save'; // [not-inv]
+  static const String goalSave = 'Save'; // [M2]
   static const String goalInvalid = 'Enter a number above zero.'; // [not-inv]
 
   static const String addHeading = 'Add a drink'; // [inv 11]
@@ -76,6 +76,7 @@ abstract final class WaterStrings {
   static const String reminderAfter = 'After'; // [inv 23]
   static String reminderHours(int h) => '$h hours'; // [inv 23]
   static const String reminderBetween = 'Between'; // [inv 24]
+  static const String reminderBetweenAnd = 'and'; // [inv 24]
   static const String windowStartLabel = 'Start'; // [M3]
   static const String windowEndLabel = 'End'; // [M3]
   static const String featureSwitch = 'Water tracking'; // [inv 25]
@@ -87,11 +88,11 @@ abstract final class WaterStrings {
   static const String undo = 'Undo'; // [inv 26/27]
 
   // Custom-amount / edit dialogs.
-  static const String amountLabel = 'Amount'; // [not-inv]
+  static const String amountLabel = 'Amount'; // [M2]
   static const String drinkTypeLabel = 'Drink'; // [not-inv]
-  static const String add = 'Add'; // [not-inv]
-  static const String save = 'Save'; // [not-inv]
-  static const String cancel = 'Cancel'; // [not-inv]
+  static const String add = 'Add'; // [M2]
+  static const String save = 'Save'; // [M2]
+  static const String cancel = 'Cancel'; // [M2]
   static const String editDrinkTitle = 'Edit drink'; // [not-inv]
   static const String amountInvalid =
       'Enter an amount above zero.'; // [not-inv]
@@ -114,13 +115,20 @@ abstract final class WaterStrings {
     DrinkType.ivFluids => 'IV fluids', // [inv 16]
   };
 
-  /// Accessibility label for one history bar day (shape reuses the
-  /// progress strings; the day label is the date as yyyy-MM-dd).
+  /// Accessibility label for one history bar day — [M8] rules the
+  /// exact shape: "<date> · <total> of <goal>" with a goal,
+  /// "<date> · <total>" without. No other wording (no percent, no
+  /// "Goal reached", no "today").
   static String historyDaySemantics(
     String dayKey,
     WaterDayTotal day,
     WaterUnit unit,
-  ) => '$dayKey: ${screenProgress(day, unit)}'; // [not-inv]
+  ) {
+    final total = formatVolume(day.totalMl, unit);
+    final goal = day.goalMl;
+    if (goal == null || goal <= 0) return '$dayKey · $total'; // [M8]
+    return '$dayKey · $total of ${formatVolume(goal, unit)}'; // [M8]
+  }
 
   // ── Daily Summary water row ─────────────────────────────────────
   static const String rowLabel = 'Water'; // [inv 28]

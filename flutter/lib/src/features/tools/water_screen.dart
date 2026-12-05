@@ -864,7 +864,7 @@ class _WaterScreenState extends State<WaterScreen> {
                       onPressed: () => unawaited(_pickWindowEdge(start: true)),
                       child: Text(hm(r.windowStartMinutes)),
                     ),
-                    Text('and', style: labelStyle),
+                    Text(WaterStrings.reminderBetweenAnd, style: labelStyle),
                     TextButton(
                       onPressed: () => unawaited(_pickWindowEdge(start: false)),
                       child: Text(hm(r.windowEndMinutes)),
