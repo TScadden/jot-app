@@ -28,7 +28,9 @@
 ///   pending list. A log-side delete deletes the water entry (the
 ///   total drops with the log entry — never a silent orphan), and
 ///   History's Undo restores the log entry, from whose payload
-///   this service recreates the water entry exactly.
+///   this service recreates the water entry exactly — but only for
+///   log ids this service itself unlinked via that log-side
+///   delete, so a repeat copy can never resurrect a drink.
 library;
 
 import 'dart:async';
@@ -335,6 +337,16 @@ class WaterLogMirror {
   /// the pass must not answer by deleting the log entry again.
   final Set<String> _logInitiatedDeletes = {};
 
+  /// Log ids whose linked drink THIS service deleted in response
+  /// to a log-side delete, this session. The recreate step adopts
+  /// ONLY these ids: a staged mirror carrying a payload is not by
+  /// itself proof of an Undo — a History "repeat last entry" copy
+  /// carries the same tag + payload under a new log id, and
+  /// adopting it would resurrect a drink the user deleted on the
+  /// Water screen (Vera F1). History's Undo is a same-session
+  /// affordance, so session scope is exact.
+  final Set<String> _logDeletedMirrorIds = {};
+
   /// Log ids whose delete was already attempted in the current
   /// pass — the pending-retry step never re-attempts one in the
   /// same pass (a failing server must not spin the pass loop).
@@ -407,6 +419,7 @@ class WaterLogMirror {
     final entry = store.entryByMirrorLogId(logEntryId);
     if (entry == null) return;
     _logInitiatedDeletes.add(entry.id);
+    _logDeletedMirrorIds.add(logEntryId);
     unawaited(store.deleteEntry(entry.id));
   }
 
@@ -475,17 +488,23 @@ class WaterLogMirror {
 
     // 2. Recreations: a staged mirror whose drink is gone comes
     //    back whole (History's Undo of a log-side delete restores
-    //    the record, and the drink follows from the payload).
-    //    Mirrors under a live delete order (the pending list) are
-    //    NOT recreated — their delete is still being executed.
+    //    the record, and the drink follows from the payload) —
+    //    but ONLY for log ids this service itself unlinked via a
+    //    log-side delete this session (Vera F1: a repeat copy
+    //    carries the same payload and must never resurrect a
+    //    drink). Mirrors under a live delete order (the pending
+    //    list) are NOT recreated — their delete is still being
+    //    executed.
     final pending = store.pendingMirrorDeletes.toSet();
     for (final e in outbox.entries) {
       if (!ownerOk()) return;
       if (!isWaterMirrorEntry(e)) continue;
       if (pending.contains(e.id)) continue;
+      if (!_logDeletedMirrorIds.contains(e.id)) continue;
       final payload = WaterMirrorPayload.tryParse(e.manualText)!;
       if (store.entryById(payload.waterEntryId) != null) continue;
       if (store.entryByMirrorLogId(e.id) != null) continue;
+      _logDeletedMirrorIds.remove(e.id);
       await store.restoreEntry(
         payload.toWaterEntry(
           logEntryId: e.id,
@@ -523,6 +542,10 @@ class WaterLogMirror {
       final logId = w.mirrorLogEntryId;
       if (logId == null) {
         final newLogId = await allocateId();
+        // Vera F2: write-time owner rechecks (the derivation's
+        // expectedOwner discipline) — an account switch during the
+        // awaits must not land this account's mirror anywhere.
+        if (!ownerOk()) return;
         final entry = buildWaterMirrorEntry(
           water: w,
           logId: newLogId,
@@ -531,6 +554,7 @@ class WaterLogMirror {
           unit: store.displayUnit,
         );
         if (await stage(entry, serverKnown: false)) {
+          if (!ownerOk()) return;
           await store.setMirrorLink(
             w.id,
             logEntryId: newLogId,
@@ -549,6 +573,7 @@ class WaterLogMirror {
         final fp = waterMirrorContentFingerprint(expected);
         if (fp == w.mirrorFingerprint) continue;
         if (await stage(expected, serverKnown: outbox.isServerKnown(logId))) {
+          if (!ownerOk()) return;
           await store.setMirrorLink(
             w.id,
             logEntryId: logId,

@@ -406,6 +406,50 @@ void main() {
       expect(h.store.totalForDay(_day), 500);
     });
 
+    test(
+      'Vera F1: a repeat copy never resurrects a water-side delete',
+      () async {
+        final w = await h.store.addEntry(
+          amountMl: 250,
+          drinkType: DrinkType.water,
+          amountSource: AmountSource.serving,
+          route: RouteSource.waterScreen,
+        );
+        await h.settle();
+        final m = h.mirrorRecord!;
+
+        // History's "repeat last entry": same body, chips, and
+        // payload under a NEW log id.
+        await h.outbox.stage(
+          QuickLogEntry(
+            id: 'repeat-copy-1',
+            categoryId: m.categoryId,
+            body: m.body,
+            chips: m.chips,
+            manualText: m.manualText,
+            timestamp: m.timestamp,
+          ),
+          serverKnown: false,
+          ownerEmail: _owner,
+        );
+        await h.settle();
+        expect(h.store.totalForDay(_day), 250);
+        expect(h.store.allEntries, hasLength(1));
+
+        // The user deletes the drink on the Water screen. The
+        // delete sticks: the copy is not an Undo, and the service
+        // must not adopt it to recreate the drink.
+        await h.store.deleteEntry(w.id);
+        await h.settle();
+        expect(h.store.allEntries, isEmpty);
+        expect(h.store.totalForDay(_day), 0);
+        expect(h.outbox.recordFor(m.id), isNull);
+        // The copy remains only as an unlinked log line.
+        expect(h.outbox.recordFor('repeat-copy-1'), isNotNull);
+        expect(h.store.entryByMirrorLogId('repeat-copy-1'), isNull);
+      },
+    );
+
     test('feature off: no creates, but log-side deletes still honored',
         () async {
       final w = await h.store.addEntry(

@@ -1782,6 +1782,11 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
       await _editIntake();
       return;
     }
+    // Water log mirror (Dec 5, 2026; Vera F3): defense in depth —
+    // the Edit button is already hidden for mirrors, and the
+    // handler itself refuses too, so a mirrored entry can never
+    // reach the free-text editor that would clear its payload.
+    if (_isWaterMirror) return;
     final updated = await showDialog<QuickLogEntry>(
       context: context,
       builder: (context) =>
