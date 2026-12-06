@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart'
-    show feelingDayStart;
+    show feelingDayEnd, feelingDayStart;
 import 'package:tabs_lab/src/features/home/flare_day_logging.dart'
     show parseFlareChips;
 
@@ -85,7 +85,7 @@ QuickLogEntry? findGoodRecord(
 }) {
   final start = feelingDayStart(now ?? DateTime.now());
   final startMs = start.millisecondsSinceEpoch;
-  final endMs = start.add(const Duration(days: 1)).millisecondsSinceEpoch;
+  final endMs = feelingDayEnd(start).millisecondsSinceEpoch;
   QuickLogEntry? found;
   for (final e in entries) {
     if (e.categoryId != moodCategoryId) continue;

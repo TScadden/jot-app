@@ -919,9 +919,10 @@ List<String> coachLogDigestLines(
         idStringFromJson(c['clientId'] ?? c['id']):
             coachPlainText('${c['name'] ?? ''}'),
   };
-  final cutoff = DateTime(now.year, now.month, now.day)
-      .subtract(const Duration(days: 14))
-      .millisecondsSinceEpoch;
+  // Calendar −14 days (A1 M1): an elapsed step lands at 23:00 or
+  // 01:00 across a DST change, shifting the window edge by 1 h.
+  final cutoff =
+      DateTime(now.year, now.month, now.day - 14).millisecondsSinceEpoch;
   final rows = <({int rank, int ts, String line})>[];
   for (final e in entries) {
     final ts = _asIntOr(e['timestamp'], 0);
@@ -964,8 +965,9 @@ String buildCoachBodyLoadHistory(
   final moodId = resolveFeelingCategoryId(cats);
   if (moodId == null) return '';
   final byDay = <String, ({int ts, int value})>{};
-  final cutoffDay = DateTime(now.year, now.month, now.day)
-      .subtract(const Duration(days: 14));
+  // Calendar −14 days (A1): across a fall-back the elapsed step
+  // lands at 01:00 and excludes day −14's midnight start.
+  final cutoffDay = DateTime(now.year, now.month, now.day - 14);
   for (final e in entries) {
     if (idStringFromJson(e['categoryId']) != moodId) continue;
     if (!chipsContainFeelingTag('${e['chips'] ?? ''}')) continue;
@@ -1198,8 +1200,11 @@ String buildCoachHealthContext({
       if (tests.isNotEmpty) {
         final t = tests.first;
         final startDay = DateTime.fromMillisecondsSinceEpoch(t.startTimestamp);
-        final dayCount = DateTime(now.year, now.month, now.day)
-                .difference(DateTime(startDay.year, startDay.month, startDay.day))
+        // UTC-built dates (A1 M3): a local-midnight difference
+        // across a spring-forward is one day short.
+        final dayCount = DateTime.utc(now.year, now.month, now.day)
+                .difference(DateTime.utc(
+                    startDay.year, startDay.month, startDay.day))
                 .inDays +
             1;
         final logged = t.logs.values.where((v) => v).length;
@@ -2701,7 +2706,8 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
         }
         if (attempt(hrvPermissions)) {
           for (var i = 0; i < 7 && hrv == null; i++) {
-            final d = _coachDateStr(now.subtract(Duration(days: i)));
+            final d = _coachDateStr(
+                DateTime(now.year, now.month, now.day - i));
             final v = await _coachGuarded(() => hc.readHrvRmssd(d));
             if (v != null && v > 0) hrv = v;
           }

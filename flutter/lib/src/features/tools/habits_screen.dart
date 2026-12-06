@@ -133,7 +133,7 @@ List<HabitDayMark> habitDayMarks(List<String> logs) {
   final now = DateTime.now();
   final today = DateTime(now.year, now.month, now.day);
   return List.generate(7, (i) {
-    final d = today.subtract(Duration(days: 6 - i));
+    final d = DateTime(today.year, today.month, today.day - (6 - i));
     return HabitDayMark(
       dayLabel: labels[d.weekday - 1],
       completed: set.contains(_dayString(d)),

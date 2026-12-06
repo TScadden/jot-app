@@ -202,7 +202,8 @@ class HealthHistoryQueries {
   }) {
     final e = end ?? DateTime.now();
     final endDay = DateTime(e.year, e.month, e.day);
-    final startDay = endDay.subtract(Duration(days: days - 1));
+    final startDay =
+        DateTime(endDay.year, endDay.month, endDay.day - (days - 1));
     return loadRange(
       startDate: historyDateStr(startDay),
       endDate: historyDateStr(endDay),
@@ -313,9 +314,9 @@ class HealthHistoryQueries {
     var daysBack = 0;
     if (endParsed != null) {
       daysBack =
-          DateTime(nowDay.year, nowDay.month, nowDay.day)
-              .difference(
-                  DateTime(endParsed.year, endParsed.month, endParsed.day))
+          DateTime.utc(nowDay.year, nowDay.month, nowDay.day)
+              .difference(DateTime.utc(
+                  endParsed.year, endParsed.month, endParsed.day))
               .inDays;
       if (daysBack < 0) daysBack = 0;
     }
@@ -666,7 +667,10 @@ class HealthHistoryQueries {
     final s = DateTime.tryParse(startDate);
     final e = DateTime.tryParse(endDate);
     if (s == null || e == null) return 1;
-    final days = e.difference(s).inDays + 1;
+    final days = DateTime.utc(e.year, e.month, e.day)
+            .difference(DateTime.utc(s.year, s.month, s.day))
+            .inDays +
+        1;
     return days < 1 ? 1 : days;
   }
 

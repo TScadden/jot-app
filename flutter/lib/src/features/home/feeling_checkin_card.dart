@@ -97,6 +97,15 @@ String feelingButtonSemantics(int level) =>
 DateTime feelingDayStart(DateTime now) =>
     TabsDayBoundary.instance.dayStart(now);
 
+/// The exclusive end of the energy day that starts at [start] (a
+/// [feelingDayStart] result): the NEXT calendar date at [start]'s
+/// wall-clock time. Calendar construction, not `+24h` (A1 M4): an
+/// elapsed day ends 1 h early on a fall-back day (dropping its
+/// last hour) and 1 h late on a spring-forward day
+/// (double-counting the next day's first hour).
+DateTime feelingDayEnd(DateTime start) => DateTime(
+    start.year, start.month, start.day + 1, start.hour, start.minute);
+
 /// True when [chipsJson] (an entry's raw chips string) contains the
 /// reserved "Daily Ranking" tag. Tolerant of the shapes the pull
 /// actually sends (round 20): a JSON-array string, or a bare list
@@ -153,8 +162,7 @@ QuickLogEntry? findFeelingCheckInEntry(
 }) {
   final start = feelingDayStart(now ?? DateTime.now());
   final startMs = start.millisecondsSinceEpoch;
-  final endMs = (windowEnd ?? start.add(const Duration(days: 1)))
-      .millisecondsSinceEpoch;
+  final endMs = (windowEnd ?? feelingDayEnd(start)).millisecondsSinceEpoch;
   QuickLogEntry? found;
   for (final e in entries) {
     if (e.categoryId != moodCategoryId) continue;

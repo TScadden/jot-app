@@ -6,7 +6,7 @@ import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart' show dateStrOf;
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart'
-    show feelingDayStart;
+    show feelingDayEnd, feelingDayStart;
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// Phase 1, item 4 — salt & fluid tracking with timestamps (spec
@@ -385,7 +385,7 @@ IntakeDayTotals intakeTotalsForDayStart(
   required DateTime dayStart,
 }) {
   final startMs = dayStart.millisecondsSinceEpoch;
-  final endMs = dayStart.add(const Duration(days: 1)).millisecondsSinceEpoch;
+  final endMs = feelingDayEnd(dayStart).millisecondsSinceEpoch;
   var fluid = 0;
   var sodium = 0;
   var events = 0;
@@ -429,7 +429,7 @@ List<QuickLogEntry> intakeEntriesForDay(
 }) {
   final start = feelingDayStart(now ?? DateTime.now());
   final startMs = start.millisecondsSinceEpoch;
-  final endMs = start.add(const Duration(days: 1)).millisecondsSinceEpoch;
+  final endMs = feelingDayEnd(start).millisecondsSinceEpoch;
   final out = <QuickLogEntry>[];
   for (final e in entries) {
     if (e.timestamp < startMs || e.timestamp >= endMs) continue;
@@ -614,7 +614,9 @@ IntakeAdherenceSummary summarizeIntake({
         sodiumHit: sodiumHit,
       ));
     }
-    day = day.add(const Duration(days: 1));
+    // Calendar step (A1 M2): +24h across a fall-back lands on the
+    // same date's 23:00 and duplicates that day.
+    day = feelingDayEnd(day);
   }
   return IntakeAdherenceSummary(
     daysWithData: perDay.length,

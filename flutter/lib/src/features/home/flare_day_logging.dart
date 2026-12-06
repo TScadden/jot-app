@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart'
-    show feelingDayStart;
+    show feelingDayEnd, feelingDayStart;
 
 /// Phase 1, item 1 — flare-day fast logging (spec
 /// `phase1-item1-flare-logging-spec.md`, Oct 28, 2026).
@@ -265,7 +265,7 @@ QuickLogEntry? findFlareRecord(
 }) {
   final start = feelingDayStart(now ?? DateTime.now());
   final startMs = start.millisecondsSinceEpoch;
-  final endMs = start.add(const Duration(days: 1)).millisecondsSinceEpoch;
+  final endMs = feelingDayEnd(start).millisecondsSinceEpoch;
   QuickLogEntry? found;
   for (final e in entries) {
     if (e.categoryId != symptomsCategoryId) continue;

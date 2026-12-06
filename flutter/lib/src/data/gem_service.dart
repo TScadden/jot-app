@@ -145,10 +145,14 @@ List<String> gemWeekDays(String monday) {
 /// in [state] (the same derivation the celebration's roll uses).
 int gemSettledStreakBefore(StreakState state, String summaryTabsDay) {
   var count = 0;
-  var cursor = DateTime.parse(summaryTabsDay).subtract(const Duration(days: 1));
+  final day = DateTime.parse(summaryTabsDay);
+  // Calendar stepping, not elapsed days (A1 M1): a −24h step from
+  // a local midnight lands on the previous date's 23:00 across a
+  // spring-forward and skips that date.
+  var cursor = DateTime(day.year, day.month, day.day - 1);
   while (state.countedDays.contains(streakDayStr(cursor))) {
     count++;
-    cursor = cursor.subtract(const Duration(days: 1));
+    cursor = DateTime(cursor.year, cursor.month, cursor.day - 1);
   }
   return count;
 }
@@ -997,7 +1001,11 @@ class GemService extends ChangeNotifier {
       final keys = <String>[];
       for (final probe in [
         today,
-        streakDayStr(anchor.subtract(const Duration(days: 7))),
+        // Calendar −7 days keeping the wall-clock time (A1 N): an
+        // elapsed −7d from 00:xx the day after a spring-forward
+        // lands two dates back, skipping the previous week.
+        streakDayStr(DateTime(anchor.year, anchor.month, anchor.day - 7,
+            anchor.hour, anchor.minute, anchor.second)),
       ]) {
         final monday = gemWeekMonday(probe);
         final days = gemWeekDays(monday);

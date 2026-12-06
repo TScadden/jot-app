@@ -489,16 +489,21 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
           final earliest = allKeys.reduce((a, b) => a.compareTo(b) < 0 ? a : b);
           final start = DateTime.tryParse(earliest) ?? DateTime.now();
           final today = DateTime.now();
-          final count = today.difference(DateTime(start.year, start.month, start.day)).inDays;
+          // Calendar dates, not elapsed days (A1): UTC-built count
+          // and calendar stepping stay exact across DST changes.
+          final count = DateTime.utc(today.year, today.month, today.day)
+              .difference(DateTime.utc(start.year, start.month, start.day))
+              .inDays;
           dates = [
             for (var i = 0; i <= count; i++)
-              _dateStr(today.subtract(Duration(days: i))),
+              _dateStr(DateTime(today.year, today.month, today.day - i)),
           ];
         }
       } else {
+        final now = DateTime.now();
         dates = [
           for (var i = 0; i < days; i++)
-            _dateStr(DateTime.now().subtract(Duration(days: i))),
+            _dateStr(DateTime(now.year, now.month, now.day - i)),
         ];
       }
 
@@ -887,7 +892,8 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   Widget _daySelector() {
     final today = DateTime.now();
     final days = [
-      for (var i = 6; i >= 0; i--) today.subtract(Duration(days: i)),
+      for (var i = 6; i >= 0; i--)
+        DateTime(today.year, today.month, today.day - i),
     ];
     const weekdayLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     return Padding(

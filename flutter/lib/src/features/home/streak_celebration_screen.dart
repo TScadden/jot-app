@@ -101,10 +101,11 @@ class StreakCelebrationData {
     // close: the consecutive counted run ending the day before
     // today in the settled state.
     var previousCount = 0;
-    var cursor = todayDate.subtract(const Duration(days: 1));
+    // Calendar stepping (A1 M1) — see gemSettledStreakBefore.
+    var cursor = DateTime(todayDate.year, todayDate.month, todayDate.day - 1);
     while (state.countedDays.contains(streakDayStr(cursor))) {
       previousCount++;
-      cursor = cursor.subtract(const Duration(days: 1));
+      cursor = DateTime(cursor.year, cursor.month, cursor.day - 1);
     }
     final available = totalAvailableCover(state, now);
     final max = streakCap(state);

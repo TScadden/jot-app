@@ -484,7 +484,11 @@ DateTime nextWeeklyInstance(
 /// `EnergyCheckInReminderScheduler.nextFourAm`.
 DateTime nextDailyInstance(DateTime now, int hour, int minute) {
   var t = DateTime(now.year, now.month, now.day, hour, minute);
-  if (!t.isAfter(now)) t = t.add(const Duration(days: 1));
+  // Calendar next day at the same wall-clock time (A1): +24h
+  // elapsed fires 1 h off the wall clock across a DST night.
+  if (!t.isAfter(now)) {
+    t = DateTime(now.year, now.month, now.day + 1, hour, minute);
+  }
   return t;
 }
 

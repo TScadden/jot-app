@@ -1694,7 +1694,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
         const SizedBox(height: 8),
         Text(
           '${rangeShortLabel(_isoDay(_customStart!), _isoDay(_customEnd!))}'
-          ' · ${_customEnd!.difference(_customStart!).inDays + 1} days',
+          ' · ${calendarDaysInclusive(_customStart!, _customEnd!)} days',
           style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
         ),
       ],
@@ -1987,7 +1987,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
       builder: (sheetContext) {
         return StatefulBuilder(
           builder: (context, setSheetState) {
-            final days = end.difference(start).inDays + 1;
+            final days = calendarDaysInclusive(start, end);
             final tooShort = days < 7;
             final tooLong = days > 366;
             Future<void> pick(bool isStart) async {
@@ -2431,3 +2431,15 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
 /// The unified range choices of the "New report" section
 /// (founder order; All Time is the default).
 enum _RangeChoice { sevenDays, thirtyDays, allTime, custom }
+
+/// Inclusive calendar-day count of [start]..[end] by their local
+/// calendar dates. Counted on UTC-built dates (A1 M3): a local
+/// midnight difference across a spring-forward is 24n−1 h, so
+/// `.inDays` comes out one short (a valid 7-day range spanning
+/// Mar 8 would read as 6 and be rejected as too short).
+@visibleForTesting
+int calendarDaysInclusive(DateTime start, DateTime end) =>
+    DateTime.utc(end.year, end.month, end.day)
+        .difference(DateTime.utc(start.year, start.month, start.day))
+        .inDays +
+    1;

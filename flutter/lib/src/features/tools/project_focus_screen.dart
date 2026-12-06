@@ -1735,7 +1735,8 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
                   Expanded(
                     child: _dayCell(
                       test: test,
-                      date: startDay.add(Duration(days: dayOffset)),
+                      date: DateTime(startDay.year, startDay.month,
+                          startDay.day + dayOffset),
                       dayNumber: dayOffset + 1,
                       todayStr: todayStr,
                       nowDay: nowDay,

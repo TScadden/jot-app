@@ -228,8 +228,13 @@ TodayPlanData buildPlanForFeelingDay({
   // calendar date is the NEXT day, are re-stamped to the plan
   // date's noon below — computation only, entries never mutated).
   // Null = the shipped [feelingDayStart, +24h) window.
+  // Calendar next-day end at the start's wall-clock time (A1 M4):
+  // +24h elapsed ends 1 h early on a fall-back day and 1 h late on
+  // a spring-forward day.
   final endMs = (evidenceWindowEnd ??
-          feelingDayStart.add(const Duration(days: 1)))
+          DateTime(feelingDayStart.year, feelingDayStart.month,
+              feelingDayStart.day + 1, feelingDayStart.hour,
+              feelingDayStart.minute))
       .millisecondsSinceEpoch;
   final noonMs = DateTime(
     planDate.year,

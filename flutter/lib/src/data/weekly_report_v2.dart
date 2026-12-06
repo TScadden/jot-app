@@ -1809,7 +1809,7 @@ class ComputedMetrics {
           final s = DateTime.tryParse(_asString(range['start']));
           final e = DateTime.tryParse(_asString(range['end']));
           if (s == null || e == null) return 7;
-          return e.difference(DateTime(s.year, s.month, s.day)).inDays + 1;
+          return _calendarDaysInclusive(s, e);
         })();
     final rangeCls = _asString(j['rangeClass']);
     final isAllTime = rangeCls == 'RA' || range['preset'] == 'all_time';
@@ -2259,7 +2259,7 @@ class ComputedMetrics {
     final s = DateTime.tryParse(rangeStart);
     final e = DateTime.tryParse(rangeEnd);
     if (s == null || e == null) return 7;
-    return e.difference(DateTime(s.year, s.month, s.day)).inDays + 1;
+    return _calendarDaysInclusive(s, e);
   }
 
   Map<String, dynamic> get rawRange =>
@@ -3044,3 +3044,12 @@ ComputedImprovementsConcerns designedImprovements(ComputedMetrics m) {
     ],
   );
 }
+
+/// Inclusive calendar-day count of [s]..[e] by calendar date, on
+/// UTC-built dates (A1 M3): a local-midnight `.inDays` across a
+/// spring-forward is one day short.
+int _calendarDaysInclusive(DateTime s, DateTime e) =>
+    DateTime.utc(e.year, e.month, e.day)
+        .difference(DateTime.utc(s.year, s.month, s.day))
+        .inDays +
+    1;
