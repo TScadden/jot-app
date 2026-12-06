@@ -1022,7 +1022,7 @@ List<Map<String, dynamic>> structuredProfileMedications(ReportSnapshot s) {
 }
 
 Map<String, dynamic> buildAiReportRequest(ReportSnapshot s,
-    {String? reportGenerationId}) {
+    {String? reportGenerationId, bool includeLabs = false}) {
   final kb = s.knowledgeDocuments.join('\n\n');
   final availability = buildDataAvailability(s);
   final insightLines = s.correlationInsightsLoadFailed
@@ -1069,6 +1069,12 @@ Map<String, dynamic> buildAiReportRequest(ReportSnapshot s,
     // frequencies from logs instead).
     'medications': structuredProfileMedications(s),
     'correlation_insights': correlationInsights,
+    // Labs AI Integration (SPEC §3b): the owner's per-generation
+    // labs authorization for THIS report only — default OFF,
+    // never inherited from an earlier report. The server honors
+    // it only for a caller with Labs access and answers with
+    // computedMetrics.labs (absent when not requested).
+    'includeLabs': includeLabs,
     if (reportGenerationId != null && reportGenerationId.isNotEmpty)
       'reportGenerationId': reportGenerationId,
   };
@@ -2292,6 +2298,17 @@ class ReportGenerationPipeline {
         AiTransportFailure? transportFailure,
       })> Function(Map<String, dynamic> body)? aiCall;
 
+  /// Labs AI Integration (SPEC §3b): this pipeline's generations
+  /// carry the owner's per-generation labs authorization
+  /// ([buildAiReportRequest]'s `includeLabs`). A pipeline is
+  /// built per generation run by the page, so the value is the
+  /// toggle state at generation start — default OFF, and a held
+  /// decision's AI-leg retry re-sends the SAME authorization
+  /// through this field (the resume runs on this pipeline's leg
+  /// machinery). Weekly / appointment / restore pipelines never
+  /// set it and stay OFF.
+  final bool includeLabs;
+
   /// Injected backoff delay (tests pass a no-op).
   final Future<void> Function(Duration d) delay;
 
@@ -2386,6 +2403,7 @@ class ReportGenerationPipeline {
     required this.collector,
     required this.backend,
     this.aiCall,
+    this.includeLabs = false,
     Future<void> Function(Duration d)? delay,
     Duration? attemptTimeout,
     DateTime Function()? clock,
@@ -2948,7 +2966,8 @@ class ReportGenerationPipeline {
         // retry fires.
         res = await _singleFlight(
           () => call(buildAiReportRequest(snapshot,
-                  reportGenerationId: generationId))
+                  reportGenerationId: generationId,
+                  includeLabs: includeLabs))
               .timeout(attemptTimeout),
           isCancelled: isCancelled,
         );

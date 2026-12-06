@@ -1063,6 +1063,168 @@ class ComputedPatterns {
   }
 }
 
+/// One labs result row inside a [ComputedLabsDraw] (Labs AI
+/// Integration, SPEC §3b): the §3 display projection — every
+/// string is the stored parse verbatim, rendered exactly as
+/// reported. Nothing here derives a flag, a range, or any
+/// interpretation.
+class ComputedLabsResult {
+  final String resultId;
+  final String analyteName;
+  final String resultLiteral;
+  final Object? resultNumeric;
+  final String units;
+  final String flag;
+  final String referenceInterval;
+  final String panelName;
+  const ComputedLabsResult({
+    this.resultId = '',
+    this.analyteName = '',
+    this.resultLiteral = '',
+    this.resultNumeric,
+    this.units = '',
+    this.flag = '',
+    this.referenceInterval = '',
+    this.panelName = '',
+  });
+
+  factory ComputedLabsResult.fromJson(Map<String, dynamic> j) =>
+      ComputedLabsResult(
+        resultId: _asString(j['result_id']),
+        analyteName: _asString(j['analyte_name']),
+        resultLiteral: _asString(j['result_literal']),
+        resultNumeric: j['result_numeric'],
+        units: _asString(j['units']),
+        flag: _asString(j['flag']),
+        referenceInterval: _asString(j['reference_interval']),
+        panelName: _asString(j['panel_name']),
+      );
+
+  /// The section row line, mirroring the server renderer
+  /// (pdfReport.js §14b): stored strings verbatim; the units,
+  /// flag, and range segments print only when the stored row
+  /// carries them.
+  String get rowLine =>
+      '$analyteName: $resultLiteral'
+      '${units.isNotEmpty ? ' $units' : ''}'
+      '${flag.isNotEmpty ? ' · Flag: $flag' : ''}'
+      '${referenceInterval.isNotEmpty ? ' · Reference range: $referenceInterval' : ''}';
+}
+
+/// One draw inside the labs section: its header facts plus its
+/// result rows in printed order.
+class ComputedLabsDraw {
+  final String reportId;
+  final String drawDate;
+  final String reportedDate;
+  final String source;
+  final List<ComputedLabsResult> results;
+  const ComputedLabsDraw({
+    this.reportId = '',
+    this.drawDate = '',
+    this.reportedDate = '',
+    this.source = '',
+    this.results = const [],
+  });
+
+  factory ComputedLabsDraw.fromJson(Map<String, dynamic> j) =>
+      ComputedLabsDraw(
+        reportId: _asString(j['report_id']),
+        drawDate: _asString(j['draw_date']),
+        reportedDate: _asString(j['reported_date']),
+        source: _asString(j['source']),
+        results: [
+          for (final r in _asList(j['results']))
+            if (_asMap(r) != null) ComputedLabsResult.fromJson(_asMap(r)!),
+        ],
+      );
+
+  /// The bold draw header, mirroring the server renderer: the
+  /// draw date in full-date form (the stored string when it is
+  /// not a parseable date), the source segment only when the
+  /// report carries a source.
+  String get headerLine =>
+      'Drawn ${drawDate.isEmpty ? 'date not printed on the report' : fullDateLabel(drawDate)}'
+      '${source.isNotEmpty ? ' · Source: $source' : ''}';
+}
+
+/// The report's labs section object (`computedMetrics.labs`,
+/// SPEC §3b): ABSENT from the object when labs were not
+/// requested for the generation; otherwise exactly one of
+/// `included` (draws + server-rendered callouts), `empty`
+/// (authorized, no eligible labs in span — I-08), or `failed`
+/// (the labs read failed — I-11's retry-or-choose flow).
+class ComputedLabs {
+  final String status; // included | empty | failed
+  final List<ComputedLabsDraw> draws;
+  final List<String> callouts;
+  const ComputedLabs({
+    required this.status,
+    this.draws = const [],
+    this.callouts = const [],
+  });
+
+  bool get isIncluded => status == 'included';
+  bool get isEmpty => status == 'empty';
+  bool get isFailed => status == 'failed';
+
+  factory ComputedLabs.fromJson(Map<String, dynamic> j) => ComputedLabs(
+        status: _asString(j['status']),
+        draws: [
+          for (final r in _asList(j['draws']))
+            if (_asMap(r) != null) ComputedLabsDraw.fromJson(_asMap(r)!),
+        ],
+        callouts: [
+          for (final s in _asList(j['callouts'])) _asString(s),
+        ]..removeWhere((s) => s.isEmpty),
+      );
+
+  /// The section's rendered pieces in the server renderer's
+  /// order (pdfReport.js §14b), each flagged bold or body:
+  /// callouts first, then per draw the bold header, the I-09
+  /// provenance line (stored source + stored draw-date string,
+  /// verbatim), panel subheads, and the result rows; then the
+  /// I-10 generation line and the I-13 closing line.
+  /// [generatedDateLabel] is the generation date in full-date
+  /// form. Empty unless [isIncluded].
+  List<({String text, bool bold})> sectionPieces(String generatedDateLabel) {
+    if (!isIncluded) return const [];
+    final out = <({String text, bool bold})>[];
+    for (final c in callouts) {
+      out.add((text: c, bold: false));
+    }
+    for (final d in draws) {
+      out.add((text: d.headerLine, bold: true));
+      if (d.source.isNotEmpty && d.drawDate.isNotEmpty) {
+        out.add((
+          text: 'Shown exactly as reported by ${d.source} '
+              'for the draw on ${d.drawDate}.',
+          bold: false,
+        ));
+      }
+      String? lastPanel;
+      for (final r in d.results) {
+        if (r.panelName.isNotEmpty && r.panelName != lastPanel) {
+          lastPanel = r.panelName;
+          out.add((text: r.panelName, bold: true));
+        }
+        out.add((text: r.rowLine, bold: false));
+      }
+    }
+    out.add((
+      text: 'Generated at your direction on $generatedDateLabel.',
+      bold: false,
+    ));
+    out.add((
+      text: 'Tabs displays results exactly as reported by your '
+          'laboratory. Tabs does not interpret results or provide '
+          'medical advice, diagnosis, or treatment.',
+      bold: false,
+    ));
+    return out;
+  }
+}
+
 /// One weekly-rollup bucket (Juno §3a): a 7-day block (the final
 /// block may be partial) with its row-keyed cells in the same
 /// {state, value, display} shape as the daily grid.
@@ -1727,6 +1889,12 @@ class ComputedMetrics {
   final String? normalNoteText;
   final String? allTimeNoteText;
   final ComputedPatterns? patterns;
+
+  /// The labs section object (SPEC §3b): null when the
+  /// generation did not request labs (the server omits the key
+  /// entirely — no Labs read occurs), else the section's
+  /// status/draws/callouts.
+  final ComputedLabs? labs;
   final List<ComputedRollupBucket> gridRollupBuckets;
   final String? gridRollupLegend;
   final String? gridRollupCoverageNote;
@@ -1762,6 +1930,7 @@ class ComputedMetrics {
     this.normalNoteText,
     this.allTimeNoteText,
     this.patterns,
+    this.labs,
     this.gridRollupBuckets = const [],
     this.gridRollupLegend,
     this.gridRollupCoverageNote,
@@ -1890,6 +2059,9 @@ class ComputedMetrics {
       patterns: _asMap(j['patterns']) == null
           ? null
           : ComputedPatterns.fromJson(_asMap(j['patterns'])!),
+      labs: _asMap(j['labs']) == null
+          ? null
+          : ComputedLabs.fromJson(_asMap(j['labs'])!),
       gridRollupBuckets: [
         if (rollup != null)
           for (final r in _asList(rollup['buckets']))
