@@ -13,6 +13,8 @@ import 'package:tabs_lab/src/features/tools/body_workout.dart';
 import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/water_log_mirror.dart';
+import 'package:tabs_lab/src/data/water_strings.dart';
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart';
 import 'package:tabs_lab/src/features/home/flare_day_logging.dart'
     show flareTag;
@@ -60,8 +62,12 @@ List<String> parseEntryChips(String chipsJson) {
 /// Phase 1 item 4 guard: an Intake-tagged entry's manualText is a
 /// structured JSON payload, never user copy — it displays BODY ONLY,
 /// so the payload can never render on screen.
+///
+/// Water log mirror (Dec 5, 2026): a mirrored entry's manualText is
+/// the same kind of structured payload — BODY ONLY, same guard.
 String entryCombinedText(QuickLogEntry entry) {
   if (isIntakeEntry(entry)) return entry.body;
+  if (hasWaterMirrorTag(entry)) return entry.body;
   final manual = entry.manualText;
   if (!manual.isNotBlank) return entry.body;
   if (entry.body == manual || entry.body.endsWith(manual)) {
@@ -93,6 +99,14 @@ QuickLogEntry editedEntryCategory(
   QuickLogCategory category,
 ) {
   if (isIntakeEntry(entry)) {
+    return entry.copyWith(categoryId: category.id);
+  }
+  // Water log mirror (Dec 5, 2026): the same chip-preservation
+  // guard — a category change must never strip the mirror tag or
+  // the entry silently stops being a managed mirror. (The dialog
+  // hides the picker for mirrors entirely; this is defense in
+  // depth for any other caller.)
+  if (hasWaterMirrorTag(entry)) {
     return entry.copyWith(categoryId: category.id);
   }
   final chips =
@@ -1730,6 +1744,12 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
   /// would clear the structured payload (editedEntryText semantics).
   bool get _isIntake => isIntakeEntry(_entry);
 
+  /// Water log mirror (Dec 5, 2026): a mirrored entry is managed
+  /// on the Water screen — the dialog shows the Juno note instead
+  /// of the category picker and no Edit button (the free-text
+  /// editor would clear the mirror payload).
+  bool get _isWaterMirror => hasWaterMirrorTag(_entry);
+
   QuickLogCategory? get _category =>
       widget.categories.where((c) => c.id == _entry.categoryId).firstOrNull;
 
@@ -1762,6 +1782,11 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
       await _editIntake();
       return;
     }
+    // Water log mirror (Dec 5, 2026; Vera F3): defense in depth —
+    // the Edit button is already hidden for mirrors, and the
+    // handler itself refuses too, so a mirrored entry can never
+    // reach the free-text editor that would clear its payload.
+    if (_isWaterMirror) return;
     final updated = await showDialog<QuickLogEntry>(
       context: context,
       builder: (context) =>
@@ -1908,6 +1933,26 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
                     child: Text(
                       'This entry was logged automatically and cannot '
                       'be edited.',
+                      style: TextStyle(
+                        color: NotelColors.textSecondary,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            else if (_isWaterMirror)
+              // Water log mirror (Dec 5, 2026): the Juno note in
+              // place of the category picker — the entry is edited
+              // on the Water screen, never here.
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.lock, size: 12, color: NotelColors.textSecondary),
+                  SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      WaterStrings.mirrorManagedNote,
                       style: TextStyle(
                         color: NotelColors.textSecondary,
                         fontSize: 12,
@@ -2192,7 +2237,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
             const SizedBox(height: 28),
             Row(
               children: [
-                if (!_isCheckIn) ...[
+                if (!_isCheckIn && !_isWaterMirror) ...[
                   Expanded(
                     child: ElevatedButton(
                       onPressed: _saving ? null : _editText,

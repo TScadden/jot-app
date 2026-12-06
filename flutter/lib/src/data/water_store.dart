@@ -134,6 +134,13 @@ class WaterStore extends ChangeNotifier {
   final Map<String, int> _dirty = {};
   int _rev = 0;
 
+  /// Log entry ids whose mirror delete (water log mirror, Dec 5,
+  /// 2026) was attempted and failed — the server DELETE did not
+  /// land. Retried by the mirror service on attach / app open
+  /// until it lands; a successful delete through any funnel
+  /// removes the id.
+  final Set<String> _mirrorPendingDeletes = {};
+
   /// Reminder fire instants (epoch ms) armed, for the daily cap.
   final List<int> _reminderFires = [];
 
@@ -155,6 +162,7 @@ class WaterStore extends ChangeNotifier {
     _goals.clear();
     _dismissed.clear();
     _dirty.clear();
+    _mirrorPendingDeletes.clear();
     _reminderFires.clear();
     _goalHitDays.clear();
     _ownerEmail = null;
@@ -288,6 +296,15 @@ class WaterStore extends ChangeNotifier {
                 : const []))
           if (d is String) d,
       ]);
+    _mirrorPendingDeletes
+      ..clear()
+      ..addAll([
+        for (final d
+            in (map['mirrorPendingDeletes'] is List
+                ? map['mirrorPendingDeletes'] as List
+                : const []))
+          if (d is String) d,
+      ]);
   }
 
   Future<void> _ensureWarmed() async {
@@ -341,6 +358,8 @@ class WaterStore extends ChangeNotifier {
       'dirty': _dirty.keys.toList()..sort(),
       'reminderFires': _reminderFires,
       'goalHitDays': _goalHitDays.toList()..sort(),
+      if (_mirrorPendingDeletes.isNotEmpty)
+        'mirrorPendingDeletes': _mirrorPendingDeletes.toList()..sort(),
     };
   }
 
@@ -692,6 +711,50 @@ class WaterStore extends ChangeNotifier {
     if (removedDays.isEmpty && !hadDismissal) return;
     removedDays.forEach(_markDirty);
     await _commit();
+  }
+
+  // ── Log mirror support (water_log_mirror, Dec 5, 2026) ───────
+
+  /// The entry mirrored into log entry [logEntryId], or null.
+  WaterEntry? entryByMirrorLogId(String logEntryId) {
+    for (final e in _entries.values) {
+      if (e.mirrorLogEntryId == logEntryId) return e;
+    }
+    return null;
+  }
+
+  /// Records (or replaces) the mirror link + content fingerprint
+  /// for entry [entryId]. Totals do not change, so no day is
+  /// marked dirty. No-op for a missing entry or a derived drink
+  /// (derived drinks are never mirrored).
+  Future<void> setMirrorLink(
+    String entryId, {
+    required String logEntryId,
+    required String fingerprint,
+  }) async {
+    await _ensureWarmed();
+    final existing = _entries[entryId];
+    if (existing == null || existing.logEntryId != null) return;
+    if (existing.mirrorLogEntryId == logEntryId &&
+        existing.mirrorFingerprint == fingerprint) {
+      return;
+    }
+    _entries[entryId] = existing.withMirror(logEntryId, fingerprint);
+    await _commit();
+  }
+
+  /// Log ids whose mirror delete still owes the server a DELETE.
+  List<String> get pendingMirrorDeletes =>
+      _mirrorPendingDeletes.toList()..sort();
+
+  Future<void> addPendingMirrorDelete(String logEntryId) async {
+    await _ensureWarmed();
+    if (_mirrorPendingDeletes.add(logEntryId)) await _persist();
+  }
+
+  Future<void> removePendingMirrorDelete(String logEntryId) async {
+    await _ensureWarmed();
+    if (_mirrorPendingDeletes.remove(logEntryId)) await _persist();
   }
 
   // ── Sync support (SPEC water_sync) ─────────────────────────────

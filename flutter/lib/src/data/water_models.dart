@@ -252,6 +252,18 @@ class WaterEntry {
   /// a changed fingerprint re-derives, an unchanged one never
   /// overwrites a user's edit.
   final String? sourceFingerprint;
+
+  /// The log entry this drink is mirrored INTO (water log mirror,
+  /// Dec 5, 2026): set only on entries with no source log entry
+  /// ([logEntryId] null — Water screen / summary-row drinks), once
+  /// the mirror service has staged their log entry. Derived drinks
+  /// never carry it: their source log entry IS their log presence.
+  final String? mirrorLogEntryId;
+
+  /// Fingerprint of the mirrored log entry's content as last
+  /// staged; a changed fingerprint re-stages the mirror exactly
+  /// once, restart-safe.
+  final String? mirrorFingerprint;
   final int updatedAt;
 
   const WaterEntry({
@@ -264,6 +276,8 @@ class WaterEntry {
     required this.sourceRoute,
     this.logEntryId,
     this.sourceFingerprint,
+    this.mirrorLogEntryId,
+    this.mirrorFingerprint,
     required this.updatedAt,
   });
 
@@ -287,8 +301,28 @@ class WaterEntry {
     sourceRoute: sourceRoute,
     logEntryId: logEntryId,
     sourceFingerprint: sourceFingerprint,
+    mirrorLogEntryId: mirrorLogEntryId,
+    mirrorFingerprint: mirrorFingerprint,
     updatedAt: updatedAt ?? this.updatedAt,
   );
+
+  /// A copy with the mirror link set to exactly the given values
+  /// (null clears) — [copyWith] cannot clear nullable fields.
+  WaterEntry withMirror(String? logEntryId, String? fingerprint) =>
+      WaterEntry(
+        id: id,
+        timestampMs: timestampMs,
+        tabsDay: tabsDay,
+        amountMl: amountMl,
+        amountSource: amountSource,
+        drinkType: drinkType,
+        sourceRoute: sourceRoute,
+        logEntryId: this.logEntryId,
+        sourceFingerprint: sourceFingerprint,
+        mirrorLogEntryId: logEntryId,
+        mirrorFingerprint: fingerprint,
+        updatedAt: updatedAt,
+      );
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -300,6 +334,8 @@ class WaterEntry {
     'route': sourceRoute.name,
     if (logEntryId != null) 'log': logEntryId,
     if (sourceFingerprint != null) 'fp': sourceFingerprint,
+    if (mirrorLogEntryId != null) 'mlog': mirrorLogEntryId,
+    if (mirrorFingerprint != null) 'mfp': mirrorFingerprint,
     'upd': updatedAt,
   };
 
@@ -314,6 +350,8 @@ class WaterEntry {
     if (ml == null || ml <= 0 || ml > kMaxDrinkMl) return null;
     final log = raw['log'];
     final fp = raw['fp'];
+    final mlog = raw['mlog'];
+    final mfp = raw['mfp'];
     return WaterEntry(
       id: id,
       timestampMs: ts,
@@ -332,6 +370,8 @@ class WaterEntry {
       ),
       logEntryId: log is String ? log : null,
       sourceFingerprint: fp is String ? fp : null,
+      mirrorLogEntryId: mlog is String ? mlog : null,
+      mirrorFingerprint: mfp is String ? mfp : null,
       updatedAt: _asIntOrNull(raw['upd']) ?? ts,
     );
   }
