@@ -315,6 +315,7 @@ class _LabsReportDetailScreenState extends State<LabsReportDetailScreen> {
               Text(
                 [
                   LabsCopy.collectedReported(
+                      s.source,
                       formatLabDate(s.drawDate!),
                       s.reportedDate == null
                           ? null

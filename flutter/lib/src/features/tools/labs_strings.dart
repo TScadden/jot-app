@@ -14,6 +14,15 @@
 /// A7 for the two banned phrases) may appear in this file or anywhere
 /// in the app.
 abstract final class LabsCopy {
+  /// Labs v2: the performing lab's display name for a stored
+  /// report source. '' for the AI-read scanned source (its S-29
+  /// provenance label carries that surface instead).
+  static String providerName(String source) => switch (source) {
+        'labcorp_pdf' => 'LabCorp',
+        'quest_pdf' => 'Quest Diagnostics',
+        _ => '',
+      };
+
   // ── Tools tile (C1) ─────────────────────────────────────────────
   static const String tileTitle = 'Labs'; // [mock]
   static const String tileDescription = 'Lab results & trends'; // [mock]
@@ -23,12 +32,12 @@ abstract final class LabsCopy {
   static String reportsOnFile(int n) =>
       n == 1 ? '1 report on file' : '$n reports on file'; // [mock]
   static String drawSpan(String first, String last) =>
-      first == last ? 'Draw on $first · LabCorp' : 'Draws from $first to $last · LabCorp'; // [mock]
+      first == last ? 'Draw on $first' : 'Draws from $first to $last'; // [v2] provider suffix dropped: the list can hold more than one lab; the provider names on the report itself
   static const String reportsSection = 'REPORTS'; // [mock]
   static String resultCount(int n) => n == 1 ? '1 result' : '$n results'; // [mock]
   static String flaggedChip(int n) => '$n FLAGGED'; // [mock]
-  static const String importButton = 'Import a LabCorp PDF'; // [mock]
-  static const String importIconLabel = 'Import a LabCorp PDF'; // [draft]
+  static const String importButton = 'Import a lab report PDF'; // [v2]
+  static const String importIconLabel = 'Import a lab report PDF'; // [v2]
   static String panelsTitle(int n) => '$n panels'; // [draft] D-g
   static const String loadFailed =
       "Couldn't load your lab reports. Check your connection and try again."; // [draft]
@@ -57,9 +66,9 @@ abstract final class LabsCopy {
   // ── Empty state (C4) ────────────────────────────────────────────
   static const String emptyTitle = 'No lab reports yet'; // [draft]
   static const String emptyBody =
-      'Labs keeps the results from your LabCorp reports — each value, '
-      "the lab's flag, and the reference range exactly as printed — "
-      'so you can look back across draws.'; // [draft]
+      'Labs keeps the results from your LabCorp and Quest Diagnostics '
+      "reports — each value, the lab's flag, and the reference range "
+      'exactly as printed — so you can look back across draws.'; // [v2]
 
   // ── Disclaimers (LEGAL-CHECK §4) ────────────────────────────────
   static const String disclaimerDisplayOnly =
@@ -72,10 +81,11 @@ abstract final class LabsCopy {
       'Only import your own results.'; // [legal-suggested]
 
   // ── Detail screen ───────────────────────────────────────────────
-  static String collectedReported(String collected, String? reported) =>
+  static String collectedReported(
+          String source, String collected, String? reported) =>
       reported == null
-          ? 'LabCorp · Collected $collected'
-          : 'LabCorp · Collected $collected · Reported $reported'; // [mock]
+          ? '${providerName(source)} · Collected $collected'
+          : '${providerName(source)} · Collected $collected · Reported $reported'; // [v2]
   static String orderedBy(String clinician) => 'Ordered by $clinician'; // [mock]
   static String panelsChip(int n) => n == 1 ? '1 panel' : '$n panels'; // [mock]
   static String flaggedChipLower(int n) => '$n flagged'; // [mock]
@@ -114,9 +124,10 @@ abstract final class LabsCopy {
   // would be inaccurate (FTC §5 / LEGAL-CHECK §2.2). Drafted
   // replacement below — Juno to rule.
   static const String pickSubtitle =
-      'Pick a LabCorp patient report (PDF). Tabs reads the result tables '
-      'on this phone. The PDF itself is never uploaded — only the results '
-      'you confirm are saved to your account.'; // [draft] L8
+      'Pick a LabCorp or Quest Diagnostics patient report (PDF). Tabs '
+      'reads the result tables on this phone. The PDF itself is never '
+      'uploaded — only the results you confirm are saved to your '
+      'account.'; // [v2]
   static const String chooseFile = 'Choose a PDF'; // [draft]
   static const String chooseDifferentFile = 'Choose a different PDF'; // [draft]
   static const String csvNote =
@@ -132,9 +143,10 @@ abstract final class LabsCopy {
   // batchReviewSummary never breaks out a pre-import
   // already-imported count (§C).
   static const String pickSubtitleBatch =
-      'Pick one or more LabCorp patient reports (PDF). Tabs reads the '
-      'result tables on this phone. The PDFs themselves are never '
-      'uploaded — only the results you confirm are saved to your account.';
+      'Pick one or more LabCorp or Quest Diagnostics patient reports '
+      '(PDF). Tabs reads the result tables on this phone. The PDFs '
+      'themselves are never uploaded — only the results you confirm '
+      'are saved to your account.';
   static const String chooseFiles = 'Choose PDFs';
   static const String chooseDifferentFiles = 'Choose different PDFs';
   static String selectedCount(int n) =>
@@ -157,15 +169,17 @@ abstract final class LabsCopy {
   static String batchReviewSummary(int ready, int total) =>
       '$ready of $total ready to import';
   static const String notAPdf =
-      "That file isn't a PDF. Pick a LabCorp patient report PDF."; // [draft]
+      "That file isn't a PDF. Pick a LabCorp or Quest Diagnostics patient report PDF."; // [v2]
   static const String pickFailed = "Couldn't open the file picker."; // [draft]
   static const String reading = 'Reading the result tables…'; // [draft]
   static String fileMeta(String sizeLabel) => 'PDF · $sizeLabel'; // [mock]
 
   // ── Import step 2 — preview ─────────────────────────────────────
   static const String previewTitle = 'Review import'; // [mock]
-  static String filePages(int pages) =>
-      pages == 1 ? 'LabCorp Patient Report · 1 page' : 'LabCorp Patient Report · $pages pages'; // [mock]
+  static String filePages(String source, int pages) =>
+      pages == 1
+          ? '${providerName(source)} Patient Report · 1 page'
+          : '${providerName(source)} Patient Report · $pages pages'; // [v2]
   static const String statResults = 'results found'; // [mock]
   static const String statPanels = 'panels'; // [mock]
   static const String statDate = 'date collected'; // [mock]
@@ -199,8 +213,12 @@ abstract final class LabsCopy {
   static const String notReadableTitle = 'Not readable yet'; // [draft]
   static const String unrecognizedTitle = "Couldn't read this report"; // [draft]
   static const String unrecognizedNoTable =
-      "This doesn't look like a LabCorp patient report Tabs can read. "
-      'Nothing was saved.'; // [draft]
+      "This doesn't look like a lab report Tabs can read yet. Tabs "
+      'reads LabCorp and Quest Diagnostics reports. Nothing was '
+      'saved.'; // [v2]
+  static const String unrecognizedAmbiguous =
+      'This report carries the marks of more than one lab, so Tabs '
+      "can't tell whose results these are. Nothing was saved."; // [v2]
   static const String unrecognizedNoDate =
       "Tabs couldn't find the date collected on this report, so it "
       "can't be added. Nothing was saved."; // [draft]
@@ -212,8 +230,8 @@ abstract final class LabsCopy {
   static const String landedAppBar = 'Import'; // [mock]
   static const String landedTitle = 'Report added'; // [mock]
   static const String landedAlreadyTitle = 'Already on file'; // [draft]
-  static String landedSub(String date, String title) =>
-      '$date · $title · LabCorp'; // [mock]
+  static String landedSub(String date, String title, String source) =>
+      '$date · $title · ${providerName(source)}'; // [v2]
   static const String rowResultsImported = 'Results imported'; // [mock]
   static String acrossPanels(int n) =>
       n == 1 ? 'Across 1 panel' : 'Across $n panels'; // [mock]
@@ -264,10 +282,10 @@ abstract final class LabsCopy {
   static const String heldOutTitle = 'This looks like lab results'; // [draft]
   static const String heldOutBody =
       'Lab results are not added as documents. To keep them in Tabs, '
-      'import the LabCorp PDF in Labs. Nothing was saved.'; // [draft] R1
+      'import the report in Labs. Nothing was saved.'; // [v2]
 
   // ── Settings mirror (C2) ────────────────────────────────────────
-  static const String settingsRowTitle = 'Import Lab Results (LabCorp PDF)'; // [draft]
+  static const String settingsRowTitle = 'Import Lab Results (LabCorp or Quest PDF)'; // [v2]
   static const String settingsRowSub =
-      'Add a LabCorp patient report to Labs. Same steps as on the Labs screen.'; // [draft]
+      'Add a LabCorp or Quest Diagnostics patient report to Labs. Same steps as on the Labs screen.'; // [v2]
 }

@@ -594,6 +594,8 @@ class _LabsImportScreenState extends State<LabsImportScreen> {
                     LabsCopy.unrecognizedNoDate,
                   LabUnrecognizedReason.noResultTable =>
                     LabsCopy.unrecognizedNoTable,
+                  LabUnrecognizedReason.providerAmbiguous =>
+                    LabsCopy.unrecognizedAmbiguous,
                   _ => LabsCopy.unrecognizedFile,
                 }),
           },
@@ -671,7 +673,7 @@ class _LabsImportScreenState extends State<LabsImportScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
                 child: _FileRowBare(
                   name: widget.picked.name,
-                  meta: LabsCopy.filePages(r.pageCount),
+                  meta: LabsCopy.filePages(r.report.source, r.pageCount),
                 ),
               ),
               const SizedBox(height: 12),
@@ -759,7 +761,8 @@ class _LabsImportScreenState extends State<LabsImportScreen> {
               const SizedBox(height: 5),
               Center(
                 child: Text(
-                  LabsCopy.landedSub(formatLabDate(r.report.drawDate), title),
+                  LabsCopy.landedSub(formatLabDate(r.report.drawDate), title,
+                      r.report.source),
                   style: TextStyle(
                       fontSize: 13.5, color: NotelColors.textSecondary),
                 ),

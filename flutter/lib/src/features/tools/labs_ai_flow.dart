@@ -157,6 +157,7 @@ class _LabsAiScreenState extends State<LabsAiScreen> {
         'S-04' => LabsAiCopy.other,
         'S-06' => LabsAiCopy.abstain,
         'S-31' => LabsAiCopy.noRows,
+        'S-39' => LabsAiCopy.providerDecline,
         _ => LabsAiCopy.processingFailed,
       };
       _finish(

@@ -272,6 +272,9 @@ class _LabsBatchImportScreenState extends State<LabsBatchImportScreen> {
                 case LabUnrecognizedReason.noResultTable:
                   item.state = LabsBatchItemState.notALabReport;
                   item.subLine = LabsCopy.unrecognizedNoTable;
+                case LabUnrecognizedReason.providerAmbiguous:
+                  item.state = LabsBatchItemState.notALabReport;
+                  item.subLine = LabsCopy.unrecognizedAmbiguous;
                 case LabUnrecognizedReason.noDrawDate:
                   item.state = LabsBatchItemState.notALabReport;
                   item.subLine = LabsCopy.unrecognizedNoDate;
@@ -418,8 +421,9 @@ class _LabsBatchImportScreenState extends State<LabsBatchImportScreen> {
 
   String _stateLabel(_BatchItem item) => switch (item.state) {
         LabsBatchItemState.pending => LabsCopy.reading,
-        LabsBatchItemState.ready =>
-          LabsCopy.filePages(item.readable?.pageCount ?? 0),
+        LabsBatchItemState.ready => LabsCopy.filePages(
+            item.readable?.report.source ?? 'labcorp_pdf',
+            item.readable?.pageCount ?? 0),
         LabsBatchItemState.notALabReport => LabsCopy.outcomeNotALab,
         LabsBatchItemState.notReadableYet => LabsCopy.outcomeNotReadable,
         LabsBatchItemState.couldNotRead => LabsCopy.outcomeUnreadable,

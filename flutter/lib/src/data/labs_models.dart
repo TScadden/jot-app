@@ -263,9 +263,14 @@ class LabReportDraft {
   /// result count). The server computes the SAME key from the
   /// payload (jot-server src/utils/labsImport.js) — the server's copy is
   /// authoritative; this one lets tests pin cross-implementation
-  /// agreement.
+  /// agreement. Labs v2: the source qualifies the key for every
+  /// provider EXCEPT labcorp_pdf, whose v1 key stays byte-identical
+  /// so reports stored under v1 dedupe exactly as before.
   String get reportIdentityKey => labReportIdentityKey(
-      drawDate: drawDate, panelNames: panels, resultCount: resultCount);
+      drawDate: drawDate,
+      panelNames: panels,
+      resultCount: resultCount,
+      source: source);
 
   Map<String, dynamic> toImportJson() => {
         'draw_date': drawDate,
@@ -298,9 +303,16 @@ String labReportIdentityKey({
   required String drawDate,
   required List<String> panelNames,
   required int resultCount,
+  String? source,
 }) {
   final panels = panelNames.map(_identityNorm).toSet().toList()..sort();
-  final raw = 'v1|$drawDate|${panels.join('\u001f')}|$resultCount';
+  // Labs v2 (SPEC section 5): a Quest and a LabCorp report of the
+  // same draw must never share a dedupe identity. The labcorp_pdf
+  // key keeps the exact v1 input; changing it would re-import
+  // every v1-stored LabCorp report as new.
+  final raw = (source == null || source == 'labcorp_pdf')
+      ? 'v1|$drawDate|${panels.join('\u001f')}|$resultCount'
+      : 'v1|$source|$drawDate|${panels.join('\u001f')}|$resultCount';
   return sha256.convert(utf8.encode(raw)).toString();
 }
 

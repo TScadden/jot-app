@@ -117,6 +117,10 @@ abstract final class LabsAiCopy {
   static const displayOnly =
       "Tabs displays results exactly as reported by your laboratory. Tabs does not interpret results or provide medical advice, diagnosis, or treatment.";
 
+  // Juno S-39 (Labs v2)
+  static const providerDecline =
+      "Tabs doesn't read reports from this lab yet. Tabs reads LabCorp and Quest Diagnostics reports. Nothing was saved.";
+
   // Juno S-27
   static const saveOne = "Save 1 verified result";
 
