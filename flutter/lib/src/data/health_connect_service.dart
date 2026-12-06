@@ -2575,6 +2575,48 @@ List<({String date, int mins, int deep})> summarizeSleepSessions(
   return out;
 }
 
+/// Nap-window bounds (founder decision, Dec 5, 2026 —
+/// 2026-12-05-sleep-need-nap-window.md): a sleep session
+/// STARTING at or after [napWindowStartHour] and before
+/// [napWindowEndHour] local counts as a nap; a nap ending at or
+/// after [lateNapHour] local raises the late-nap banner.
+const int napWindowStartHour = 10;
+const int napWindowEndHour = 19;
+const int lateNapHour = 17;
+
+/// Classifies raw sleep sessions into per-date nap totals
+/// (founder nap decision): for each session whose local START
+/// falls in the nap window, its asleep minutes land on the
+/// session's local start date; a start date is in
+/// [lateNapDates] when any of its naps ends at or after
+/// [lateNapHour] local (an end on a later calendar date is
+/// always late). Pure and local-time based, like the HRV day
+/// attribution below. Sessions with no asleep minutes carry no
+/// nap (founder zero rule).
+({Map<String, int> napMinutesByDate, Set<String> lateNapDates})
+    classifyNapSessions(
+  Iterable<({int startMs, int endMs, int asleepMinutes})> sessions,
+) {
+  String keyOf(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-'
+      '${d.month.toString().padLeft(2, '0')}-'
+      '${d.day.toString().padLeft(2, '0')}';
+  final minutes = <String, int>{};
+  final late = <String>{};
+  for (final s in sessions) {
+    if (s.asleepMinutes <= 0) continue;
+    final start = DateTime.fromMillisecondsSinceEpoch(s.startMs);
+    if (start.hour < napWindowStartHour || start.hour >= napWindowEndHour) {
+      continue;
+    }
+    final key = keyOf(start);
+    minutes[key] = (minutes[key] ?? 0) + s.asleepMinutes;
+    final end = DateTime.fromMillisecondsSinceEpoch(s.endMs);
+    if (keyOf(end) != key || end.hour >= lateNapHour) late.add(key);
+  }
+  return (napMinutesByDate: minutes, lateNapDates: late);
+}
+
 /// R71 — attribute raw HRV samples to local calendar days and
 /// reduce each day to its daily RMSSD value (the native
 /// `readHeartRateVariability` daily rule, moved into Dart where it

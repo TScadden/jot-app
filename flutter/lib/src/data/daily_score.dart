@@ -17,18 +17,19 @@
 /// COMPONENTS (exact values; the persisted record stores each
 /// component and the daily score rounded to whole numbers):
 ///
-/// - Sleep (weight [weightSleep] = 40): from `evaluateSleepNight`
-///   for the night ending on the scored day —
+/// - Sleep (weight [weightSleep] = 40): from
+///   `evaluateSleepNightV2` for the night ending on the scored
+///   day (algorithm v3; v1/v2 used R70's `evaluateSleepNight`) —
 ///   `score = 100 × c²`, where `c = clamp(asleepRatio, 0, 1)` and
-///   asleepRatio = asleep ÷ that night's personal need (Sleep
-///   Need, itself built only from the nights before). Squared
-///   below need, capped AT need: 100% of need scores 100, no
+///   asleepRatio = asleep ÷ that night's TonightNeed (Sleep Need
+///   Estimator v2, itself built only from the nights before).
+///   Squared below need, capped AT need: 100% of need scores 100, no
 ///   above-need / oversleep bonus. No floor/knee either — a night
 ///   at 50% of need scores 25; that is the honest read of the
 ///   squared fraction of personal need met. Unavailable when
 ///   the night has no sleep data or its prior history is too
-///   sparse for a need estimate
-///   (evaluateSleepNight's own ≥7-prior-nights rule).
+///   sparse for a v2 estimate
+///   (evaluateSleepNightV2's ≥14-prior-nights rule).
 /// - HRV (weight [weightHrv] = 35): today's HRV value vs the
 ///   baseline MEDIAN, as a percent deviation
 ///   `dev = (today − median) / median × 100`, mapped piecewise-
@@ -131,7 +132,7 @@ library;
 
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
-import 'package:tabs_lab/src/data/sleep_need.dart';
+import 'package:tabs_lab/src/data/sleep_need_v2.dart';
 
 /// Component weights (renormalized over the available set).
 const int weightSleep = 40;
@@ -178,7 +179,22 @@ const double baselineAnchorScore = 70;
 /// combine: the squared-curve branch carried no version marker
 /// and no sync code, and no shipped build contained the curve),
 /// so no v1-stamped squared-curve score was ever pushed.
-const int dailyScoreAlgorithmVersion = 2;
+///
+/// 3 = v2 with ONE change: the sleep component's need is Sleep
+/// Need Estimator v2's TonightNeed for that night
+/// ([evaluateSleepNightV2] — satiation/prior-anchored baseline +
+/// two-timescale debt ledger, `sleep_need_v2.dart`), replacing
+/// R70's percentile-plus-capped-debt figure. Availability of the
+/// sleep component follows v2's rule (a displayed baseline needs
+/// ≥ [sleepNeedMinHistoryNights] prior nights). Records also
+/// carry the snapshot companions from v3 on: the baseline in
+/// force for the night (`sleepBaselineMinutes`) and its display
+/// half-range (`sleepNeedHalfRangeMinutes`) — see the snapshot
+/// contract in `sleep_need_v2.dart` and ACCEPTANCE S1. The score
+/// curves, weights, and every other component are unchanged, so
+/// a v2-era row and a v3-era row differ ONLY through the need
+/// the sleep component divided by.
+const int dailyScoreAlgorithmVersion = 3;
 
 /// Sync source for a score written by an automatic path (the
 /// engine's write-once first scoring). Server contract value.
@@ -312,6 +328,15 @@ class DailyScoreComputation {
   // unavailable or the input itself is absent).
   final int? asleepMinutes;
   final int? sleepNeedMinutes;
+
+  /// Sleep Need v2 snapshot companions (algorithm v3+): the
+  /// BASELINE in force for the scored night and its display
+  /// half-range (30 calibrated / 60 provisional), rounded to
+  /// whole minutes for the record. [sleepNeedMinutes] keeps its
+  /// standing meaning — that night's TonightNeed. Null whenever
+  /// the sleep component is unavailable.
+  final int? sleepBaselineMinutes;
+  final int? sleepNeedHalfRangeMinutes;
   final double? hrvMs;
   final double? hrvBaselineMs;
 
@@ -334,6 +359,8 @@ class DailyScoreComputation {
     required this.dailyExact,
     this.asleepMinutes,
     this.sleepNeedMinutes,
+    this.sleepBaselineMinutes,
+    this.sleepNeedHalfRangeMinutes,
     this.hrvMs,
     this.hrvBaselineMs,
     this.hrvFromSdnn = false,
@@ -377,27 +404,52 @@ class DailyScoreComputation {
 /// the honest cold-start state, never a fabricated number.
 ///
 /// Pure and deterministic given [days]; the engine below supplies
-/// the store's current contents.
+/// the store's current contents. [priorMinutes] is the Sleep
+/// Need v2 age prior: the score path runs from store data alone
+/// (no profile in scope), so it defaults to the unknown-age
+/// prior; a caller holding the user's age may pass
+/// [sleepNeedPriorForAge] instead.
 DailyScoreComputation? computeDailyScore(
   Map<String, DailyBiometrics> days,
-  String date,
-) {
+  String date, {
+  int priorMinutes = sleepNeedPriorUnknownAge,
+}) {
   final row = days[date];
   if (row == null) return null;
 
-  // Sleep: the night ending on [date], via Sleep Need.
+  // Sleep: the night ending on [date], via Sleep Need v2. The
+  // replay is causal, so the prefix up to [date] decides the
+  // row exactly. The store carries no nap split and no second
+  // TST source, so naps and guard branch B1 simply never engage
+  // on this path (B2 still applies); the veto reads the day's
+  // OWN HRV series (RMSSD where present, else SDNN — the same
+  // precedence as the HRV component below).
   double? sleepScore;
   int? asleepMinutes;
   int? sleepNeedMinutes;
-  final sleepByDate = <String, int>{
+  int? sleepBaselineMinutes;
+  int? sleepNeedHalfRangeMinutes;
+  final v2Nights = <SleepNeedV2Night>[
     for (final e in days.entries)
-      if (e.value.sleepMinutes != null) e.key: e.value.sleepMinutes!,
-  };
-  final night = evaluateSleepNight(sleepByDate, date);
-  if (night != null && night.asleepRatio != null) {
-    sleepScore = scoreSleepComponent(night.asleepRatio!);
-    asleepMinutes = night.asleepMinutes;
-    sleepNeedMinutes = night.needMinutes;
+      if (e.key.compareTo(date) <= 0 &&
+          e.value.sleepMinutes != null &&
+          e.value.sleepMinutes! > 0)
+        SleepNeedV2Night(
+          date: e.key,
+          tstMinutes: e.value.sleepMinutes!,
+          hrvMs: e.value.hrvRmssdMs ?? e.value.hrvSdnnMs,
+          restingHrBpm: e.value.restingHrBpm,
+          caloriesKcal: e.value.caloriesKcal,
+        ),
+  ]..sort((a, b) => a.date.compareTo(b.date));
+  final night = evaluateSleepNightV2(v2Nights, date, priorMinutes: priorMinutes);
+  if (night != null && night.needMinutes != null && row.sleepMinutes != null) {
+    final ratio = row.sleepMinutes! / night.needMinutes!;
+    sleepScore = scoreSleepComponent(ratio);
+    asleepMinutes = row.sleepMinutes;
+    sleepNeedMinutes = night.needMinutes!.round();
+    sleepBaselineMinutes = night.baselineMinutes?.round();
+    sleepNeedHalfRangeMinutes = night.halfRangeMinutes;
   }
 
   // HRV: today's value vs the baseline median, from the day's
@@ -472,6 +524,8 @@ DailyScoreComputation? computeDailyScore(
     dailyExact: weightedSum / weightTotal,
     asleepMinutes: asleepMinutes,
     sleepNeedMinutes: sleepNeedMinutes,
+    sleepBaselineMinutes: sleepBaselineMinutes,
+    sleepNeedHalfRangeMinutes: sleepNeedHalfRangeMinutes,
     hrvMs: hrvScore == null ? null : hrvValue,
     hrvBaselineMs: hrvBaseline,
     hrvFromSdnn: hrvFromSdnn,

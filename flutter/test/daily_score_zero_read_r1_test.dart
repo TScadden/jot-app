@@ -380,27 +380,28 @@ void main() {
     test('history: 0-minute nights create no sleep debt and do '
         'not inflate the target night\'s Sleep Need', () async {
       final store = _fakeStore(_FakeStore());
-      final priors = _priorDates(target, 15);
+      final priors = _priorDates(target, 20);
       await store.mergeRefresh([
-        // Oldest 10 prior nights: real sleep at 480.
-        for (final d in priors.sublist(0, 10))
+        // Oldest 15 prior nights: real sleep at 480 (enough for
+        // the v2 estimator's 14-night availability rule).
+        for (final d in priors.sublist(0, 15))
           DailyBiometrics(date: d, sleepMinutes: 480, caloriesKcal: 2000),
         // The 5 most recent prior nights: failed reads (0 minutes).
-        for (final d in priors.sublist(10))
+        for (final d in priors.sublist(15))
           DailyBiometrics(date: d, sleepMinutes: 0, caloriesKcal: 2000),
         const DailyBiometrics(date: target, sleepMinutes: 480),
       ]);
       final c = computeDailyScore((await store.readAll()), target)!;
       // Need from the real nights alone = 480, no debt: a 480
       // night meets its need exactly → sleep component 100.
-      // Counting the 0 nights would add 5 × 480 of "debt" (need
-      // capped at 480 + 120 = 600) and score the night at ratio
-      // 480/600 = 0.8, squared → 64.
+      // Counting the 0 nights as debt-bearing nights would pin
+      // the slow ledger high and cap tonight at 480 + 90 = 570,
+      // scoring the night at ratio 480/570, squared → 71.
       expect(c.sleepNeedMinutes, 480);
       expect(c.sleepScore, 100);
       expect(c.dailyScore, 100);
-      expect(c.dailyScore, isNot(64),
-          reason: '64 is the score if 0-minute nights counted '
+      expect(c.dailyScore, isNot(71),
+          reason: '71 is the score if 0-minute nights counted '
               'as debt-bearing nights');
     });
   });
