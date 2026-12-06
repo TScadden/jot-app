@@ -24,6 +24,13 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 /// Server int fields can arrive as JSON strings — every parser below
 /// is tolerant (num | String | bool | null), mirroring the existing
 /// helpers in `tabs_backend.dart`.
+/// The Membership screen's tier (founder taxonomy, Dec 6, 2026):
+/// the tier names how the account got its access. There is no
+/// "admin account" tier — the accounts the app used to label
+/// Admin are the Early access tier. Derivation of record:
+/// [SettingsProfileData.membershipTier].
+enum MembershipTier { premium, earlyAccess, dev, free }
+
 class SettingsProfileData {
   final bool isUnlimited;
   final bool isAdmin;
@@ -147,17 +154,22 @@ class SettingsProfileData {
     this.documents = const [],
   });
 
-  /// Native membership copy derivation (SettingsScreen.kt:634-651).
-  String get membershipTitle =>
-      isAdmin ? 'Admin Account' : (isUnlimited ? 'Tabs Premium' : 'No Active Membership');
-  String get membershipSubtitle => isAdmin
-      ? 'Developer Access · All Features Unlocked'
-      : (isUnlimited
-          ? 'Premium Access · All Features Unlocked'
-          : 'Subscribe to unlock all AI features');
-  String get membershipBadge =>
-      isAdmin ? 'ADMIN' : (isUnlimited ? 'ACTIVE' : 'INACTIVE');
-  String get membershipLevel => isUnlimited ? 'Unlimited' : 'Standard';
+  /// The Membership screen's tier for this account (founder
+  /// taxonomy, Dec 6, 2026 — the approved v2 mock; Juno ruling
+  /// JUNO-RULING.md §0 line 4). Precedence names the tier that
+  /// describes how the account got its access: on the server
+  /// admin list → [MembershipTier.earlyAccess]; else unlimited
+  /// → [MembershipTier.premium]; else `dev_access` →
+  /// [MembershipTier.dev]; else [MembershipTier.free].
+  /// [effectiveUnlimited] is the screen's resolved unlimited
+  /// verdict (the pull's [isUnlimited], OR'd with RevenueCat's
+  /// iOS verdict where the screen has one).
+  MembershipTier membershipTier({required bool effectiveUnlimited}) {
+    if (isAdmin) return MembershipTier.earlyAccess;
+    if (effectiveUnlimited) return MembershipTier.premium;
+    if (devAccess) return MembershipTier.dev;
+    return MembershipTier.free;
+  }
 
   List<Map<String, dynamic>> get eventCounters =>
       TabsBackend.decodeProfileList(eventCountersRaw);

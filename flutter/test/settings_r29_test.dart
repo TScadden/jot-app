@@ -279,24 +279,36 @@ SettingsScreen screen({
 
 void main() {
   group('SettingsProfileData.fromPull', () {
-    test('free vs unlimited vs admin membership copy', () {
+    test('membership tier matrix (founder taxonomy, Dec 6, 2026)',
+        () {
       final free = SettingsProfileData.fromPull(pull());
-      expect(free.membershipTitle, 'No Active Membership');
-      expect(free.membershipBadge, 'INACTIVE');
-      expect(free.membershipLevel, 'Standard');
+      expect(free.membershipTier(effectiveUnlimited: free.isUnlimited),
+          MembershipTier.free);
 
       final premium =
           SettingsProfileData.fromPull(pull(isUnlimited: true));
-      expect(premium.membershipTitle, 'Tabs Premium');
-      expect(premium.membershipBadge, 'ACTIVE');
-      expect(premium.membershipLevel, 'Unlimited');
+      expect(
+          premium.membershipTier(effectiveUnlimited: premium.isUnlimited),
+          MembershipTier.premium);
 
       final admin = SettingsProfileData.fromPull(pull(isAdmin: true));
       expect(admin.isUnlimited, isTrue); // server: isAdmin implies unlimited
-      expect(admin.membershipTitle, 'Admin Account');
-      expect(admin.membershipBadge, 'ADMIN');
-      expect(admin.membershipSubtitle,
-          'Developer Access · All Features Unlocked');
+      // Admin-list accounts are the Early access tier, and the
+      // admin listing wins over unlimited when both flags hold.
+      expect(admin.membershipTier(effectiveUnlimited: admin.isUnlimited),
+          MembershipTier.earlyAccess);
+
+      final dev = SettingsProfileData.fromPull(
+          pull(profile: {'dev_access': true}));
+      expect(dev.isUnlimited, isFalse);
+      expect(dev.membershipTier(effectiveUnlimited: dev.isUnlimited),
+          MembershipTier.dev);
+
+      // The screen's iOS RevenueCat verdict ORs into
+      // effectiveUnlimited: a dev account with a live RC verdict
+      // resolves Premium, never Dev.
+      expect(dev.membershipTier(effectiveUnlimited: true),
+          MembershipTier.premium);
     });
 
     test('tolerant parsing: int8-style string fields', () {
@@ -399,9 +411,16 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Membership').last);
       await tester.pumpAndSettle();
-      expect(find.text('No Active Membership'), findsOneWidget);
-      expect(find.text('INACTIVE'), findsOneWidget);
-      expect(find.text('Standard'), findsOneWidget);
+      // Membership rebuild (Dec 6, 2026): the Free card — tier
+      // name with NO status pill (Juno M-02), the M-03 includes
+      // line, and the locked access grid under its M-04 header.
+      expect(find.text('Free'), findsOneWidget);
+      expect(find.text('ACTIVE'), findsNothing);
+      expect(
+          find.text('Premium unlocks every AI tool, Patterns, '
+              'Medication timeline, and Clinician report.'),
+          findsOneWidget);
+      expect(find.text('WHAT PREMIUM UNLOCKS'), findsOneWidget);
       expect(find.text('Monthly Plan'), findsOneWidget);
       expect(find.text('Yearly Plan'), findsOneWidget);
       expect(find.text('Pricing shown in Google Play'), findsWidgets);
@@ -483,16 +502,22 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Membership').last);
       await tester.pumpAndSettle();
-      expect(find.text('Tabs Premium'), findsOneWidget);
+      // Membership rebuild (Dec 6, 2026): the Premium card —
+      // tier name, ACTIVE pill, the mock's includes line, the
+      // unlocked grid, and the in-card Manage subscription row.
+      // The old level word and thank-you paragraph are gone.
+      expect(find.text('Premium'), findsOneWidget);
       expect(find.text('ACTIVE'), findsOneWidget);
-      expect(find.text('Unlimited'), findsOneWidget);
-      expect(find.text('You have full unlimited access to all AI features.'),
+      expect(find.text('All features unlocked, including every AI tool.'),
           findsOneWidget);
+      expect(find.text('WHAT YOU HAVE ACCESS TO'), findsOneWidget);
+      expect(find.text('Manage subscription'), findsOneWidget);
+      expect(find.text('Google Play'), findsOneWidget);
       expect(find.text('Monthly Plan'), findsNothing);
       expect(
           find.text(
               'Thank you for being a member! Your support keeps Tabs improving.'),
-          findsOneWidget);
+          findsNothing);
     });
 
     testWidgets('purchase CTA shows honest Google Play unavailable',
