@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/data/labs_ai_integration_api.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
+import 'package:tabs_lab/src/data/labs_integration_copy.dart';
 import 'package:tabs_lab/src/data/labs_models.dart';
+import 'package:tabs_lab/src/features/tools/labs_about_sheet.dart';
 import 'package:tabs_lab/src/features/tools/labs_ai_strings.dart';
 import 'package:tabs_lab/src/features/tools/labs_strings.dart';
 import 'package:tabs_lab/src/features/tools/labs_trend_screen.dart';
@@ -37,6 +40,12 @@ class _LabsReportDetailScreenState extends State<LabsReportDetailScreen> {
   bool _failed = false;
   bool _showAllPanels = false;
 
+  /// "About this test" gate (SPEC §3d): the I-28 button renders
+  /// on a result row ONLY when GET /api/labs/ai-features reports
+  /// `about_test: true`. Fail-closed: an unreadable features
+  /// response leaves every row without the button.
+  bool _aboutTest = false;
+
   /// Panels shown before "Show all N panels" (mock collapses).
   static const int _collapsedPanels = 3;
 
@@ -44,6 +53,42 @@ class _LabsReportDetailScreenState extends State<LabsReportDetailScreen> {
   void initState() {
     super.initState();
     _load();
+    _loadFeatures();
+  }
+
+  Future<void> _loadFeatures() async {
+    final features = await _api.aiFeatures();
+    if (!mounted) return;
+    setState(() => _aboutTest = features.aboutTest);
+  }
+
+  /// One result row with its §3d action: the tile, plus the
+  /// I-28 button under it when the surface is live for this
+  /// account and the row is a stored (id-carrying) result.
+  Widget _resultTile(LabResultRow row,
+      {bool tinted = false, bool showTrendIcon = false}) {
+    final tile = LabResultTile(
+      row: row,
+      tinted: tinted,
+      showTrendIcon: showTrendIcon,
+      onTap: row.id == null ? null : () => _openTrend(row),
+    );
+    if (!_aboutTest || row.id == null) return tile;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        tile,
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+          child: TextButton(
+            key: ValueKey('labs_about_button_${row.id}'),
+            onPressed: () => showLabsAboutTestSheet(context,
+                api: _api, resultId: row.id!),
+            child: const Text(LabsIntegrationCopy.aboutButton),
+          ),
+        ),
+      ],
+    );
   }
 
   Future<void> _load() async {
@@ -299,22 +344,13 @@ class _LabsReportDetailScreenState extends State<LabsReportDetailScreen> {
           ),
           LabRowsCard(rows: [
             for (final r in flagged)
-              LabResultTile(
-                row: r,
-                tinted: true,
-                showTrendIcon: r.id != null,
-                onTap: r.id == null ? null : () => _openTrend(r),
-              ),
+              _resultTile(r, tinted: true, showTrendIcon: r.id != null),
           ]),
         ],
         for (final p in visiblePanels) ...[
           LabSectionLabel(LabsCopy.panelHeader(p.panel, p.rows.length)),
           LabRowsCard(rows: [
-            for (final r in p.rows)
-              LabResultTile(
-                row: r,
-                onTap: r.id == null ? null : () => _openTrend(r),
-              ),
+            for (final r in p.rows) _resultTile(r),
           ]),
         ],
         if (panels.length > _collapsedPanels) ...[
@@ -369,6 +405,13 @@ class _LabsReportDetailScreenState extends State<LabsReportDetailScreen> {
               for (final value in [row.units, row.printedFlag,
                 row.referenceInterval, row.printedReportDate])
                 Text(value == null || value.isEmpty ? LabsAiCopy.missing : value),
+              if (_aboutTest && row.id != null)
+                TextButton(
+                  key: ValueKey('labs_about_button_${row.id}'),
+                  onPressed: () => showLabsAboutTestSheet(context,
+                      api: _api, resultId: row.id!),
+                  child: const Text(LabsIntegrationCopy.aboutButton),
+                ),
             ],
           ),
         ),

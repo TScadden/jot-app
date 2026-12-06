@@ -739,6 +739,12 @@ List<String> designedReportSectionTitles(
       (corr['lines'] is List && (corr['lines'] as List).isNotEmpty)) {
     titles.add('Appendix · Correlations');
   }
+  // Labs AI Integration (SPEC §3b): the labs section sits after
+  // the correlations appendix and before data availability,
+  // only when this generation included labs.
+  if (m.labs?.isIncluded == true) {
+    titles.add('Lab results');
+  }
   if (availability.isNotEmpty || m.dataAvailability.isNotEmpty) {
     titles.add('Data availability and source freshness');
   }
@@ -2003,6 +2009,30 @@ pw.Document _buildDesignedDocument(
           ),
       ]));
     }
+  }
+
+  // 14b — Lab results (SPEC §3b, Labs AI Integration): present
+  // ONLY when this generation carried the owner's per-generation
+  // labs authorization and eligible labs exist in span. Mirrors
+  // the server renderer (pdfReport.js §14b): Juno I-04 title,
+  // server-rendered callouts first, then per draw the bold
+  // header, the I-09 provenance line, panel subheads, and the
+  // stored-string rows; the I-10 generation line and the I-13
+  // closing disclaimer end the section. No other framing or
+  // summary language may appear in this section.
+  if (m.labs?.isIncluded == true) {
+    final pieces = m.labs!.sectionPieces(fullDateLabel(
+        '${generatedAt.year.toString().padLeft(4, '0')}-'
+        '${generatedAt.month.toString().padLeft(2, '0')}-'
+        '${generatedAt.day.toString().padLeft(2, '0')}'));
+    widgets.addAll(section('Lab results', [
+      for (final piece in pieces)
+        pw.Padding(
+          padding: const pw.EdgeInsets.only(bottom: 3),
+          child: pw.Text(_pdfSafe(piece.text),
+              style: piece.bold ? cellBold : body),
+        ),
+    ]));
   }
 
   // 15 — Data availability and source freshness: compact

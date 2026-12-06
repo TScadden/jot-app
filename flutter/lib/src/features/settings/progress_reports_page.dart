@@ -16,6 +16,8 @@ import 'package:tabs_lab/src/data/clinician_report_pdf.dart';
 import 'package:tabs_lab/src/data/downloads_saver.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/labs_api.dart';
+import 'package:tabs_lab/src/data/labs_integration_copy.dart';
 import 'package:tabs_lab/src/data/knowledge_documents.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/progress_report.dart';
@@ -224,6 +226,22 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
   List<QuickLogEntry> _entries = const [];
   bool _loaded = false;
 
+  /// Labs AI Integration (SPEC §3b): the per-generation labs
+  /// include toggle (Juno I-05/I-06). Defaults OFF on every
+  /// screen open — the field initializer is the default, and
+  /// [_generate] resets it to OFF when a generation completes,
+  /// so a choice never carries to the next report. Rendered
+  /// ONLY for Labs-access accounts (the profile's dev_access,
+  /// through [LabsGate] — the existing Labs UI pattern).
+  bool _includeLabs = false;
+
+  /// The labs outcome of the most recent completed generation,
+  /// read from its computedMetrics.labs status: 'included'
+  /// (I-07 note), 'empty' (I-08), or 'failed' (I-11 + the two
+  /// I-12 actions). Null when the generation did not request
+  /// labs (the server omits the labs object entirely).
+  String? _labsOutcomeStatus;
+
   int? _selectedHour;
   bool _showAttemptDetails = false;
 
@@ -411,6 +429,14 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
     final ready = _service.pendingShare;
     if (ready != null && _persistedSharePath != ready.savedPath) {
       _persistedSharePath = ready.savedPath;
+      // Labs §3b: the completed generation's labs outcome drives
+      // the I-07/I-08/I-11 notes in the New report card. A
+      // generation that did not request labs carries no labs
+      // object and clears the note.
+      _labsOutcomeStatus =
+          (ready.computedMetrics ?? ready.snapshot.computedMetrics)
+              ?.labs
+              ?.status;
       unawaited(_persistLatest(ready));
     }
     setState(() {
@@ -590,9 +616,14 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
       '${d.month.toString().padLeft(2, '0')}-'
       '${d.day.toString().padLeft(2, '0')}';
 
-  ReportGenerationPipeline _standardPipeline() =>
+  ReportGenerationPipeline _standardPipeline({bool includeLabs = false}) =>
       widget.pipeline ??
       ReportGenerationPipeline(
+        // Labs §3b: the per-generation labs authorization for
+        // pipelines built by a manual generation. Every other
+        // builder call site (weekly executor, restore/retry,
+        // appointment prep) takes the default OFF.
+        includeLabs: includeLabs,
         collector: ReportDataCollector(
           backend: _backend,
           hc: widget.healthConnectService ?? HealthConnectService(),
@@ -689,8 +720,17 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
   /// Unified generation over the selected range (Juno §3e:
   /// every entry point — New report, the appointment row, the
   /// drawer entry — lands in this same flow).
-  Future<void> _generate() async {
+  ///
+  /// Labs §3b: [labsOverride] is the I-11 retry pair's explicit
+  /// choice ("Try again" regenerates with labs ON; "Make it
+  /// without lab results" with labs OFF); a plain Generate tap
+  /// takes the toggle's current state. Either way the toggle
+  /// returns to OFF when the generation completes — the
+  /// authorization is per-generation and never sticky.
+  Future<void> _generate({bool? labsOverride}) async {
     if (_service.isGenerating) return;
+    final includeLabs = labsOverride ?? _includeLabs;
+    setState(() => _labsOutcomeStatus = null);
     DateTime? rangeStart;
     DateTime? rangeEnd;
     var rangeAllTime = false;
@@ -716,7 +756,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
       rangeEnd: rangeEnd,
       rangeAllTime: rangeAllTime,
     );
-    final pipeline = _standardPipeline();
+    final pipeline = _standardPipeline(includeLabs: includeLabs);
     // The service owns the run from here: it survives this
     // page's disposal, holds the outcome, and routes its
     // presentation (see ReportGenerationService).
@@ -742,6 +782,9 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
       ),
       request: identity,
     );
+    // I-06: the labs authorization applied to this report only —
+    // the toggle returns to OFF now that the generation is done.
+    if (mounted) setState(() => _includeLabs = false);
   }
 
   // ── Weekly Report Package 1 ───────────────────────────────────
@@ -1698,8 +1741,44 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
           style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
         ),
       ],
+      // Labs §3b: the per-generation labs include toggle (Juno
+      // I-05 label, I-06 subline directly under it), shown ONLY
+      // for Labs-access accounts — the profile's dev_access
+      // through LabsGate, the existing Labs UI pattern.
+      if (LabsGate.enabledForDevAccess(widget.profileData.devAccess)) ...[
+        const SizedBox(height: 12),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(LabsIntegrationCopy.includeToggleLabel,
+                      style: TextStyle(
+                          color: NotelColors.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 2),
+                  Text(LabsIntegrationCopy.includeToggleSubline,
+                      style: TextStyle(
+                          color: NotelColors.textSecondary, fontSize: 12)),
+                ],
+              ),
+            ),
+            Switch(
+              key: const Key('progress_include_labs_switch'),
+              value: _includeLabs,
+              onChanged: generating
+                  ? null
+                  : (v) => setState(() => _includeLabs = v),
+            ),
+          ],
+        ),
+      ],
       const SizedBox(height: 12),
       ..._generationStatus(generating),
+      ..._labsOutcomeNote(generating),
       SizedBox(
         width: double.infinity,
         height: 48,
@@ -1760,6 +1839,52 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
   /// and a retry, never a lesser document and never a raw/AI
   /// choice (A1/A2). The expired and interrupted terminal
   /// states keep their ruled copy and single actions.
+  /// Labs §3b post-generation notes, from the completed
+  /// generation's labs outcome (set in [_onServiceChanged]):
+  /// 'included' → I-07; 'empty' → I-08; 'failed' → I-11 with
+  /// the two I-12 actions (regenerate with labs on / regenerate
+  /// with labs off). Nothing renders while a generation runs or
+  /// when the last generation did not request labs.
+  List<Widget> _labsOutcomeNote(bool generating) {
+    if (generating) return const [];
+    final status = _labsOutcomeStatus;
+    final noteStyle =
+        TextStyle(color: NotelColors.textSecondary, fontSize: 13);
+    if (status == 'included') {
+      return [
+        Text(LabsIntegrationCopy.exportNote, style: noteStyle),
+        const SizedBox(height: 12),
+      ];
+    }
+    if (status == 'empty') {
+      return [
+        Text(LabsIntegrationCopy.emptyNote, style: noteStyle),
+        const SizedBox(height: 12),
+      ];
+    }
+    if (status == 'failed') {
+      return [
+        Text(LabsIntegrationCopy.loadFailure, style: noteStyle),
+        const SizedBox(height: 4),
+        Row(children: [
+          TextButton(
+            key: const Key('progress_labs_failed_retry'),
+            onPressed: () => _generate(labsOverride: true),
+            child: const Text(LabsIntegrationCopy.loadFailureRetry),
+          ),
+          TextButton(
+            key: const Key('progress_labs_failed_without'),
+            onPressed: () => _generate(labsOverride: false),
+            child:
+                const Text(LabsIntegrationCopy.loadFailureWithoutLabs),
+          ),
+        ]),
+        const SizedBox(height: 8),
+      ];
+    }
+    return const [];
+  }
+
   List<Widget> _generationStatus(bool generating) {
     if (generating) {
       return [

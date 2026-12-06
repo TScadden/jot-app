@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/data/labs_ai_integration_api.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
 import 'package:tabs_lab/src/data/labs_models.dart';
 import 'package:tabs_lab/src/features/tools/labs_import_flow.dart';
+import 'package:tabs_lab/src/features/tools/labs_mcp_people_section.dart';
 import 'package:tabs_lab/src/features/tools/labs_report_detail_screen.dart';
 import 'package:tabs_lab/src/features/tools/labs_ai_strings.dart';
 import 'package:tabs_lab/src/features/tools/labs_strings.dart';
@@ -33,10 +35,24 @@ class _LabsScreenState extends State<LabsScreen> {
   List<LabReportSummary>? _reports;
   bool _failed = false;
 
+  /// MCP people section gate (SPEC §3c): the section renders
+  /// ONLY when GET /api/labs/ai-features reports
+  /// `mcp_delegates: true` — with the server flag off the
+  /// delegate surface stays dark. Fail-closed: an unreadable
+  /// features response leaves it hidden.
+  bool _mcpDelegates = false;
+
   @override
   void initState() {
     super.initState();
     _load();
+    _loadFeatures();
+  }
+
+  Future<void> _loadFeatures() async {
+    final features = await _api.aiFeatures();
+    if (!mounted) return;
+    setState(() => _mcpDelegates = features.mcpDelegates);
   }
 
   Future<void> _load() async {
@@ -171,6 +187,7 @@ class _LabsScreenState extends State<LabsScreen> {
                         height: 1.45,
                         color: NotelColors.textSecondary)),
                 const LabsDisclaimer(includeOwnResults: true),
+                if (_mcpDelegates) LabsMcpPeopleSection(api: _api),
               ],
             ),
           ),
@@ -238,6 +255,7 @@ class _LabsScreenState extends State<LabsScreen> {
                       style: TextStyle(
                           fontSize: 12, color: NotelColors.textSecondary)),
                 ),
+                if (_mcpDelegates) LabsMcpPeopleSection(api: _api),
                 const LabSectionLabel(LabsCopy.reportsSection),
                 for (final r in reports)
                   Padding(
