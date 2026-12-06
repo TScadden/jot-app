@@ -104,9 +104,9 @@ void main() {
   group('ProjectFocusScreen', () {
     Map<String, dynamic> sampleFocusPayload() {
       final now = DateTime.now();
-      final start = now.subtract(const Duration(days: 2));
-      final twoDaysAgo = _dateStr(now.subtract(const Duration(days: 2)));
-      final yesterday = _dateStr(now.subtract(const Duration(days: 1)));
+      final start = calendarDaysBefore(now, 2);
+      final twoDaysAgo = _dateStr(calendarDaysBefore(now, 2));
+      final yesterday = _dateStr(calendarDaysBefore(now, 1));
       final test = {
         'id': 'test_1',
         'title': 'Magnesium for sleep',

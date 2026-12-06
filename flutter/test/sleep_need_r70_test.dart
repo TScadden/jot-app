@@ -19,7 +19,7 @@ String _key(DateTime d) =>
     '${d.month.toString().padLeft(2, '0')}-'
     '${d.day.toString().padLeft(2, '0')}';
 
-String _ago(int n) => _key(DateTime.now().subtract(Duration(days: n)));
+String _ago(int n) => _key(calendarDaysBefore(DateTime.now(), n));
 
 class _NeedHc extends HealthConnectService {
   _NeedHc({required this.history, required this.perDay});

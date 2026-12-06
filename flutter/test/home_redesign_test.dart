@@ -1203,7 +1203,7 @@ void main() {
       final now = DateTime.now();
       final today = historyDateStr(now);
       final yesterday =
-          historyDateStr(now.subtract(const Duration(days: 1)));
+          historyDateStr(calendarDaysBefore(now, 1));
       await store.mergeRefresh([
         DailyBiometrics(date: today, restingHrBpm: 60),
         DailyBiometrics(date: yesterday, restingHrBpm: 60),

@@ -13,6 +13,7 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
+import 'test_helpers.dart';
 
 /// In-memory fake for the cache's storage functions, so no test touches
 /// platform channels.
@@ -204,7 +205,7 @@ void main() {
     });
 
     test('warmFromDisk drops previous-day vitals, keeps streaks', () async {
-      final yesterday = DateTime.now().subtract(const Duration(days: 1));
+      final yesterday = calendarDaysBefore(DateTime.now(), 1);
       HomeDataCache.instance
           .applyVitals(const TodayVitals(heartRate: 72), now: yesterday);
       HomeDataCache.instance.applyStreak(12, 30, now: yesterday);
@@ -283,7 +284,7 @@ void main() {
     test('snapshot enforces the same-day rule on in-memory vitals', () {
       // Juno (round 16): a process alive past local midnight must not
       // seed yesterday's vitals into a remount.
-      final yesterday = DateTime.now().subtract(const Duration(days: 1));
+      final yesterday = calendarDaysBefore(DateTime.now(), 1);
       HomeDataCache.instance
           .applyVitals(const TodayVitals(heartRate: 72), now: yesterday);
       HomeDataCache.instance.applyStreak(12, 30, now: yesterday);

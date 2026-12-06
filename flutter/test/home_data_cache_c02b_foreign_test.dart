@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/health_repository.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
+import 'test_helpers.dart';
 
 /// In-memory fake for the cache's storage functions, so no test touches
 /// platform channels.
@@ -119,7 +120,7 @@ void main() {
       // Pre-existing disk blob stamped YESTERDAY (its vitals are
       // date-bound stale and must not be adopted — and must not
       // re-stamp today's data either).
-      final yesterday = DateTime.now().subtract(const Duration(days: 1));
+      final yesterday = calendarDaysBefore(DateTime.now(), 1);
       cache.applyVitals(const TodayVitals(heartRate: 70, logCountToday: 2),
           now: yesterday);
       await cache.persist();

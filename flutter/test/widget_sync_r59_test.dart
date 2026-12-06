@@ -329,7 +329,7 @@ void main() {
         'mirror: stale biometrics drop, only the count carries',
         () {
       final cache = HomeDataCache.instance;
-      final yesterday = DateTime.now().subtract(const Duration(days: 1));
+      final yesterday = calendarDaysBefore(DateTime.now(), 1);
       cache.applyVitals(
         const TodayVitals(
           heartRate: 70,

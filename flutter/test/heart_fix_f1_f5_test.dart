@@ -9,6 +9,7 @@ import 'package:tabs_lab/src/data/heart_data.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
 import 'package:tabs_lab/src/features/heart/heart_screen.dart';
 import 'package:tabs_lab/src/features/heart/heart_spike_review_screen.dart';
+import 'test_helpers.dart';
 
 /// Heart screen fix (Dec 2, 2026) — the gate-catch tests from
 /// ACCEPTANCE.md (T1–T5). The convicted paths depended on real
@@ -420,7 +421,7 @@ void main() {
         'T4c (Dec 4, 2026 shape): every window failing — the '
         'stored summary-only state stands exactly as before',
         (tester) async {
-      final yesterday = DateTime.now().subtract(const Duration(days: 1));
+      final yesterday = calendarDaysBefore(DateTime.now(), 1);
       final store = await _seededStore(_FakeKv(), [
         DailyBiometrics(
           date: _ds(yesterday),

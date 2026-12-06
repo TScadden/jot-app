@@ -2163,7 +2163,7 @@ void main() {
       String ds(DateTime d) =>
           '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
       final dateStrs = [
-        for (var i = 6; i >= 0; i--) ds(now.subtract(Duration(days: i))),
+        for (var i = 6; i >= 0; i--) ds(calendarDaysBefore(now, i)),
       ];
       final labels = [for (final _ in dateStrs) 'X'];
       final flare = buildFlareEntry(id: '1', categoryId: '3', severity: 'Rough');

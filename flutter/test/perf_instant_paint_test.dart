@@ -377,7 +377,7 @@ void main() {
       await store.mergeRefresh([
         for (var i = 9; i >= 0; i--)
           DailyBiometrics(
-            date: _key(now.subtract(Duration(days: i))),
+            date: _key(calendarDaysBefore(now, i)),
             sleepMinutes: i == 0 ? 450 : 480,
           ),
       ]);

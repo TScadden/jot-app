@@ -75,7 +75,7 @@ Map<String, int?> _minutesAll(int mins) {
   final map = <String, int?>{};
   final now = DateTime.now();
   for (var i = 0; i < 14; i++) {
-    map[_key(now.subtract(Duration(days: i)))] = mins;
+    map[_key(calendarDaysBefore(now, i))] = mins;
   }
   return map;
 }
@@ -105,7 +105,7 @@ void main() {
       final now = DateTime.now();
       final history = {
         for (var i = 0; i < 10; i++)
-          _key(now.subtract(Duration(days: i))): 480,
+          _key(calendarDaysBefore(now, i)): 480,
       };
       expect(computeSleepDebtMins(history, _key(now)), 0);
     });
@@ -114,13 +114,13 @@ void main() {
       final now = DateTime.now();
       final history = {
         for (var i = 0; i < 10; i++)
-          _key(now.subtract(Duration(days: i))): 420,
+          _key(calendarDaysBefore(now, i)): 420,
       };
       expect(computeSleepDebtMins(history, _key(now)), -600);
     });
 
     test('surplus over 8h is capped at 1.5h of credit', () {
-      final d1 = _key(DateTime.now().subtract(const Duration(days: 1)));
+      final d1 = _key(calendarDaysBefore(DateTime.now(), 1));
       final d2 = _key(DateTime.now());
       // 1h debt, then a 10h night: credit capped at 1.5h → debt 0,
       // never negative.
@@ -131,10 +131,10 @@ void main() {
     test('only the last 10 nights count; future nights are ignored', () {
       final now = DateTime.now();
       final history = <String, int>{
-        _key(now.subtract(const Duration(days: 10))): 60, // 11th night
+        _key(calendarDaysBefore(now, 10)): 60, // 11th night
         for (var i = 0; i < 10; i++)
-          _key(now.subtract(Duration(days: i))): 480,
-        _key(now.add(const Duration(days: 1))): 60, // future — ignored
+          _key(calendarDaysBefore(now, i)): 480,
+        _key(calendarDaysBefore(now, -1)): 60, // future — ignored
       };
       expect(computeSleepDebtMins(history, _key(now)), 0);
     });
@@ -149,9 +149,9 @@ void main() {
       final now = DateTime.now();
       final history = {
         _key(now): 420,
-        _key(now.subtract(const Duration(days: 2))): 480,
-        _key(now.subtract(const Duration(days: 6))): 540,
-        _key(now.subtract(const Duration(days: 7))): 60, // outside
+        _key(calendarDaysBefore(now, 2)): 480,
+        _key(calendarDaysBefore(now, 6)): 540,
+        _key(calendarDaysBefore(now, 7)): 60, // outside
       };
       expect(sleepWeekAverage(history, _key(now)), 480);
       expect(sleepWeekAverage({}, _key(now)), isNull);
