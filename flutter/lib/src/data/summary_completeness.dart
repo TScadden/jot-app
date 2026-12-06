@@ -12,6 +12,15 @@ import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart';
 
+/// Ship marker for the A1 DST remainder package (Dec 5, 2026).
+/// It rides a runtime object on the shipped path
+/// ([SummaryResettlementOutcome], the LabsGateDecision pattern):
+/// an instance getter + toString() interpolation on an object the
+/// resettlement scan creates on app start — never a bare const
+/// reference, which AOT const-folds away (the `labs_feature_v1`
+/// zero-hit lesson).
+const String a1DstMarker = 'a1_dst_v1';
+
 /// Daily Summary completeness (streak upgrade D11, Vera round-2
 /// ruling with two BINDING conditions; design SIGNED round 3).
 ///
@@ -565,6 +574,17 @@ class SummaryResettlementOutcome {
     this.deferred = false,
     this.guardBlockedDay,
   });
+
+  /// The package that produced this outcome — the A1 DST ship
+  /// marker, referenced here so the string is part of the shipped
+  /// code path (binary marker gate). Mirrors
+  /// `LabsGateDecision.marker`.
+  String get marker => a1DstMarker;
+
+  @override
+  String toString() => 'SummaryResettlementOutcome($marker '
+      'resettled=${resettled.length} markerAdvanced=$markerAdvanced '
+      'deferred=$deferred guardBlockedDay=$guardBlockedDay)';
 }
 
 String _nextTabsDay(String day) {
