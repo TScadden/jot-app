@@ -16,6 +16,7 @@ import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 export 'package:tabs_lab/src/data/medications.dart';
 
@@ -206,6 +207,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
 
   void _showSaveError() {
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        duration: kAppSnackBarDuration,
         content: Text(
             'Could not save that change. Check your connection and try again.')));
   }
@@ -300,16 +302,19 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
       final messenger = ScaffoldMessenger.of(context);
       if (toPost.isEmpty) {
         messenger.showSnackBar(SnackBar(
+            duration: kAppSnackBarDuration,
             content: Text(all
                 ? 'All active doses are already logged today'
                 : 'Already logged today')));
       } else if (all) {
         messenger.showSnackBar(SnackBar(
+            duration: kAppSnackBarDuration,
             content: Text(
                 'Logged 1 dose for all ${meds.length} medication(s)!')));
       } else {
         final med = meds.single;
         messenger.showSnackBar(SnackBar(
+            duration: kAppSnackBarDuration,
             content: Text('Logged 1 dose of ${med.name} (${med.dose})')));
       }
     } catch (_) {
@@ -322,6 +327,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
 
   void _showDoseError() {
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        duration: kAppSnackBarDuration,
         content: Text(
             'Could not log that dose. Check your connection and try again.')));
   }

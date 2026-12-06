@@ -9,6 +9,7 @@ import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// Where a blood pressure reading came from.
 enum BpSource { manual, healthConnect }
@@ -977,6 +978,7 @@ class _BloodPressureToolScreenState extends State<BloodPressureToolScreen> {
   void _showSaveError([String? message]) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        duration: kAppSnackBarDuration,
         content: Text(message ??
             'Could not save that change. Check your connection and try again.')));
   }

@@ -71,6 +71,7 @@ import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/theme_mode_controller.dart';
 import 'package:tabs_lab/src/widgets/user_avatar.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 // Dark ink on a primary fill is the NotelColors.onPrimary token
 // (native LegacyDarkChipInk) — the in-app passing precedent for
@@ -1155,7 +1156,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   void _snack(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(msg)));
+        .showSnackBar(SnackBar(duration: kAppSnackBarDuration, content: Text(msg)));
   }
 
   // ── R70 WS3 — health-history CSV import flow ───────────────────

@@ -6,6 +6,7 @@ import 'package:tabs_lab/src/data/run_import_service.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/features/tools/run_hr_chart.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// Runs tool (Nov 29, 2026) — run detail: Juno-labelled stats +
 /// the HR chart (SPEC.md; Juno §E labels verbatim, §F truthful
@@ -65,7 +66,7 @@ class RunDetailScreen extends StatelessWidget {
     if (!context.mounted) return;
     if (snapshot == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Couldn't delete that run — try again.")),
+        const SnackBar(duration: kAppSnackBarDuration, content: Text("Couldn't delete that run — try again.")),
       );
       return;
     }

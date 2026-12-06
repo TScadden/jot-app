@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// MCP v1.1 — "Connect an AI" screen (Juno copy pack §c, FINAL,
 /// `build-tabs-mcp-v11/JUNO-COPY.md`). Every user-facing string
@@ -528,17 +529,15 @@ class _ConnectAiScreenState extends State<ConnectAiScreen> {
     });
   }
 
-  /// SCORECARD-3 #9 (mobile form): the screen's snackbar-only
-  /// ERRORS route through here — 8s on screen plus a close icon, so
-  /// a failure the user must act on cannot vanish at the 4s default
-  /// while it is still being read. Confirmations and notices keep
-  /// the stock behaviour; only the three error sites use this.
+  /// SCORECARD-3 #9 (mobile form): errors that need user action
+  /// get extra reading time and a close icon. Their duration is
+  /// capped at 4s per the Dec 6, 2026 founder standard.
   void _showErrorSnack(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
-        duration: const Duration(seconds: 8),
+        duration: kAppSnackBarLongDuration,
         showCloseIcon: true,
       ),
     );
@@ -553,7 +552,7 @@ class _ConnectAiScreenState extends State<ConnectAiScreen> {
     if (friendId == null || _sending) return;
     if (_pickerCategories.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text(ShareCopy.nothingSelected)),
+        const SnackBar(duration: kAppSnackBarDuration, content: Text(ShareCopy.nothingSelected)),
       );
       return;
     }
@@ -666,7 +665,7 @@ class _ConnectAiScreenState extends State<ConnectAiScreen> {
       // error verbatim); ending a share is Stop sharing, not an
       // empty category list.
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text(ShareCopy.nothingSelected)),
+        const SnackBar(duration: kAppSnackBarDuration, content: Text(ShareCopy.nothingSelected)),
       );
       return;
     }
@@ -882,7 +881,7 @@ class _ConnectAiScreenState extends State<ConnectAiScreen> {
     }
     if (!ok || !mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(confirmation)),
+      SnackBar(duration: kAppSnackBarDuration, content: Text(confirmation)),
     );
   }
 

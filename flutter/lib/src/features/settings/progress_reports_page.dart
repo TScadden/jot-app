@@ -39,6 +39,7 @@ import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// Progress Reports page (Settings → AI & Clinical Advocate →
 /// Progress Reports). Renders inside the Settings scroll column;
@@ -1008,6 +1009,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            duration: kAppSnackBarDuration,
             content: Text('Could not open this weekly report.')));
       }
     }
@@ -1020,6 +1022,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            duration: kAppSnackBarDuration,
             content: Text('Could not open Health Connect settings')));
       }
     }
@@ -1119,6 +1122,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
       // reaching here is the save itself. Juno-approved text.
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            duration: kAppSnackBarDuration,
             content:
                 Text('Could not save that appointment date. Try again.')));
       }
@@ -1447,6 +1451,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
     final serverSaved = await saveReportFocusCorrection(_backend, labels);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      duration: kAppSnackBarDuration,
       content: Text(serverSaved
           ? 'Focus saved. Later reports will use it.'
           : 'Focus saved on this device. Later reports will use it.'),
@@ -1474,6 +1479,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            duration: kAppSnackBarDuration,
             content: Text('Could not open this report.')));
       }
     }

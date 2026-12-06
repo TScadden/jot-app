@@ -21,6 +21,7 @@ import 'package:tabs_lab/src/data/water_store.dart';
 import 'package:tabs_lab/src/data/water_strings.dart';
 import 'package:tabs_lab/src/features/tools/water_bottle.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// A drink amount + type chosen in the amount dialog.
 class WaterAmountDraft {
@@ -42,6 +43,8 @@ void showWaterUndoSnackBar(
     ..hideCurrentSnackBar()
     ..showSnackBar(
       SnackBar(
+        duration: kAppSnackBarDuration,
+        persist: false,
         content: Text(message),
         action: SnackBarAction(label: WaterStrings.undo, onPressed: onUndo),
       ),
@@ -306,7 +309,7 @@ class _WaterScreenState extends State<WaterScreen> {
   void _showError(String message) {
     ScaffoldMessenger.maybeOf(context)
       ?..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+      ..showSnackBar(SnackBar(duration: kAppSnackBarDuration, content: Text(message)));
   }
 
   // ── Actions ─────────────────────────────────────────────────────

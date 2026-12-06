@@ -20,6 +20,7 @@ import 'package:tabs_lab/src/features/home/vitals_strip.dart'
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// R70 Daily Score — history screen + day detail.
 ///
@@ -1006,6 +1007,7 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
   void _showRefreshError(String code) {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
+        duration: kAppSnackBarDuration,
         content: Text('Could not refresh. Please try again.'),
       ),
     );

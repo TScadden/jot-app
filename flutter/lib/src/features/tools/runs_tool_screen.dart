@@ -7,6 +7,7 @@ import 'package:tabs_lab/src/data/run_import_service.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/features/tools/run_detail_screen.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// Runs tool (Nov 29, 2026) — imported runs list + upload
 /// (SPEC.md; copy is Juno JUNO-PRIVACY.md §D/§E VERBATIM).
@@ -96,6 +97,7 @@ class _RunsToolScreenState extends State<RunsToolScreen> {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
+              duration: kAppSnackBarDuration,
               content:
                   Text(e.message ?? "Couldn't read this file. Please try a different file.")),
         );
@@ -134,7 +136,7 @@ class _RunsToolScreenState extends State<RunsToolScreen> {
             title: kRunDuplicateTitle, body: kRunDuplicateBody);
       case RunImportFailure():
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text("Couldn't import this run — try again.")),
+          const SnackBar(duration: kAppSnackBarDuration, content: Text("Couldn't import this run — try again.")),
         );
       case RunImportCreated() || RunImportAdopted():
         await _load();
@@ -184,6 +186,8 @@ class _RunsToolScreenState extends State<RunsToolScreen> {
     // run record and the linked History entry.
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
+        duration: kAppSnackBarDuration,
+        persist: false,
         content: const Text('Run deleted'),
         action: SnackBarAction(
           label: 'Undo',
@@ -200,7 +204,7 @@ class _RunsToolScreenState extends State<RunsToolScreen> {
       await _load();
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Couldn't undo that delete — try again.")),
+        const SnackBar(duration: kAppSnackBarDuration, content: Text("Couldn't undo that delete — try again.")),
       );
     }
   }
