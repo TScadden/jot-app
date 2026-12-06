@@ -35,29 +35,44 @@ String _ds(DateTime d) =>
     '${d.day.toString().padLeft(2, '0')}';
 
 MockClient _mockWeather() => MockClient((request) async {
-      if (request.url.host == 'ipinfo.io') {
-        return http.Response(
-            '{"city":"Orem","loc":"40.2969,-111.6946","country":"US"}', 200);
-      }
-      return http.Response(
-          '{"current":{"temperature_2m":55.0,"weather_code":2,"is_day":1}}',
-          200);
-    });
+  if (request.url.host == 'ipinfo.io') {
+    return http.Response(
+      '{"city":"Orem","loc":"40.2969,-111.6946","country":"US"}',
+      200,
+    );
+  }
+  return http.Response(
+    '{"current":{"temperature_2m":55.0,"weather_code":2,"is_day":1}}',
+    200,
+  );
+});
 
 void main() {
+  // r70 harness migration (A2, Dec 6, 2026): the test owns the Health
+  // Connect channel's answer instead of draining fake time until the
+  // unmocked reads' 30 s bounds elapse. The channel fails fast, so
+  // Home's background capture walk settles on its own and no timer is
+  // left pending at teardown (same harness as the Dec 4 intraday gate
+  // files: gem_pill_fit, streak_render).
+  setUp(mockHealthConnectUnavailable);
+
   // R70 fix pass A5 (Vera F1 / Juno C1 regression shape): the
   // history store's account guard existed and was unit-tested but
   // had NO production caller, so this test drives the REAL wiring
   // paths — AppFlow login success, AppFlow session expiry, and
   // AccountActions' default cache wipe — never a direct
   // clearIfOwnerMismatch / clear call on the store under test.
-  testWidgets(
-      'wiring: a mismatched account\'s stored history is dropped on '
-      'login, on session expiry, and on the account-clear wipe',
-      (tester) async {
+  testWidgets('wiring: a mismatched account\'s stored history is dropped on '
+      'login, on session expiry, and on the account-clear wipe', (
+    tester,
+  ) async {
     final fake = _FakeStore();
     final store = HealthHistoryStore.instance;
-    store.debugSetStore(read: fake.read, write: fake.write, delete: fake.delete);
+    store.debugSetStore(
+      read: fake.read,
+      write: fake.write,
+      delete: fake.delete,
+    );
     store.debugReset();
     addTearDown(() {
       TabsBackend.onSessionExpired = null;
@@ -67,14 +82,16 @@ void main() {
     Future<void> seedOwnedBy(String email) async {
       await store.mergeRefresh(const [
         DailyBiometrics(
-            date: '2026-10-01', restingHrBpm: 60, sleepMinutes: 400),
+          date: '2026-10-01',
+          restingHrBpm: 60,
+          sleepMinutes: 400,
+        ),
       ]);
       await store.persistScore('2026-10-01', dailyScore: 72, scoreSleep: 80);
       store.bindToAccount(email);
       await store.persist();
       expect(await store.dayCount(), 1);
-      expect(
-          (await store.readAll())['2026-10-01']!.dailyScore, 72);
+      expect((await store.readAll())['2026-10-01']!.dailyScore, 72);
     }
 
     // Account A's all-time history (+ a Daily Score) sits on device,
@@ -83,22 +100,27 @@ void main() {
     store.debugReset();
 
     final session = FakeSessionStore();
-    await tester.pumpWidget(MaterialApp(
-      home: AppFlow(
-        authApi: AuthApiClient(
-            client: MockClient((_) async => http.Response(
-                  jsonEncode({
-                    'token': 'tok-b',
-                    'refreshToken': 'ref-b',
-                    'userId': 'u-b',
-                    'email': 'b@x.com',
-                  }),
-                  200,
-                ))),
-        sessionStore: session,
-        weatherApi: WeatherApiClient(client: _mockWeather()),
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppFlow(
+          authApi: AuthApiClient(
+            client: MockClient(
+              (_) async => http.Response(
+                jsonEncode({
+                  'token': 'tok-b',
+                  'refreshToken': 'ref-b',
+                  'userId': 'u-b',
+                  'email': 'b@x.com',
+                }),
+                200,
+              ),
+            ),
+          ),
+          sessionStore: session,
+          weatherApi: WeatherApiClient(client: _mockWeather()),
+        ),
       ),
-    ));
+    );
     await tester.pump(const Duration(milliseconds: 3900));
     await tester.pump(const Duration(milliseconds: 550));
     await tester.pump();
@@ -118,7 +140,18 @@ void main() {
     // Login success wiring dropped A's history before/with the
     // shell landing: nothing renders or remains for B.
     expect(find.byType(HomeScreen), findsOneWidget);
-    expect(fake.values.containsKey(HealthHistoryStore.storageKey), isFalse);
+    // With the HC channel answered (fail-fast) instead of left pending,
+    // B's own Home capture lands and may persist B's (empty) blob with
+    // its capture diagnostics. What must hold is that nothing of A's
+    // remains: no blob, or a blob owned by B holding zero days.
+    final afterLogin = fake.values[HealthHistoryStore.storageKey];
+    if (afterLogin != null) {
+      final blob = jsonDecode(afterLogin) as Map<String, dynamic>;
+      expect(blob['ownerEmail'], 'b@x.com');
+      expect(blob['days'], isEmpty);
+      expect(afterLogin, isNot(contains('a@x.com')));
+      expect(afterLogin, isNot(contains('2026-10-01')));
+    }
     expect(await store.readAll(), isEmpty);
     expect(store.ownerEmail, 'b@x.com');
 
@@ -142,16 +175,6 @@ void main() {
     await tester.runAsync(() => AccountActions.clearDefaultCaches());
     expect(fake.values.containsKey(HealthHistoryStore.storageKey), isFalse);
     expect(await store.readAll(), isEmpty);
-
-    // V-2 drain (correction round): Home's snapshot capture now
-    // bounds every Health Connect read at 30 s
-    // (HealthConnectService.readTimeout); this harness leaves the
-    // bridge channel unmocked, so the reads pend and each bound
-    // must elapse before the fake-async teardown accepts the
-    // test. All assertions above are already final.
-    for (var i = 0; i < 8; i++) {
-      await tester.pump(const Duration(seconds: 30));
-    }
   });
 
   // R70 fix pass B3 (Vera F2 sequence): a partial today must NOT be
@@ -162,7 +185,11 @@ void main() {
       'run scores today once with all components', () async {
     final fake = _FakeStore();
     final store = HealthHistoryStore.testInstance();
-    store.debugSetStore(read: fake.read, write: fake.write, delete: fake.delete);
+    store.debugSetStore(
+      read: fake.read,
+      write: fake.write,
+      delete: fake.delete,
+    );
 
     final now = DateTime.now();
     final today = _ds(DateTime(now.year, now.month, now.day));
@@ -173,10 +200,11 @@ void main() {
     await store.mergeRefresh([
       for (var n = 28; n >= 1; n--)
         DailyBiometrics(
-            date: prior(n),
-            sleepMinutes: 480,
-            hrvRmssdMs: 40,
-            restingHrBpm: 60),
+          date: prior(n),
+          sleepMinutes: 480,
+          hrvRmssdMs: 40,
+          restingHrBpm: 60,
+        ),
     ]);
 
     // A past day (yesterday) is already scored; snapshot it — it
@@ -187,9 +215,7 @@ void main() {
     expect(pastBefore.dailyScore, isNotNull);
 
     // Stage 1: today's row exists but is PARTIAL (sleep only).
-    await store.mergeRefresh([
-      DailyBiometrics(date: today, sleepMinutes: 240),
-    ]);
+    await store.mergeRefresh([DailyBiometrics(date: today, sleepMinutes: 240)]);
     expect((await store.readAll())[today]!.sleepMinutes, 240);
 
     // Stage 2: the early trigger (Home / score-screen shape: cutoff
@@ -197,8 +223,11 @@ void main() {
     // sleep-only partial can never freeze under write-once.
     await engine.computeMissingScores(beforeDate: today);
     var all = await store.readAll();
-    expect(all[today]!.dailyScore, isNull,
-        reason: 'early trigger must not score today');
+    expect(
+      all[today]!.dailyScore,
+      isNull,
+      reason: 'early trigger must not score today',
+    );
     expect(all[today]!.scoreSleep, isNull);
     expect(all[prior(1)], pastBefore, reason: 'past day untouched');
 
