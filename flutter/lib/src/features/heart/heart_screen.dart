@@ -147,6 +147,15 @@ class HeartScreen extends StatefulWidget {
   /// semantics, no second capture stack.
   final Future<bool> Function()? staleCaptureTrigger;
 
+  /// A2 test health (Dec 2026) — clock seam for the screen's
+  /// calendar reads ("today", the initial selected date, the date
+  /// picker's range). Production leaves it null: [DateTime.now],
+  /// behavior unchanged. Tests pin it so a date-picker test cannot
+  /// depend on the real calendar day. Elapsed-time reads (the stale
+  /// stamp age, synced-ago, diagnostic timestamps) stay on the real
+  /// clock by design — they measure real time, not a date key.
+  final DateTime Function()? now;
+
   const HeartScreen({
     super.key,
     this.email,
@@ -156,6 +165,7 @@ class HeartScreen extends StatefulWidget {
     this.initialDate,
     this.onShowSleep,
     this.staleCaptureTrigger,
+    this.now,
   });
 
   @override
@@ -263,7 +273,9 @@ class _HeartScreenState extends State<HeartScreen> {
   }
 
   String get _dateStr => _fmtDate(_selectedDate);
-  String get _todayStr => _fmtDate(DateTime.now());
+  DateTime _now() => (widget.now ?? DateTime.now)();
+
+  String get _todayStr => _fmtDate(_now());
 
   static String _fmtDate(DateTime d) =>
       '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
@@ -400,7 +412,7 @@ class _HeartScreenState extends State<HeartScreen> {
     _service = widget.healthConnectService ?? HealthConnectService();
     _cache = widget.cache ?? HeartDataCache.instance;
     _store = widget.historyStore ?? HealthHistoryStore.instance;
-    _selectedDate = widget.initialDate ?? DateTime.now();
+    _selectedDate = widget.initialDate ?? _now();
     // Instant first paint from local sources (memory): the cache's
     // series, or the history store's summary for the date — the
     // store-first seed. The live read refreshes BEHIND this paint.
@@ -795,7 +807,7 @@ class _HeartScreenState extends State<HeartScreen> {
   }
 
   Future<void> _pickDate() async {
-    final today = DateTime.now();
+    final today = _now();
     // Calendar −180 days (A1 M1), not elapsed: across a
     // spring-forward the elapsed step lands a date early.
     final firstDate = DateTime(today.year, today.month, today.day - 180);
