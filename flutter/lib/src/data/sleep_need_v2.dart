@@ -336,7 +336,20 @@ class SleepNeedV2Replay {
   const SleepNeedV2Replay({required this.nights, required this.current});
 }
 
-DateTime _parseDate(String s) => DateTime.parse(s);
+/// Parses a "YYYY-MM-DD" date key to a UTC midnight. Every date in
+/// this estimator is a calendar date, never an instant: doing the
+/// arithmetic on UTC midnights makes difference/window/cadence math
+/// exact calendar math in any host time zone. Local midnights would
+/// step by epoch duration across DST transitions (a 90-day window
+/// ending Dec 4 would start Sep 5 01:00 across the Nov 1 fall-back
+/// and drop the Sep 5 night), which made the replay disagree with
+/// the build harness on DST-crossing windows under
+/// TZ=America/Denver (batch gate finding, Dec 6, 2026).
+DateTime _parseDate(String s) {
+  final datePart = s.split('T').first.split(' ').first;
+  final p = datePart.split('-');
+  return DateTime.utc(int.parse(p[0]), int.parse(p[1]), int.parse(p[2]));
+}
 
 String _dateKey(DateTime d) =>
     '${d.year.toString().padLeft(4, '0')}-'
