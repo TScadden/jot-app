@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:tabs_lab/src/data/labs_ai_models.dart';
 import 'package:crypto/crypto.dart';
 
 /// Labs (DRAFT, Dec 2026) — shared data shapes for the LabCorp
@@ -85,6 +86,8 @@ enum LabFlag {
 
 /// One parsed analyte row (report → panel → row).
 class LabResultRow {
+  final String? printedReportDate;
+  final String? printedFlag;
   /// Server row id (null in a parse preview, before anything is
   /// stored). Used to open the row's trend by id — analyte names never
   /// travel in a URL.
@@ -121,6 +124,8 @@ class LabResultRow {
 
   const LabResultRow({
     this.id,
+    this.printedReportDate,
+    this.printedFlag,
     required this.panelName,
     required this.analyteName,
     required this.resultLiteral,
@@ -166,6 +171,8 @@ class LabResultRow {
           ? n.toDouble()
           : (n is String ? double.tryParse(n) : null),
       flag: LabFlag.fromWire(raw['flag'] as String?),
+      printedFlag: raw['flag'] as String?,
+      printedReportDate: raw['printed_report_date'] as String?,
       units: '${raw['units'] ?? ''}',
       referenceInterval: '${raw['reference_interval'] ?? ''}',
       prevResultLiteral: raw['prev_result_literal'] as String?,
@@ -331,7 +338,8 @@ String? _isoDateOrNull(dynamic v) {
 /// One stored report as listed by GET /api/labs/reports.
 class LabReportSummary {
   final String id;
-  final String drawDate;
+  final String? drawDate;
+  final LabsAiProvenance? aiProvenance;
   final String? reportedDate;
   final String? orderingClinician;
   final String source;
@@ -344,6 +352,7 @@ class LabReportSummary {
 
   const LabReportSummary({
     required this.id,
+    this.aiProvenance,
     required this.drawDate,
     required this.reportedDate,
     required this.orderingClinician,
@@ -360,12 +369,14 @@ class LabReportSummary {
     if (raw is! Map) return null;
     final id = '${raw['id'] ?? ''}';
     final draw = _isoDateOrNull(raw['draw_date']);
-    if (id.isEmpty || draw == null) return null;
+    final provenance = LabsAiProvenance.fromJson(raw['ai_provenance']);
+    if (id.isEmpty || (draw == null && provenance == null)) return null;
     int asInt(dynamic v) =>
         v is num ? v.toInt() : (v is String ? int.tryParse(v) ?? 0 : 0);
     final panels = raw['panel_names'];
     return LabReportSummary(
       id: id,
+      aiProvenance: provenance,
       drawDate: draw,
       reportedDate: _isoDateOrNull(raw['reported_date']),
       orderingClinician: raw['ordering_clinician'] as String?,

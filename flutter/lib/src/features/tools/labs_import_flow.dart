@@ -3,6 +3,11 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/knowledge_documents.dart';
 import 'package:tabs_lab/src/data/labcorp_pdf_parser.dart';
+import 'package:tabs_lab/src/data/labs_ai_models.dart';
+import 'package:tabs_lab/src/data/labs_ai_preflight.dart';
+import 'package:tabs_lab/src/data/labs_ai_scan.dart';
+import 'package:tabs_lab/src/features/tools/labs_ai_flow.dart';
+import 'package:tabs_lab/src/features/tools/labs_ai_strings.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
 import 'package:tabs_lab/src/data/labs_models.dart';
 import 'package:tabs_lab/src/data/labs_pdf_text_layer.dart';
@@ -39,6 +44,19 @@ class LabsPickedPdf {
   final String name;
   final int sizeBytes;
   Uint8List? _bytes;
+  Future<(LabParseOutcome, bool)>? _inspection;
+
+  Future<(LabParseOutcome, bool)>? inspectForPicker(PdfTextLayerReader? reader) {
+    final bytes = _bytes;
+    if (bytes == null) return null;
+    return _inspection ??= inspectLabsAiPdf(bytes, reader: reader);
+  }
+
+  Future<(LabParseOutcome, bool)>? takeInspection() {
+    final inspection = _inspection;
+    _inspection = null;
+    return inspection;
+  }
 
   LabsPickedPdf({required this.name, required Uint8List bytes})
       : sizeBytes = bytes.length,
@@ -92,7 +110,7 @@ abstract final class LabsImportFlow {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => LabsPickSheet(picker: picker),
+      builder: (_) => LabsPickSheet(picker: picker, reader: reader),
     );
     if (picked == null || picked.isEmpty || !context.mounted) return null;
     await Navigator.of(context).push<void>(
@@ -115,6 +133,8 @@ abstract final class LabsImportFlow {
     LabsApi? api,
     PdfTextLayerReader? reader,
     String? routedNotice,
+    LabsAiEntry aiEntry = LabsAiEntry.labsImport,
+    ValueChanged<LabsAiExit>? onAiFinished,
   }) {
     return Navigator.of(context).push<LabsImportExit>(
       MaterialPageRoute(
@@ -123,6 +143,8 @@ abstract final class LabsImportFlow {
           api: api ?? LabsApi(),
           reader: reader,
           routedNotice: routedNotice,
+          aiEntry: aiEntry,
+          onAiFinished: onAiFinished,
         ),
       ),
     );
@@ -133,7 +155,8 @@ abstract final class LabsImportFlow {
 
 class LabsPickSheet extends StatefulWidget {
   final KnowledgeDocumentPicker? picker;
-  const LabsPickSheet({super.key, this.picker});
+  final PdfTextLayerReader? reader;
+  const LabsPickSheet({super.key, this.picker, this.reader});
 
   @override
   State<LabsPickSheet> createState() => _LabsPickSheetState();
@@ -141,6 +164,19 @@ class LabsPickSheet extends StatefulWidget {
 
 class _LabsPickSheetState extends State<LabsPickSheet> {
   List<LabsBatchEntry> _selected = const [];
+  Future<Set<LabsPickedPdf>>? _scanNotes;
+
+  Future<Set<LabsPickedPdf>> _inspectSelection(List<LabsBatchEntry> selection) async {
+    final scans = <LabsPickedPdf>{};
+    for (final entry in selection) {
+      if (!mounted || !identical(_selected, selection)) break;
+      final picked = entry.picked;
+      if (picked == null) continue;
+      final result = await picked.inspectForPicker(widget.reader);
+      if (result?.$2 == true) scans.add(picked);
+    }
+    return scans;
+  }
   String? _error;
   bool _busy = false;
 
@@ -182,6 +218,7 @@ class _LabsPickSheetState extends State<LabsPickSheet> {
     setState(() {
       _busy = false;
       _selected = [for (final e in entries!) LabsBatchEntry.fromPick(e)];
+      _scanNotes = _inspectSelection(_selected);
     });
   }
 
@@ -249,6 +286,13 @@ class _LabsPickSheetState extends State<LabsPickSheet> {
                   ],
                 ],
               ),
+            ),
+            FutureBuilder<Set<LabsPickedPdf>>(
+              future: _scanNotes,
+              builder: (_, snapshot) => snapshot.connectionState == ConnectionState.done &&
+                      (snapshot.data?.isNotEmpty ?? false)
+                  ? const _InfoNote(LabsAiCopy.pickScan)
+                  : const SizedBox.shrink(),
             ),
             Text(LabsCopy.selectedCount(selected.length),
                 style: TextStyle(
@@ -385,6 +429,8 @@ class LabsImportScreen extends StatefulWidget {
   /// Smart-routing notice (labs_document_router.dart), shown above the
   /// preview when the document came from the coach documents upload.
   final String? routedNotice;
+  final LabsAiEntry aiEntry;
+  final ValueChanged<LabsAiExit>? onAiFinished;
 
   const LabsImportScreen({
     super.key,
@@ -392,6 +438,8 @@ class LabsImportScreen extends StatefulWidget {
     required this.api,
     this.reader,
     this.routedNotice,
+    this.aiEntry = LabsAiEntry.labsImport,
+    this.onAiFinished,
   });
 
   @override
@@ -403,6 +451,7 @@ class _LabsImportScreenState extends State<LabsImportScreen> {
   LabParseOutcome? _outcome;
   LabImportReceipt? _receipt;
   String? _saveError;
+  LabsAiScan? _scan;
 
   @override
   void initState() {
@@ -423,8 +472,15 @@ class _LabsImportScreenState extends State<LabsImportScreen> {
     }
     // TODO(labs-perf): run in a background isolate (compute) once the
     // concrete reader is chosen; multi-page parses may jank the UI.
-    final outcome = await parseLabReportPdf(bytes, reader: widget.reader);
-    if (!mounted) return;
+    final (outcome, scanEligible) = await inspectLabsAiPdf(bytes, reader: widget.reader);
+    if (!mounted) {
+      if (scanEligible) bytes.fillRange(0, bytes.length, 0);
+      return;
+    }
+    if (scanEligible) {
+      setState(() => _scan = LabsAiScan(bytes));
+      return;
+    }
     setState(() {
       _outcome = outcome;
       _phase = switch (outcome) {
@@ -433,6 +489,12 @@ class _LabsImportScreenState extends State<LabsImportScreen> {
         LabParseUnrecognized() => _Phase.unrecognized,
       };
     });
+  }
+
+  @override
+  void dispose() {
+    _scan?.dispose();
+    super.dispose();
   }
 
   Future<void> _confirm(LabParseReadable r) async {
@@ -458,6 +520,21 @@ class _LabsImportScreenState extends State<LabsImportScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final scan = _scan;
+    if (scan != null) {
+      return LabsAiScreen(
+        fileName: widget.picked.name,
+        scan: scan,
+        api: widget.api,
+        entry: widget.aiEntry,
+        onExit: (result) {
+          widget.onAiFinished?.call(result);
+          final receipt = result.receipt;
+          Navigator.of(context).pop(receipt == null
+              ? null : LabsImportExit(receipt.reportId, viewRequested: false));
+        },
+      );
+    }
     final landed = _phase == _Phase.landed;
     // System back on the landed step must still report the stored id
     // (the routing undo needs it), so it pops with the exit value.
@@ -509,7 +586,7 @@ class _LabsImportScreenState extends State<LabsImportScreen> {
             _Phase.landed => _landed(_outcome as LabParseReadable, _receipt!),
             _Phase.notReadable => _refusal(
                 LabsCopy.notReadableTitle,
-                LabsCopy.notReadableBody(widget.picked.name)),
+                LabsAiCopy.unavailable),
             _Phase.unrecognized => _refusal(
                 LabsCopy.unrecognizedTitle,
                 switch ((_outcome as LabParseUnrecognized?)?.reason) {

@@ -16,6 +16,7 @@ import 'package:tabs_lab/src/data/labs_api.dart';
 import 'package:tabs_lab/src/data/labs_models.dart';
 import 'package:tabs_lab/src/data/labs_pdf_text_layer.dart';
 import 'package:tabs_lab/src/features/tools/labs_batch_import.dart';
+import 'package:tabs_lab/src/features/tools/labs_ai_strings.dart';
 import 'package:tabs_lab/src/features/tools/labs_import_flow.dart';
 import 'package:tabs_lab/src/features/tools/labs_report_detail_screen.dart';
 import 'package:tabs_lab/src/features/tools/labs_strings.dart';
@@ -331,6 +332,12 @@ void main() {
   group('B-1 mixed set review', () {
     testWidgets('all five files listed with the right pre-import '
         'states; confirm imports only the readable ones', (tester) async {
+      // The scanned row legitimately grew (Juno S-36 note + S-05 line,
+      // Labs AI fallback): give the surface room so all five rows
+      // build inside the ListView cache extent.
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
       final api = FakeBatchApi();
       final reader = _MapReader({
         'bytes-a': twoRowDoc(),
@@ -355,7 +362,10 @@ void main() {
       expect(find.text(LabsCopy.batchReviewSummary(2, 5)), findsOneWidget);
       expect(find.text(LabsCopy.importNReports(2)), findsOneWidget);
       expect(find.text(LabsCopy.outcomeNotReadable), findsOneWidget);
-      expect(find.text(LabsCopy.notReadableBody('img.pdf')), findsOneWidget);
+      // Juno S-05 (Labs AI fallback): with the fallback unavailable,
+      // the not-readable row carries the S-05 line, not the retired
+      // v1 body (JUNO-GAP-RESOLUTION Item 5).
+      expect(find.text(LabsAiCopy.unavailable), findsOneWidget);
       expect(find.text(LabsCopy.outcomeNotALab), findsOneWidget);
       expect(find.text(LabsCopy.unrecognizedNoTable), findsOneWidget);
       expect(find.text(LabsCopy.fileNotPdf), findsOneWidget);

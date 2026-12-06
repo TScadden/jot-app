@@ -3,6 +3,7 @@ import 'package:tabs_lab/src/data/labs_api.dart';
 import 'package:tabs_lab/src/data/labs_models.dart';
 import 'package:tabs_lab/src/features/tools/labs_import_flow.dart';
 import 'package:tabs_lab/src/features/tools/labs_report_detail_screen.dart';
+import 'package:tabs_lab/src/features/tools/labs_ai_strings.dart';
 import 'package:tabs_lab/src/features/tools/labs_strings.dart';
 import 'package:tabs_lab/src/features/tools/labs_widgets.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -179,8 +180,7 @@ class _LabsScreenState extends State<LabsScreen> {
 
   Widget _list(List<LabReportSummary> reports) {
     // Newest first → last element is the earliest draw.
-    final first = formatLabDate(reports.last.drawDate);
-    final last = formatLabDate(reports.first.drawDate);
+    final draws = reports.map((r) => r.drawDate).whereType<String>().toList();
     return Column(
       children: [
         Expanded(
@@ -204,7 +204,8 @@ class _LabsScreenState extends State<LabsScreen> {
                                     fontWeight: FontWeight.w700,
                                     color: NotelColors.textPrimary)),
                             const SizedBox(height: 2),
-                            Text(LabsCopy.drawSpan(first, last),
+                            if (draws.isNotEmpty)
+                              Text(LabsCopy.drawSpan(formatLabDate(draws.last), formatLabDate(draws.first)),
                                 style: TextStyle(
                                     fontSize: 12,
                                     color: NotelColors.textSecondary)),
@@ -353,7 +354,8 @@ class _ReportCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(formatLabDate(report.drawDate),
+                  if (report.drawDate != null)
+                    Text(formatLabDate(report.drawDate!),
                       style: TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w700,
@@ -362,6 +364,8 @@ class _ReportCard extends StatelessWidget {
                   Text(labReportTitle(report.panelNames),
                       style: TextStyle(
                           fontSize: 13, color: NotelColors.textPrimary)),
+                  if (report.aiProvenance != null)
+                    const Text(LabsAiCopy.provenance),
                   if (report.panelNames.length > 1) ...[
                     const SizedBox(height: 2),
                     Text(report.panelNames.join(' · '),

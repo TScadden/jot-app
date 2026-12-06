@@ -192,11 +192,11 @@ abstract final class LabsCopy {
   static const String importFailed =
       "Couldn't save these results. Nothing was saved — try again."; // [draft]
 
-  // Not-readable-yet (PARSER-DESIGN §3, ACCEPTANCE B3)
+  // Not-readable-yet (PARSER-DESIGN §3, ACCEPTANCE B3). The body copy
+  // is Juno S-05 / S-37 in labs_ai_strings.dart (Labs AI fallback,
+  // Dec 2026): the v1 body was retired in every not-readable branch
+  // by JUNO-GAP-RESOLUTION Item 5.
   static const String notReadableTitle = 'Not readable yet'; // [draft]
-  static String notReadableBody(String fileName) =>
-      '$fileName is a scanned image with no text Tabs can read yet. '
-      'Nothing from it was saved.'; // [draft]
   static const String unrecognizedTitle = "Couldn't read this report"; // [draft]
   static const String unrecognizedNoTable =
       "This doesn't look like a LabCorp patient report Tabs can read. "

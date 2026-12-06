@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/knowledge_documents.dart';
+import 'package:tabs_lab/src/data/labs_ai_models.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
 import 'package:tabs_lab/src/data/labs_document_classifier.dart';
 import 'package:tabs_lab/src/data/labs_pdf_text_layer.dart';
@@ -102,10 +103,21 @@ class LabsDocumentRouter {
                 LabDocumentVerdict.unknown, {'undecodable'}));
       }
       final c = await classifyLabPdfBytes(bytes, reader: reader);
-      return c.isLab
-          ? LabsRouteResult(LabsRouteDecision.routeToLabs, c, pdfBytes: bytes)
-          // unknown (scanned / no reader) → today's behavior; R3.
-          : LabsRouteResult(LabsRouteDecision.fileAsDocument, c);
+      if (c.isLab) {
+        return LabsRouteResult(LabsRouteDecision.routeToLabs, c, pdfBytes: bytes);
+      }
+      if (c.verdict == LabDocumentVerdict.unknown) {
+        // Labs AI fallback (Dec 2026, VERA-DRAFT-RULING (c1)): the sole
+        // new case in this table. Labs access is already established by
+        // the early return above; the Labs import flow's own eligibility
+        // checks (deterministic LabParseNotReadableYet + zero native
+        // text), the server flag gate, and the Juno §1C consents govern
+        // whether any fallback is actually offered. With the flag OFF
+        // the flow shows S-05 and stores nothing.
+        return LabsRouteResult(LabsRouteDecision.routeToLabs, c, pdfBytes: bytes);
+      }
+      // notLab → today's behavior; R3.
+      return LabsRouteResult(LabsRouteDecision.fileAsDocument, c);
     }
     if (f.mimeType.startsWith('text/')) {
       String text;
@@ -150,17 +162,33 @@ Future<void> runLabsRouting(
   required Uint8List pdfBytes,
   LabsApi? api,
   PdfTextLayerReader? reader,
+  Future<void> Function()? onOrdinaryCoachEligibility,
 }) async {
   final labsApi = api ?? LabsApi();
   final messenger = ScaffoldMessenger.of(context);
+  var usedScanFlow = false;
+  var ordinaryCoachEligibility = false;
   final exit = await LabsImportFlow.startWithPicked(
     context,
     LabsPickedPdf(name: fileName, bytes: pdfBytes),
     api: labsApi,
     reader: reader,
     routedNotice: LabsCopy.routedNotice,
+    aiEntry: LabsAiEntry.coachUpload,
+    onAiFinished: (result) {
+      usedScanFlow = true;
+      ordinaryCoachEligibility = result.ordinaryCoachEligibility;
+    },
   );
   if (!context.mounted) return;
+  if (usedScanFlow) {
+    // The AI intake screen owned the outcome (consents, S-01…S-37).
+    // Only the S-04 "other document" outcome hands control back, and
+    // only to the caller's own eligibility + explicit filing flow —
+    // the intake path itself never files or indexes a coach document.
+    if (ordinaryCoachEligibility) await onOrdinaryCoachEligibility?.call();
+    return;
+  }
   if (exit == null) {
     // Declined / refused / failed: held out of documents AND Labs
     // (safe posture, OPEN POINT 2).

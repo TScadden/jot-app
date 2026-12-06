@@ -70,7 +70,7 @@ class LabsApi {
       if (s != null) out.add(s);
     }
     // Newest draw first (server already orders; re-sorted defensively).
-    out.sort((a, b) => b.drawDate.compareTo(a.drawDate));
+    out.sort((a, b) => (b.drawDate ?? '').compareTo(a.drawDate ?? ''));
     return out;
   }
 
