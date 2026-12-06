@@ -1,26 +1,35 @@
 #!/usr/bin/env python3
 """Fail-closed baseline gate for the Tabs ship workflow's Test step.
 
-Reads a `flutter test --machine` JSON stream and passes ONLY when every
-failing test is one of the five named pre-existing environment failures
-(the "baseline-5"). Any other failure — and any sign the stream cannot
-be trusted (suite crash, missing done event, zero tests, duplicate
-failing identities, unparsed post-stream lines, or an exit-code/result
-mismatch) — fails the step closed.
+Reads a `flutter test --machine` JSON stream and passes ONLY when the
+suite is fully green: the tolerated-failure list (ALLOWED) is EMPTY.
+Any failure — and any sign the stream cannot be trusted (suite crash,
+missing done event, zero tests, duplicate failing identities, unparsed
+post-stream lines, or an exit-code/result mismatch) — fails the step
+closed.
 
-Provenance: the baseline-5 set was proven at base commit ed77726d
-first-hand by Bram AND Vera (identical named failures, independent
-trees) and reproduces identically at every merged head since. This
-gate's logic ran as a TEMP-only workflow variant on the VC 100217 ship
-(run 46646278083) and the VC 100218 ship (run 46726621734); both runs
-reported "BASELINE GATE PASS: 5 failure(s), all within the proven
-baseline-5". It was made permanent by the build-baseline-gate package
-(Dec 2026) so future ships no longer pay a TEMP variant + full CI
-re-run to get past the same five failures.
+Provenance: the original baseline-5 set was proven at base commit
+ed77726d first-hand by Bram AND Vera (identical named failures,
+independent trees). This gate's logic ran as a TEMP-only workflow
+variant on the VC 100217 ship (run 46646278083) and the VC 100218 ship
+(run 46726621734); both runs reported "BASELINE GATE PASS: 5
+failure(s), all within the proven baseline-5". It was made permanent
+by the build-baseline-gate package (Dec 2026) so future ships no
+longer pay a TEMP variant + full CI re-run to get past the same five
+failures.
 
-Retired entries: streak_render_test.dart 'capture Home + streak
-screens at 1080x2400' -- baseline membership retired by Vera at the
-VC 100234 ship; entry removed by the A2 test-health package (Dec 2026).
+Retired entries (the list is now empty):
+- streak_render_test.dart 'capture Home + streak screens at
+  1080x2400' -- baseline membership retired by Vera at the VC 100234
+  ship; entry removed by the A2 test-health package (Dec 2026).
+- The remaining four (gem_pill_fit_test.dart 'full Home band at
+  360dp...' and the three heart_store_first_test.dart entries) --
+  fixed by the A2 test-health package; entries removed by the
+  Dec 6, 2026 combined batch under crew Vera's ruling (batch
+  rulings, item 5) after the merged-head suite at 4034aa97 ran
+  6,003 tests with zero failures under TZ=America/Denver. From
+  that batch on, any failure in any shape fails the gate; no
+  re-tolerizing without a fresh crew Vera ruling.
 
 Maintenance rules for ALLOWED:
 - The list is expected to SHRINK: when one of the five tests is fixed,
@@ -45,12 +54,7 @@ import json
 import os
 import sys
 
-ALLOWED = {
-    ('gem_pill_fit_test.dart', 'full Home band at 360dp: 10000 gems / 132 streak render at intrinsic width; neighbors unmoved; counter clearance positive'),
-    ('heart_store_first_test.dart', 'Heart store-first render 3. date switch during a pending load loads the picked date with its own data'),
-    ('heart_store_first_test.dart', "Vera conditions discharge (PR #171) Condition 2 (reverse). overlapping loads over the REAL service: the first date succeeds, the second times out — the timeout is the second date's own"),
-    ('heart_store_first_test.dart', 'Vera conditions discharge (PR #171) Condition 2. overlapping loads over the REAL service (mock channel): the first date times out, the second succeeds — each load keeps its OWN outcome'),
-}
+ALLOWED = set()
 
 
 def main():
@@ -129,8 +133,8 @@ def main():
     unexpected = sorted(set(failed) - ALLOWED)
     if unexpected:
         for ident in unexpected:
-            print("::error::UNEXPECTED FAILURE (not in baseline-5): %s: %s" % ident)
-        fail("%d unexpected failure(s) beyond the proven baseline-5" % len(unexpected))
+            print("::error::UNEXPECTED FAILURE (not in the tolerated list, which is empty): %s: %s" % ident)
+        fail("%d unexpected failure(s) beyond the tolerated list" % len(unexpected))
     if exit_code == "0":
         if failed:
             fail("flutter exited 0 but %d failure(s) were recorded - count mismatch" % len(failed))
@@ -151,7 +155,7 @@ def main():
     observed = set(tests.values())
     for ident in sorted(ALLOWED - observed):
         print("::warning::BASELINE ENTRY NOT OBSERVED in this run (test renamed or removed?): %s: %s" % ident)
-    print("BASELINE GATE PASS: %d failure(s), all within the proven baseline-5:" % len(failed))
+    print("BASELINE GATE PASS: %d failure(s), all within the tolerated list:" % len(failed))
     for ident in sorted(set(failed)):
         print("  tolerated: %s: %s" % ident)
 

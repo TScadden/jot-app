@@ -191,16 +191,19 @@ jobs:
         run: |
           # Permanent fail-closed baseline gate (build-baseline-gate
           # package, Dec 2026; Vera-reviewed): the plain `flutter test`
-          # step hard-fails on five pre-existing environment failures
-          # proven at base commit ed77726d first-hand by Bram AND Vera
-          # (heart_store_first x3, gem_pill_fit x1, streak_render x1;
-          # streak_render retired by Vera at VC 100234 -- four remain).
-          # This step runs the FULL suite with the machine reporter and
-          # passes ONLY when every failing test is one of those five
-          # named baseline failures. Any other failure, a suite crash,
-          # an unparsed machine stream, duplicate failing identities,
-          # or any exit-code/result mismatch fails the step closed.
-          # The gate logic and the baseline-5 list live in
+          # step originally hard-failed on five pre-existing
+          # environment failures proven at base commit ed77726d
+          # first-hand by Bram AND Vera (heart_store_first x3,
+          # gem_pill_fit x1, streak_render x1). All five were FIXED
+          # by the A2 test-health package; the tolerated list is now
+          # EMPTY (Dec 6, 2026 combined batch, crew Vera ruling item
+          # 5, after the merged-head suite at 4034aa97 ran 6,003
+          # tests with zero failures). This step runs the FULL suite
+          # with the machine reporter and passes ONLY on a fully
+          # green run. Any failure, a suite crash, an unparsed
+          # machine stream, duplicate failing identities, or any
+          # exit-code/result mismatch fails the step closed.
+          # The gate logic and the tolerated list live in
           # .github/scripts/baseline_gate.py -- never edit the list
           # ship-side; changes are Vera-reviewed PRs. This replaces
           # the TEMP-only variant workflow the VC 100217 / VC 100218
