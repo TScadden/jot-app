@@ -4846,7 +4846,7 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   List<Widget> _customizePage() {
     return [
-      _sectionLabel('NAVIGATION & APPEARANCE'),
+      _sectionLabel('APPEARANCE'),
       _card([
         _toggleRow(
           'Show Navigation Bar Labels',
@@ -5019,7 +5019,8 @@ class _SettingsScreenState extends State<SettingsScreen>
             style:
                 TextStyle(color: NotelColors.textSecondary, fontSize: 11)),
       ]),
-      const SizedBox(height: 12),
+      const SizedBox(height: 24),
+      _sectionLabel('SOUND'),
       _card([
         // Opening sound (Dec 2, 2026): the opening splash's one
         // heartbeat. Default ON; OFF persists through the store
