@@ -175,10 +175,11 @@ class _SyncRig {
 
 void main() {
   group('algorithm version constant', () {
-    test('v2 is the squared sleep curve (VC 100110 combine C2); '
-        'v1 was the linear curve and no v1-stamped squared score '
-        'was ever pushed', () {
-      expect(dailyScoreAlgorithmVersion, 2);
+    test('v3 is the squared sleep curve over Sleep Need v2\'s '
+        'TonightNeed; v2 was the squared curve over R70\'s need '
+        '(VC 100110 combine C2); v1 was the linear curve and no '
+        'v1-stamped squared score was ever pushed', () {
+      expect(dailyScoreAlgorithmVersion, 3);
       // The squared map itself: 50% of need → 25 (the v1 linear
       // map gave 50).
       expect(scoreSleepComponent(0.5), 25);
@@ -215,6 +216,15 @@ void main() {
         'restingHrScore': 100,
         'asleepMinutes': 420,
         'sleepNeedMinutes': 480,
+        // Sleep Need v2 snapshot package: the two companion keys,
+        // after sleepNeedMinutes. This computation carries no
+        // snapshot values (the const fixture predates the fields'
+        // use), so both serialize as explicit nulls — the
+        // contract's always-present style. Disclosed pin change:
+        // the exact-map and key-set expectations gain these two
+        // keys.
+        'sleepBaselineMinutes': null,
+        'sleepNeedHalfRangeMinutes': null,
         'hrvMs': 32.0,
         'hrvBaselineMs': 40.0,
         // Series marker package: the new key, after
@@ -238,6 +248,8 @@ void main() {
         'restingHrScore',
         'asleepMinutes',
         'sleepNeedMinutes',
+        'sleepBaselineMinutes',
+        'sleepNeedHalfRangeMinutes',
         'hrvMs',
         'hrvBaselineMs',
         'hrvSeries',

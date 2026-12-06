@@ -1359,15 +1359,18 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
     if (row.scoreSleep == null) {
       return row.sleepMinutes == null
           ? 'No sleep stored for this night.'
-          : 'Not counted: the need estimate needs 7 earlier nights.';
+          : 'Not counted: the target estimate needs 14 earlier nights.';
     }
     final c = _computation;
     if (c?.asleepMinutes == null || c?.sleepNeedMinutes == null) {
       return '${formatSleepMinutes(row.sleepMinutes!)} asleep.';
     }
-    // The concept's sleep line, verbatim format: "7h29m of 8h27m need".
+    // The concept's sleep line format: "7h29m of 8h27m target" —
+    // the figure is that night's TonightNeed, labeled "target"
+    // per the Sleep Need v2 naming split (SPEC §7): the word
+    // "need" attaches only to the baseline.
     return '${formatSleepMinutes(c!.asleepMinutes!)} of '
-        '${formatSleepMinutes(c.sleepNeedMinutes!)} need';
+        '${formatSleepMinutes(c.sleepNeedMinutes!)} target';
   }
 
   /// The HRV component's name for this day, series-aware

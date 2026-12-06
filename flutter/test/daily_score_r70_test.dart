@@ -127,17 +127,24 @@ void main() {
           sleepSubscore: 6.25, dailyExact: 56.25, dailyScore: 56);
     });
 
-    test('sleep 43.4% of need (276 of 636) → subscore 18.83, total 61',
+    test('sleep 47.4% of need (276 of 582) → subscore 22.51, total 63',
         () {
-      // Need 636 = baseNeed 516 (p75 of 21×516 + 7×400) + the
-      // 120-minute debt cap (7 recent nights at 400 accrue 812).
+      // Sleep Need v2 (algorithm v3): the same history that gave
+      // R70 a 636 need (p75 base 516 + the 120 debt cap) gives v2
+      // a 492 baseline (P90 516 shrunk toward the 480 prior) and,
+      // with the slow ledger at ~475 after the seven 400 nights,
+      // a capped +90 spread: tonight 582. The squared curve and
+      // the weights are unchanged — only the need moved, which
+      // is exactly what the v3 bump records.
       final days = daysWithSleep(
           [...List.filled(21, 516), ...List.filled(7, 400)], 276);
       final c = computeDailyScore(days, target)!;
-      expect(c.sleepNeedMinutes, 636);
+      expect(c.sleepNeedMinutes, 582);
+      expect(c.sleepBaselineMinutes, 492);
+      expect(c.sleepNeedHalfRangeMinutes, 60);
       expect(c.asleepMinutes, 276);
       checkTotal(days,
-          sleepSubscore: 18.8323, dailyExact: 61.2829, dailyScore: 61);
+          sleepSubscore: 22.51, dailyExact: 62.754, dailyScore: 63);
     });
 
     test('sleep 60% of need → subscore 36, total 68', () {

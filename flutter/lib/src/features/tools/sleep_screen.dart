@@ -1,11 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/hc_availability.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart';
-import 'package:tabs_lab/src/data/sleep_need.dart';
+import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/sleep_need_v2.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/home/vitals_strip.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -183,11 +185,28 @@ class _SleepScreenState extends State<SleepScreen> {
   late final HealthConnectService _hc;
   late final HealthHistoryQueries _queries;
 
-  /// R70 — Personal Sleep Need state: the current estimate plus
-  /// the per-night evaluations for the balance bars. Null estimate
-  /// = insufficient data (the honest empty state renders).
-  SleepNeedEstimate? _sleepNeed;
-  List<SleepNightEvaluation> _needNights = const [];
+  /// Sleep Need v2 — the replay over every recorded night plus
+  /// today's nap/activity state, and the balance-bar rows
+  /// derived from it (asleep from the merged map, each night's
+  /// target from the replay). Null replay = no nights recorded
+  /// yet; a replay whose current target is null renders the
+  /// honest still-learning state.
+  SleepNeedV2Replay? _sleepNeedV2;
+  List<({String date, int asleep, int? need})> _v2Bars = const [];
+
+  /// The v2 age prior in force: from the profile's age when a
+  /// refresh has read it, else the unknown-age prior.
+  int _sleepPriorMinutes = sleepNeedPriorUnknownAge;
+  bool _profileAgeTried = false;
+
+  /// Definition-change notice (Juno build addendum §2): shown
+  /// once to an existing user — the store holds a Daily Score
+  /// written by algorithm version < 3 — until dismissed. The
+  /// dismissal persists under a key derived from
+  /// [sleepNeedV2Marker] (the marker is consumed on this live
+  /// path by design; see the constant's doc).
+  bool _showV2Notice = false;
+  bool _v2NoticeChecked = false;
 
   bool _loading = true;
   bool _refreshing = false;
@@ -373,11 +392,109 @@ class _SleepScreenState extends State<SleepScreen> {
         for (final d in window)
           (dateStr: d.dateStr, dayLabel: d.dayLabel, mins: _history[d.dateStr]),
       ];
-      _sleepNeed = estimateSleepNeed(map);
-      _needNights = evaluateRecentNights(map);
+      _applySleepNeedV2(stored, map);
       return true;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Builds the Sleep Need v2 replay from the store rows +
+  /// merged minute map and folds it into state. [merged] carries
+  /// the screen's source precedence (store < union < per-day
+  /// reads); where a fresher read displaced the store's value,
+  /// the displaced store value rides along as the second source
+  /// for the outlier guard's B1 branch. Nap totals come from
+  /// [classifyNapSessions] over the raw session read (empty on
+  /// the store-only paint — naps land with the full refresh).
+  /// Tier 1 stays dormant here: the store carries no alarm /
+  /// time-in-bed / efficiency fields, so no night can qualify —
+  /// by design (see sleep_need_v2.dart).
+  void _applySleepNeedV2(
+    Map<String, DailyBiometrics> stored,
+    Map<String, int> merged, {
+    Map<String, int> napByDate = const {},
+    Set<String> lateNapDates = const {},
+  }) {
+    final dates = <String>{...stored.keys, ...merged.keys}.toList()
+      ..sort();
+    final nights = <SleepNeedV2Night>[];
+    for (final d in dates) {
+      final tst = merged[d];
+      if (tst == null || tst <= 0) continue;
+      final row = stored[d];
+      final storedTst = row?.sleepMinutes;
+      nights.add(SleepNeedV2Night(
+        date: d,
+        tstMinutes: tst,
+        altTstMinutes:
+            (storedTst != null && storedTst > 0 && storedTst != tst)
+                ? storedTst
+                : null,
+        napMinutes: napByDate[d] ?? 0,
+        napEndsLate: lateNapDates.contains(d),
+        hrvMs: row?.hrvRmssdMs ?? row?.hrvSdnnMs,
+        restingHrBpm: row?.restingHrBpm,
+        caloriesKcal: row?.caloriesKcal,
+      ));
+    }
+    if (nights.isEmpty) {
+      _sleepNeedV2 = null;
+      _v2Bars = const [];
+      return;
+    }
+    final today = _dateKey(DateTime.now());
+    final replay = replaySleepNeedV2(
+      nights,
+      priorMinutes: _sleepPriorMinutes,
+      todayNapMinutes: napByDate[today] ?? 0,
+      todayNapEndsLate: lateNapDates.contains(today),
+    );
+    _sleepNeedV2 = replay;
+    final rows = replay.nights;
+    final recent = rows.length > 7 ? rows.sublist(rows.length - 7) : rows;
+    _v2Bars = [
+      for (final r in recent)
+        if (merged[r.date] != null)
+          (
+            date: r.date,
+            asleep: merged[r.date]!,
+            need: r.tonightNeedMinutes?.round(),
+          ),
+    ];
+    unawaited(_maybeShowV2Notice());
+  }
+
+  /// Juno build addendum §2: the definition-change notice shows
+  /// once per existing user (a pre-v3 score meta in the store)
+  /// and never after dismissal. Fail-soft: unreadable storage
+  /// just means no notice.
+  Future<void> _maybeShowV2Notice() async {
+    if (_v2NoticeChecked) return;
+    _v2NoticeChecked = true;
+    try {
+      final dismissed = await const FlutterSecureStorage()
+          .read(key: '${sleepNeedV2Marker}_notice_dismissed');
+      if (dismissed == 'true') return;
+      final existingUser = _queries.store.scoreMeta.values
+          .any((m) => m.algorithmVersion < 3);
+      if (existingUser && mounted) {
+        setState(() => _showV2Notice = true);
+      }
+    } catch (_) {
+      // No notice — never block the section on a storage read.
+    }
+  }
+
+  Future<void> _dismissV2Notice() async {
+    setState(() => _showV2Notice = false);
+    try {
+      await const FlutterSecureStorage().write(
+        key: '${sleepNeedV2Marker}_notice_dismissed',
+        value: 'true',
+      );
+    } catch (_) {
+      // The in-memory dismissal still holds for this session.
     }
   }
 
@@ -418,12 +535,13 @@ class _SleepScreenState extends State<SleepScreen> {
     return union?.partial(HistoryMetric.sleep) ?? false;
   }
 
-  /// R70 — refreshes the Personal Sleep Need state from the
-  /// store's full depth: a union load first refreshes the recent
-  /// window into the store (and surfaces stored nights the per-day
-  /// reads missed), then the estimate + balance evaluations are
-  /// computed from store ∪ in-hand reads. Never throws — a failure
-  /// leaves the previous (or empty) state standing.
+  /// Refreshes the Sleep Need v2 state from the store's full
+  /// depth: a union load first refreshes the recent window into
+  /// the store (and surfaces stored nights the per-day reads
+  /// missed), then the v2 replay is computed from store ∪
+  /// in-hand reads plus the raw-session nap classification.
+  /// Never throws — a failure leaves the previous (or empty)
+  /// state standing.
   /// [guarded] wraps the reads in the screen's timeout guard (the
   /// Sync path); the initial load's behind-paint refresh passes
   /// false — see [_load]. [storeOnly] serves the union from the
@@ -486,8 +604,42 @@ class _SleepScreenState extends State<SleepScreen> {
         ];
         _selectedMins ??= _history[_selectedDate];
       }
-      _sleepNeed = estimateSleepNeed(map);
-      _needNights = evaluateRecentNights(map);
+      // Sleep Need v2 inputs beyond the minute map: raw sessions
+      // for the nap classification and the profile age for the
+      // prior (read once per screen instance). The session read
+      // is its own bridge call — [storeOnly] governs only the
+      // union fetch above (the perf rule against a second range
+      // fetch of the same nights), and every production refresh
+      // passes storeOnly: true, so gating these reads on it
+      // would leave naps and the age prior permanently unwired.
+      var napByDate = const <String, int>{};
+      var lateNapDates = const <String>{};
+      {
+        final sessions = guarded
+            ? await _guarded(() => _hc.readSleepSessions(90))
+            : await _hc.readSleepSessions(90);
+        if (gen != _sleepNeedGen) return;
+        if (sessions != null) {
+          final classified = classifyNapSessions(sessions);
+          napByDate = classified.napMinutesByDate;
+          lateNapDates = classified.lateNapDates;
+        }
+        if (!_profileAgeTried) {
+          _profileAgeTried = true;
+          final profile = await _fetchProfileOrNull();
+          final age = profile?['age'];
+          if (age is num && age > 0) {
+            _sleepPriorMinutes = sleepNeedPriorForAge(age.toInt());
+          }
+        }
+        if (gen != _sleepNeedGen) return;
+      }
+      _applySleepNeedV2(
+        stored,
+        map,
+        napByDate: napByDate,
+        lateNapDates: lateNapDates,
+      );
     } catch (_) {
       // The section renders its insufficient-data state.
     }
@@ -1009,16 +1161,17 @@ class _SleepScreenState extends State<SleepScreen> {
     );
   }
 
-  /// R70 — the Personal Sleep Need section, inside this existing
-  /// Sleep tool (no new surface): last night's asleep beside the
-  /// need that applied to it, tonight's need, and the week's
-  /// balance bars (per-night asleep minus that night's need).
-  /// Copy is plain and trend-framed — the need is a personal
-  /// estimate from his own recent nights, never a rating and
-  /// never a medical claim. With too few nights recorded, the
-  /// section shows an honest still-learning state, not a number.
+  /// Sleep Need v2 — the section shows ONE headline number:
+  /// tonight's target (founder one-number decision, Dec 5,
+  /// 2026). The baseline estimate lives in the detail block at
+  /// the bottom of the card, under its own label with its range
+  /// (SPEC §7/§8). All copy is the Juno-ruled §8 set
+  /// (JUNO-REVIEW.md final set + JUNO-BUILD-ADDENDUM.md),
+  /// byte-exact; displayed values render at the §7 15-minute
+  /// rounding. With too few nights recorded, the section shows
+  /// the honest still-learning state, not a number.
   Widget _sleepNeedSection() {
-    final estimate = _sleepNeed;
+    final current = _sleepNeedV2?.current;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1032,7 +1185,7 @@ class _SleepScreenState extends State<SleepScreen> {
         ),
         const SizedBox(height: 4),
         Text(
-          'Your usual need, from your recent nights',
+          'Tonight\'s target, from your recent nights',
           style: TextStyle(
             fontSize: 13,
             color: NotelColors.textSecondary,
@@ -1046,78 +1199,155 @@ class _SleepScreenState extends State<SleepScreen> {
             borderRadius: BorderRadius.circular(20),
             border: Border.all(color: NotelColors.cardBorder),
           ),
-          child: estimate == null
+          child: (current == null || current.tonightNeedMinutes == null)
               ? Text(
-                  'Still learning your pattern. Your personal sleep need will show here once at least 7 nights are recorded.',
+                  'Still learning your pattern. Your sleep target will show here once at least 14 nights are recorded.',
                   style: TextStyle(
                     fontSize: 13,
                     height: 1.5,
                     color: NotelColors.textSecondary,
                   ),
                 )
-              : _sleepNeedBody(estimate),
+              : _sleepNeedBody(current),
         ),
       ],
     );
   }
 
-  Widget _sleepNeedBody(SleepNeedEstimate estimate) {
-    final latest = _needNights.isNotEmpty ? _needNights.last : null;
-    final maxScale = _needNights.fold<int>(
-      estimate.tonightNeedMinutes,
-      (a, e) => e.asleepMinutes > a ? e.asleepMinutes : a,
+  /// 15-minute display rounding (SPEC §7).
+  static int _round15(num v) => (v / 15).round() * 15;
+
+  Widget _sleepNeedBody(SleepNeedV2Current current) {
+    final tonight = _round15(current.tonightNeedMinutes!);
+    final lastBar = _v2Bars.isNotEmpty ? _v2Bars.last : null;
+    final maxScale = _v2Bars.fold<int>(
+      tonight,
+      (a, e) => e.asleep > a ? e.asleep : a,
     );
+    final debt = current.debtSlowMinutes;
+    final baseline = current.baselineMinutes;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // Labels in their own row, stretched to the tallest label
-        // (IntrinsicHeight); values in a second row beneath. The
-        // three figures share one value line even when a label
-        // wraps in its third of the card — probe-measured at 360dp,
-        // the wrapped labels pushed one figure's value 17dp above
-        // its siblings (Mira pass, Oct 17, 2026).
-        IntrinsicHeight(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: _needLabel('Last night asleep')),
-              Expanded(child: _needLabel('That night\'s need')),
-              Expanded(child: _needLabel('Tonight\'s need')),
-            ],
+        if (_showV2Notice) ...[
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: NotelColors.surfaceHigh,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'How tonight\'s number is figured has changed. Tabs used to blend your estimated sleep need and your recent shortfall into one figure. Tonight\'s target now keeps them separate underneath, so the number may sit higher or lower than the one you are used to. Your need has not changed — the math has.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.5,
+                    color: NotelColors.textSecondary,
+                  ),
+                ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: _dismissV2Notice,
+                    child: const Text('Dismiss'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+        Text(
+          'Tonight\'s sleep target: ${_formatMins(tonight)}',
+          style: TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.bold,
+            color: NotelColors.textPrimary,
           ),
         ),
-        const SizedBox(height: 4),
-        Row(
-          children: [
-            Expanded(
-              child: _needValue(
-                latest != null ? _formatMins(latest.asleepMinutes) : '--',
-              ),
-            ),
-            Expanded(
-              child: _needValue(
-                latest?.needMinutes != null
-                    ? _formatMins(latest!.needMinutes!)
-                    : '--',
-              ),
-            ),
-            Expanded(
-              child: _needValue(_formatMins(estimate.tonightNeedMinutes)),
-            ),
-          ],
-        ),
-        if (estimate.recentDebtMinutes > 0) ...[
+        if (lastBar != null) ...[
           const SizedBox(height: 8),
+          Row(
+            children: [
+              _needLabel('Last night asleep'),
+              const SizedBox(width: 8),
+              Text(
+                _formatMins(lastBar.asleep),
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold,
+                  color: NotelColors.textPrimary,
+                ),
+              ),
+            ],
+          ),
+        ],
+        if (current.lateNapToday) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: NotelColors.surfaceHigh,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: NotelColors.primary),
+            ),
+            child: Text(
+              'That late nap may make it harder to fall asleep tonight.',
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.4,
+                color: NotelColors.textPrimary,
+              ),
+            ),
+          ),
+        ],
+        if (debt > 0) ...[
+          const SizedBox(height: 12),
           Text(
-            'Recent shortfall: ${_formatMins(estimate.recentDebtMinutes)} '
-            'across your last ${estimate.debtNightsUsed} recorded nights',
+            debt >= sleepNeedDebtDisplayCapMinutes
+                ? 'Sleep debt: 10h or more'
+                : 'Sleep debt: about ${_formatMins(_round15(debt) < 15 ? 15 : _round15(debt))}',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: NotelColors.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Sleep debt is a model, not a measurement. It tracks the pattern of your short nights, not a substance in your body.',
             style: TextStyle(
               fontSize: 12,
+              height: 1.4,
               color: NotelColors.textSecondary,
             ),
           ),
         ],
-        if (_needNights.isNotEmpty) ...[
+        if (current.capBindingStreak >= 7) ...[
+          const SizedBox(height: 12),
+          Text(
+            'Your recent shortfall is large enough that tonight\'s target is capped. Debt this size clears over weeks of meeting your baseline, not in one night.',
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.4,
+              color: NotelColors.textSecondary,
+            ),
+          ),
+        ],
+        if (current.vetoActive) ...[
+          const SizedBox(height: 12),
+          Text(
+            'Your overnight heart signals are off their usual baseline. Tabs can\'t tell why, so tonight\'s numbers are held steady while it lasts.',
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.4,
+              color: NotelColors.textSecondary,
+            ),
+          ),
+        ],
+        if (_v2Bars.isNotEmpty) ...[
           const SizedBox(height: 16),
           Text(
             'This week\'s balance',
@@ -1128,14 +1358,65 @@ class _SleepScreenState extends State<SleepScreen> {
             ),
           ),
           const SizedBox(height: 12),
-          for (var i = 0; i < _needNights.length; i++) ...[
+          for (var i = 0; i < _v2Bars.length; i++) ...[
             _needBarRow(
-              _needNights[i],
-              isLatest: i == _needNights.length - 1,
+              _v2Bars[i],
+              isLatest: i == _v2Bars.length - 1,
               maxScale: maxScale,
             ),
-            if (i < _needNights.length - 1) const SizedBox(height: 12),
+            if (i < _v2Bars.length - 1) const SizedBox(height: 12),
           ],
+        ],
+        if (baseline != null) ...[
+          const SizedBox(height: 16),
+          Divider(color: NotelColors.cardBorder, height: 1),
+          const SizedBox(height: 12),
+          Text(
+            'Your estimated sleep need: ${_formatMins(_round15(baseline))} (likely between ${_formatMins(_round15(baseline - current.halfRangeMinutes!))} and ${_formatMins(_round15(baseline + current.halfRangeMinutes!))})',
+            style: TextStyle(
+              fontSize: 13,
+              height: 1.5,
+              color: NotelColors.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            current.calibrated
+                ? 'Estimated from your alarm-free nights, when you woke on your own with no set wake time.'
+                : 'Still learning — this estimate gets firmer as Tabs sees more of your nights.',
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.4,
+              color: NotelColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Sleep need can\'t be measured directly — by Tabs or by any wearable. Tabs estimates it from your sleep patterns over time, including nights when nothing wakes you.',
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.4,
+              color: NotelColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Feeling fine on short sleep isn\'t proof you need less. In studies, people felt adapted while their performance kept declining.',
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.4,
+              color: NotelColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'If you still feel unrefreshed after two weeks of meeting your target, or you snore loudly or stop breathing in your sleep, talk to a clinician. No app can rule out a sleep disorder.',
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.4,
+              color: NotelColors.textSecondary,
+            ),
+          ),
         ],
       ],
     );
@@ -1151,19 +1432,13 @@ class _SleepScreenState extends State<SleepScreen> {
     );
   }
 
-  Widget _needValue(String value) {
-    return Text(
-      value,
-      style: TextStyle(
-        fontSize: 20,
-        fontWeight: FontWeight.bold,
-        color: NotelColors.textPrimary,
-      ),
-    );
-  }
-
+  /// One balance-bar row: the night's asleep against that
+  /// night's TARGET (the marker line), with the signed balance.
+  /// Status language is target language (Juno build addendum
+  /// §3): "Below target / Near target / Above target" — the word
+  /// "need" never labels a target figure.
   Widget _needBarRow(
-    SleepNightEvaluation night, {
+    ({String date, int asleep, int? need}) night, {
     required bool isLatest,
     required int maxScale,
   }) {
@@ -1171,12 +1446,19 @@ class _SleepScreenState extends State<SleepScreen> {
     const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     final dayLabel =
         parsed != null ? dayNames[parsed.weekday - 1] : night.date;
-    final balance = night.balanceMinutes;
+    final balance = night.need == null ? null : night.asleep - night.need!;
     final balanceText = balance == null
         ? null
         : '${balance >= 0 ? '+' : '-'}${_formatMins(balance.abs())}';
+    final statusLabel = balance == null
+        ? null
+        : balance < -15
+            ? 'Below target'
+            : balance > 15
+                ? 'Above target'
+                : 'Near target';
     final fraction =
-        maxScale > 0 ? (night.asleepMinutes / maxScale).clamp(0.0, 1.0) : 0.0;
+        maxScale > 0 ? (night.asleep / maxScale).clamp(0.0, 1.0) : 0.0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1194,7 +1476,7 @@ class _SleepScreenState extends State<SleepScreen> {
               ),
             ),
             Text(
-              _formatMins(night.asleepMinutes),
+              _formatMins(night.asleep),
               style: TextStyle(
                 fontSize: 14,
                 fontWeight: FontWeight.bold,
@@ -1204,9 +1486,9 @@ class _SleepScreenState extends State<SleepScreen> {
               ),
             ),
             const Spacer(),
-            if (night.statusLabel != null)
+            if (statusLabel != null)
               Text(
-                night.statusLabel!,
+                statusLabel,
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: isLatest ? FontWeight.bold : FontWeight.w500,
@@ -1230,7 +1512,7 @@ class _SleepScreenState extends State<SleepScreen> {
         const SizedBox(height: 4),
         LayoutBuilder(
           builder: (context, constraints) {
-            final need = night.needMinutes;
+            final need = night.need;
             final needFraction = (need != null && maxScale > 0)
                 ? (need / maxScale).clamp(0.0, 1.0)
                 : null;
@@ -1266,12 +1548,12 @@ class _SleepScreenState extends State<SleepScreen> {
                       ],
                     ),
                   ),
-                  // This night's need as a marker line across the
-                  // bar: without it the bar showed asleep only and
-                  // the need comparison lived solely in the +/-
-                  // text. The marker protrudes 2dp above and below
-                  // onto the card surface, where textPrimary
-                  // measures 16.01:1.
+                  // This night's target as a marker line across
+                  // the bar: without it the bar showed asleep only
+                  // and the target comparison lived solely in the
+                  // +/- text. The marker protrudes 2dp above and
+                  // below onto the card surface, where
+                  // textPrimary measures 16.01:1.
                   if (needFraction != null)
                     Positioned(
                       left: (needFraction * constraints.maxWidth - 1)

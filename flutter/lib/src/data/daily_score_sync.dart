@@ -15,7 +15,11 @@
 ///   [record]}`, the caller's rows only, date-ascending.
 /// - Record keys: date ('YYYY-MM-DD'), score (int),
 ///   sleepScore/hrvScore/restingHrScore (int|null), asleepMinutes,
-///   sleepNeedMinutes (int|null), hrvMs, hrvBaselineMs
+///   sleepNeedMinutes (int|null), sleepBaselineMinutes,
+///   sleepNeedHalfRangeMinutes (int|null — the Sleep Need v2
+///   snapshot companions, algorithm v3+; null on v1/v2-era
+///   records and whenever the sleep component did not
+///   contribute), hrvMs, hrvBaselineMs
 ///   (number|null), hrvSeries ('rmssd'|'sdnn'|null — the series
 ///   hrvMs/hrvBaselineMs are expressed in; null exactly when
 ///   hrvMs is null, i.e. the HRV component did not contribute),
@@ -102,6 +106,12 @@ class DailyScoreSyncRecord {
   final int? restingHrScore;
   final int? asleepMinutes;
   final int? sleepNeedMinutes;
+
+  /// Sleep Need v2 snapshot companions (algorithm v3+): the
+  /// baseline in force for the night and its display half-range.
+  /// [sleepNeedMinutes] keeps meaning that night's TonightNeed.
+  final int? sleepBaselineMinutes;
+  final int? sleepNeedHalfRangeMinutes;
   final double? hrvMs;
   final double? hrvBaselineMs;
 
@@ -130,6 +140,8 @@ class DailyScoreSyncRecord {
     this.restingHrScore,
     this.asleepMinutes,
     this.sleepNeedMinutes,
+    this.sleepBaselineMinutes,
+    this.sleepNeedHalfRangeMinutes,
     this.hrvMs,
     this.hrvBaselineMs,
     this.hrvSeries,
@@ -151,6 +163,8 @@ class DailyScoreSyncRecord {
         'restingHrScore': restingHrScore,
         'asleepMinutes': asleepMinutes,
         'sleepNeedMinutes': sleepNeedMinutes,
+        'sleepBaselineMinutes': sleepBaselineMinutes,
+        'sleepNeedHalfRangeMinutes': sleepNeedHalfRangeMinutes,
         'hrvMs': hrvMs,
         'hrvBaselineMs': hrvBaselineMs,
         'hrvSeries': hrvSeries,
@@ -218,6 +232,8 @@ class DailyScoreSyncRecord {
       restingHrScore: asInt(raw['restingHrScore']),
       asleepMinutes: asInt(raw['asleepMinutes']),
       sleepNeedMinutes: asInt(raw['sleepNeedMinutes']),
+      sleepBaselineMinutes: asInt(raw['sleepBaselineMinutes']),
+      sleepNeedHalfRangeMinutes: asInt(raw['sleepNeedHalfRangeMinutes']),
       hrvMs: hrvMs,
       hrvBaselineMs: asDouble(raw['hrvBaselineMs']),
       hrvSeries: hrvSeries,
@@ -240,6 +256,8 @@ class DailyScoreSyncRecord {
       other.restingHrScore == restingHrScore &&
       other.asleepMinutes == asleepMinutes &&
       other.sleepNeedMinutes == sleepNeedMinutes &&
+      other.sleepBaselineMinutes == sleepBaselineMinutes &&
+      other.sleepNeedHalfRangeMinutes == sleepNeedHalfRangeMinutes &&
       other.hrvMs == hrvMs &&
       other.hrvBaselineMs == hrvBaselineMs &&
       other.hrvSeries == hrvSeries &&
@@ -258,6 +276,8 @@ class DailyScoreSyncRecord {
       restingHrScore,
       asleepMinutes,
       sleepNeedMinutes,
+      sleepBaselineMinutes,
+      sleepNeedHalfRangeMinutes,
       hrvMs,
       hrvBaselineMs,
       hrvSeries,
@@ -291,6 +311,8 @@ DailyScoreSyncRecord buildDailyScoreRecord(
       restingHrScore: computation.restingHrScoreRounded,
       asleepMinutes: computation.asleepMinutes,
       sleepNeedMinutes: computation.sleepNeedMinutes,
+      sleepBaselineMinutes: computation.sleepBaselineMinutes,
+      sleepNeedHalfRangeMinutes: computation.sleepNeedHalfRangeMinutes,
       hrvMs: computation.hrvMs,
       hrvBaselineMs: computation.hrvBaselineMs,
       // The series marker is derived from the computation
