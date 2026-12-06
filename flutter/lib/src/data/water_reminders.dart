@@ -11,8 +11,9 @@
 /// drink or app open does. At most [WaterStore.reminderDailyCap]
 /// per day. Copy is a plain fact (D5).
 ///
-/// The app has no separate quiet-hours setting; the user's active
-/// window is the only time gate.
+/// Two time gates apply, in this order: the hard quiet hours
+/// (founder rule, Dec 6, 2026 — never [00:00, 07:00) local,
+/// whatever the settings say) and the user's active window.
 library;
 
 import 'dart:async';
@@ -28,6 +29,12 @@ class WaterReminders {
   /// 900000–1899999, 2000000–2999999.
   static const int notificationId = 7306;
   static const String channelId = 'water_reminders';
+
+  /// Quiet hours (founder rule, Dec 6, 2026): a water reminder
+  /// never fires in [00:00, [quietHoursEndHour]:00) local time.
+  /// Not a setting — a hard floor under every active window,
+  /// including overnight windows that reach into the early hours.
+  static const int quietHoursEndHour = 7;
 
   final WaterStore store;
   final ReminderNotificationService notifications;
@@ -100,6 +107,19 @@ class WaterReminders {
     final earliest = now.add(interval);
     // A drink long ago (or an app open after a gap): count from now.
     if (fire.isBefore(now)) fire = earliest;
+    // Quiet hours (founder rule, Dec 6, 2026): a candidate inside
+    // [00:00, 07:00) moves to 07:00 the same morning — the quiet
+    // window's opening edge, the same clamp-to-open precedent the
+    // active window applies at its start edge below — and then
+    // flows through those window clamps unchanged. So it can land
+    // later (the window's own start, when that is later than
+    // 07:00) or not at all (when the window has already closed
+    // by 07:00), but it never fires inside the night window and
+    // never fires early as a make-up. Calendar construction
+    // (DST-safe), like the window edges below.
+    if (fire.hour < quietHoursEndHour) {
+      fire = DateTime(fire.year, fire.month, fire.day, quietHoursEndHour);
+    }
     // Calendar construction for the window edges (DST-safe).
     final windowStart = DateTime(
       now.year,

@@ -985,12 +985,125 @@ void main() {
       // Evening: now + interval lands inside tonight's window.
       clock.now = DateTime(2026, 12, 5, 20);
       expect(r.nextFireAt(clock.now), DateTime(2026, 12, 5, 23));
-      // Early hours: still inside last night's window.
+      // Early hours: the 05:00 candidate sits inside quiet hours
+      // (founder rule, Dec 6, 2026 — see the quiet-hours group
+      // below), so it moves to 07:00, past this window's 06:00
+      // close; the next opening is tonight's 22:00 start.
       clock.now = DateTime(2026, 12, 5, 2);
-      expect(r.nextFireAt(clock.now), DateTime(2026, 12, 5, 5));
+      expect(r.nextFireAt(clock.now), DateTime(2026, 12, 5, 22));
       // After last night's window closed: tonight's start is next.
       clock.now = DateTime(2026, 12, 5, 4);
       expect(r.nextFireAt(clock.now), DateTime(2026, 12, 5, 22));
+    });
+  });
+
+  group('quiet hours (founder rule, Dec 6, 2026)', () {
+    // No water reminder ever fires in [00:00, 07:00) local,
+    // whatever the user's active window says. A candidate inside
+    // the quiet window moves to 07:00 the same morning and then
+    // flows through the active-window clamps unchanged
+    // (build-water-reminder-quiet-hours/ACCEPTANCE.md §3).
+    Future<(WaterStore, WaterReminders, _FakeNotifs, _Clock)> setupQ({
+      required int startMinutes,
+      required int endMinutes,
+    }) async {
+      final clock = _Clock(DateTime(2026, 12, 5, 10));
+      final s = await _store(clock);
+      await s.setReminder(
+        WaterReminderSettings(
+          enabled: true,
+          intervalHours: 3,
+          windowStartMinutes: startMinutes,
+          windowEndMinutes: endMinutes,
+        ),
+      );
+      final n = _FakeNotifs();
+      return (s, WaterReminders(store: s, notifications: n), n, clock);
+    }
+
+    test('23:59 still fires at 23:59', () async {
+      final (s, r, _, clock) = await setupQ(
+        startMinutes: 0,
+        endMinutes: 23 * 60 + 59,
+      );
+      clock.now = DateTime(2026, 12, 5, 20, 59);
+      await _add(s, 250, at: DateTime(2026, 12, 5, 20, 59));
+      expect(r.nextFireAt(clock.now), DateTime(2026, 12, 5, 23, 59));
+    });
+
+    test('a 00:00 candidate arms nothing (overnight window)', () async {
+      final (s, r, _, clock) = await setupQ(
+        startMinutes: 22 * 60,
+        endMinutes: 6 * 60,
+      );
+      clock.now = DateTime(2026, 12, 5, 21);
+      await _add(s, 250, at: DateTime(2026, 12, 5, 21));
+      // Drink + 3 h is 00:00 — inside quiet hours. The 07:00
+      // resume point falls after this window's 06:00 close, so
+      // nothing arms (the standing past-window-end rule).
+      expect(r.nextFireAt(clock.now), isNull);
+    });
+
+    test('a 03:30 candidate moves to 07:00', () async {
+      final (s, r, _, clock) = await setupQ(
+        startMinutes: 0,
+        endMinutes: 23 * 60 + 59,
+      );
+      clock.now = DateTime(2026, 12, 5, 1);
+      await _add(s, 250, at: DateTime(2026, 12, 5, 0, 30));
+      expect(r.nextFireAt(clock.now), DateTime(2026, 12, 5, 7));
+    });
+
+    test('a 06:59 candidate moves to 07:00', () async {
+      final (s, r, _, clock) = await setupQ(
+        startMinutes: 0,
+        endMinutes: 23 * 60 + 59,
+      );
+      clock.now = DateTime(2026, 12, 5, 4);
+      await _add(s, 250, at: DateTime(2026, 12, 5, 3, 59));
+      expect(r.nextFireAt(clock.now), DateTime(2026, 12, 5, 7));
+    });
+
+    test('07:00 fires at 07:00', () async {
+      final (s, r, _, clock) = await setupQ(
+        startMinutes: 0,
+        endMinutes: 23 * 60 + 59,
+      );
+      clock.now = DateTime(2026, 12, 5, 4);
+      await _add(s, 250, at: DateTime(2026, 12, 5, 4));
+      expect(r.nextFireAt(clock.now), DateTime(2026, 12, 5, 7));
+    });
+
+    test('a re-sync inside the window schedules nothing inside it', () async {
+      final (s, r, n, clock) = await setupQ(
+        startMinutes: 0,
+        endMinutes: 23 * 60 + 59,
+      );
+      clock.now = DateTime(2026, 12, 5, 3, 30);
+      await _add(s, 250, at: DateTime(2026, 12, 5, 0, 30));
+      final fire = await r.rearm();
+      expect(fire, DateTime(2026, 12, 5, 7));
+      expect(n.scheduled, hasLength(1));
+      expect(n.scheduled.single.$2, DateTime(2026, 12, 5, 7));
+    });
+
+    test('a pre-change pending arm inside the window is replaced', () async {
+      final (s, r, n, clock) = await setupQ(
+        startMinutes: 0,
+        endMinutes: 23 * 60 + 59,
+      );
+      clock.now = DateTime(2026, 12, 5, 1);
+      await _add(s, 250, at: DateTime(2026, 12, 5, 0, 30));
+      // The arm the OLD build would have left pending for 03:30.
+      n.scheduled.add((
+        WaterReminders.notificationId,
+        DateTime(2026, 12, 5, 3, 30),
+        'seeded by the pre-change build',
+      ));
+      final fire = await r.rearm();
+      expect(fire, DateTime(2026, 12, 5, 7));
+      expect(n.cancelled, contains(WaterReminders.notificationId));
+      expect(n.scheduled.last.$2, DateTime(2026, 12, 5, 7));
     });
   });
 
