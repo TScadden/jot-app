@@ -16,6 +16,46 @@ enum LabsAiEntry {
   final String wire;
 }
 
+/// The intake availability read: feature on/off plus whether the
+/// caller still owes the one-time AI acceptance (Dec 5, 2026).
+class LabsAiAvailability {
+  final bool available;
+  final bool consentRequired;
+
+  const LabsAiAvailability({
+    required this.available,
+    required this.consentRequired,
+  });
+}
+
+/// F-B4-2 (app half): normalize a printed flag marker to the
+/// deterministic LAB_FLAGS vocabulary before confirm — the server
+/// refuses any non-empty flag outside it. Printed short forms map
+/// to their vocabulary word; a marker with no vocabulary equivalent
+/// sends none (empty), never the verbatim printed text.
+String normalizeLabsFlag(String printed) {
+  final t = printed.trim().toLowerCase().replaceAll(' ', '_');
+  if (t.isEmpty) return '';
+  const vocabulary = {
+    'high',
+    'low',
+    'abnormal',
+    'critical_high',
+    'critical_low',
+    'critical',
+  };
+  if (vocabulary.contains(t)) return t;
+  return switch (t) {
+    'h' => 'high',
+    'l' => 'low',
+    'hh' => 'critical_high',
+    'll' => 'critical_low',
+    'a' => 'abnormal',
+    'c' => 'critical',
+    _ => '',
+  };
+}
+
 class LabsAiAnchor {
   final int page;
   final List<double> box;
@@ -75,7 +115,10 @@ class LabsAiCandidate {
   ) => {
     'row_id': id,
     'verified': true,
-    for (final field in LabsAiField.values) field.wire: verifiedFields[field],
+    for (final field in LabsAiField.values)
+      field.wire: field == LabsAiField.flag
+          ? normalizeLabsFlag(verifiedFields[field] ?? '')
+          : verifiedFields[field],
   };
 }
 

@@ -24,17 +24,29 @@ extension LabsAiApi on LabsApi {
       'LABS_AI_UPLOAD_INVALID' => 'LABS_AI_UPLOAD_INVALID',
       'LABS_AI_NOT_FOUND' => 'LABS_AI_NOT_FOUND',
       'LABS_AI_CONFIRM_INVALID' => 'LABS_AI_CONFIRM_INVALID',
+      'AI_CONSENT_REQUIRED' => 'AI_CONSENT_REQUIRED',
       _ => 'LABS_AI_REQUEST_FAILED',
     };
     throw LabsApiException(code);
   }
 
   Future<bool> aiIntakeAvailable() async {
+    final availability = await aiIntakeAvailability();
+    return availability.available;
+  }
+
+  /// Availability + one-time-consent state: when the feature is on
+  /// but the caller owes the first-use acceptance, the flow shows
+  /// the acceptance screen instead of the S-05 unavailable outcome.
+  Future<LabsAiAvailability> aiIntakeAvailability() async {
     try {
       final json = await _intakeCall('GET', '$_base/availability');
-      return json['available'] == true;
+      return LabsAiAvailability(
+        available: json['available'] == true,
+        consentRequired: json['consent_required'] == true,
+      );
     } catch (_) {
-      return false;
+      return const LabsAiAvailability(available: false, consentRequired: false);
     }
   }
 
@@ -42,11 +54,7 @@ extension LabsAiApi on LabsApi {
     final json = await _intakeCall(
       'POST',
       '$_base/attempts',
-      body: {
-        'entry': entry.wire,
-        'collection_consent': true,
-        'model_processing_consent': true,
-      },
+      body: {'entry': entry.wire},
     );
     final attemptId = json['attempt_id'];
     if (attemptId is! String ||

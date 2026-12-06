@@ -21,6 +21,7 @@ import 'package:tabs_lab/src/data/metrics_csv_import.dart';
 import 'package:tabs_lab/src/data/migration_bundle.dart';
 import 'package:tabs_lab/src/data/knowledge_documents.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
+import 'package:tabs_lab/src/features/tools/ai_consent_gate.dart';
 import 'package:tabs_lab/src/features/tools/labs_document_router.dart';
 import 'package:tabs_lab/src/features/tools/labs_import_flow.dart';
 import 'package:tabs_lab/src/features/tools/labs_report_detail_screen.dart';
@@ -4099,6 +4100,49 @@ class _SettingsScreenState extends State<SettingsScreen>
     }
     if (picked == null || !mounted) return; // user cancelled
     setState(() => _kProcessing = true);
+
+    // The caller's own filing flow, factored out so the Labs
+    // router's S-04 callback (F-C1-1) files through exactly the
+    // same path as a direct file-as-document decision.
+    Future<void> fileAsDocument() async {
+      final file = picked!;
+      setState(() => _kProcessing = true);
+      try {
+        final doc = await _kService.addDocument(
+          name: file.name,
+          mimeType: file.mimeType,
+          base64Data: file.base64Data,
+        );
+        await _refreshDocumentsFromPull();
+        if (!mounted) return;
+        setState(() => _kProcessing = false);
+        // Extraction after the verified save, like native's
+        // background extraction task.
+        _kBusyDocs.add(doc.id);
+        final state = await _kService.extractFromBytes(doc, file.base64Data);
+        _kBusyDocs.remove(doc.id);
+        if (!mounted) return;
+        setState(() {
+          if (state == KnowledgeExtractionState.failed) {
+            _kError =
+                'Saved, but Gemini could not extract text from ${doc.name}. You can retry from the document list.';
+          }
+        });
+      } on KnowledgeSyncException {
+        if (!mounted) return;
+        setState(() {
+          _kProcessing = false;
+          _kError = 'Could not save the document.';
+        });
+      } catch (_) {
+        if (!mounted) return;
+        setState(() {
+          _kProcessing = false;
+          _kError = 'Could not save the document.';
+        });
+      }
+    }
+
     // Labs (DRAFT) smart routing, D1–D4: classify ON DEVICE before
     // addDocument (server upload) and extractFromBytes (Gemini). A
     // detected lab is routed to the Labs preview and is never filed
@@ -4119,46 +4163,18 @@ class _SettingsScreenState extends State<SettingsScreen>
       setState(() => _kProcessing = false);
       if (route.decision == LabsRouteDecision.routeToLabs) {
         await runLabsRouting(context,
-            fileName: picked.name, pdfBytes: route.pdfBytes!);
+            fileName: picked.name,
+            pdfBytes: route.pdfBytes!,
+            // F-C1-1: the S-04 ordinary-coach-eligibility callback —
+            // the one caller that owed it. An S-04 outcome files the
+            // picked document through this screen's own flow.
+            onOrdinaryCoachEligibility: fileAsDocument);
       } else {
         await showLabsTextHeldOut(context);
       }
       return;
     }
-    try {
-      final doc = await _kService.addDocument(
-        name: picked.name,
-        mimeType: picked.mimeType,
-        base64Data: picked.base64Data,
-      );
-      await _refreshDocumentsFromPull();
-      if (!mounted) return;
-      setState(() => _kProcessing = false);
-      // Extraction after the verified save, like native's
-      // background extraction task.
-      _kBusyDocs.add(doc.id);
-      final state = await _kService.extractFromBytes(doc, picked.base64Data);
-      _kBusyDocs.remove(doc.id);
-      if (!mounted) return;
-      setState(() {
-        if (state == KnowledgeExtractionState.failed) {
-          _kError =
-              'Saved, but Gemini could not extract text from ${doc.name}. You can retry from the document list.';
-        }
-      });
-    } on KnowledgeSyncException {
-      if (!mounted) return;
-      setState(() {
-        _kProcessing = false;
-        _kError = 'Could not save the document.';
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _kProcessing = false;
-        _kError = 'Could not save the document.';
-      });
-    }
+    await fileAsDocument();
   }
 
   /// "Add Text Note" dialog (native copy): Title (Optional) +
@@ -6522,6 +6538,10 @@ class _SettingsScreenState extends State<SettingsScreen>
           key: const ValueKey('auto_ai_toggle'),
         ),
       ]),
+      const SizedBox(height: 24),
+      // One-time first-use AI consent (Dec 5, 2026): live state,
+      // withdrawal, and the accept-later path (Juno C2-07…C2-13).
+      _card([AiConsentSettingsCard(api: LabsApi(backend: _backend))]),
       const SizedBox(height: 24),
       _sectionLabel('CLINICAL ADVOCACY'),
       _card([
