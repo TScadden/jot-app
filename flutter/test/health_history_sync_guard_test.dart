@@ -12,6 +12,7 @@ import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/home/daily_score_screen.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
+import 'test_helpers.dart';
 
 /// V-2 correction (Vera MAJOR) — snapshot-first loads must never
 /// stall on a wedged Health Connect read, and captures must not
@@ -285,7 +286,7 @@ void main() {
       await store.mergeRefresh([
         for (var i = 28; i >= 1; i--)
           DailyBiometrics(
-            date: _ds(anchor.subtract(Duration(days: i))),
+            date: _ds(calendarDaysBefore(anchor, i)),
             sleepMinutes: 480,
             restingHrBpm: 60,
             hrvRmssdMs: 40,

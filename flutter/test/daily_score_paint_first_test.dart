@@ -9,6 +9,7 @@ import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/home/daily_score_screen.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
+import 'test_helpers.dart';
 
 /// Paint-first score screens (Oct 22, 2026): the History screen
 /// and the Home header circle must paint the PERSISTED store
@@ -36,7 +37,7 @@ String _ds(DateTime d) =>
 List<String> _priorDates(String anchor, int count) {
   final a = DateTime.parse(anchor);
   return [
-    for (var i = count; i >= 1; i--) _ds(a.subtract(Duration(days: i))),
+    for (var i = count; i >= 1; i--) _ds(calendarDaysBefore(a, i)),
   ];
 }
 
