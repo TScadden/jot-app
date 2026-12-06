@@ -1,9 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/knowledge_documents.dart';
 import 'package:tabs_lab/src/data/labcorp_pdf_parser.dart';
+import 'package:tabs_lab/src/data/labs_ai_api.dart';
+import 'package:tabs_lab/src/data/labs_ai_models.dart';
+import 'package:tabs_lab/src/data/labs_ai_preflight.dart';
+import 'package:tabs_lab/src/data/labs_ai_scan.dart';
+import 'package:tabs_lab/src/features/tools/labs_ai_flow.dart';
+import 'package:tabs_lab/src/features/tools/labs_ai_strings.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
 import 'package:tabs_lab/src/data/labs_models.dart';
 import 'package:tabs_lab/src/data/labs_pdf_text_layer.dart';
@@ -145,6 +152,7 @@ class _BatchItem {
   String? subLine;
   List<String> lookLines = const [];
   LabImportReceipt? receipt;
+  LabsAiScan? scan;
 
   _BatchItem(this.entry);
 
@@ -193,7 +201,18 @@ class _LabsBatchImportScreenState extends State<LabsBatchImportScreen> {
   int get _readyCount =>
       _items.where((i) => i.state == LabsBatchItemState.ready).length;
 
+  @override
+  void dispose() {
+    for (final item in _items) {
+      item.scan?.dispose();
+      final remaining = item.entry.picked?.takeBytes();
+      remaining?.fillRange(0, remaining.length, 0);
+    }
+    super.dispose();
+  }
+
   Future<void> _parseAll() async {
+    Future<bool>? availability;
     for (var idx = 0; idx < _items.length; idx++) {
       if (!mounted) return;
       if (idx > 0) {
@@ -213,14 +232,18 @@ class _LabsBatchImportScreenState extends State<LabsBatchImportScreen> {
         item.state = LabsBatchItemState.couldNotRead;
         item.subLine = LabsCopy.unrecognizedFile;
       } else {
+        final inspection = entry.picked!.takeInspection();
         final bytes = entry.picked!.takeBytes();
         if (bytes == null) {
           item.state = LabsBatchItemState.couldNotRead;
           item.subLine = LabsCopy.unrecognizedFile;
         } else {
-          final outcome =
-              await parseLabReportPdf(bytes, reader: widget.reader);
-          if (!mounted) return;
+          final (outcome, scanEligible) =
+              await (inspection ?? inspectLabsAiPdf(bytes, reader: widget.reader));
+          if (!mounted) {
+            if (scanEligible) bytes.fillRange(0, bytes.length, 0);
+            return;
+          }
           switch (outcome) {
             case LabParseReadable():
               item.state = LabsBatchItemState.ready;
@@ -231,7 +254,19 @@ class _LabsBatchImportScreenState extends State<LabsBatchImportScreen> {
               ];
             case LabParseNotReadableYet():
               item.state = LabsBatchItemState.notReadableYet;
-              item.subLine = LabsCopy.notReadableBody(entry.name);
+              item.subLine = LabsAiCopy.unavailable;
+              if (scanEligible) {
+                final scan = LabsAiScan(bytes);
+                item.scan = scan;
+                // Juno condition (Item 5(a)): S-37 may render only on a
+                // live availability check at display time. The check is
+                // deliberately NOT awaited here — parsing must never
+                // stall behind a network leg; the row upgrades to S-37
+                // when the check resolves true, and the scan is dropped
+                // when it resolves false.
+                unawaited(_upgradeScanRow(
+                    item, scan, availability ??= _api.aiIntakeAvailable()));
+              }
             case LabParseUnrecognized():
               switch (outcome.reason) {
                 case LabUnrecognizedReason.noResultTable:
@@ -325,8 +360,52 @@ class _LabsBatchImportScreenState extends State<LabsBatchImportScreen> {
     ));
   }
 
+  /// Resolves the live availability check for a retained scan row:
+  /// upgrades the row to the S-37 line when the fallback is available
+  /// at display time; drops the retained scan when it is not.
+  Future<void> _upgradeScanRow(
+      _BatchItem item, LabsAiScan scan, Future<bool> availability) async {
+    final available = await availability;
+    if (!mounted || !identical(item.scan, scan)) return;
+    if (available) {
+      if (item.state == LabsBatchItemState.notReadableYet) {
+        setState(() => item.subLine = LabsAiCopy.scan(item.name));
+      }
+    } else {
+      scan.dispose();
+      item.scan = null;
+    }
+  }
+
+  Future<void> _openScan(_BatchItem item) async {
+    final scan = item.scan;
+    if (scan == null || _phase != _BatchPhase.review) return;
+    setState(() {
+      item.scan = null;
+      item.subLine = null;
+    });
+    final exit = await Navigator.of(context).push<LabsAiExit>(MaterialPageRoute(
+      builder: (_) => LabsAiScreen(
+        fileName: item.name, scan: scan, api: _api, entry: LabsAiEntry.labsImport,
+        onExit: (result) => Navigator.of(context).pop(result),
+      ),
+    ));
+    scan.dispose();
+    if (!mounted) return;
+    final receipt = exit?.receipt;
+    if (receipt != null) {
+      setState(() {
+        item.receipt = receipt;
+        item.state = receipt.resultsImported == 0
+            ? LabsBatchItemState.alreadyImported : LabsBatchItemState.imported;
+      });
+    }
+  }
+
   void _onRowTap(_BatchItem item) {
     switch (item.state) {
+      case LabsBatchItemState.notReadableYet:
+        _openScan(item);
       case LabsBatchItemState.saveFailed:
         _retry(item);
       case LabsBatchItemState.imported:
@@ -520,6 +599,7 @@ class _BatchRowState extends State<_BatchRow> {
   _BatchItem get item => widget.item;
 
   bool get _tappable =>
+      item.scan != null ||
       item.state == LabsBatchItemState.saveFailed ||
       item.state == LabsBatchItemState.imported ||
       item.state == LabsBatchItemState.alreadyImported;
@@ -570,6 +650,7 @@ class _BatchRowState extends State<_BatchRow> {
                                 color: failed
                                     ? NotelColors.error
                                     : NotelColors.textSecondary)),
+                        if (item.scan != null) const Text(LabsAiCopy.pickScan),
                         if (item.subLine != null) ...[
                           const SizedBox(height: 2),
                           Text(item.subLine!,

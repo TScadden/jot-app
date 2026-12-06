@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
 import 'package:tabs_lab/src/data/labs_models.dart';
+import 'package:tabs_lab/src/features/tools/labs_ai_strings.dart';
 import 'package:tabs_lab/src/features/tools/labs_strings.dart';
 import 'package:tabs_lab/src/features/tools/labs_trend_screen.dart';
 import 'package:tabs_lab/src/features/tools/labs_widgets.dart';
@@ -179,7 +180,10 @@ class _LabsReportDetailScreenState extends State<LabsReportDetailScreen> {
       appBar: AppBar(
         backgroundColor: NotelColors.background,
         elevation: 0,
-        title: Text(d == null ? '' : formatLabDate(d.summary.drawDate),
+        title: Text(switch (d?.summary.drawDate) {
+            final String draw => formatLabDate(draw),
+            _ => '',
+          },
             style: TextStyle(
                 fontSize: 20,
                 fontWeight: FontWeight.w700,
@@ -242,6 +246,7 @@ class _LabsReportDetailScreenState extends State<LabsReportDetailScreen> {
   }
 
   Widget _body(LabReportDetail d) {
+    if (d.summary.aiProvenance != null) return _scannedBody(d);
     final s = d.summary;
     final flagged = d.flagged;
     final panels = d.panels;
@@ -265,7 +270,7 @@ class _LabsReportDetailScreenState extends State<LabsReportDetailScreen> {
               Text(
                 [
                   LabsCopy.collectedReported(
-                      formatLabDate(s.drawDate),
+                      formatLabDate(s.drawDate!),
                       s.reportedDate == null
                           ? null
                           : formatLabDate(s.reportedDate!)),
@@ -347,6 +352,29 @@ class _LabsReportDetailScreenState extends State<LabsReportDetailScreen> {
       ],
     );
   }
+  Widget _scannedBody(LabReportDetail details) => ListView(
+    padding: const EdgeInsets.all(16),
+    children: [
+      const Text(LabsAiCopy.provenance),
+      const Text(LabsAiCopy.provenanceDetails),
+      for (final row in details.results)
+        LabCard(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(row.panelName),
+              Text(row.analyteName),
+              Text(row.resultLiteral),
+              for (final value in [row.units, row.printedFlag,
+                row.referenceInterval, row.printedReportDate])
+                Text(value == null || value.isEmpty ? LabsAiCopy.missing : value),
+            ],
+          ),
+        ),
+      const Text(LabsAiCopy.displayOnly),
+    ],
+  );
 }
 
 class _Chip extends StatelessWidget {
