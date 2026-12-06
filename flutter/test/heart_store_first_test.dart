@@ -201,7 +201,7 @@ void main() {
     testWidgets(
         '1. past-date store row renders summary while the bridge '
         'read never completes', (tester) async {
-      final yesterday = DateTime.now().subtract(const Duration(days: 1));
+      final yesterday = calendarDaysBefore(DateTime.now(), 1);
       final yStr = _ds(yesterday);
       final store = await _seededStore(_FakeKv(), [
         DailyBiometrics(
@@ -324,7 +324,7 @@ void main() {
         '3. date switch during a pending load loads the picked '
         'date with its own data', (tester) async {
       final today = _heartPin();
-      final yesterday = today.subtract(const Duration(days: 1));
+      final yesterday = calendarDaysBefore(today, 1);
       final tStr = _ds(today);
       final yStr = _ds(yesterday);
       final store = await _seededStore(_FakeKv(), const []);
@@ -530,7 +530,7 @@ void main() {
         '1a. stored summary with a NULL spike count renders no '
         'zero-spike / load claim; the stored peak still renders',
         (tester) async {
-      final yesterday = DateTime.now().subtract(const Duration(days: 1));
+      final yesterday = calendarDaysBefore(DateTime.now(), 1);
       final yStr = _ds(yesterday);
       final store = await _seededStore(_FakeKv(), [
         DailyBiometrics(
@@ -562,7 +562,7 @@ void main() {
     testWidgets(
         '1a. stored count 0 is examined data: its zero claim '
         'still renders', (tester) async {
-      final yesterday = DateTime.now().subtract(const Duration(days: 1));
+      final yesterday = calendarDaysBefore(DateTime.now(), 1);
       final yStr = _ds(yesterday);
       final store = await _seededStore(_FakeKv(), [
         DailyBiometrics(
@@ -714,7 +714,7 @@ void main() {
         '(mock channel): the first date times out, the second '
         'succeeds — each load keeps its OWN outcome', (tester) async {
       final today = _heartPin();
-      final yesterday = today.subtract(const Duration(days: 1));
+      final yesterday = calendarDaysBefore(today, 1);
       final tStr = _ds(today);
       final yStr = _ds(yesterday);
       final store = await _seededStore(_FakeKv(), const []);
@@ -815,7 +815,7 @@ void main() {
         'service: the first date succeeds, the second times out — '
         'the timeout is the second date\'s own', (tester) async {
       final today = _heartPin();
-      final yesterday = today.subtract(const Duration(days: 1));
+      final yesterday = calendarDaysBefore(today, 1);
       final tStr = _ds(today);
       final yStr = _ds(yesterday);
       final store = await _seededStore(_FakeKv(), const []);

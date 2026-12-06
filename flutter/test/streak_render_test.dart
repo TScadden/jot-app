@@ -431,11 +431,11 @@ void main() {
     var savedState = streakSeed(
       current: 5,
       best: 12,
-      now: now.subtract(const Duration(days: 3)),
+      now: calendarDaysBefore(now, 3),
     );
     savedState = streakEvaluate(
       savedState,
-      now.subtract(const Duration(days: 1)),
+      calendarDaysBefore(now, 1),
     );
     savedState = streakEvaluate(savedState, now);
     expect(savedState.restoredDays, isNotEmpty);
@@ -464,7 +464,7 @@ void main() {
     expect(
       find.byKey(
         Key(
-          'streakRestoredDay-${streakDayStr(now.subtract(const Duration(days: 2)))}',
+          'streakRestoredDay-${streakDayStr(calendarDaysBefore(now, 2))}',
         ),
       ),
       findsOneWidget,

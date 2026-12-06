@@ -14,6 +14,23 @@ import 'package:tabs_lab/src/data/session_store.dart';
 /// timers pending past disposal. Fail-fast replies complete each read
 /// immediately — the already-declared-unavailable-bridge world these
 /// harnesses' probes model. Call from setUp; unregisters on tearDown.
+/// [n] calendar days before [from], at the same wall-clock time
+/// (A2 test health, Dec 2026 — the A1 test-side annex's shared fix).
+/// Built by calendar construction, never `from.subtract(Duration(days:
+/// n))`: elapsed 24 h steps land on the wrong calendar day across a
+/// DST transition (America/Denver: after Mar 8 at 00:xx, after Nov 1
+/// at 23:xx).
+DateTime calendarDaysBefore(DateTime from, int n) => DateTime(
+      from.year,
+      from.month,
+      from.day - n,
+      from.hour,
+      from.minute,
+      from.second,
+      from.millisecond,
+      from.microsecond,
+    );
+
 void mockHealthConnectUnavailable() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel(HealthConnectService.channelName);
