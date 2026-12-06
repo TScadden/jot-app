@@ -108,9 +108,12 @@ void main() {
 
     test('an SDNN-only day WITH an SDNN baseline scores its HRV '
         'component from SDNN', () {
+      // 16 priors: algorithm v3's sleep component needs >= 14
+      // prior nights for a Sleep Need v2 estimate (was >= 7 under
+      // R70), and hasAllComponents below asserts it computes.
       final days = _seriesDays(
           target: target,
-          priorCount: 10,
+          priorCount: 16,
           priorHrv: 50,
           targetHrv: 50,
           sdnn: true);
@@ -174,17 +177,18 @@ void main() {
     test('an SDNN-only day with fewer than 7 SDNN baseline days '
         'has NO HRV component (baseline minimum is series-local)',
         () {
-      // 10 priors carry sleep + resting HR (so those components
-      // are available), but only the last 6 carry SDNN — the HRV
+      // 16 priors carry sleep + resting HR (so those components
+      // are available — v3's sleep component needs >= 14 prior
+      // nights), but only the last 6 carry SDNN — the HRV
       // baseline minimum applies to the SDNN series alone.
-      final priors = _priorDates(target, 10);
+      final priors = _priorDates(target, 16);
       final days = _mapOf([
         for (var i = 0; i < priors.length; i++)
           DailyBiometrics(
             date: priors[i],
             sleepMinutes: 480,
             restingHrBpm: 60,
-            hrvSdnnMs: i >= 4 ? 50 : null,
+            hrvSdnnMs: i >= 10 ? 50 : null,
           ),
         const DailyBiometrics(
           date: target,

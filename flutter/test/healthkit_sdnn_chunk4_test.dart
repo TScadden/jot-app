@@ -296,8 +296,12 @@ void main() {
   group('the score gate (chunk 4 regression, evolved by chunk 7)', () {
     Map<String, DailyBiometrics> daysWithTarget(DailyBiometrics target) {
       final days = <String, DailyBiometrics>{};
-      for (var i = 10; i <= 19; i++) {
-        final date = '2026-11-$i';
+      // 16 prior days (Nov 4–19): algorithm v3's sleep component
+      // needs >= 14 prior nights for a Sleep Need v2 estimate
+      // (was >= 7 under R70), and the tests below assert it
+      // computes alongside the HRV assertions.
+      for (var i = 4; i <= 19; i++) {
+        final date = '2026-11-${i.toString().padLeft(2, '0')}';
         days[date] = DailyBiometrics(
           date: date,
           sleepMinutes: 480,
