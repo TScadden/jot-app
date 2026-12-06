@@ -10,6 +10,7 @@ import 'package:tabs_lab/src/data/gem_service.dart';
 import 'package:tabs_lab/src/data/streak_engine.dart';
 import 'package:tabs_lab/src/data/streak_purchase.dart';
 import 'package:tabs_lab/src/features/home/streak_screen.dart';
+import 'test_helpers.dart';
 
 /// Streak screen Duo rebuild — visual capture harness (modeled on
 /// gems_capture_test.dart). Seeds the mock v3 state: streak 30
@@ -74,7 +75,7 @@ void main() {
     final last = DateTime(2026, 11, 21);
     while (!day.isAfter(last)) {
       counted.add(streakDayStr(day));
-      day = day.add(const Duration(days: 1));
+      day = calendarDaysBefore(day, -1);
     }
     final state = StreakState(
       seeded: true,
