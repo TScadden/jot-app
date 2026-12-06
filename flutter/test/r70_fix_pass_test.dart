@@ -177,7 +177,7 @@ void main() {
     final now = DateTime.now();
     final today = _ds(DateTime(now.year, now.month, now.day));
     final todayDate = DateTime.parse(today);
-    String prior(int n) => _ds(todayDate.subtract(Duration(days: n)));
+    String prior(int n) => _ds(calendarDaysBefore(todayDate, n));
 
     // 28 baseline days before today: sleep 480, HRV 40, RHR 60.
     await store.mergeRefresh([

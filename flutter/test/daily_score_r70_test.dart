@@ -12,6 +12,7 @@ import 'package:tabs_lab/src/features/home/daily_score_screen.dart';
 import 'package:tabs_lab/src/features/home/daily_score_vocabulary.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'test_helpers.dart';
 
 /// In-memory fake for the store's storage functions.
 class _FakeStore {
@@ -36,7 +37,7 @@ String _ds(DateTime d) =>
 List<String> _priorDates(String anchor, int count) {
   final a = DateTime.parse(anchor);
   return [
-    for (var i = count; i >= 1; i--) _ds(a.subtract(Duration(days: i))),
+    for (var i = count; i >= 1; i--) _ds(calendarDaysBefore(a, i)),
   ];
 }
 

@@ -109,7 +109,7 @@ class _CaptureBackend extends TabsBackend {
           nickname: 'Dad',
           tag: '12345',
           category: 'medications',
-          readAt: DateTime.now().subtract(const Duration(days: 1)),
+          readAt: calendarDaysBefore(DateTime.now(), 1),
         ),
       ];
 }

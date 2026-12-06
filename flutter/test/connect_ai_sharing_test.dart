@@ -470,7 +470,7 @@ void main() {
           nickname: 'Dad',
           tag: '00001',
           category: 'medications',
-          readAt: now.subtract(const Duration(days: 1)),
+          readAt: calendarDaysBefore(now, 1),
         ),
         ShareLastReadDto(
           recipientId: 'f1',

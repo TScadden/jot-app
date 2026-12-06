@@ -43,7 +43,7 @@ DateTime get _now => DateTime.now();
 int get _pastMs =>
     DateTime.now().subtract(const Duration(minutes: 5)).millisecondsSinceEpoch;
 String get _today => day(_now);
-String daysAgo(int n) => day(_now.subtract(Duration(days: n)));
+String daysAgo(int n) => day(calendarDaysBefore(_now, n));
 
 /// In-memory secure-storage backing for the plan store / cache.
 class MemoryStore {
@@ -458,7 +458,7 @@ void main() {
     test('yesterday\'s "Took …" entry does not leak into today', () {
       final data = build(entries: [
         entry('10', '8', 'Took Ivabradine 7.5 mg',
-            _now.subtract(const Duration(days: 1))),
+            calendarDaysBefore(_now, 1)),
       ]);
       expect(data.items.single.status, DoseStatus.pending);
     });

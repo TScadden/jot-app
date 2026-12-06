@@ -9,6 +9,7 @@ import 'package:tabs_lab/src/data/health_history_queries.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
 import 'package:tabs_lab/src/features/heart/heart_screen.dart';
+import 'test_helpers.dart';
 
 /// HC read hardening (founder defect #3) — regression tests:
 /// - the Heart screen bounds its HR read: a wedged channel surfaces
@@ -170,8 +171,8 @@ class PartialQueriesFakeHc extends HealthConnectService {
     lastPartialErrorCode = 'SLEEP_HISTORY_PARTIAL';
     lastReadErrorDetails = 'IOException';
     final now = DateTime.now();
-    final y = DateTime(now.year, now.month, now.day)
-        .subtract(const Duration(days: 1));
+    final y =
+        calendarDaysBefore(DateTime(now.year, now.month, now.day), 1);
     final ds = '${y.year.toString().padLeft(4, '0')}-'
         '${y.month.toString().padLeft(2, '0')}-'
         '${y.day.toString().padLeft(2, '0')}';

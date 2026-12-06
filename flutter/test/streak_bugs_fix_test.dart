@@ -1068,13 +1068,13 @@ void main() {
       final now = DateTime.now();
       final today = tabsDayStr(now);
       final yesterday = streakDayStr(
-        DateTime.parse(today).subtract(const Duration(days: 1)),
+        calendarDaysBefore(DateTime.parse(today), 1),
       );
       Set<String> runEndingRel(String endDay, int length) {
         final end = DateTime.parse(endDay);
         return {
           for (var i = 0; i < length; i++)
-            streakDayStr(end.subtract(Duration(days: i))),
+            streakDayStr(calendarDaysBefore(end, i)),
         };
       }
 

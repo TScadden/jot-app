@@ -122,7 +122,7 @@ void main() {
   group('habits: pure streak/date helpers (mirror native)', () {
     test('isHabitCheckedToday honors only today', () {
       final today = _dayStr(_today());
-      final yesterday = _dayStr(_today().subtract(const Duration(days: 1)));
+      final yesterday = _dayStr(calendarDaysBefore(_today(), 1));
       expect(
           isHabitCheckedToday(
               HabitDto(id: 'a', title: 'x', logs: [today])),
@@ -140,14 +140,14 @@ void main() {
     test('habitStreak counts consecutive days ending today', () {
       final t = _today();
       final logs = [0, 1, 2]
-          .map((b) => _dayStr(t.subtract(Duration(days: b))))
+          .map((b) => _dayStr(calendarDaysBefore(t, b)))
           .toList();
       expect(habitStreak(logs), 3);
     });
 
     test('habitStreak stays alive when ending yesterday', () {
       final t = _today();
-      final logs = [1, 2].map((b) => _dayStr(t.subtract(Duration(days: b)))).toList();
+      final logs = [1, 2].map((b) => _dayStr(calendarDaysBefore(t, b))).toList();
       expect(habitStreak(logs), 2);
     });
 
@@ -156,17 +156,17 @@ void main() {
       expect(
           habitStreak([
             _dayStr(t),
-            _dayStr(t.subtract(const Duration(days: 2)))
+            _dayStr(calendarDaysBefore(t, 2))
           ]),
           1);
-      expect(habitStreak([_dayStr(t.subtract(const Duration(days: 5)))]), 0);
+      expect(habitStreak([_dayStr(calendarDaysBefore(t, 5))]), 0);
       expect(habitStreak([]), 0);
       expect(habitStreak(['not-a-date']), 0);
     });
 
     test('habitDayMarks: 7 marks, last is today, flags match logs', () {
       final t = _today();
-      final logs = [_dayStr(t), _dayStr(t.subtract(const Duration(days: 3)))];
+      final logs = [_dayStr(t), _dayStr(calendarDaysBefore(t, 3))];
       final marks = habitDayMarks(logs);
       expect(marks, hasLength(7));
       expect(marks.last.isToday, isTrue);
@@ -180,10 +180,10 @@ void main() {
     test('overallHabitStreak uses the intersection of log sets', () {
       final t = _today();
       final shared = [0, 1]
-          .map((b) => _dayStr(t.subtract(Duration(days: b))))
+          .map((b) => _dayStr(calendarDaysBefore(t, b)))
           .toList();
       final habits = [
-        HabitDto(id: 'a', title: 'A', logs: [...shared, _dayStr(t.subtract(const Duration(days: 4)))]),
+        HabitDto(id: 'a', title: 'A', logs: [...shared, _dayStr(calendarDaysBefore(t, 4))]),
         HabitDto(id: 'b', title: 'B', logs: shared),
       ];
       expect(overallHabitStreak(habits), 2);

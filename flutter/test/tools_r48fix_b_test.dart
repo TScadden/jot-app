@@ -102,7 +102,7 @@ class _KmFixHc extends HealthConnectService {
   final Set<String> _sampleFailedOnce = {};
 
   String get _today => _key(DateTime.now());
-  String get _yesterday => _key(DateTime.now().subtract(const Duration(days: 1)));
+  String get _yesterday => _key(calendarDaysBefore(DateTime.now(), 1));
 
   @override
   Future<bool> isConnected() async => true;
@@ -283,9 +283,9 @@ void main() {
       final now = DateTime.now();
       final recentOnly = {
         for (var i = 0; i < 3; i++)
-          _key(now.subtract(Duration(days: i))): 450,
+          _key(calendarDaysBefore(now, i)): 450,
       };
-      final preHistory = _key(now.subtract(const Duration(days: 6)));
+      final preHistory = _key(calendarDaysBefore(now, 6));
       // History is NOT empty (recent nights exist) — the old global
       // guard missed exactly this — but the selected date's window
       // holds no real night, so there is no debt to report.
@@ -293,7 +293,7 @@ void main() {
       expect(sleepDebtMinsOrNull(const {}, _key(now)), isNull);
       expect(
         sleepDebtMinsOrNull(recentOnly,
-            _key(now.subtract(const Duration(days: 30)))),
+            _key(calendarDaysBefore(now, 30))),
         isNull,
       );
     });
@@ -302,17 +302,17 @@ void main() {
       final now = DateTime.now();
       final ten7h = {
         for (var i = 0; i < 10; i++)
-          _key(now.subtract(Duration(days: i))): 420,
+          _key(calendarDaysBefore(now, i)): 420,
       };
       expect(sleepDebtMinsOrNull(ten7h, _key(now)), -600);
       final ten8h = {
         for (var i = 0; i < 10; i++)
-          _key(now.subtract(Duration(days: i))): 480,
+          _key(calendarDaysBefore(now, i)): 480,
       };
       // A real 0 debt (data present) is 0, not null.
       expect(sleepDebtMinsOrNull(ten8h, _key(now)), 0);
       // Surplus over 8h capped at 1.5h of credit (existing math).
-      final d1 = _key(now.subtract(const Duration(days: 1)));
+      final d1 = _key(calendarDaysBefore(now, 1));
       final d2 = _key(now);
       expect(sleepDebtMinsOrNull({d1: 420, d2: 600}, d2), 0);
       // A single real 7h night on the selected date → 1h of debt.
@@ -325,8 +325,8 @@ void main() {
       final now = DateTime.now();
       final minutes = <String, int?>{
         _key(now): 450,
-        _key(now.subtract(const Duration(days: 1))): 450,
-        _key(now.subtract(const Duration(days: 2))): 450,
+        _key(calendarDaysBefore(now, 1)): 450,
+        _key(calendarDaysBefore(now, 2)): 450,
       };
       await _pump(
         tester,
@@ -423,7 +423,7 @@ void main() {
           healthConnect: hc,
         ),
       );
-      final yesterday = DateTime.now().subtract(const Duration(days: 1));
+      final yesterday = calendarDaysBefore(DateTime.now(), 1);
       final yesterdayKey = _key(yesterday);
 
       // First selection of yesterday: the HR-sample read fails, so
@@ -457,7 +457,7 @@ void main() {
           healthConnect: hc,
         ),
       );
-      final yesterday = DateTime.now().subtract(const Duration(days: 1));
+      final yesterday = calendarDaysBefore(DateTime.now(), 1);
       final yesterdayKey = _key(yesterday);
 
       // First selection of yesterday: the HR read is partial (real

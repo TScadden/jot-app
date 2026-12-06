@@ -15,6 +15,7 @@ import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/home/daily_score_circle.dart';
 import 'package:tabs_lab/src/features/home/daily_score_screen.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
+import 'test_helpers.dart';
 
 /// Daily Score refresh (founder direction, Oct 20, 2026) — the
 /// user-initiated exception to write-once scoring:
@@ -71,7 +72,7 @@ String _ds(DateTime d) =>
 List<String> _priorDates(String anchor, int count) {
   final a = DateTime.parse(anchor);
   return [
-    for (var i = count; i >= 1; i--) _ds(a.subtract(Duration(days: i))),
+    for (var i = count; i >= 1; i--) _ds(calendarDaysBefore(a, i)),
   ];
 }
 
@@ -793,7 +794,7 @@ void main() {
       final today = todayStr();
       final fake = _FakeStore();
       final store = await seedAllMetrics(fake,
-          lastPrior: _ds(DateTime.now().subtract(const Duration(days: 1))));
+          lastPrior: _ds(calendarDaysBefore(DateTime.now(), 1)));
       await store.mergeRefresh([
         DailyBiometrics(date: today, sleepMinutes: 420),
       ]);
@@ -809,7 +810,7 @@ void main() {
       final today = todayStr();
       final fake = _FakeStore();
       final store = await seedAllMetrics(fake,
-          lastPrior: _ds(DateTime.now().subtract(const Duration(days: 1))));
+          lastPrior: _ds(calendarDaysBefore(DateTime.now(), 1)));
       await store.mergeRefresh([
         DailyBiometrics(
             date: today,
@@ -841,10 +842,10 @@ void main() {
         'what the store holds at its first post-day run', () async {
       final today = todayStr();
       final yesterday =
-          _ds(DateTime.now().subtract(const Duration(days: 1)));
+          _ds(calendarDaysBefore(DateTime.now(), 1));
       final fake = _FakeStore();
       final store = await seedAllMetrics(fake,
-          lastPrior: _ds(DateTime.now().subtract(const Duration(days: 2))));
+          lastPrior: _ds(calendarDaysBefore(DateTime.now(), 2)));
       // Yesterday: sleep only, forever (the Oct 10/12 shape).
       await store.mergeRefresh([
         DailyBiometrics(date: yesterday, sleepMinutes: 480),

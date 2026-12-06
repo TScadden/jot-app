@@ -479,7 +479,7 @@ void main() {
             return <Map<String, Object>>[
               for (var i = 6; i >= 0; i--)
                 () {
-                  final day = today.subtract(Duration(days: i));
+                  final day = calendarDaysBefore(today, i);
                   final endMs =
                       DateTime(day.year, day.month, day.day, 8)
                           .millisecondsSinceEpoch;
