@@ -4,16 +4,6 @@ import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 
-/// Intraday gate harness (Dec 4, 2026): mock the Health Connect method
-/// channel to fail fast with the same UNAVAILABLE [PlatformException]
-/// the heart_sleep_capture harness throws (implementer deviation 2,
-/// generalized). The Home score chain's background capture builds its
-/// own service over the real channel, whose calls never answer in a
-/// test harness; under the day-granular SEQUENTIAL spike-summary walk
-/// those reads can only resolve by their per-window timeouts, leaving
-/// timers pending past disposal. Fail-fast replies complete each read
-/// immediately — the already-declared-unavailable-bridge world these
-/// harnesses' probes model. Call from setUp; unregisters on tearDown.
 /// [n] calendar days before [from], at the same wall-clock time
 /// (A2 test health, Dec 2026 — the A1 test-side annex's shared fix).
 /// Built by calendar construction, never `from.subtract(Duration(days:
@@ -31,6 +21,16 @@ DateTime calendarDaysBefore(DateTime from, int n) => DateTime(
       from.microsecond,
     );
 
+/// Intraday gate harness (Dec 4, 2026): mock the Health Connect method
+/// channel to fail fast with the same UNAVAILABLE [PlatformException]
+/// the heart_sleep_capture harness throws (implementer deviation 2,
+/// generalized). The Home score chain's background capture builds its
+/// own service over the real channel, whose calls never answer in a
+/// test harness; under the day-granular SEQUENTIAL spike-summary walk
+/// those reads can only resolve by their per-window timeouts, leaving
+/// timers pending past disposal. Fail-fast replies complete each read
+/// immediately — the already-declared-unavailable-bridge world these
+/// harnesses' probes model. Call from setUp; unregisters on tearDown.
 void mockHealthConnectUnavailable() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel(HealthConnectService.channelName);
