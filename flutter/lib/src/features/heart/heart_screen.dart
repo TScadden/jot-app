@@ -9,6 +9,7 @@ import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/heart_data.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
+import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/features/connections/connections_screen.dart';
 import 'package:tabs_lab/src/features/connections/health_connect_disclosure.dart';
 import 'package:tabs_lab/src/features/home/hc_repair_card.dart';
@@ -130,6 +131,12 @@ class HeartScreen extends StatefulWidget {
   /// seeds its first paint from (Heart store-first fix).
   final HealthHistoryStore? historyStore;
 
+  /// Injectable for tests; defaults to the shared
+  /// [HeartDaySeriesStore] — the per-day local raw-series store
+  /// the instant-load paint and delta reads key off (Heart
+  /// Instant Load, Dec 6, 2026).
+  final HeartDaySeriesStore? seriesStore;
+
   /// Test seam: the date the screen opens on. Production leaves it
   /// null and the screen opens on today, exactly as before.
   final DateTime? initialDate;
@@ -162,6 +169,7 @@ class HeartScreen extends StatefulWidget {
     this.healthConnectService,
     this.cache,
     this.historyStore,
+    this.seriesStore,
     this.initialDate,
     this.onShowSleep,
     this.staleCaptureTrigger,
@@ -176,6 +184,20 @@ class _HeartScreenState extends State<HeartScreen> {
   late final HealthConnectService _service;
   late final HeartDataCache _cache;
   late final HealthHistoryStore _store;
+  late final HeartDaySeriesStore _seriesStore;
+
+  /// Heart Instant Load (Dec 6, 2026) — the overlap a delta
+  /// read re-reads behind the day's watermark: small enough to
+  /// keep the delta tiny, large enough to catch the samples a
+  /// Fitbit sync lands slightly out of order at the seam.
+  static const Duration deltaOverlap = Duration(minutes: 15);
+
+  /// Per-date Health Connect minute aggregates fetched for the
+  /// pattern chart while the date has no local raw series
+  /// (ACCEPTANCE D). Chart-only: never a card value. An entry
+  /// is dropped the moment real samples for the date land —
+  /// the series replaces the buckets in the same painter.
+  final Map<String, List<HrMinuteBucket>> _chartBucketsByDate = {};
 
   bool? _connected; // null = first check not landed yet
   bool _requesting = false;
@@ -311,6 +333,17 @@ class _HeartScreenState extends State<HeartScreen> {
       _data = cached;
       return;
     }
+    // Heart Instant Load (Dec 6, 2026) — the day-series store's
+    // persisted series is the next seed: a real series with
+    // detail (chart, averages, spike list) beats the summary
+    // seed, and it is what the capture walk keeps current
+    // behind this screen. An EMPTY series paints nothing extra
+    // (B4) — the summary seed below still stands.
+    final series = _seriesStore.peekDay(_dateStr);
+    if (series != null && series.samples.isNotEmpty) {
+      _data = HeartDayData.fromSamples(series.samples);
+      return;
+    }
     final seed = _storeSeedFor(_dateStr, _storeRow);
     if (seed != null) {
       _data = seed;
@@ -412,6 +445,7 @@ class _HeartScreenState extends State<HeartScreen> {
     _service = widget.healthConnectService ?? HealthConnectService();
     _cache = widget.cache ?? HeartDataCache.instance;
     _store = widget.historyStore ?? HealthHistoryStore.instance;
+    _seriesStore = widget.seriesStore ?? HeartDaySeriesStore.instance;
     _selectedDate = widget.initialDate ?? _now();
     // Instant first paint from local sources (memory): the cache's
     // series, or the history store's summary for the date — the
@@ -426,6 +460,7 @@ class _HeartScreenState extends State<HeartScreen> {
 
   Future<void> _init() async {
     await _cache.clearIfOwnerMismatch(widget.email);
+    await _seriesStore.clearIfOwnerMismatch(widget.email);
     if (_data == null) {
       await _cache.warmFromDisk(currentEmail: widget.email);
     }
@@ -449,6 +484,22 @@ class _HeartScreenState extends State<HeartScreen> {
         // stamp is readable — re-evaluate the F6 stale trigger
         // against it (no-op once fired, or while fresh).
         _maybeTriggerStaleCapture();
+        final d = _data;
+        if (d == null || d.storedSummaryOnly || d.samples.isEmpty) {
+          setState(() {
+            _seedFromLocalSources();
+            _lastSyncAt = _effectiveLastSyncAt() ?? _lastSyncAt;
+          });
+        }
+      }),
+    );
+    // Heart Instant Load (Dec 6, 2026) — the day-series store
+    // warms concurrently the same way: when it lands, a
+    // seed-only screen upgrades to the persisted series (the
+    // cold-open paint path — the summary seed never blocks it).
+    unawaited(
+      _seriesStore.warmFromDisk(currentEmail: widget.email).then((_) {
+        if (!mounted) return;
         final d = _data;
         if (d == null || d.storedSummaryOnly || d.samples.isEmpty) {
           setState(() {
@@ -595,6 +646,65 @@ class _HeartScreenState extends State<HeartScreen> {
         return;
       }
     }
+    // Heart Instant Load (Dec 6, 2026) — the day-series store
+    // decides before any read is considered. A COMPLETE day
+    // (finished, read clean end to end once) paints from its
+    // persisted series and is never re-read — not even by the
+    // refresh button (ACCEPTANCE C1). A fresh TODAY series
+    // (watermark inside the cache's own fresh window) paints
+    // with no read. Anything else with a series falls through
+    // to the read below, which becomes a bounded DELTA read
+    // off the series' watermark instead of a full-day read.
+    //
+    // The decision reads MEMORY only (peekDay): the store's
+    // disk→memory step is the warm's job (_init, and every
+    // capture), never this load's — a slow or wedged storage
+    // read must not gate the load (the _init doctrine). A load
+    // that runs before the warm lands behaves exactly like
+    // the pre-package screen, and its terminal persist
+    // populates the store for the next open.
+    final series = _seriesStore.peekDay(dateStr);
+    if (series != null && series.complete) {
+      if (mounted && dateStr == _dateStr) {
+        setState(() {
+          if (series.samples.isNotEmpty) {
+            _data = HeartDayData.fromSamples(series.samples);
+            if (_noReadingsDateStr == dateStr) {
+              _noReadingsDateStr = null;
+            }
+          } else {
+            // Examined and honestly empty: the Juno §1b mark.
+            // A summary seed, when one is on screen, stands —
+            // its values are real stored data.
+            _noReadingsDateStr = dateStr;
+          }
+          if (_failedDateStr == dateStr) _failedDateStr = null;
+          _storeRow = _store.peekDay(dateStr);
+          _lastSyncAt = _effectiveLastSyncAt();
+          _error = null;
+        });
+      }
+      return;
+    }
+    final seriesFresh = series != null &&
+        series.samples.isNotEmpty &&
+        dateStr == _fmtDate(_now()) &&
+        DateTime.now().millisecondsSinceEpoch -
+                series.coveredThroughMs <
+            HeartDataCache.freshWindow.inMilliseconds;
+    if (seriesFresh && !force) {
+      if (mounted && dateStr == _dateStr) {
+        setState(() {
+          _data = HeartDayData.fromSamples(series.samples);
+          if (_failedDateStr == dateStr) _failedDateStr = null;
+          if (_noReadingsDateStr == dateStr) _noReadingsDateStr = null;
+          _storeRow = _store.peekDay(dateStr);
+          _lastSyncAt = _effectiveLastSyncAt();
+          _error = null;
+        });
+      }
+      return;
+    }
     _inFlightDates.add(dateStr);
     if (mounted) {
       // Repaint for the spinner strip (derived from _inFlightDates);
@@ -610,7 +720,44 @@ class _HeartScreenState extends State<HeartScreen> {
     int? windowsLanded;
     int? windowsMissing;
     int? readElapsedMs;
+    int? readCoveredThroughMs;
+    DateTime? loadDayStart;
     var threw = false;
+    // Delta bounds (ACCEPTANCE C2): with a persisted series,
+    // the read covers only [watermark − overlap, day end] —
+    // for today, [.., now]. The reader slices the span with
+    // the same window discipline as a full read; a complete
+    // day never reaches this path (it returned above).
+    int? deltaFromMs;
+    int? deltaUntilMs;
+    if (series != null) {
+      final partsD = dateStr.split('-');
+      final loadDay = DateTime(int.parse(partsD[0]),
+          int.parse(partsD[1]), int.parse(partsD[2]));
+      final dayStartMs = loadDay.millisecondsSinceEpoch;
+      var from =
+          series.coveredThroughMs - deltaOverlap.inMilliseconds;
+      if (from < dayStartMs) from = dayStartMs;
+      deltaFromMs = from;
+      deltaUntilMs = dateStr == _fmtDate(_now())
+          ? DateTime.now().millisecondsSinceEpoch
+          : DateTime(loadDay.year, loadDay.month, loadDay.day + 1)
+              .millisecondsSinceEpoch;
+    }
+    // Chart aggregates (ACCEPTANCE D): a series-less day with
+    // a stored summary — the founder's stuck state — paints
+    // its chart from ONE aggregate call while the raw read
+    // runs behind it.
+    if (series == null &&
+        !_cache.hasSeries(dateStr) &&
+        _storeSeedFor(dateStr, _store.peekDay(dateStr)) != null) {
+      final partsA = dateStr.split('-');
+      unawaited(_fetchChartBuckets(
+        dateStr,
+        DateTime(int.parse(partsA[0]), int.parse(partsA[1]),
+            int.parse(partsA[2])),
+      ));
+    }
     try {
       // Intraday heart-read fix (Dec 4, 2026) — this load reads
       // through the CHUNKED day-reader (health_connect_service):
@@ -641,10 +788,23 @@ class _HeartScreenState extends State<HeartScreen> {
       final parts = dateStr.split('-');
       final dayStart = DateTime(
           int.parse(parts[0]), int.parse(parts[1]), int.parse(parts[2]));
+      loadDayStart = dayStart;
       final outcome = await _service.readHrDayChunked(
         day: dayStart,
+        fromMs: deltaFromMs,
+        untilMs: deltaUntilMs,
         onProgress: (accumulated, ledger) {
           if (!mounted) return;
+          // Heart Instant Load (ACCEPTANCE E2): a delta load
+          // over a painted series does NOT re-derive the day
+          // per window — the local data is already on screen
+          // and the terminal apply below swaps the merged
+          // result in once. (The base series lives in the
+          // day-series store, not the cache this callback
+          // merges over, so painting from it here would also
+          // be wrong.) A delta over an EMPTY base still fills
+          // progressively, like a first read.
+          if (series != null && series.samples.isNotEmpty) return;
           if (ledger.landed > 0) _landedLoadDates.add(dateStr);
           if (dateStr != _dateStr) return;
           // Merge over the seed exactly as the terminal apply
@@ -661,6 +821,9 @@ class _HeartScreenState extends State<HeartScreen> {
           setState(() {
             if (merged.isNotEmpty) {
               _data = HeartDayData.fromSamples(merged);
+              // Real samples are painting: the chart aggregates
+              // for this date stand down (ACCEPTANCE D2).
+              _chartBucketsByDate.remove(dateStr);
             }
             // Juno Ruling 2: while the load is still in flight
             // with partial data landed and a window already
@@ -682,8 +845,33 @@ class _HeartScreenState extends State<HeartScreen> {
       windowsLanded = outcome.windowsLanded;
       windowsMissing = outcome.windowsMissing;
       readElapsedMs = outcome.elapsedMs;
+      readCoveredThroughMs = outcome.coveredThroughMs;
     } catch (_) {
       threw = true;
+    }
+    // The read's OWN samples, before the delta merge below —
+    // the day-series persist consumes exactly what was read.
+    final readRaw = raw;
+    if (series != null) {
+      // Delta terminal merge: the persisted series is the
+      // base, the delta's samples win per timestamp — the
+      // same merge the cache apply performs, over the store
+      // that actually holds this date's series. The merge
+      // runs even when the delta landed ZERO samples: the
+      // terminal classification below judges the MERGED day,
+      // so a partial-empty delta over a non-empty stored
+      // series is a partial read WITH data (counts as a sync,
+      // the Juno J4 partial line over the painted series —
+      // Vera C-1), never the §1/§2 failure path; a
+      // partial-empty delta over an EMPTY base still merges
+      // to empty and keeps the Condition 1c failure path
+      // exactly as before.
+      final byTime = <int, HrSample>{
+        for (final s in series.samples) s.timeMs: s,
+        for (final s in raw) s.timeMs: s,
+      };
+      raw = byTime.values.toList()
+        ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
     }
     // A hard failure must NOT stamp the cache's lastSyncAt —
     // "Synced just now" over a failed load is founder defect #3 —
@@ -711,9 +899,12 @@ class _HeartScreenState extends State<HeartScreen> {
     HeartDayData data;
     if (threw) {
       // Keep whatever local data the date already has — the cache's
-      // series or the store seed — instead of swapping in empties.
-      data =
-          _cache.snapshot(dateStr) ??
+      // series, the day-series store's series, or the store seed —
+      // instead of swapping in empties.
+      data = _cache.snapshot(dateStr) ??
+          (series != null && series.samples.isNotEmpty
+              ? HeartDayData.fromSamples(series.samples)
+              : null) ??
           _storeSeedFor(dateStr, _store.peekDay(dateStr)) ??
           HeartDayData.empty;
     } else {
@@ -724,6 +915,27 @@ class _HeartScreenState extends State<HeartScreen> {
         succeeded: countsAsSync,
       );
       if (countsAsSync) unawaited(_cache.persist());
+      // Heart Instant Load (Dec 6, 2026) — persist what this
+      // load read into the day-series store, so the next open
+      // paints locally and reads only a delta. Runs on every
+      // landed outcome (clean, partial-with-samples, honest
+      // empty); a thrown read read nothing and persists
+      // nothing.
+      if (loadDayStart != null) {
+        unawaited(_persistSeriesAfterLoad(
+          dateStr: dateStr,
+          dayStart: loadDayStart,
+          readSamples: readRaw,
+          coveredThroughMs: readCoveredThroughMs,
+          clean: errCode == null &&
+              partialCode == null &&
+              (windowsMissing ?? 0) == 0,
+          wasDelta: series != null,
+        ));
+      }
+      // Real samples landed for the date: chart aggregates
+      // stand down (ACCEPTANCE D2).
+      if (raw.isNotEmpty) _chartBucketsByDate.remove(dateStr);
       // A failed (or honestly empty) apply with nothing cached
       // falls back to the store seed for THIS date, so stored data
       // stays on screen behind the Juno §1 stale state.
@@ -806,6 +1018,79 @@ class _HeartScreenState extends State<HeartScreen> {
     });
   }
 
+  /// Heart Instant Load (Dec 6, 2026) — persists a landed
+  /// load's read into the day-series store (ACCEPTANCE B/C).
+  /// A clean FULL read replaces the day (a finished day is
+  /// marked complete and never re-read; today's coverage caps
+  /// at the read's own moment). Anything else merges the
+  /// read's samples and advances the watermark only to the
+  /// reader's vouched clean-prefix bound. Best-effort by
+  /// design: persistence is a speed-up, never a load failure.
+  Future<void> _persistSeriesAfterLoad({
+    required String dateStr,
+    required DateTime dayStart,
+    required List<HrSample> readSamples,
+    required int? coveredThroughMs,
+    required bool clean,
+    required bool wasDelta,
+  }) async {
+    try {
+      final dayEndMs =
+          DateTime(dayStart.year, dayStart.month, dayStart.day + 1)
+              .millisecondsSinceEpoch;
+      final isToday = dateStr == _fmtDate(_now());
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      if (!wasDelta && clean) {
+        await _seriesStore.writeDay(
+          dateStr: dateStr,
+          samples: readSamples,
+          coveredThroughMs: isToday
+              ? math.min(coveredThroughMs ?? dayEndMs, nowMs)
+              : dayEndMs,
+          complete: !isToday,
+          ownerEmail: widget.email,
+        );
+      } else {
+        final cov = coveredThroughMs;
+        await _seriesStore.mergeDay(
+          dateStr: dateStr,
+          samples: readSamples,
+          coveredThroughMs:
+              cov == null ? null : (isToday ? math.min(cov, nowMs) : cov),
+          ownerEmail: widget.email,
+        );
+      }
+    } catch (_) {
+      // The read paths remain the fallback, exactly as before.
+    }
+  }
+
+  /// Heart Instant Load (Dec 6, 2026) — fetches the day's
+  /// Health Connect minute aggregates for the pattern chart
+  /// while the day has no local raw series (ACCEPTANCE D).
+  /// One bounded call; the buckets paint ONLY the chart and
+  /// are dropped the moment real samples for the date land.
+  Future<void> _fetchChartBuckets(
+      String dateStr, DateTime dayStart) async {
+    if (_chartBucketsByDate.containsKey(dateStr)) return;
+    try {
+      final outcome = await _service.readHrMinuteAggregates(
+        startMs: dayStart.millisecondsSinceEpoch,
+        endMs: DateTime(dayStart.year, dayStart.month, dayStart.day + 1)
+            .millisecondsSinceEpoch,
+      );
+      if (outcome.failed || outcome.value.isEmpty) return;
+      _chartBucketsByDate[dateStr] = outcome.value;
+      if (!mounted) return;
+      if (dateStr == _dateStr && (_data?.samples.isEmpty ?? true)) {
+        setState(() {});
+      }
+    } catch (_) {
+      // Chart aggregates are an enhancement; the read path
+      // and the summary seed stand without them.
+    }
+  }
+
   Future<void> _pickDate() async {
     final today = _now();
     // Calendar −180 days (A1 M1), not elapsed: across a
@@ -839,6 +1124,25 @@ class _HeartScreenState extends State<HeartScreen> {
       _seedFromLocalSources();
       _lastSyncAt = _effectiveLastSyncAt();
     });
+    // Heart Instant Load (Dec 6, 2026) — the picked date's
+    // persisted series may exist on disk without being in
+    // memory yet (the warm eager-loads only today/yesterday):
+    // pull it in the background and upgrade a seed-only paint
+    // when it lands, the warm-upgrade pattern from _init. The
+    // load below is never gated on it.
+    final pickedStr = _dateStr;
+    unawaited(
+      _seriesStore.readDay(pickedStr).then((_) {
+        if (!mounted || _dateStr != pickedStr) return;
+        final d = _data;
+        if (d == null || d.storedSummaryOnly || d.samples.isEmpty) {
+          setState(() {
+            _seedFromLocalSources();
+            _lastSyncAt = _effectiveLastSyncAt() ?? _lastSyncAt;
+          });
+        }
+      }),
+    );
     // Per-date in-flight tracking: this starts the picked date's
     // OWN load even when another date's load is still pending —
     // the old single-flag guard dropped this call entirely.
@@ -1811,7 +2115,17 @@ class _HeartScreenState extends State<HeartScreen> {
                 // the day peak preserved exactly) instead of the
                 // full raw series. Cards and spike math above keep
                 // the raw series — see downsampleHrForChart.
-                samples: downsampleHrForChart(data.samples, 512),
+                //
+                // Heart Instant Load (Dec 6, 2026): with no raw
+                // series yet, the chart paints Health Connect's
+                // minute aggregates instead (hrBucketChartPoints
+                // — every plotted value a statistic HC computed
+                // from the minute's real samples). Chart-only:
+                // no card value ever derives from the buckets.
+                samples: data.samples.isNotEmpty
+                    ? downsampleHrForChart(data.samples, 512)
+                    : hrBucketChartPoints(
+                        _chartBucketsByDate[_dateStr] ?? const []),
                 date: _selectedDate,
                 use24Hour: MediaQuery.of(context).alwaysUse24HourFormat,
               ),
@@ -1820,8 +2134,12 @@ class _HeartScreenState extends State<HeartScreen> {
           // Juno §3 — stored-summary-only marker, directly under
           // the chart area: the summary above is real stored data,
           // but the chart has no intraday series to draw for this
-          // day. Never shown when a series is present.
-          if (data.storedSummaryOnly) ...[
+          // day. Never shown when a series is present. Heart
+          // Instant Load: also never shown while aggregate
+          // buckets are painting the chart — the line's claim
+          // ("chart detail isn't available") would be false.
+          if (data.storedSummaryOnly &&
+              (_chartBucketsByDate[_dateStr]?.isEmpty ?? true)) ...[
             const SizedBox(height: 8),
             Text(
               heartChartSummaryOnlyMessage,

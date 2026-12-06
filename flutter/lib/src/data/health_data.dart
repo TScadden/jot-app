@@ -30,6 +30,30 @@ class HrSample {
   const HrSample({required this.timeMs, required this.bpm});
 }
 
+/// One minute of heart-rate aggregates from the Health Connect
+/// query layer (Heart Instant Load package, Dec 6, 2026):
+/// [avgBpm] / [minBpm] / [maxBpm] are Health Connect's own
+/// BPM_AVG / BPM_MIN / BPM_MAX over the minute starting at
+/// [timeMs]. CHART-ONLY data: no card value, average, or spike
+/// figure is ever derived from buckets — a bucket average is a
+/// different statistic from the sample mean, and spike math
+/// needs the raw series. Buckets paint the pattern chart while
+/// a day has no local raw series; the raw series replaces them
+/// the moment it lands.
+class HrMinuteBucket {
+  final int timeMs; // epoch millis, bucket start
+  final double avgBpm;
+  final int minBpm;
+  final int maxBpm;
+
+  const HrMinuteBucket({
+    required this.timeMs,
+    required this.avgBpm,
+    required this.minBpm,
+    required this.maxBpm,
+  });
+}
+
 /// Per-day heart-rate summary — port of native `DailyHeartRateSummary`
 /// (minus the event list, which no snapshot UI consumes).
 class DailyHrSummary {

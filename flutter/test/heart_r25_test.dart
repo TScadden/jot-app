@@ -4,6 +4,7 @@ import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/heart_data.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
+import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/features/heart/heart_screen.dart';
 import 'package:tabs_lab/src/features/heart/heart_spike_review_screen.dart';
 
@@ -320,6 +321,7 @@ void main() {
           email: 'a@b.c',
           healthConnectService: hc,
           cache: HeartDataCache.instance,
+          seriesStore: HeartDaySeriesStore.testInstance(),
         ),
       ));
       await tester.pumpAndSettle();

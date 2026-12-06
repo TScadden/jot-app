@@ -92,6 +92,13 @@ class HeartDataCache {
     return !diff.isNegative && diff <= freshWindow;
   }
 
+  /// True when a series for [dateStr] is held in memory —
+  /// a containsKey probe only, no derivation (Heart Instant
+  /// Load, Dec 6, 2026: the Heart screen asks this before
+  /// spending an aggregate chart fetch on a date the cache
+  /// already paints).
+  bool hasSeries(String dateStr) => _byDate.containsKey(dateStr);
+
   String? _ownerEmail;
   String? get ownerEmail => _ownerEmail;
 

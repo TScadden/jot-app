@@ -9,6 +9,35 @@ import 'package:tabs_lab/src/data/health_data.dart';
 /// binary and the gate would miss (Vera F-2).
 const String heartScreenFixMarker = 'heartScreenFixV1';
 
+/// Ship marker (Heart Instant Load, Dec 6, 2026) — the string
+/// the ship gate greps for in every ABI's libapp.so to prove
+/// the instant-load fix (local day-series store, delta reads,
+/// query-layer chart aggregates) is in the built AAB.
+/// REFERENCED from reachable code — heart_day_series_store.dart
+/// writes it as the persisted index's format tag on every
+/// persist, so it cannot be tree-shaken out.
+const String heartInstantLoadMarker = 'heart_instant_load_v1';
+
+/// Chart points synthesized from Health Connect minute
+/// aggregates (Heart Instant Load, Dec 6, 2026): per bucket,
+/// the average at the bucket start, then the bucket max, then
+/// the bucket min — every plotted value is a statistic Health
+/// Connect itself computed from that minute's real samples;
+/// nothing is interpolated and no value is invented. Feeds
+/// ONLY the pattern chart's painter while a day has no local
+/// raw series; the raw series replaces these points the
+/// moment it lands, and no card value, average, or spike
+/// figure is ever derived from them.
+List<HrSample> hrBucketChartPoints(List<HrMinuteBucket> buckets) {
+  final out = <HrSample>[];
+  for (final b in buckets) {
+    out.add(HrSample(timeMs: b.timeMs, bpm: b.avgBpm.round()));
+    out.add(HrSample(timeMs: b.timeMs + 20000, bpm: b.maxBpm));
+    out.add(HrSample(timeMs: b.timeMs + 40000, bpm: b.minBpm));
+  }
+  return out;
+}
+
 /// Round 25 — pure logic for the Heart screen, ported from the native
 /// Heart screen's OWN code paths (not the weekly-snapshot summary):
 ///

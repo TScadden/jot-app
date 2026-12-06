@@ -11,6 +11,7 @@ import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_repository.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
+import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/heart/heart_screen.dart';
 import 'package:tabs_lab/src/features/heart/heart_spike_review_screen.dart';
@@ -190,6 +191,7 @@ void main() {
         healthConnectService: hc,
         cache: HeartDataCache.instance,
         historyStore: store,
+        seriesStore: HeartDaySeriesStore.testInstance(),
         initialDate: initialDate,
       ),
     ));
