@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:tabs_lab/src/data/labs_models.dart';
 import 'package:tabs_lab/src/data/labs_pdf_text_layer.dart';
+import 'package:tabs_lab/src/data/quest_pdf_parser.dart';
 
 /// Labs (DRAFT) — LabCorp native-text patient-report parser.
 ///
@@ -25,7 +26,9 @@ import 'package:tabs_lab/src/data/labs_pdf_text_layer.dart';
 /// Structure follows the metrics_csv_import.dart registry pattern:
 /// [LabReportFormat] is the plug-in contract, [labReportFormats] the
 /// registry, and [parseLabReport] the detect-then-parse entry point.
-/// LabCorp is the only v1 format.
+/// Labs v2 adds provider identification (SPEC §2 of
+/// ~/workspace/build-labs-v2): every format's fingerprint is
+/// evaluated and only a unique strong match dispatches a parse.
 ///
 /// LEGAL (A2/A4): this file never compares a value to a range, never
 /// produces a flag the lab did not print, never logs, and never puts
@@ -80,7 +83,8 @@ class LabParseNotReadableYet extends LabParseOutcome {
 }
 
 enum LabUnrecognizedReason {
-  /// Text layer present but no LabCorp result-table header anywhere.
+  /// Text layer present but no recognized provider's result-table
+  /// header anywhere (or only weak provider evidence — v2 §2).
   noResultTable,
 
   /// Result table found but no "Date Collected" — the identity anchor
@@ -90,6 +94,12 @@ enum LabUnrecognizedReason {
   /// The PDF container could not be read (encrypted, malformed, no
   /// reader wired yet).
   unreadableFile,
+
+  /// Labs v2: TWO or more providers' strong fingerprints are present
+  /// in one document. Parsing with either lab's rules could misread
+  /// the other lab's rows, so the document is declined whole
+  /// (SPEC §2 — ambiguity declines).
+  providerAmbiguous,
 }
 
 class LabParseUnrecognized extends LabParseOutcome {
@@ -105,6 +115,24 @@ class LabParseUnrecognized extends LabParseOutcome {
 
 // ── Registry (metrics_csv_import.dart pattern) ─────────────────────
 
+/// Labs v2 (SPEC §2): how strongly a document's text layer matches
+/// one provider's fingerprint. Only [strong] evidence may dispatch
+/// a parse; [weak] evidence (half a fingerprint) never parses.
+enum ProviderStrength { strong, weak, none }
+
+/// The fingerprint evidence one format found in a document.
+/// [signals] are signal NAMES only — never document text (A4).
+class ProviderEvidence {
+  final ProviderStrength strength;
+  final Set<String> signals;
+  const ProviderEvidence(this.strength, this.signals);
+
+  bool get isStrong => strength == ProviderStrength.strong;
+
+  @override
+  String toString() => 'ProviderEvidence(${strength.name}, $signals)';
+}
+
 /// One lab-report format in the import registry.
 abstract class LabReportFormat {
   const LabReportFormat();
@@ -115,15 +143,24 @@ abstract class LabReportFormat {
   /// Cheap structural check on the text layer.
   bool canParse(PdfTextDocument doc);
 
+  /// Labs v2: the provider fingerprint this format recognizes, at
+  /// the strength the evidence supports. The default is the v1
+  /// posture — the structural check alone is the whole fingerprint.
+  /// Formats whose table shape is shared with other laboratories
+  /// (Quest) override this with a stricter rule.
+  ProviderEvidence identify(PdfTextDocument doc) => canParse(doc)
+      ? ProviderEvidence(ProviderStrength.strong, {sourceId})
+      : const ProviderEvidence(ProviderStrength.none, {});
+
   LabParseOutcome parse(PdfTextDocument doc);
 }
 
-/// ── FUTURE FORMAT PLUG-IN POINT ──────────────────────────────────
-/// Quest or other lab layouts plug in HERE (implement
-/// [LabReportFormat]). Detection and the Labs import flow need no
-/// changes. Only LabCorp is built for v1.
+/// The registered provider formats. Labs v2 dispatch evaluates
+/// EVERY format's fingerprint (see [parseLabTextDocument]) — the
+/// order of this list no longer decides anything.
 const List<LabReportFormat> labReportFormats = [
   LabCorpReportFormat(),
+  QuestDiagnosticsReportFormat(),
 ];
 
 /// Image-only rule thresholds (PARSER-DESIGN §3: "zero or near-zero
@@ -142,9 +179,23 @@ LabParseOutcome parseLabTextDocument(PdfTextDocument doc) {
   if (isImageOnlyDocument(doc)) {
     return LabParseNotReadableYet(pageCount: doc.pageCount);
   }
-  for (final format in labReportFormats) {
-    if (format.canParse(doc)) return format.parse(doc);
+  // Labs v2 provider identification (SPEC §2): every registered
+  // format's fingerprint is evaluated. Exactly one strong match
+  // parses; two or more strong matches decline as ambiguous (each
+  // lab's rules could misread the other's rows); weak evidence and
+  // no evidence decline as no-result-table. Registry order and
+  // first-match-wins are gone — a Quest-shaped table can satisfy
+  // the loose v1 LabCorp header check, so the fingerprints, not
+  // the order, decide.
+  final strong = <LabReportFormat>[
+    for (final format in labReportFormats)
+      if (format.identify(doc).isStrong) format,
+  ];
+  if (strong.length > 1) {
+    return const LabParseUnrecognized(
+        LabUnrecognizedReason.providerAmbiguous);
   }
+  if (strong.length == 1) return strong.single.parse(doc);
   return const LabParseUnrecognized(LabUnrecognizedReason.noResultTable);
 }
 
@@ -206,6 +257,32 @@ class LabCorpReportFormat extends LabReportFormat {
       }
     }
     return false;
+  }
+
+  /// Labs v2 fingerprint: the LabCorp table header INCLUDING its
+  /// signature "Previous Result and Date" column. The previous
+  /// column is what separates LabCorp's layout from the five-column
+  /// tables other laboratories print (a Quest header satisfies the
+  /// loose v1 check above — test/result/reference anchors all
+  /// match — but carries no previous column). canParse stays the
+  /// loose v1 check for the parse itself; identification is the
+  /// stricter gate that decides whose rules run.
+  @override
+  ProviderEvidence identify(PdfTextDocument doc) {
+    for (final page in doc.pages) {
+      final bands = _buildBands(page);
+      for (var i = 0; i < bands.length; i++) {
+        final cols = _detectColumnHeader(bands, i);
+        if (cols != null && cols.anchors.containsKey(_Col.previous)) {
+          return const ProviderEvidence(
+              ProviderStrength.strong, {'labcorp_table_header'});
+        }
+      }
+    }
+    return canParse(doc)
+        ? const ProviderEvidence(
+            ProviderStrength.weak, {'labcorp_table_header_no_previous'})
+        : const ProviderEvidence(ProviderStrength.none, {});
   }
 
   @override

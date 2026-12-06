@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:tabs_lab/src/data/labcorp_pdf_parser.dart';
 import 'package:tabs_lab/src/data/labs_pdf_text_layer.dart';
+import 'package:tabs_lab/src/data/quest_pdf_parser.dart';
 
 /// Labs (DRAFT) — lab-report classifier for the coach documents upload
 /// (SPEC "Smart routing", ACCEPTANCE D1/D2).
@@ -109,9 +110,18 @@ LabDocumentClassification classifyLabPdf(PdfTextDocument doc) {
     return const LabDocumentClassification(
         LabDocumentVerdict.unknown, {'no_text_layer'});
   }
-  if (const LabCorpReportFormat().canParse(doc)) {
+  if (const LabCorpReportFormat().identify(doc).isStrong) {
     return const LabDocumentClassification(
         LabDocumentVerdict.lab, {'labcorp_table_header'});
+  }
+  // Labs v2: the Quest strong fingerprint (brand + table) routes
+  // to Labs on the same terms. Identification strength, not the
+  // loose canParse, is the gate — the two providers' fingerprints
+  // are mutually exclusive by construction (SPEC §2), so the
+  // branch order decides nothing.
+  if (const QuestDiagnosticsReportFormat().identify(doc).isStrong) {
+    return const LabDocumentClassification(
+        LabDocumentVerdict.lab, {'quest_table_header'});
   }
   // Rebuild rough lines (runs sorted by page, y, x) for marker matching.
   final buf = StringBuffer();
