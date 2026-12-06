@@ -35,29 +35,11 @@ abstract final class LabsAiCopy {
   // Juno S-09
   static const undo = "Undo";
 
-  // Juno S-10
-  static const modelTitle = "Use AI to read this scanned report?";
-
-  // Juno S-11
-  static const modelBody =
-      "This report is a scanned image with no text Tabs can read directly. If you choose AI reading, the pages needed are sent through Tabs' servers to the Google Gemini API, which Google provides to Tabs as a processor. The Gemini API identifies the kind of document and, if it is a lab report, transcribes the result rows for you to check. Under the paid processor terms that apply, Google does not use what is sent, or what it returns, to improve its products. Google does log prompts and responses for a limited period to detect abuse and keep its services safe, and that data may be held in any country where Google operates.\n\nTabs holds the file in memory only during this import and keeps no copy of it afterward. Nothing is saved unless the results are lab results and you check and confirm each row.\n\nIf you cancel after pages have been sent, that processing has already happened and cannot be undone. Cancelling stops any further processing and saves nothing.\n\nIf this is an imaging or genetic report, Tabs will say so and will not import it as lab results.";
-
-  // Juno S-12
-  static const timing =
-      "If you cancel after pages have been sent, that processing has already happened and cannot be undone. Cancelling stops any further processing and saves nothing.";
-
-  // Juno S-13
-  static const modelYes = "Yes, use AI to read it";
-
-  // Juno S-14
-  static const modelNo = "No, don't use AI";
-
-  // Juno S-15
-  static const declined =
-      "Nothing was sent and nothing was saved. If you have an original PDF with selectable text, you can import that in Labs instead.";
-
-  // Juno S-16
-  static const collectTitle = "Save results from this report to your account?";
+  // Juno S-10…S-16 (per-attempt consent strings) were REMOVED
+  // Dec 5, 2026: the one-time first-use AI acceptance
+  // (JUNO-CONSENT-COPY.md, copy version ai-consent-v1) supersedes
+  // them on this surface per Juno §1.1. The acceptance copy lives
+  // in ai_consent_strings.dart.
 
   // Juno S-17
   static const reviewTitle = "Check each result before saving";
@@ -134,19 +116,6 @@ abstract final class LabsAiCopy {
   // Juno S-38
   static const displayOnly =
       "Tabs displays results exactly as reported by your laboratory. Tabs does not interpret results or provide medical advice, diagnosis, or treatment.";
-
-  // Juno S-16
-  static const collectBody =
-      "Tabs found a report it cannot read with its built-in reader. If AI reading finds lab results and you confirm them, Tabs will save those results to your Labs record: the result values, units, flags, and reference ranges exactly as reported, and the dates on the report. Saving is how Labs keeps your results so you can look back across draws. You can delete a saved report at any time in Labs, and you can withdraw this consent for future imports by contacting us or in Settings. Declining means nothing from this report is collected or saved.";
-
-  // Juno S-16
-  static const collectYes = "Yes, collect my results";
-
-  // Juno S-16
-  static const collectNo = "No, don't collect";
-
-  // Juno §1C
-  static const own = "Only import your own results.";
 
   // Juno S-27
   static const saveOne = "Save 1 verified result";

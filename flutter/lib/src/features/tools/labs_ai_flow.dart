@@ -10,6 +10,8 @@ import 'package:tabs_lab/src/data/labs_ai_models.dart';
 import 'package:tabs_lab/src/data/labs_ai_scan.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
 import 'package:tabs_lab/src/data/labs_models.dart';
+import 'package:tabs_lab/src/features/tools/ai_consent_gate.dart';
+import 'package:tabs_lab/src/features/tools/ai_consent_strings.dart';
 import 'package:tabs_lab/src/features/tools/labs_ai_strings.dart';
 import 'package:tabs_lab/src/features/tools/labs_widgets.dart';
 
@@ -22,8 +24,7 @@ class LabsAiExit {
 
 enum _Phase {
   availability,
-  collection,
-  model,
+  consent,
   working,
   review,
   saving,
@@ -56,6 +57,7 @@ class _LabsAiScreenState extends State<LabsAiScreen> {
   String? _attemptId;
   bool _dispatched = false;
   bool _committing = false;
+  bool _consentBlocked = false;
   List<Uint8List> _pages = [];
   List<LabsAiCandidate> _rows = [];
   List<LabsAiUnreadable> _unreadable = [];
@@ -77,17 +79,25 @@ class _LabsAiScreenState extends State<LabsAiScreen> {
   }
 
   Future<void> _availability() async {
-    final available = await widget.api.aiIntakeAvailable();
+    final availability = await widget.api.aiIntakeAvailability();
     if (!mounted || _phase != _Phase.availability) return;
-    if (!available) {
+    if (!availability.available) {
       _finish(LabsAiCopy.unavailable);
+    } else if (availability.consentRequired) {
+      // One-time first-use acceptance (founder decision, Dec 5,
+      // 2026): the single gate stands in for every per-attempt
+      // consent this screen used to collect.
+      setState(() => _phase = _Phase.consent);
     } else {
-      setState(() => _phase = _Phase.collection);
+      unawaited(_render());
     }
   }
 
-  Future<void> _process() async {
-    if (_phase != _Phase.model) return;
+  /// Take + render the scan exactly once. The rendered pages are
+  /// held across a consent bounce so acceptance can resume at
+  /// dispatch without re-reading the file.
+  Future<void> _render() async {
+    if (_phase == _Phase.working) return;
     final pdf = widget.scan.take();
     if (pdf == null) {
       _finish(LabsAiCopy.beforeDispatchFailed);
@@ -101,6 +111,17 @@ class _LabsAiScreenState extends State<LabsAiScreen> {
         return;
       }
       _pages = pages;
+      await _dispatch();
+    } catch (error) {
+      if (!_working) return;
+      _finish(LabsAiCopy.beforeDispatchFailed);
+    }
+  }
+
+  Future<void> _dispatch() async {
+    if (_pages.isEmpty) return;
+    setState(() => _phase = _Phase.working);
+    try {
       final id = await widget.api.reserveAiIntake(widget.entry);
       if (!_working) {
         await _disposeRemote(id);
@@ -108,7 +129,11 @@ class _LabsAiScreenState extends State<LabsAiScreen> {
       }
       _attemptId = id;
       _dispatched = true;
-      final outcome = await widget.api.uploadAiIntake(id, widget.entry, pages);
+      final outcome = await widget.api.uploadAiIntake(
+        id,
+        widget.entry,
+        _pages,
+      );
       if (!_working) return;
       if (outcome.explanationId == 'S-01' &&
           outcome.attemptId == id &&
@@ -151,6 +176,17 @@ class _LabsAiScreenState extends State<LabsAiScreen> {
       if (id != null) await _disposeRemote(id);
       if (!_working) return;
       final code = error is LabsApiException ? error.code : '';
+      if (code == 'AI_CONSENT_REQUIRED') {
+        // The receipt on record stopped being live mid-flow (for
+        // example a withdrawal in another session). The rendered
+        // pages stay held; acceptance resumes at dispatch.
+        setState(() {
+          _dispatched = false;
+          _consentBlocked = true;
+          _phase = _Phase.consent;
+        });
+        return;
+      }
       _finish(switch (code) {
         'LABS_AI_DISABLED' => LabsAiCopy.unavailable,
         'LABS_AI_UPLOAD_INVALID' => LabsAiCopy.beforeDispatchFailed,
@@ -265,7 +301,13 @@ class _LabsAiScreenState extends State<LabsAiScreen> {
     } on LabsApiException catch (error) {
       await _disposeRemote(id);
       if (!mounted) return;
-      if (error.code == 'LABS_AI_CONFIRM_INVALID' ||
+      if (error.code == 'AI_CONSENT_REQUIRED') {
+        // Consent stopped being live before the save. The verified
+        // payload is gone with the cleared review state, so the
+        // honest outcome is Juno C2-14: accept again and re-open
+        // the file. Nothing was saved.
+        _finish(AiConsentCopy.blocked);
+      } else if (error.code == 'LABS_AI_CONFIRM_INVALID' ||
           error.code == 'LABS_AI_NOT_FOUND' ||
           error.code == 'LABS_AI_DISABLED') {
         _finish(
@@ -286,8 +328,7 @@ class _LabsAiScreenState extends State<LabsAiScreen> {
   }
 
   String get _title => switch (_phase) {
-    _Phase.collection => LabsAiCopy.collectTitle,
-    _Phase.model => LabsAiCopy.modelTitle,
+    _Phase.consent => AiConsentCopy.title,
     _Phase.review || _Phase.saving => LabsAiCopy.reviewTitle,
     _ => '',
   };
@@ -326,8 +367,14 @@ class _LabsAiScreenState extends State<LabsAiScreen> {
         ),
         body: SafeArea(
           child: switch (_phase) {
-            _Phase.collection => _consent(false),
-            _Phase.model => _consent(true),
+            _Phase.consent => AiConsentAcceptanceView(
+              api: widget.api,
+              blockedNotice: _consentBlocked,
+              onAccepted: () => unawaited(
+                _pages.isEmpty ? _render() : _dispatch(),
+              ),
+              onDeclined: () => _finish(AiConsentCopy.declined),
+            ),
             _Phase.review => _review(),
             _Phase.outcome => ListView(
               padding: const EdgeInsets.all(16),
@@ -339,34 +386,6 @@ class _LabsAiScreenState extends State<LabsAiScreen> {
       ),
     );
   }
-
-  Widget _consent(bool model) => ListView(
-    padding: const EdgeInsets.all(16),
-    children: [
-      const Text(LabsAiCopy.own),
-      const SizedBox(height: 12),
-      if (model)
-        // The paragraph containing S-12 is a separate Text so the
-        // timing disclosure remains on its own line in the flow.
-        for (final paragraph in LabsAiCopy.modelBody.split('\n\n')) ...[
-          Text(paragraph == LabsAiCopy.timing ? LabsAiCopy.timing : paragraph),
-          const SizedBox(height: 12),
-        ]
-      else
-        const Text(LabsAiCopy.collectBody),
-      const SizedBox(height: 12),
-      OutlinedButton(
-        onPressed: model
-            ? _process
-            : () => setState(() => _phase = _Phase.model),
-        child: Text(model ? LabsAiCopy.modelYes : LabsAiCopy.collectYes),
-      ),
-      OutlinedButton(
-        onPressed: () => _finish(LabsAiCopy.declined),
-        child: Text(model ? LabsAiCopy.modelNo : LabsAiCopy.collectNo),
-      ),
-    ],
-  );
 
   List<Widget> _unreadableLines() => [
     for (final row in _unreadable)
