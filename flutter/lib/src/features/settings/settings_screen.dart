@@ -43,6 +43,7 @@ import 'package:tabs_lab/src/features/billing/billing_plans_panel.dart';
 import 'package:tabs_lab/src/features/billing/revenuecat_plans_panel.dart';
 import 'package:tabs_lab/src/features/connections/connections_screen.dart';
 import 'package:tabs_lab/src/features/connections/connect_ai_screen.dart';
+import 'package:tabs_lab/src/features/connections/shared_screen.dart';
 import 'package:tabs_lab/src/data/crash_reporting.dart';
 import 'package:tabs_lab/src/features/settings/account_actions.dart';
 import 'package:tabs_lab/src/data/streak_engine.dart';
@@ -969,6 +970,19 @@ class _SettingsScreenState extends State<SettingsScreen>
       setState(() => _page = _Page.membership);
       _trackPaywallShown();
     }
+  }
+
+  /// Shared Home (Dec 6, 2026) — opens the Shared screen from
+  /// its Connected Apps entry. The screen manages the same
+  /// sharing state the Connect an AI screen shows (same backend
+  /// instance threaded through, exactly as _openConnectAi).
+  Future<void> _openShared() async {
+    await Navigator.of(context).push(
+      SlidePageRoute<void>(
+        reducedMotion: animationsDisabled(context),
+        builder: (_) => SharedScreen(backend: _backend),
+      ),
+    );
   }
 
   /// Analytics (Nov 28, 2026): the Membership page is the Settings
@@ -5698,6 +5712,42 @@ class _SettingsScreenState extends State<SettingsScreen>
             onPressed: _openConnectAi,
             child: const Text(ConnectAiCopy.title,
                 style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ),
+      ]),
+      const SizedBox(height: 24),
+      // Shared Home (Dec 6, 2026) — the "Shared" entry: its OWN
+      // section + card, below the connections card and visually
+      // separate from the AI Apps block above (founder
+      // direction: not inside the Connect an AI area). The row
+      // title is the founder's word; the subline is Juno's
+      // Shared Home ruling item 1, verbatim. The section label
+      // is page chrome in this page's label pattern.
+      _sectionLabel('SHARING'),
+      _card([
+        InkWell(
+          key: const ValueKey('shared_entry'),
+          onTap: _openShared,
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(SharedCopy.title,
+                        style: TextStyle(
+                            color: NotelColors.textPrimary,
+                            fontWeight: FontWeight.w500)),
+                    Text(SharedCopy.entrySubline,
+                        style: TextStyle(
+                            color: NotelColors.textSecondary,
+                            fontSize: 12)),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right,
+                  color: NotelColors.textSecondary, size: 20),
+            ],
           ),
         ),
       ]),
