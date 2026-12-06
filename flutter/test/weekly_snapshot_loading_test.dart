@@ -6,6 +6,8 @@ import 'package:tabs_lab/src/data/weekly_snapshot.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot_cache.dart';
 import 'package:tabs_lab/src/features/home/weekly_snapshot_card.dart';
 
+import 'test_helpers.dart';
+
 /// Founder spec (Oct 26, 2026): the Weekly Snapshot must never flash its
 /// no-data state while the week is still loading. Loading shows a loading
 /// state; the empty state may appear only when a load completes with no
@@ -343,7 +345,9 @@ void main() {
       cache.store(
         SnapshotMetric.sleepHours,
         versionedData('Avg yesterday'),
-        loadedAt: DateTime.now().subtract(const Duration(days: 1)),
+        // Calendar yesterday (A2 annex): an elapsed 24 h step lands on
+        // the SAME day key when run 23:xx on a fall-back night.
+        loadedAt: calendarDaysBefore(DateTime.now(), 1),
       );
       expect(cache.lookup(SnapshotMetric.sleepHours), isNull,
           reason: 'a previous-day entry is a miss, never a paint');

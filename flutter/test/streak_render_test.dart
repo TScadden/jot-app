@@ -18,6 +18,7 @@ import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/streak_engine.dart';
 import 'package:tabs_lab/src/data/streak_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/tabs_day.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/badges/badges_screen.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
@@ -40,10 +41,13 @@ import 'test_helpers.dart';
 ///   the day is marked in Tabs purple, the legend shows, and the
 ///   Restore card reads "No restores left this month".
 ///
-/// Output directory: $STREAK_OUT (falls back to
-/// ~/workspace/tiktok-ui-lab when it exists, else system temp).
-/// Like the other Lab harnesses, in CI this simply exercises the
-/// widgets; the PNGs matter on local runs.
+/// Output: written ONLY when $STREAK_OUT is set (capture mode), into
+/// that directory; capture mode also loads the host icon/emoji fonts
+/// so the PNGs match a device. With $STREAK_OUT unset (CI, the gate
+/// suite) the test still renders every screen and asserts every
+/// rect, state, and the 1080x2400 image size, but writes nothing and
+/// loads only the bundled Roboto — so no host path or host font can
+/// change its layout (A2 test health, Dec 2026).
 class _RenderServer {
   http.Client get client => MockClient(_handle);
 
@@ -134,7 +138,7 @@ Future<void> _bridge(WidgetTester tester) async {
 Future<void> _capture(
   WidgetTester tester,
   GlobalKey boundaryKey,
-  Directory outDir,
+  Directory? outDir,
   String name,
 ) async {
   final boundary =
@@ -147,6 +151,8 @@ Future<void> _capture(
       );
     }
     final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+    expect(bytes, isNotNull);
+    if (outDir == null) return;
     File('${outDir.path}/$name').writeAsBytesSync(bytes!.buffer.asUint8List());
   });
 }
@@ -156,21 +162,22 @@ void main() {
   // the background capture's sequential walk leaves no timers pending.
   setUp(mockHealthConnectUnavailable);
   setUp(TabsBackend.debugResetSharedCaches);
+  // A2 test health: run under the calendar-day rule production uses
+  // (past the Nov 2026 cutover), so 00:00–04:00 local can't split the
+  // Home settle path (tabsDayStr) from the calendar streakDayStr seeds.
+  setUp(() => TabsDayBoundary.instance.debugCutoverAt = DateTime(2026, 11, 1));
+  tearDown(() => TabsDayBoundary.instance.debugCutoverAt = null);
 
   testWidgets('capture Home + streak screens at 1080x2400', (tester) async {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 3.0;
     addTearDown(tester.view.reset);
 
-    final outDirPath =
-        Platform.environment['STREAK_OUT'] ??
-        (() {
-          final home = Platform.environment['HOME'] ?? '/home/hatch';
-          final lab = Directory('$home/workspace/vc100115-ship/captures');
-          return lab.existsSync() ? lab.path : Directory.systemTemp.path;
-        })();
-    final outDir = Directory(outDirPath);
-    outDir.createSync(recursive: true);
+    // Capture mode only when STREAK_OUT names a directory.
+    final outDirPath = Platform.environment['STREAK_OUT'];
+    final outDir = (outDirPath == null || outDirPath.isEmpty)
+        ? null
+        : (Directory(outDirPath)..createSync(recursive: true));
 
     // In-memory stores so nothing touches platform channels.
     final disk = <String, String>{};
@@ -241,6 +248,8 @@ void main() {
       loader.addFont(rootBundle.load('assets/fonts/Roboto-Regular.ttf'));
       loader.addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf'));
       await loader.load();
+      // Host fonts are capture-mode only (see the file header).
+      if (outDir == null) return;
       try {
         final icons = await File(
           '${Platform.environment['HOME']}/workspace/flutter-sdk/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
@@ -362,24 +371,26 @@ void main() {
     expect(pushedState.countedDays, hasLength(14));
     expect(pushedState.lastEvaluatedDay, tabsDayStr(DateTime.now()));
 
-    File('${outDir.path}/tabs_streak_captures_vc100115_2026-11-05.json')
-        .writeAsStringSync(
-          jsonEncode({
-            'profilePush': streakPush,
-            'homeStreakRow': {
-              'left': rowRect.left,
-              'top': rowRect.top,
-              'width': rowRect.width,
-              'height': rowRect.height,
-            },
-            'homeStreakPills': {
-              'left': pillsRect.left,
-              'top': pillsRect.top,
-              'width': pillsRect.width,
-              'height': pillsRect.height,
-            },
-          }),
-        );
+    if (outDir != null) {
+      File('${outDir.path}/tabs_streak_captures_vc100115_2026-11-05.json')
+          .writeAsStringSync(
+            jsonEncode({
+              'profilePush': streakPush,
+              'homeStreakRow': {
+                'left': rowRect.left,
+                'top': rowRect.top,
+                'width': rowRect.width,
+                'height': rowRect.height,
+              },
+              'homeStreakPills': {
+                'left': pillsRect.left,
+                'top': pillsRect.top,
+                'width': pillsRect.width,
+                'height': pillsRect.height,
+              },
+            }),
+          );
+    }
 
     final now = DateTime.now();
     final freshState = streakSeed(current: 14, best: 68, now: now);
@@ -420,11 +431,11 @@ void main() {
     var savedState = streakSeed(
       current: 5,
       best: 12,
-      now: now.subtract(const Duration(days: 3)),
+      now: calendarDaysBefore(now, 3),
     );
     savedState = streakEvaluate(
       savedState,
-      now.subtract(const Duration(days: 1)),
+      calendarDaysBefore(now, 1),
     );
     savedState = streakEvaluate(savedState, now);
     expect(savedState.restoredDays, isNotEmpty);
@@ -453,7 +464,7 @@ void main() {
     expect(
       find.byKey(
         Key(
-          'streakRestoredDay-${streakDayStr(now.subtract(const Duration(days: 2)))}',
+          'streakRestoredDay-${streakDayStr(calendarDaysBefore(now, 2))}',
         ),
       ),
       findsOneWidget,

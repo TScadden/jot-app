@@ -45,6 +45,14 @@ MockClient _mockWeather() => MockClient((request) async {
     });
 
 void main() {
+  // r70 harness migration (A2, Dec 2026): the test owns the Health
+  // Connect channel's answer instead of draining fake time until the
+  // unmocked reads' 30 s bounds elapse. The channel fails fast, so
+  // Home's background capture walk settles on its own and no timer is
+  // left pending at teardown (same harness as the Dec 4 intraday gate
+  // files: gem_pill_fit, streak_render).
+  setUp(mockHealthConnectUnavailable);
+
   // R70 fix pass A5 (Vera F1 / Juno C1 regression shape): the
   // history store's account guard existed and was unit-tested but
   // had NO production caller, so this test drives the REAL wiring
@@ -118,7 +126,18 @@ void main() {
     // Login success wiring dropped A's history before/with the
     // shell landing: nothing renders or remains for B.
     expect(find.byType(HomeScreen), findsOneWidget);
-    expect(fake.values.containsKey(HealthHistoryStore.storageKey), isFalse);
+    // With the HC channel answered (fail-fast) instead of left pending,
+    // B's own Home capture lands and may persist B's (empty) blob with
+    // its capture diagnostics. What must hold is that nothing of A's
+    // remains: no blob, or a blob owned by B holding zero days.
+    final afterLogin = fake.values[HealthHistoryStore.storageKey];
+    if (afterLogin != null) {
+      final blob = jsonDecode(afterLogin) as Map<String, dynamic>;
+      expect(blob['ownerEmail'], 'b@x.com');
+      expect(blob['days'], isEmpty);
+      expect(afterLogin, isNot(contains('a@x.com')));
+      expect(afterLogin, isNot(contains('2026-10-01')));
+    }
     expect(await store.readAll(), isEmpty);
     expect(store.ownerEmail, 'b@x.com');
 
@@ -143,15 +162,6 @@ void main() {
     expect(fake.values.containsKey(HealthHistoryStore.storageKey), isFalse);
     expect(await store.readAll(), isEmpty);
 
-    // V-2 drain (correction round): Home's snapshot capture now
-    // bounds every Health Connect read at 30 s
-    // (HealthConnectService.readTimeout); this harness leaves the
-    // bridge channel unmocked, so the reads pend and each bound
-    // must elapse before the fake-async teardown accepts the
-    // test. All assertions above are already final.
-    for (var i = 0; i < 8; i++) {
-      await tester.pump(const Duration(seconds: 30));
-    }
   });
 
   // R70 fix pass B3 (Vera F2 sequence): a partial today must NOT be

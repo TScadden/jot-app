@@ -124,6 +124,41 @@ Future<HealthHistoryStore> _seededStore(
   return store;
 }
 
+/// A2 test health (Dec 2026): the pinned "now" for the three
+/// date-picker tests (3, Condition 2, Condition 2 reverse). They pick
+/// "yesterday"/"today" by day number in the DatePickerDialog grid; on
+/// the real clock that broke on the 1st of a month (yesterday is not
+/// in the visible month). Pinned mid-month by default; a clock-pinned
+/// proof run can move the pin with
+/// `--dart-define=A2_HEART_PIN=2026-12-01T02:00:00` (test-only).
+DateTime _heartPin() {
+  const pin = String.fromEnvironment('A2_HEART_PIN');
+  return pin.isEmpty ? DateTime(2026, 11, 18, 10) : DateTime.parse(pin);
+}
+
+/// Taps [target]'s day cell in the open DatePickerDialog, which opened
+/// on [shown]'s month: pages to the target's month first, so a "now"
+/// on the 1st of a month (yesterday in the previous month) picks the
+/// right date instead of a same-numbered cell in the wrong month.
+Future<void> _tapPickerDay(
+  WidgetTester tester, {
+  required DateTime shown,
+  required DateTime target,
+}) async {
+  final delta =
+      (target.year - shown.year) * 12 + (target.month - shown.month);
+  for (var i = 0; i < delta.abs(); i++) {
+    await tester.tap(
+        find.byTooltip(delta < 0 ? 'Previous month' : 'Next month'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+  }
+  await tester.tap(find.descendant(
+    of: find.byType(DatePickerDialog),
+    matching: find.text('${target.day}'),
+  ));
+}
+
 void main() {
   late _FakeKv cacheKv;
 
@@ -146,9 +181,11 @@ void main() {
     required HealthConnectService hc,
     required HealthHistoryStore store,
     required DateTime initialDate,
+    DateTime Function()? now,
   }) async {
     await tester.pumpWidget(MaterialApp(
       home: HeartScreen(
+        now: now,
         email: 'a@b.c',
         healthConnectService: hc,
         cache: HeartDataCache.instance,
@@ -164,7 +201,7 @@ void main() {
     testWidgets(
         '1. past-date store row renders summary while the bridge '
         'read never completes', (tester) async {
-      final yesterday = DateTime.now().subtract(const Duration(days: 1));
+      final yesterday = calendarDaysBefore(DateTime.now(), 1);
       final yStr = _ds(yesterday);
       final store = await _seededStore(_FakeKv(), [
         DailyBiometrics(
@@ -286,8 +323,8 @@ void main() {
     testWidgets(
         '3. date switch during a pending load loads the picked '
         'date with its own data', (tester) async {
-      final today = DateTime.now();
-      final yesterday = today.subtract(const Duration(days: 1));
+      final today = _heartPin();
+      final yesterday = calendarDaysBefore(today, 1);
       final tStr = _ds(today);
       final yStr = _ds(yesterday);
       final store = await _seededStore(_FakeKv(), const []);
@@ -301,7 +338,8 @@ void main() {
             .future;
       });
 
-      await pumpHeart(tester, hc: hc, store: store, initialDate: today);
+      await pumpHeart(tester, hc: hc, store: store, initialDate: today,
+          now: () => today);
       expect(completers.containsKey(tStr), isTrue);
 
       // Pick yesterday while today's load is still pending. (No
@@ -311,10 +349,7 @@ void main() {
       await tester.tap(find.text('Today'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.descendant(
-        of: find.byType(DatePickerDialog),
-        matching: find.text('${yesterday.day}'),
-      ));
+      await _tapPickerDay(tester, shown: today, target: yesterday);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       await tester.tap(find.text('OK'));
@@ -495,7 +530,7 @@ void main() {
         '1a. stored summary with a NULL spike count renders no '
         'zero-spike / load claim; the stored peak still renders',
         (tester) async {
-      final yesterday = DateTime.now().subtract(const Duration(days: 1));
+      final yesterday = calendarDaysBefore(DateTime.now(), 1);
       final yStr = _ds(yesterday);
       final store = await _seededStore(_FakeKv(), [
         DailyBiometrics(
@@ -527,7 +562,7 @@ void main() {
     testWidgets(
         '1a. stored count 0 is examined data: its zero claim '
         'still renders', (tester) async {
-      final yesterday = DateTime.now().subtract(const Duration(days: 1));
+      final yesterday = calendarDaysBefore(DateTime.now(), 1);
       final yStr = _ds(yesterday);
       final store = await _seededStore(_FakeKv(), [
         DailyBiometrics(
@@ -678,8 +713,8 @@ void main() {
         'Condition 2. overlapping loads over the REAL service '
         '(mock channel): the first date times out, the second '
         'succeeds — each load keeps its OWN outcome', (tester) async {
-      final today = DateTime.now();
-      final yesterday = today.subtract(const Duration(days: 1));
+      final today = _heartPin();
+      final yesterday = calendarDaysBefore(today, 1);
       final tStr = _ds(today);
       final yStr = _ds(yesterday);
       final store = await _seededStore(_FakeKv(), const []);
@@ -733,16 +768,14 @@ void main() {
       final hc = _ProbeOnlyHc(
           readTimeoutOverride: const Duration(seconds: 2));
 
-      await pumpHeart(tester, hc: hc, store: store, initialDate: today);
+      await pumpHeart(tester, hc: hc, store: store, initialDate: today,
+          now: () => today);
 
       // Pick yesterday while today's load is still in flight.
       await tester.tap(find.byIcon(Icons.keyboard_arrow_down));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.descendant(
-        of: find.byType(DatePickerDialog),
-        matching: find.text('${yesterday.day}'),
-      ));
+      await _tapPickerDay(tester, shown: today, target: yesterday);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       await tester.tap(find.text('OK'));
@@ -781,8 +814,8 @@ void main() {
         'Condition 2 (reverse). overlapping loads over the REAL '
         'service: the first date succeeds, the second times out — '
         'the timeout is the second date\'s own', (tester) async {
-      final today = DateTime.now();
-      final yesterday = today.subtract(const Duration(days: 1));
+      final today = _heartPin();
+      final yesterday = calendarDaysBefore(today, 1);
       final tStr = _ds(today);
       final yStr = _ds(yesterday);
       final store = await _seededStore(_FakeKv(), const []);
@@ -820,7 +853,8 @@ void main() {
       final hc = _ProbeOnlyHc(
           readTimeoutOverride: const Duration(milliseconds: 300));
 
-      await pumpHeart(tester, hc: hc, store: store, initialDate: yesterday);
+      await pumpHeart(tester, hc: hc, store: store, initialDate: yesterday,
+          now: () => today);
       await tester.pump();
       await tester.pump();
       // The first date's load succeeded with its own data.
@@ -833,10 +867,7 @@ void main() {
       await tester.tap(find.byIcon(Icons.keyboard_arrow_down));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.descendant(
-        of: find.byType(DatePickerDialog),
-        matching: find.text('${today.day}'),
-      ));
+      await _tapPickerDay(tester, shown: yesterday, target: today);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       await tester.tap(find.text('OK'));

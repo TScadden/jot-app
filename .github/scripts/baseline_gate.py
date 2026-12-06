@@ -18,6 +18,10 @@ baseline-5". It was made permanent by the build-baseline-gate package
 (Dec 2026) so future ships no longer pay a TEMP variant + full CI
 re-run to get past the same five failures.
 
+Retired entries: streak_render_test.dart 'capture Home + streak
+screens at 1080x2400' -- baseline membership retired by Vera at the
+VC 100234 ship; entry removed by the A2 test-health package (Dec 2026).
+
 Maintenance rules for ALLOWED:
 - The list is expected to SHRINK: when one of the five tests is fixed,
   remove its entry in the same PR that fixes it. The gate tolerates
@@ -46,7 +50,6 @@ ALLOWED = {
     ('heart_store_first_test.dart', 'Heart store-first render 3. date switch during a pending load loads the picked date with its own data'),
     ('heart_store_first_test.dart', "Vera conditions discharge (PR #171) Condition 2 (reverse). overlapping loads over the REAL service: the first date succeeds, the second times out — the timeout is the second date's own"),
     ('heart_store_first_test.dart', 'Vera conditions discharge (PR #171) Condition 2. overlapping loads over the REAL service (mock channel): the first date times out, the second succeeds — each load keeps its OWN outcome'),
-    ('streak_render_test.dart', 'capture Home + streak screens at 1080x2400')
 }
 
 

@@ -15,6 +15,7 @@ import 'package:tabs_lab/src/data/health_repository.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/tabs_day.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/home/bandit_reading_slot.dart';
 import 'package:tabs_lab/src/features/home/daily_score_circle.dart';
@@ -199,11 +200,82 @@ Future<void> _loadFonts(WidgetTester tester) async {
   });
 }
 
+/// The pill count text's width as the loaded engine + font measure
+/// it: Roboto 12sp bold with tabular figures — the count style both
+/// Home pills render (vitals_strip.dart), written out here rather
+/// than read from the widget, so a product change to the count style
+/// moves the render and NOT this expectation — laid over [ambient],
+/// the DefaultTextStyle the count inherits from the theme (it carries
+/// the body letterSpacing, 0.25dp per glyph; theme, not pill layout).
+double _countWidth(String digits, TextStyle ambient) {
+  final tp = TextPainter(
+    text: TextSpan(
+      text: digits,
+      style: ambient.merge(
+        const TextStyle(
+          fontFamily: 'Roboto',
+          fontSize: 12,
+          fontWeight: FontWeight.bold,
+          fontFeatures: [FontFeature.tabularFigures()],
+        ),
+      ),
+    ),
+    textDirection: TextDirection.ltr,
+  )..layout();
+  final width = tp.width;
+  tp.dispose();
+  return width;
+}
+
+/// The ambient text style at [count]'s position in the tree.
+TextStyle _ambientAt(WidgetTester tester, Finder count) =>
+    DefaultTextStyle.of(tester.element(count)).style;
+
+/// A Home pill's design width (A2 test health, Dec 2026 — replaces
+/// the hard-coded Roboto widths measured on one host): 1dp border +
+/// 8dp padding on each side, the leading icon, the 4dp gap, then the
+/// count. Only the icon's own rendered width is read back (it is the
+/// asset's aspect at 20dp, not pill layout); every pill-layout term
+/// is a design constant, so a padding/gap/count-style regression
+/// fails the width check while host font metrics cannot.
+double _pillDesignWidth(
+  double leadingWidth,
+  String digits,
+  TextStyle ambient,
+) => 9 + leadingWidth + 4 + _countWidth(digits, ambient) + 9;
+
+double _gemPillExpected(WidgetTester tester, int gems) {
+  final count = find.byKey(const Key('homeGemPillCount'));
+  return _pillDesignWidth(
+    tester.getRect(find.byKey(const Key('homeGemPillIcon'))).width,
+    '$gems',
+    _ambientAt(tester, count),
+  );
+}
+
+double _flamePillExpected(WidgetTester tester, int streak) {
+  final pills = find.byKey(const Key('homeStreakPills'));
+  return _pillDesignWidth(
+    tester
+        .getRect(
+          find.descendant(of: pills, matching: find.byType(StreakPillFlame)),
+        )
+        .width,
+    '$streak',
+    _ambientAt(tester, find.descendant(of: pills, matching: find.byType(Text))),
+  );
+}
+
 void main() {
   // Intraday gate harness (Dec 4, 2026): fail the HC channel fast so
   // the background capture's sequential walk leaves no timers pending.
   setUp(mockHealthConnectUnavailable);
+  // A2 test health: run under the calendar-day rule production uses
+  // (past the Nov 2026 cutover), so 00:00–04:00 local can't flip the
+  // Tabs day under the fixture's calendar-keyed rows.
+  tearDown(() => TabsDayBoundary.instance.debugCutoverAt = null);
   setUp(() {
+    TabsDayBoundary.instance.debugCutoverAt = DateTime(2026, 11, 1);
     TabsBackend.debugResetSharedCaches();
     HomeDataCache.instance.debugSetStore(
       read: (k) async => null,
@@ -292,6 +364,11 @@ void main() {
         // ignore: avoid_print
         print('STACK gems=$gems stack=$stack pill=$pill');
         widths[gems] = pill.width;
+        expect(
+          pill.width,
+          closeTo(_gemPillExpected(tester, gems), 0.5),
+          reason: 'gem pill design width at $gems',
+        );
         expect(pill.height, 34);
         // Anchoring: the stack sits at the slot's left edge; the
         // pills share the column's center axis; a pill wider
@@ -325,12 +402,9 @@ void main() {
           reason: 'padding symmetric at $gems',
         );
       }
-      // Measured intrinsic widths (Roboto): 52.13 / 66.40 /
-      // 73.54 / 80.67 — strictly widening, ~7.13dp per digit.
-      expect(widths[5], closeTo(52.13, 1.0));
-      expect(widths[415], closeTo(66.40, 1.0));
-      expect(widths[1000], closeTo(73.54, 1.0));
-      expect(widths[10000], closeTo(80.67, 1.0));
+      // Widths follow the measured design width per case (above; on
+      // the Nov 2026 lab host 52.13 / 66.40 / 73.54 / 80.67) and
+      // strictly widen with each digit.
       final ordered = [widths[5]!, widths[415]!, widths[1000]!, widths[10000]!];
       for (var i = 1; i < ordered.length; i++) {
         expect(ordered[i], greaterThan(ordered[i - 1]));
@@ -349,6 +423,11 @@ void main() {
         );
         final pill = tester.getRect(find.byKey(const Key('homeStreakPills')));
         widths[streak] = pill.width;
+        expect(
+          pill.width,
+          closeTo(_flamePillExpected(tester, streak), 0.5),
+          reason: 'flame pill design width at $streak',
+        );
         expect(pill.height, 34);
         final icon = tester.getRect(
           find.descendant(
@@ -373,9 +452,10 @@ void main() {
           reason: 'flame right padding at $streak',
         );
       }
-      expect(widths[7], closeTo(44.13, 1.0));
-      expect(widths[32], closeTo(51.27, 1.0));
-      expect(widths[132], closeTo(58.40, 1.0));
+      // Measured design widths (lab host: 44.13 / 51.27 / 58.40),
+      // strictly widening with each digit.
+      expect(widths[32], greaterThan(widths[7]!));
+      expect(widths[132], greaterThan(widths[32]!));
     });
 
     testWidgets('pills that fit keep the Nov 10 center axis at 31dp', (
@@ -482,9 +562,9 @@ void main() {
         'rotator=${rotator.left}..${rotator.right} '
         'faceCx=${face.center.dx} banditTop=${bandit.top}',
       );
-      expect(gem.width, closeTo(66.40, 1.0));
+      expect(gem.width, closeTo(_gemPillExpected(tester, 415), 0.5));
       expect(gem.left, 0);
-      expect(flame.width, closeTo(51.27, 1.0));
+      expect(flame.width, closeTo(_flamePillExpected(tester, 32), 0.5));
       expect(face.center.dx, closeTo(360 - 31, 1.0));
       expect(rotator.left, closeTo(74, 0.6));
       expect(
@@ -516,9 +596,9 @@ void main() {
         'faceCx=${face.center.dx} banditTop=${bandit.top} '
         'clearance=${rotator.left - flame.right}',
       );
-      expect(gem.width, closeTo(80.67, 1.0));
+      expect(gem.width, closeTo(_gemPillExpected(tester, 10000), 0.5));
       expect(gem.left, 0);
-      expect(flame.width, closeTo(58.40, 1.0));
+      expect(flame.width, closeTo(_flamePillExpected(tester, 132), 0.5));
       expect(face.center.dx, closeTo(360 - 31, 1.0));
       expect(rotator.left, closeTo(74, 0.6));
       expect(
@@ -542,7 +622,7 @@ void main() {
       expect(tester.takeException(), isNull);
       final gem = tester.getRect(find.byKey(const Key('homeGemPill')));
       final face = tester.getRect(find.byType(DailyScoreFace));
-      expect(gem.width, closeTo(66.40, 1.0));
+      expect(gem.width, closeTo(_gemPillExpected(tester, 415), 0.5));
       expect(gem.left, 0);
       expect(face.center.dx, closeTo(390 - 31, 1.0));
     });

@@ -272,6 +272,20 @@ class _CapturePipeline extends ReportGenerationPipeline {
   }
 }
 
+/// The custom sheet's min-span pick (A2 test health): from the
+/// sheet's displayed [start] (where the picker opens) and [end], the
+/// start date to pick — end − 3 days by calendar construction, 4
+/// inclusive days — and how many months to page forward to reach it.
+({DateTime target, int monthDelta}) _minSpanPick(
+    DateTime start, DateTime end) {
+  final target = DateTime(end.year, end.month, end.day - 3);
+  return (
+    target: target,
+    monthDelta:
+        (target.year - start.year) * 12 + (target.month - start.month),
+  );
+}
+
 void main() {
   group('featured card copy (Juno §6.1/§6.3)', () {
     test('eyebrow: same-month form', () {
@@ -878,13 +892,39 @@ void main() {
       await tester.tap(find.byKey(const Key('progress_range_custom')));
       await tester.pumpAndSettle();
       expect(find.text('Custom range'), findsOneWidget);
-      // Shrink the span below 7 days via the start picker:
-      // default start is 29 days before today; move it to the
-      // 28th of the displayed month.
+      // A2 test health (Antigravity draft, consumed): derive the
+      // target start from the sheet's RENDERED start/end dates
+      // (end − 3 days = 4 inclusive days < 7) instead of tapping a
+      // hard-coded '28' — the sheet defaults from the real clock, so
+      // the old tap only produced a sub-7-day span on some dates.
+      final isoPattern = RegExp(r'\d{4}-\d{2}-\d{2}');
+      String labelOf(String key) => tester
+          .widget<Text>(find.descendant(
+            of: find.byKey(Key(key)),
+            matching: find.byType(Text),
+          ))
+          .data!;
+      final pick = _minSpanPick(
+        DateTime.parse(
+            isoPattern.firstMatch(labelOf('progress_custom_start'))!.group(0)!),
+        DateTime.parse(
+            isoPattern.firstMatch(labelOf('progress_custom_end'))!.group(0)!),
+      );
       await tester.tap(find.byKey(const Key('progress_custom_start')));
       await tester.pumpAndSettle();
-      // Date picker dialog: choose day 28, confirm.
-      await tester.tap(find.text('28').last);
+      // The picker opens on the displayed start's month; page 0 or 1
+      // months forward, then tap the day cell inside the calendar
+      // (scoped so the sheet behind and the dialog header can't match).
+      for (var i = 0; i < pick.monthDelta; i++) {
+        await tester.tap(find.byTooltip('Next month'));
+        await tester.pumpAndSettle();
+      }
+      final dayFinder = find.descendant(
+        of: find.byType(CalendarDatePicker),
+        matching: find.text('${pick.target.day}'),
+      );
+      expect(dayFinder, findsOneWidget);
+      await tester.tap(dayFinder);
       await tester.pumpAndSettle();
       await tester.tap(find.text('OK'));
       await tester.pumpAndSettle();
@@ -893,6 +933,45 @@ void main() {
           find.byKey(const Key('progress_custom_use')));
       expect(useButton.onPressed, isNull);
     });
+  });
+
+  // A2 test health: the min-span pick's date arithmetic, driven at
+  // fixed "today" dates (the widget test above can only run at the
+  // real date — the sheet's default range reads the real clock in
+  // production). Covers month and year rollovers, non-leap and leap
+  // February, and both DST transitions (America/Denver).
+  test('min-span pick: 4 inclusive days, 0-or-1 month page, any date', () {
+    for (final today in [
+      DateTime(2026, 12, 3),
+      DateTime(2026, 12, 4),
+      DateTime(2026, 12, 31),
+      DateTime(2027, 1, 1),
+      DateTime(2027, 1, 4),
+      DateTime(2027, 3, 1),
+      DateTime(2028, 2, 29),
+      DateTime(2027, 3, 16),
+      DateTime(2026, 11, 3),
+      DateTime(2026, 3, 9),
+      DateTime(2026, 11, 2),
+    ]) {
+      // The sheet's default: end = today, start = today − 29 days.
+      final end = DateTime(today.year, today.month, today.day);
+      final start = DateTime(today.year, today.month, today.day - 29);
+      final pick = _minSpanPick(start, end);
+      final days = DateTime.utc(end.year, end.month, end.day)
+              .difference(DateTime.utc(
+                  pick.target.year, pick.target.month, pick.target.day))
+              .inDays +
+          1;
+      expect(days, inInclusiveRange(1, 6), reason: 'span at $today');
+      expect(pick.monthDelta, inInclusiveRange(0, 1), reason: 'at $today');
+      final paged = DateTime(start.year, start.month + pick.monthDelta);
+      expect(
+        (paged.year, paged.month),
+        (pick.target.year, pick.target.month),
+        reason: 'paging lands on the target month at $today',
+      );
+    }
   });
 
   // ── A2: weekly automation failure honesty ─────────────────────
