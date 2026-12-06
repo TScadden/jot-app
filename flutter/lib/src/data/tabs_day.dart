@@ -14,7 +14,17 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 ///   anchor's calendar date; the key is the anchor's calendar
 ///   date), so historical instants keep their legacy labels
 ///   forever — history is never rewritten, in stored keys or in
-///   re-derived analytics labels;
+///   re-derived analytics labels. ONE EXCEPTION, per Vera's
+///   Gate 0 ruling (Dec 5, 2026, GATE-0-RULING.md in the A1 DST
+///   package): the legacy anchor is a WALL-CLOCK −4h shift, so
+///   two convicted DST windows re-key relative to the old
+///   elapsed-hours anchor — fall-back 03:00–03:59 local derives
+///   the previous date, and spring-forward 04:00–04:59 local
+///   derives the spring-forward date. Stored keys never move
+///   (they were stamped live); only re-derived analytics labels
+///   for pre-cutover instants inside those two windows change,
+///   and the ruling traced every persisted consumer as safe
+///   (no orphan, no double-count, no migration required);
 /// - an instant AT OR AFTER the cutover uses the calendar rule
 ///   (anchor = the instant itself; the day starts at local
 ///   midnight; the key is its calendar date).
