@@ -24,12 +24,19 @@ class WaterBottle extends StatelessWidget {
   final double bottleWidth;
   final double bottleHeight;
 
+  /// Mock B summary card (Dec 6, 2026): render ONLY the bottle
+  /// paint — the card composes its own total/progress texts
+  /// beside it. The semantics label still carries the progress
+  /// text, exactly as the full row does.
+  final bool bare;
+
   const WaterBottle({
     super.key,
     required this.day,
     required this.unit,
     this.bottleWidth = 96,
     this.bottleHeight = 176,
+    this.bare = false,
   });
 
   /// The fill the painter is driven to (exposed for tests).
@@ -39,32 +46,40 @@ class WaterBottle extends StatelessWidget {
   Widget build(BuildContext context) {
     final progress = WaterStrings.screenProgress(day, unit);
     final reduced = animationsDisabled(context);
+    final paint = SizedBox(
+      width: bottleWidth,
+      height: bottleHeight,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(end: targetFill),
+        duration: reduced
+            ? Duration.zero
+            : const Duration(milliseconds: 600),
+        curve: Curves.easeOutCubic,
+        builder: (context, fill, _) => CustomPaint(
+          key: const ValueKey('water-bottle-paint'),
+          painter: WaterBottlePainter(
+            fill: fill,
+            outline: NotelColors.textSecondary,
+            water: NotelColors.info,
+            check: day.goalHit ? NotelColors.success : null,
+          ),
+        ),
+      ),
+    );
+    if (bare) {
+      return Semantics(
+        container: true,
+        label: progress,
+        child: ExcludeSemantics(child: paint),
+      );
+    }
     return Semantics(
       container: true,
       label: progress,
       child: ExcludeSemantics(
         child: Row(
           children: [
-            SizedBox(
-              width: bottleWidth,
-              height: bottleHeight,
-              child: TweenAnimationBuilder<double>(
-                tween: Tween(end: targetFill),
-                duration: reduced
-                    ? Duration.zero
-                    : const Duration(milliseconds: 600),
-                curve: Curves.easeOutCubic,
-                builder: (context, fill, _) => CustomPaint(
-                  key: const ValueKey('water-bottle-paint'),
-                  painter: WaterBottlePainter(
-                    fill: fill,
-                    outline: NotelColors.textSecondary,
-                    water: NotelColors.info,
-                    check: day.goalHit ? NotelColors.success : null,
-                  ),
-                ),
-              ),
-            ),
+            paint,
             const SizedBox(width: 20),
             Expanded(
               child: Column(
@@ -146,7 +161,11 @@ class WaterBottlePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    const stroke = 3.0;
+    // The outline scales with the bottle: 3.0 at the shipped
+    // 96dp width, proportionally thinner at the Mock B summary
+    // card's 37dp width (the mock's own stroke scales the same
+    // way), never hairline-thin.
+    final stroke = (size.width / 32).clamp(1.2, 3.0);
     final inner = Rect.fromLTWH(
       stroke,
       stroke,
@@ -188,7 +207,7 @@ class WaterBottlePainter extends CustomPainter {
         Paint()
           ..color = c
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 5
+          ..strokeWidth = stroke * 1.7
           ..strokeCap = StrokeCap.round
           ..strokeJoin = StrokeJoin.round,
       );

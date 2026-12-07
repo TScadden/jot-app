@@ -184,35 +184,36 @@ WaterUnit defaultUnitForLocale([String? countryCode]) {
 
 /// Per-user settings. The current goal lives in the goal snapshots
 /// (D9), not here — [WaterStore.goalForDay] is the only goal reader.
+///
+/// Founder amendment (Dec 6, 2026): there is NO tracking toggle.
+/// The old `featureOn` setting is gone — a goal in effect is what
+/// turns tracking on (see [WaterStore.featureEnabled]). Blobs
+/// written by older builds still carry the key; it is ignored on
+/// read and no longer written.
 class WaterSettings {
   final WaterServings servings;
   final WaterUnit displayUnit;
-  final bool featureOn;
   final WaterReminderSettings reminder;
 
   const WaterSettings({
     this.servings = const WaterServings(),
     this.displayUnit = WaterUnit.ml,
-    this.featureOn = true,
     this.reminder = const WaterReminderSettings(),
   });
 
   WaterSettings copyWith({
     WaterServings? servings,
     WaterUnit? displayUnit,
-    bool? featureOn,
     WaterReminderSettings? reminder,
   }) => WaterSettings(
     servings: servings ?? this.servings,
     displayUnit: displayUnit ?? this.displayUnit,
-    featureOn: featureOn ?? this.featureOn,
     reminder: reminder ?? this.reminder,
   );
 
   Map<String, dynamic> toJson() => {
     'servings': servings.toJson(),
     'displayUnit': displayUnit.name,
-    'featureOn': featureOn,
     'reminder': reminder.toJson(),
   };
 
@@ -227,7 +228,6 @@ class WaterSettings {
         raw['displayUnit'],
         defaultUnit ?? WaterUnit.ml,
       ),
-      featureOn: raw['featureOn'] != false,
       reminder: WaterReminderSettings.fromJson(raw['reminder']),
     );
   }

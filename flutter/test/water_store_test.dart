@@ -314,13 +314,14 @@ void main() {
     });
   });
 
-  group('feature off (D12)', () {
+  group('the goal is the switch (founder amendment, Dec 6, 2026)', () {
     test(
-      'off keeps data; the switch is read through the marker decision',
+      'no goal = off; a goal = on; clearing keeps the data; the '
+      'state is read through the marker decision',
       () async {
         final s = await _store(_Clock(DateTime(2026, 12, 5, 10)));
         await _add(s, 250);
-        await s.setFeatureOn(false);
+        // No goal set: tracking is off, the data is untouched.
         expect(s.featureEnabled, isFalse);
         expect(s.today.totalMl, 250);
         expect(WaterFeatureGate.lastDecision?.marker, 'water_intake_v1');
@@ -328,8 +329,14 @@ void main() {
           WaterFeatureGate.lastDecision.toString(),
           contains('water_intake_v1'),
         );
-        await s.setFeatureOn(true);
+        // Setting a goal turns tracking on immediately.
+        await s.setGoal(2000);
         expect(s.featureEnabled, isTrue);
+        // Clearing turns it back off; logged water survives.
+        await s.setGoal(null);
+        expect(s.featureEnabled, isFalse);
+        expect(s.today.totalMl, 250);
+        expect(s.allEntries, hasLength(1));
       },
     );
   });
@@ -411,6 +418,9 @@ void main() {
         delete: outboxDisk.delete,
       );
       store = await _store(_Clock(DateTime(2026, 12, 5, 10)));
+      // The goal is the switch (Dec 6, 2026): this group studies
+      // derivation while tracking is ON.
+      await store.setGoal(2000);
       derivation = WaterDerivation(store: store, outbox: outbox)..attach();
     });
 
@@ -589,8 +599,8 @@ void main() {
       expect(store.totalForDay('2026-12-02'), 250);
     });
 
-    test('feature off → nothing derived', () async {
-      await store.setFeatureOn(false);
+    test('no goal → nothing derived', () async {
+      await store.setGoal(null);
       await outbox.stage(
         entry('e1', 'had a glass of water'),
         serverKnown: false,
@@ -682,7 +692,7 @@ void main() {
         );
         await settle();
         expect(store.totalForDay('2026-12-05'), 250);
-        await store.setFeatureOn(false);
+        await store.setGoal(null);
         // Edit the drink into a negation while tracking is off.
         await outbox.stage(
           entry('e1', "didn't drink any water"),
@@ -693,7 +703,7 @@ void main() {
         expect(store.allEntries, hasLength(1)); // not yet replayed
         // The edited entry syncs and leaves the outbox entirely.
         outbox.debugReset();
-        await store.setFeatureOn(true);
+        await store.setGoal(2000);
         await settle();
         // The replay removed the old derived drink.
         expect(store.allEntries, isEmpty);
@@ -735,6 +745,7 @@ void main() {
 
     test('a failed push keeps the days dirty for retry', () async {
       final s = await _store(_Clock(DateTime(2026, 12, 5, 10)));
+      await s.setGoal(2000); // tracking on, so the push path runs
       await _add(s, 250);
       final sync = WaterSync(store: s, push: (_) async => false);
       expect(await sync.syncNow(), isFalse);
@@ -746,6 +757,7 @@ void main() {
 
     test('a day changed mid-push stays dirty', () async {
       final s = await _store(_Clock(DateTime(2026, 12, 5, 10)));
+      await s.setGoal(2000); // tracking on, so the push path runs
       await _add(s, 250);
       final sync = WaterSync(
         store: s,
@@ -758,10 +770,10 @@ void main() {
       expect(s.hasDirtyDays, isTrue);
     });
 
-    test('feature off pushes nothing', () async {
+    test('no goal pushes nothing', () async {
       final s = await _store(_Clock(DateTime(2026, 12, 5, 10)));
       await _add(s, 250);
-      await s.setFeatureOn(false);
+      // No goal set: tracking is off, so sync stays home.
       var calls = 0;
       final sync = WaterSync(
         store: s,
@@ -778,6 +790,7 @@ void main() {
       'B3: a session-owner change mid-sync aborts before the next batch',
       () async {
         final s = await _store(_Clock(DateTime(2026, 12, 5, 10)));
+        await s.setGoal(2000); // tracking on, so sync really runs
         // 367 dirty days → two batches at the 366-row ceiling.
         for (var i = 0; i < 367; i++) {
           await _add(s, 100, at: DateTime(2025, 1, 1).add(Duration(days: i)));
@@ -809,6 +822,7 @@ void main() {
     }) async {
       final clock = _Clock(DateTime(2026, 12, 5, 10));
       final s = await _store(clock);
+      await s.setGoal(2000); // the goal is the switch: tracking on
       await s.setReminder(
         WaterReminderSettings(
           enabled: enabled,
@@ -884,10 +898,11 @@ void main() {
       expect(n.scheduled, hasLength(4));
     });
 
-    test('feature off → nothing armed', () async {
+    test('goal cleared → nothing armed', () async {
       final (s, r, n, _) = await setup();
-      await s.setFeatureOn(false);
+      await s.setGoal(null);
       expect(await r.rearm(), isNull);
+      expect(n.scheduled, isEmpty);
     });
 
     test(
@@ -1059,6 +1074,7 @@ void main() {
         );
         s.debugSetStore(read: disk.read, write: write, delete: disk.delete);
         await s.warmFromDisk(currentEmail: 'a@example.com');
+        await s.setGoal(2000); // tracking on, so the pass really runs
         final outbox = LogEntryOutbox.instance;
         outbox.debugReset();
         addTearDown(outbox.debugReset);

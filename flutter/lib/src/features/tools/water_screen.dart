@@ -5,11 +5,26 @@
 /// D7); add a drink (servings + custom); today's entries (edit amount/
 /// type, delete with Undo; assumed and IV rows labeled); 7/30-day
 /// history bars with each day's goal line; settings (servings, unit,
-/// reminders, feature switch). With the feature off, only the switch
-/// shows (data is kept).
+/// reminders). Founder amendment (Dec 6, 2026): there is no tracking
+/// toggle — a goal in effect is the switch. With no goal, only the
+/// off note and the goal card show (data is kept).
+///
+/// Mock B recomposition (Dec 6, 2026 — founder pick, decision record
+/// 2026-12-06-water-screen-design-b.md; package
+/// ~/workspace/build-water-screen-b): the sections above are composed
+/// in Home's Premium Finish language — a round-glass header, glass
+/// cards (NotelGlass, 18px radii), the summary card rhyming with
+/// Home's Today Summary (bottle + total + the finish-line track with
+/// the flag recast as a glowing droplet), an inline custom-amount
+/// row with the gradient Add button and an in-card Undo row, and the
+/// goal card in Weekly Snapshot's title-plus-select-row shape (the
+/// select row opens the goal editor dialog). Behavior, strings, and
+/// data paths are the shipped ones; only composition and finish
+/// changed.
 library;
 
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -20,7 +35,9 @@ import 'package:tabs_lab/src/data/water_reminders.dart';
 import 'package:tabs_lab/src/data/water_store.dart';
 import 'package:tabs_lab/src/data/water_strings.dart';
 import 'package:tabs_lab/src/features/tools/water_bottle.dart';
+import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/theme/notel_glass.dart';
 
 /// A drink amount + type chosen in the amount dialog.
 class WaterAmountDraft {
@@ -256,6 +273,18 @@ class _WaterScreenState extends State<WaterScreen> {
   int _historyDays = 30;
   bool _reminderBusy = false;
 
+  // Mock B composition state: the list's scroll controller, the
+  // anchors the header gear / goal-card history button scroll to,
+  // the inline custom-amount field, and the in-card Undo row (the
+  // most recent add made on THIS screen).
+  final ScrollController _scroll = ScrollController();
+  final GlobalKey _settingsKey = GlobalKey();
+  final GlobalKey _historyKey = GlobalKey();
+  final TextEditingController _customAmount = TextEditingController();
+  bool _customTouched = false;
+  String? _lastAddedId;
+  String? _lastAddedDetail;
+
   /// M16: the goal text as loaded from the store, and the exact ml
   /// it stands for. Saving the field UNCHANGED keeps that ml (the
   /// loaded text is a rounded display conversion).
@@ -266,6 +295,8 @@ class _WaterScreenState extends State<WaterScreen> {
   void initState() {
     super.initState();
     _syncGoalField();
+    _customAmount.text =
+        '${toInputUnit(_store.servings.glassMl, _store.displayUnit)}';
   }
 
   void _syncGoalField() {
@@ -278,6 +309,8 @@ class _WaterScreenState extends State<WaterScreen> {
   @override
   void dispose() {
     _goal.dispose();
+    _customAmount.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -288,20 +321,118 @@ class _WaterScreenState extends State<WaterScreen> {
     color: NotelColors.textSecondary,
   );
 
+  /// Mock B card: the shared NotelGlass finish (dark) / the flat
+  /// pre-finish construction (light, D-1), 18px radius, mock
+  /// margins (9px top) and padding (12 vertical, 16 horizontal).
   Widget _card({required Widget child, Key? key}) => Container(
     key: key,
-    margin: const EdgeInsets.only(bottom: 14),
-    padding: const EdgeInsets.all(16),
-    decoration: BoxDecoration(
-      color: NotelColors.surface,
-      borderRadius: BorderRadius.circular(16),
-      border: Border.all(color: NotelColors.cardBorder),
+    margin: const EdgeInsets.only(top: 9),
+    decoration: NotelGlass.decoration(
+      radius: 18,
+      lightFallback: BoxDecoration(
+        color: NotelColors.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: NotelColors.cardBorder),
+      ),
     ),
-    // The cards hold ListTiles (the switches): they need a Material
-    // ancestor inside the DecoratedBox, or their background/ink is
-    // hidden (and debug builds assert on it).
-    child: Material(type: MaterialType.transparency, child: child),
+    child: CustomPaint(
+      foregroundPainter: NotelGlass.rimPainter(18),
+      // The cards hold ListTiles (the switches): they need a Material
+      // ancestor inside the DecoratedBox, or their background/ink is
+      // hidden (and debug builds assert on it).
+      child: Material(
+        type: MaterialType.transparency,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          child: child,
+        ),
+      ),
+    ),
   );
+
+  /// A card title in the mock's shape: 20px icon with the Home
+  /// title-icon glow, 16px w700 text, an optional end widget.
+  Widget _cardTitle({
+    required Widget icon,
+    required String text,
+    Widget? end,
+  }) {
+    return SizedBox(
+      height: 22,
+      child: Row(
+        children: [
+          icon,
+          const SizedBox(width: 9),
+          Text(
+            text,
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+              color: NotelColors.textPrimary,
+            ),
+          ),
+          if (end != null) ...[const Spacer(), end],
+        ],
+      ),
+    );
+  }
+
+  /// The Home finish title-icon treatment (Today Summary card):
+  /// the glyph over a blurred copy of itself in the same hue.
+  Widget _glowIcon(IconData glyph, Color color, {double size = 20}) {
+    return Stack(
+      children: [
+        ImageFiltered(
+          imageFilter: ui.ImageFilter.blur(sigmaX: 2.2, sigmaY: 2.2),
+          child: Icon(glyph, size: size, color: color.withValues(alpha: 0.5)),
+        ),
+        Icon(glyph, size: size, color: color),
+      ],
+    );
+  }
+
+  /// The mock's inset row construction (custom-amount row, goal
+  /// select row): dark inset fill, hairline border, 11px radius.
+  BoxDecoration get _insetDecoration => BoxDecoration(
+    color: NotelGlass.isActive
+        ? Colors.black.withValues(alpha: 0.28)
+        : NotelColors.surfaceHigh,
+    border: Border.all(
+      color: NotelGlass.isActive
+          ? const Color(0xFF302E3A)
+          : NotelColors.fieldBorderIdle,
+    ),
+    borderRadius: BorderRadius.circular(11),
+  );
+
+  /// Scrolls a section into view. The list is lazy: a section
+  /// far below the fold may not be built yet, so when its key
+  /// has no context the list is scrolled toward the bottom
+  /// (building as it goes) until the section exists, then the
+  /// precise ensureVisible runs.
+  Future<void> _scrollTo(GlobalKey key) async {
+    final reduced = animationsDisabled(context);
+    final duration = reduced
+        ? Duration.zero
+        : const Duration(milliseconds: 300);
+    for (var pass = 0; pass < 5; pass++) {
+      final target = key.currentContext;
+      if (target != null && target.mounted) {
+        Scrollable.ensureVisible(
+          target,
+          duration: duration,
+          curve: Curves.easeInOut,
+          alignment: 0.05,
+        );
+        return;
+      }
+      if (!_scroll.hasClients) return;
+      final max = _scroll.position.maxScrollExtent;
+      if (_scroll.position.pixels >= max) return;
+      await _scroll.animateTo(max, duration: duration, curve: Curves.easeInOut);
+      if (!mounted) return;
+    }
+  }
 
   void _showError(String message) {
     ScaffoldMessenger.maybeOf(context)
@@ -311,69 +442,201 @@ class _WaterScreenState extends State<WaterScreen> {
 
   // ── Actions ─────────────────────────────────────────────────────
 
-  Future<void> _saveGoal() async {
+  /// Parses the goal field: (ml, true) to save, (null, true) for
+  /// an emptied field (clear the goal), (_, false) on an invalid
+  /// value with [_goalError] set. M16: an UNCHANGED field keeps
+  /// the exact stored ml (its text is a rounded display
+  /// conversion).
+  (int?, bool) _parseGoal() {
     final text = _goal.text.trim();
-    if (text.isEmpty) {
-      setState(() => _goalError = null);
-      _goalLoadedText = '';
-      _goalLoadedMl = null;
-      await _store.setGoal(null);
-      return;
-    }
-    // M16: unchanged field → keep the exact stored goal.
+    if (text.isEmpty) return (null, true);
     if (text == _goalLoadedText && _goalLoadedMl != null) {
-      setState(() => _goalError = null);
-      FocusScope.of(context).unfocus();
-      return;
+      return (_goalLoadedMl, true);
     }
     final n = num.tryParse(text.replaceAll(',', '.'));
     final ml = n == null ? null : fromInputUnit(n, _store.displayUnit);
     if (ml == null || ml <= 0 || ml > kMaxGoalMl) {
-      setState(() => _goalError = WaterStrings.goalInvalid);
-      return;
+      _goalError = WaterStrings.goalInvalid;
+      return (null, false);
     }
-    setState(() => _goalError = null);
-    FocusScope.of(context).unfocus();
-    _goalLoadedText = text;
-    _goalLoadedMl = ml;
-    await _store.setGoal(ml);
+    _goalError = null;
+    return (ml, true);
   }
 
-  Future<void> _addServing(int ml) async {
-    final messenger = ScaffoldMessenger.maybeOf(context);
+  /// Commits a parsed goal (or a clear, with null) and re-arms
+  /// reminders against the new state: setting a goal turns
+  /// tracking on immediately, clearing it disarms (founder
+  /// amendment, Dec 6, 2026 — the goal is the switch; a clear
+  /// never deletes logged water).
+  Future<void> _commitGoal(int? ml) async {
+    _goalLoadedText = ml == null ? '' : _goal.text.trim();
+    _goalLoadedMl = ml;
+    await _store.setGoal(ml);
+    await _rearmVisibly();
+  }
+
+  /// The goal editor (Mock B: the goal card's select row opens
+  /// it). The shipped field, its M16 semantics, and its live
+  /// conversion hint move in with their keys; an emptied field
+  /// saved clears the goal, exactly as the inline field did —
+  /// and under the goal-is-the-switch rule, clearing is also
+  /// how tracking turns off.
+  Future<void> _editGoal() async {
+    _syncGoalField();
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        var error = _goalError;
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            final unit = _store.displayUnit;
+            return AlertDialog(
+              backgroundColor: NotelColors.surface,
+              title: Text(
+                WaterStrings.goalHeading,
+                style: TextStyle(color: NotelColors.textPrimary),
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    key: const ValueKey('water-goal-field'),
+                    controller: _goal,
+                    autofocus: true,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    inputFormatters: [
+                      FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]')),
+                    ],
+                    style: TextStyle(color: NotelColors.textPrimary),
+                    decoration: InputDecoration(
+                      hintText: WaterStrings.goalHint,
+                      suffixText: inputUnitLabel(unit),
+                      errorText: error,
+                    ),
+                    onSubmitted: (_) async {
+                      final (ml, ok) = _parseGoal();
+                      if (!ok) {
+                        setDialogState(() => error = _goalError);
+                        return;
+                      }
+                      await _commitGoal(ml);
+                      if (dialogContext.mounted) {
+                        Navigator.of(dialogContext).pop();
+                      }
+                    },
+                  ),
+                  // Live conversion hint, same as the shipped
+                  // inline field (founder rider, Dec 5, 2026).
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: _goal,
+                    builder: (context, _, _) {
+                      final n = num.tryParse(
+                        _goal.text.trim().replaceAll(',', '.'),
+                      );
+                      final hint = (n == null || n <= 0)
+                          ? null
+                          : waterConversionHint(
+                              fromInputUnit(n, unit),
+                              unit,
+                            );
+                      if (hint == null) return const SizedBox.shrink();
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          hint,
+                          key: const ValueKey('water-goal-conversion'),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: NotelColors.textSecondary,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text(WaterStrings.cancel),
+                ),
+                TextButton(
+                  key: const ValueKey('water-goal-save'),
+                  onPressed: () async {
+                    final (ml, ok) = _parseGoal();
+                    if (!ok) {
+                      setDialogState(() => error = _goalError);
+                      return;
+                    }
+                    await _commitGoal(ml);
+                    if (dialogContext.mounted) {
+                      Navigator.of(dialogContext).pop();
+                    }
+                  },
+                  child: const Text(WaterStrings.goalSave),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+    if (mounted) setState(() => _goalError = null);
+  }
+
+  /// Registers an add made on this screen for the Add card's
+  /// in-card Undo row (Mock B), replacing the snackbar the
+  /// shipped screen used for adds (the snackbar remains the
+  /// delete path's Undo, via the edit dialog).
+  void _registerAdd(WaterEntry entry, String detail) {
+    if (!mounted) return;
+    setState(() {
+      _lastAddedId = entry.id;
+      _lastAddedDetail = detail;
+    });
+  }
+
+  Future<void> _undoLastAdded() async {
+    final id = _lastAddedId;
+    if (id == null) return;
+    setState(() {
+      _lastAddedId = null;
+      _lastAddedDetail = null;
+    });
+    await _store.deleteEntry(id);
+  }
+
+  Future<void> _addServing(String label, int ml) async {
     final entry = await _store.addEntry(
       amountMl: ml,
       drinkType: DrinkType.water,
       amountSource: AmountSource.serving,
       route: RouteSource.waterScreen,
     );
-    showWaterUndoSnackBar(
-      messenger,
-      WaterStrings.drinkAdded,
-      () => unawaited(_store.deleteEntry(entry.id)),
-    );
+    _registerAdd(entry, '$label · ${formatServing(ml, _store.displayUnit)}');
   }
 
-  Future<void> _addCustom() async {
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    final draft = await showWaterAmountDialog(
-      context,
-      unit: _store.displayUnit,
-      title: WaterStrings.customAmount,
-      confirmLabel: WaterStrings.add,
-    );
-    if (draft == null) return;
+  /// The mock's inline custom row: the typed amount, stored
+  /// exactly (D8), as a stated Water drink. Other drink types
+  /// stay reachable through every entry's edit dialog.
+  Future<void> _addCustomInline() async {
+    final unit = _store.displayUnit;
+    final n = num.tryParse(_customAmount.text.trim().replaceAll(',', '.'));
+    final ml = n == null ? null : fromInputUnit(n, unit);
+    if (ml == null || ml <= 0 || ml > kMaxDrinkMl) {
+      _showError(WaterStrings.amountInvalid);
+      return;
+    }
     final entry = await _store.addEntry(
-      amountMl: draft.amountMl,
-      drinkType: draft.drinkType,
+      amountMl: ml,
+      drinkType: DrinkType.water,
       amountSource: AmountSource.stated,
       route: RouteSource.waterScreen,
     );
-    showWaterUndoSnackBar(
-      messenger,
-      WaterStrings.drinkAdded,
-      () => unawaited(_store.deleteEntry(entry.id)),
-    );
+    _registerAdd(entry, formatServing(ml, unit));
   }
 
   Future<void> _editEntry(WaterEntry e) async {
@@ -485,198 +748,575 @@ class _WaterScreenState extends State<WaterScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: NotelColors.palette.background,
-      appBar: AppBar(
-        backgroundColor: NotelColors.palette.background,
-        elevation: 0,
-        title: Text(
-          WaterStrings.screenTitle,
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.bold,
-            color: NotelColors.textPrimary,
-          ),
-        ),
-      ),
-      body: ListenableBuilder(
-        listenable: _store,
-        builder: (context, _) {
-          final on = _store.featureEnabled;
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-            children: on
-                ? [
-                    _bottleCard(),
-                    _goalCard(),
-                    _addCard(),
-                    _todayCard(),
-                    _historyCard(),
-                    _settingsCard(),
-                  ]
-                : [
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: Text(
-                        WaterStrings.trackingOff,
-                        style: TextStyle(
-                          fontSize: 15,
-                          color: NotelColors.textSecondary,
-                        ),
-                      ),
-                    ),
-                    _featureSwitchCard(),
-                  ],
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _bottleCard() {
-    return _card(
-      key: const ValueKey('water-bottle-card'),
-      child: WaterBottle(day: _store.today, unit: _store.displayUnit),
-    );
-  }
-
-  Widget _goalCard() {
-    final unit = _store.displayUnit;
-    return _card(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(WaterStrings.goalHeading.toUpperCase(), style: _heading),
-          const SizedBox(height: 6),
-          Text(
-            WaterStrings.goalHelper,
-            style: TextStyle(fontSize: 14, color: NotelColors.textSecondary),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    TextField(
-                      key: const ValueKey('water-goal-field'),
-                      controller: _goal,
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
-                      ),
-                      inputFormatters: [
-                        FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]')),
-                      ],
-                      style: TextStyle(color: NotelColors.textPrimary),
-                      decoration: InputDecoration(
-                        hintText: WaterStrings.goalHint,
-                        suffixText: inputUnitLabel(unit),
-                        errorText: _goalError,
-                      ),
-                      onSubmitted: (_) => unawaited(_saveGoal()),
-                    ),
-                    // Live conversion hint, same as the amount
-                    // dialog (founder rider, Dec 5, 2026).
-                    ValueListenableBuilder<TextEditingValue>(
-                      valueListenable: _goal,
-                      builder: (context, _, _) {
-                        final n = num.tryParse(
-                          _goal.text.trim().replaceAll(',', '.'),
-                        );
-                        final hint = (n == null || n <= 0)
-                            ? null
-                            : waterConversionHint(
-                                fromInputUnit(n, unit),
-                                unit,
-                              );
-                        if (hint == null) return const SizedBox.shrink();
-                        return Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Text(
-                            hint,
-                            key: const ValueKey('water-goal-conversion'),
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: NotelColors.textSecondary,
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: FilledButton(
-                  key: const ValueKey('water-goal-save'),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: NotelColors.primary,
-                    foregroundColor: NotelColors.onPrimary,
-                  ),
-                  onPressed: () => unawaited(_saveGoal()),
-                  child: const Text(WaterStrings.goalSave),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _addCard() {
-    final s = _store.servings;
-    final unit = _store.displayUnit;
-    Widget serving(String label, int ml) => Expanded(
-      child: OutlinedButton(
-        style: OutlinedButton.styleFrom(
-          foregroundColor: NotelColors.textPrimary,
-          side: BorderSide(color: NotelColors.cardBorder),
-          padding: const EdgeInsets.symmetric(vertical: 10),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
-        onPressed: () => unawaited(_addServing(ml)),
+      body: SafeArea(
+        bottom: false,
         child: Column(
           children: [
-            Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
-            Text(
-              formatServing(ml, unit),
-              style: TextStyle(fontSize: 12, color: NotelColors.textSecondary),
+            _header(),
+            Expanded(
+              child: ListenableBuilder(
+                listenable: _store,
+                builder: (context, _) {
+                  _syncCustomField();
+                  final on = _store.featureEnabled;
+                  return ListView(
+                    controller: _scroll,
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 32),
+                    children: on
+                        ? [
+                            _summaryCard(),
+                            _addCard(),
+                            _todayCard(),
+                            _goalCard(),
+                            _historyCard(),
+                            _settingsCard(),
+                          ]
+                        : [
+                            // Founder amendment (Dec 6, 2026): no
+                            // goal → tracking is off, and the goal
+                            // card is the way in. Setting a goal
+                            // turns the full screen on immediately;
+                            // there is no toggle anywhere.
+                            Padding(
+                              padding: const EdgeInsets.only(top: 12),
+                              child: Text(
+                                WaterStrings.trackingOff,
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  color: NotelColors.textSecondary,
+                                ),
+                              ),
+                            ),
+                            _goalCard(),
+                          ],
+                  );
+                },
+              ),
             ),
           ],
         ),
       ),
     );
+  }
+
+  /// The mock's header: round glass back button, centered title,
+  /// round glass gear that scrolls to the settings section.
+  Widget _header() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 14, 12, 5),
+      child: Row(
+        children: [
+          _roundGlassButton(
+            icon: Icons.chevron_left,
+            size: 22,
+            onTap: () => Navigator.of(context).maybePop(),
+          ),
+          Expanded(
+            child: Text(
+              WaterStrings.screenTitle,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.2,
+                color: NotelColors.textPrimary,
+              ),
+            ),
+          ),
+          _roundGlassButton(
+            icon: Icons.settings,
+            size: 20,
+            onTap: () => unawaited(_scrollTo(_settingsKey)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _roundGlassButton({
+    required IconData icon,
+    required double size,
+    required VoidCallback onTap,
+  }) {
+    return Container(
+      width: 40,
+      height: 40,
+      decoration: NotelGlass.circleDecoration(
+        lightFallback: BoxDecoration(
+          shape: BoxShape.circle,
+          color: NotelColors.surface,
+          border: Border.all(color: NotelColors.cardBorder),
+        ),
+      ),
+      child: CustomPaint(
+        foregroundPainter: NotelGlass.rimPainter(20),
+        child: Material(
+          type: MaterialType.transparency,
+          shape: const CircleBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: Icon(icon, size: size, color: NotelColors.textPrimary),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Keeps the custom-amount field on the Glass serving (its
+  /// mock default) until the user types in it; a unit or serving
+  /// change re-seeds an untouched field.
+  void _syncCustomField() {
+    if (_customTouched) return;
+    final seed =
+        '${toInputUnit(_store.servings.glassMl, _store.displayUnit)}';
+    if (_customAmount.text != seed) _customAmount.text = seed;
+  }
+
+  // ── Summary card ────────────────────────────────────────────────
+
+  Widget _summaryCard() {
+    final day = _store.today;
+    final unit = _store.displayUnit;
+    final goal = day.goalMl;
+    final pct = day.percentOfGoal;
+    return _card(
+      key: const ValueKey('water-bottle-card'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _cardTitle(
+            icon: _glowIcon(Icons.water_drop, NotelColors.info),
+            text: WaterStrings.screenTitle,
+            end: goal == null
+                ? null
+                : day.goalHit
+                ? Text(
+                    WaterStrings.goalReached,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: NotelColors.success,
+                    ),
+                  )
+                : Text(
+                    '$pct%',
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF7CC4FF),
+                    ),
+                  ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              WaterBottle(
+                day: day,
+                unit: unit,
+                bottleWidth: 37,
+                bottleHeight: 68,
+                bare: true,
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      formatVolume(day.totalMl, unit),
+                      style: TextStyle(
+                        fontSize: 26,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.2,
+                        color: NotelColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      WaterStrings.screenProgress(day, unit),
+                      key: const ValueKey('water-progress-text'),
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: NotelColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (goal != null) ...[
+            const SizedBox(height: 4),
+            _goalTrack(day.fillFraction),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// The Today Summary finish-line track, recast for water
+  /// (Mock B): inset line, blue gradient fill, the start diamond
+  /// in a dark disc, and the finish badge as a glowing droplet
+  /// disc at the goal. Fill changes animate 220ms easeInOut (the
+  /// Home track's motion); reduced motion renders instantly.
+  Widget _goalTrack(double fraction) {
+    final reduced = animationsDisabled(context);
+    return SizedBox(
+      height: 30,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween<double>(end: fraction.clamp(0.0, 1.0)),
+        duration: reduced
+            ? Duration.zero
+            : const Duration(milliseconds: 220),
+        curve: Curves.easeInOut,
+        builder: (context, t, _) => LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            final fillWidth = (width - 24) * t;
+            return Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned(
+                  left: 12,
+                  right: 12,
+                  top: 13,
+                  child: Container(
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: NotelGlass.isActive
+                          ? const Color(0xFF34323C)
+                          : NotelColors.divider,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: 12,
+                  top: 13,
+                  child: Container(
+                    width: fillWidth,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [Color(0xFF2F7FE0), Color(0xFF5DB3FF)],
+                      ),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: 0,
+                  top: 3,
+                  child: Container(
+                    width: 24,
+                    height: 24,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: NotelGlass.isActive
+                          ? const Color(0xFF0C0B10)
+                          : NotelColors.surfaceHigh,
+                    ),
+                    child: Center(
+                      child: Transform.rotate(
+                        angle: 0.7853981633974483,
+                        child: Container(
+                          width: 9,
+                          height: 9,
+                          decoration: BoxDecoration(
+                            color: NotelColors.textPrimary,
+                            borderRadius: BorderRadius.circular(1),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  right: 0,
+                  top: 0,
+                  child: Container(
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: const LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [Color(0xFF6EC2FF), Color(0xFF2F7FE0)],
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: const Color(
+                            0xFF44AAFF,
+                          ).withValues(alpha: 0.5),
+                          blurRadius: 14,
+                        ),
+                      ],
+                    ),
+                    child: const Icon(
+                      Icons.water_drop,
+                      size: 15,
+                      color: Color(0xFF0D2138),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  // ── Add card ────────────────────────────────────────────────────
+
+  Widget _addCard() {
+    final s = _store.servings;
     return _card(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(WaterStrings.addHeading.toUpperCase(), style: _heading),
-          const SizedBox(height: 10),
+          _cardTitle(
+            icon: _glowIcon(Icons.add_circle, NotelColors.primaryText),
+            text: WaterStrings.addHeading,
+          ),
+          const SizedBox(height: 9),
           Row(
             children: [
-              serving(WaterStrings.sip, s.sipMl),
-              const SizedBox(width: 8),
-              serving(WaterStrings.glass, s.glassMl),
-              const SizedBox(width: 8),
-              serving(WaterStrings.bottle, s.bottleMl),
+              _servingTile(WaterStrings.sip, s.sipMl),
+              const SizedBox(width: 9),
+              _servingTile(WaterStrings.glass, s.glassMl),
+              const SizedBox(width: 9),
+              _servingTile(WaterStrings.bottle, s.bottleMl),
             ],
           ),
-          const SizedBox(height: 8),
-          TextButton(
-            onPressed: () => unawaited(_addCustom()),
-            child: Text(
-              WaterStrings.customAmount,
-              style: TextStyle(color: NotelColors.primary),
+          const SizedBox(height: 9),
+          _customRow(),
+          if (_lastAddedId != null) _undoRow(),
+        ],
+      ),
+    );
+  }
+
+  Widget _servingTile(String label, int ml) {
+    final unit = _store.displayUnit;
+    return Expanded(
+      child: Container(
+        decoration: NotelGlass.decoration(
+          radius: 14,
+          lightFallback: BoxDecoration(
+            color: NotelColors.surface,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: NotelColors.cardBorder),
+          ),
+        ),
+        child: CustomPaint(
+          foregroundPainter: NotelGlass.rimPainter(14),
+          child: Material(
+            type: MaterialType.transparency,
+            borderRadius: BorderRadius.circular(14),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => unawaited(_addServing(label, ml)),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 7),
+                child: Column(
+                  children: [
+                    Icon(
+                      Icons.water_drop,
+                      size: 19,
+                      color: NotelColors.info,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: NotelColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      formatServing(ml, unit),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: NotelColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The mock's custom row: an inline amount field in the inset
+  /// row, the live display-only conversion hint (the Dec 5,
+  /// 2026 rider), and the gradient Add button (the Home finish
+  /// badge gradient, dark ink).
+  Widget _customRow() {
+    final unit = _store.displayUnit;
+    return Container(
+      height: 46,
+      padding: const EdgeInsets.only(left: 13, right: 6),
+      decoration: _insetDecoration,
+      child: Row(
+        children: [
+          SizedBox(
+            width: 52,
+            child: TextField(
+              key: const ValueKey('water-custom-field'),
+              controller: _customAmount,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              inputFormatters: [
+                FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]')),
+              ],
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                color: NotelColors.textPrimary,
+              ),
+              decoration: const InputDecoration(
+                border: InputBorder.none,
+                isCollapsed: true,
+              ),
+              onChanged: (_) => _customTouched = true,
+              onSubmitted: (_) => unawaited(_addCustomInline()),
+            ),
+          ),
+          Text(
+            inputUnitLabel(unit),
+            style: TextStyle(fontSize: 13, color: NotelColors.textSecondary),
+          ),
+          Expanded(
+            child: ValueListenableBuilder<TextEditingValue>(
+              valueListenable: _customAmount,
+              builder: (context, _, _) {
+                final n = num.tryParse(
+                  _customAmount.text.trim().replaceAll(',', '.'),
+                );
+                final hint = (n == null || n <= 0)
+                    ? null
+                    : waterConversionHint(fromInputUnit(n, unit), unit);
+                if (hint == null) return const SizedBox.shrink();
+                return Align(
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    hint,
+                    key: const ValueKey('water-custom-conversion'),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: NotelColors.textSecondary,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(width: 9),
+          Container(
+            height: 34,
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [Color(0xFF9A87FF), Color(0xFF6D57EE)],
+              ),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Material(
+              type: MaterialType.transparency,
+              borderRadius: BorderRadius.circular(10),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                key: const ValueKey('water-custom-add'),
+                onTap: () => unawaited(_addCustomInline()),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 15),
+                  child: Center(
+                    child: Text(
+                      WaterStrings.add,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF14102A),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
         ],
       ),
     );
+  }
+
+  /// The mock's post-add row: "Drink added · Glass · 250 ml"
+  /// with the Undo action at the end.
+  Widget _undoRow() {
+    final style = TextStyle(
+      fontSize: 12.5,
+      color: NotelColors.textSecondary,
+    );
+    return Padding(
+      padding: const EdgeInsets.only(top: 7),
+      child: Row(
+        children: [
+          Text(WaterStrings.drinkAdded, style: style),
+          Flexible(
+            child: Text(
+              ' · $_lastAddedDetail',
+              style: style,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          TextButton(
+            onPressed: () => unawaited(_undoLastAdded()),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: Text(
+              WaterStrings.undo,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: NotelColors.primaryText,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── Today card ──────────────────────────────────────────────────
+
+  /// The mock's entry name: "Water · Glass" — the drink type
+  /// plus the serving word when the amount is a configured
+  /// serving; other drinks carry their type name alone.
+  String _entryName(WaterEntry e) {
+    final type = WaterStrings.drinkType(e.drinkType);
+    if (e.drinkType != DrinkType.water) return type;
+    final s = _store.servings;
+    final word = e.amountMl == s.sipMl
+        ? WaterStrings.sip
+        : e.amountMl == s.glassMl
+        ? WaterStrings.glass
+        : e.amountMl == s.bottleMl
+        ? WaterStrings.bottle
+        : null;
+    return word == null ? type : '$type · $word';
   }
 
   Widget _todayCard() {
@@ -687,86 +1327,280 @@ class _WaterScreenState extends State<WaterScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(WaterStrings.todayHeading.toUpperCase(), style: _heading),
-          const SizedBox(height: 8),
-          if (entries.isEmpty)
-            Text(
-              WaterStrings.emptyToday,
-              style: TextStyle(fontSize: 14, color: NotelColors.textSecondary),
+          _cardTitle(
+            icon: _glowIcon(
+              Icons.calendar_month,
+              NotelColors.primaryText,
             ),
-          for (final e in entries)
-            InkWell(
-              key: ValueKey('water-entry-${e.id}'),
-              onTap: () => unawaited(_editEntry(e)),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SizedBox(
-                      width: 72,
-                      child: Text(
-                        loc.formatTimeOfDay(
-                          TimeOfDay.fromDateTime(
-                            DateTime.fromMillisecondsSinceEpoch(e.timestampMs),
-                          ),
-                        ),
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: NotelColors.textSecondary,
-                        ),
-                      ),
+            text: WaterStrings.todayHeading,
+            end: entries.isEmpty
+                ? null
+                : Text(
+                    '${entries.length} '
+                    'drink${entries.length == 1 ? '' : 's'}',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: NotelColors.textSecondary,
                     ),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '${WaterStrings.drinkType(e.drinkType)} · '
-                            '${formatVolume(e.amountMl, unit)}',
-                            style: TextStyle(
-                              fontSize: 15,
-                              color: NotelColors.textPrimary,
-                            ),
-                          ),
-                          if (e.drinkType == DrinkType.ivFluids)
-                            Text(
-                              WaterStrings.ivRow,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: NotelColors.textSecondary,
-                              ),
-                            )
-                          else if (e.isAssumed)
-                            Row(
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    WaterStrings.assumedChip,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: NotelColors.textSecondary,
-                                    ),
-                                  ),
-                                ),
-                                TextButton(
-                                  onPressed: () => unawaited(_editEntry(e)),
-                                  child: Text(
-                                    WaterStrings.assumedEdit,
-                                    style: TextStyle(
-                                      color: NotelColors.primary,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
+                  ),
+          ),
+          const SizedBox(height: 2),
+          if (entries.isEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                WaterStrings.emptyToday,
+                style: TextStyle(
+                  fontSize: 14,
+                  color: NotelColors.textSecondary,
                 ),
               ),
             ),
+          for (var i = 0; i < entries.length; i++)
+            Container(
+              decoration: i == 0
+                  ? null
+                  : BoxDecoration(
+                      border: Border(
+                        top: BorderSide(
+                          color: NotelGlass.isActive
+                              ? NotelColors.legacyDarkHairlineFaint
+                              : NotelColors.divider,
+                        ),
+                      ),
+                    ),
+              child: InkWell(
+                key: ValueKey('water-entry-${entries[i].id}'),
+                onTap: () => unawaited(_editEntry(entries[i])),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 5),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: 58,
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            loc.formatTimeOfDay(
+                              TimeOfDay.fromDateTime(
+                                DateTime.fromMillisecondsSinceEpoch(
+                                  entries[i].timestampMs,
+                                ),
+                              ),
+                            ),
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: NotelColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _entryName(entries[i]),
+                              style: TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w600,
+                                height: 18 / 14.5,
+                                color: NotelColors.textPrimary,
+                              ),
+                            ),
+                            if (entries[i].drinkType ==
+                                DrinkType.ivFluids)
+                              Text(
+                                WaterStrings.ivRow,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  height: 16 / 12,
+                                  color: NotelColors.textSecondary,
+                                ),
+                              )
+                            else if (entries[i].isAssumed)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 1),
+                                child: Wrap(
+                                  crossAxisAlignment:
+                                      WrapCrossAlignment.center,
+                                  children: [
+                                    Text(
+                                      'From a log entry · ',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: NotelColors.textSecondary,
+                                      ),
+                                    ),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 7,
+                                        vertical: 1,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        border: Border.all(
+                                          color: const Color(
+                                            0xFF7CC4FF,
+                                          ).withValues(alpha: 0.35),
+                                        ),
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        WaterStrings.assumedChip,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: NotelGlass.isActive
+                                              ? const Color(0xFFA8D4FF)
+                                              : NotelColors.info,
+                                        ),
+                                      ),
+                                    ),
+                                    Text(
+                                      ' · ',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: NotelColors.textSecondary,
+                                      ),
+                                    ),
+                                    GestureDetector(
+                                      onTap: () => unawaited(
+                                        _editEntry(entries[i]),
+                                      ),
+                                      child: Text(
+                                        WaterStrings.assumedEdit,
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: NotelColors.primaryText,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      Text(
+                        formatVolume(entries[i].amountMl, unit),
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: NotelColors.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  // ── Goal card ───────────────────────────────────────────────────
+
+  /// The mock's bars glyph (Weekly Snapshot's title icon shape,
+  /// in the accent tint the mock gives it).
+  Widget _barsIcon() {
+    Widget bar(double h) => Container(
+      width: 4,
+      height: h,
+      decoration: BoxDecoration(
+        color: NotelColors.primaryText,
+        borderRadius: BorderRadius.circular(1),
+      ),
+    );
+    return SizedBox(
+      width: 20,
+      height: 20,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          bar(11),
+          const SizedBox(width: 2),
+          bar(16),
+          const SizedBox(width: 2),
+          bar(7),
+        ],
+      ),
+    );
+  }
+
+  Widget _goalCard() {
+    final unit = _store.displayUnit;
+    final goal = _store.todayGoal;
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _cardTitle(
+            icon: _barsIcon(),
+            text: WaterStrings.goalHeading,
+            // The history shortcut exists only in the on state —
+            // the off state (no goal) has no history card below.
+            end: _store.featureEnabled
+                ? IconButton(
+                    onPressed: () => unawaited(_scrollTo(_historyKey)),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 30,
+                      minHeight: 30,
+                    ),
+                    icon: Icon(
+                      Icons.history,
+                      size: 19,
+                      color: NotelColors.textSecondary,
+                    ),
+                  )
+                : null,
+          ),
+          const SizedBox(height: 9),
+          InkWell(
+            key: const ValueKey('water-goal-select'),
+            onTap: () => unawaited(_editGoal()),
+            child: Container(
+              height: 40,
+              padding: const EdgeInsets.symmetric(horizontal: 13),
+              decoration: _insetDecoration,
+              child: Row(
+                children: [
+                  Text(
+                    goal == null
+                        ? WaterStrings.goalHint
+                        : formatVolume(goal, unit),
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: NotelColors.primaryText,
+                    ),
+                  ),
+                  const Spacer(),
+                  Icon(
+                    Icons.keyboard_arrow_down,
+                    size: 18,
+                    color: NotelColors.primary,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 7),
+          Text(
+            WaterStrings.goalHelper,
+            style: TextStyle(
+              fontSize: 12,
+              height: 16 / 12,
+              color: NotelColors.textSecondary,
+            ),
+          ),
         ],
       ),
     );
@@ -776,6 +1610,7 @@ class _WaterScreenState extends State<WaterScreen> {
     final days = _store.history(_historyDays);
     final unit = _store.displayUnit;
     return _card(
+      key: _historyKey,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -846,6 +1681,7 @@ class _WaterScreenState extends State<WaterScreen> {
     return Column(
       children: [
         _card(
+          key: _settingsKey,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -973,27 +1809,7 @@ class _WaterScreenState extends State<WaterScreen> {
             ],
           ),
         ),
-        _featureSwitchCard(),
       ],
-    );
-  }
-
-  Widget _featureSwitchCard() {
-    return _card(
-      child: SwitchListTile(
-        key: const ValueKey('water-feature-switch'),
-        contentPadding: EdgeInsets.zero,
-        title: Text(
-          WaterStrings.featureSwitch,
-          style: TextStyle(fontSize: 15, color: NotelColors.textPrimary),
-        ),
-        value: _store.settings.featureOn,
-        activeThumbColor: NotelColors.primary,
-        onChanged: (v) async {
-          await _store.setFeatureOn(v);
-          await _rearmVisibly(); // off → cancels the pending reminder
-        },
-      ),
     );
   }
 }

@@ -78,7 +78,7 @@ void main() {
       expect(find.text('Nothing logged yet'), findsOneWidget);
     });
 
-    testWidgets('no goal: plain total; feature off hides the row', (
+    testWidgets('the goal is the switch for the row (Dec 6, 2026)', (
       tester,
     ) async {
       final s = await _store();
@@ -91,8 +91,17 @@ void main() {
         ),
       );
       await tester.pumpWidget(_host(WaterSummaryRow(store: s)));
-      expect(find.text('750 ml today'), findsOneWidget);
-      await tester.runAsync(() => s.setFeatureOn(false));
+      // A drink with NO goal: tracking is off, the row hides —
+      // the logged water itself is kept.
+      expect(find.byKey(const ValueKey('water-summary-row')), findsNothing);
+      expect(s.today.totalMl, 750);
+      // Setting a goal turns the row on immediately.
+      await tester.runAsync(() => s.setGoal(2000));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('water-summary-row')), findsOneWidget);
+      expect(find.text('750 ml of 2.0 L · 38%'), findsOneWidget);
+      // Clearing the goal turns it back off.
+      await tester.runAsync(() => s.setGoal(null));
       await tester.pump();
       expect(find.byKey(const ValueKey('water-summary-row')), findsNothing);
     });
@@ -182,7 +191,7 @@ void main() {
       );
     });
 
-    testWidgets('no goal: empty fill, total only, no percent (D7)', (
+    testWidgets('no goal: the screen is off, the goal card is the way in', (
       tester,
     ) async {
       final s = await _store();
@@ -196,13 +205,19 @@ void main() {
       );
       await tester.pumpWidget(MaterialApp(home: WaterScreen(store: s)));
       await tester.pumpAndSettle();
-      expect(
-        tester.widget<WaterBottle>(find.byType(WaterBottle)).targetFill,
-        0,
-      );
-      expect(find.text('1.2 L today'), findsOneWidget);
+      // Founder amendment (Dec 6, 2026): no goal = tracking off.
+      // No bottle, no Add card, no percent — the off note and the
+      // goal card only. The logged water is kept (total intact).
+      expect(find.byType(WaterBottle), findsNothing);
+      expect(find.text(WaterStrings.trackingOff), findsOneWidget);
+      expect(find.text(WaterStrings.addHeading), findsNothing);
       expect(find.textContaining('%'), findsNothing);
       expect(find.text(WaterStrings.goalHelper), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('water-goal-select')),
+        findsOneWidget,
+      );
+      expect(s.today.totalMl, 1200);
     });
 
     testWidgets('reduced motion: the fill lands without animating', (
@@ -234,6 +249,9 @@ void main() {
     testWidgets('assumed and IV rows carry their labels', (tester) async {
       final s = await _store();
       await tester.runAsync(() async {
+        // A goal turns tracking on (Dec 6, 2026) so the screen
+        // renders its rows; the labels are what this test pins.
+        await s.setGoal(2000);
         await s.addEntry(
           amountMl: 250,
           drinkType: DrinkType.water,
@@ -258,7 +276,7 @@ void main() {
       expect(find.text(WaterStrings.assumedEdit), findsOneWidget);
       expect(find.text(WaterStrings.ivRow), findsOneWidget);
       // IV excluded from the total (D6).
-      expect(find.text('250 ml today'), findsOneWidget);
+      expect(find.text('250 ml of 2.0 L · 13%'), findsOneWidget);
     });
   });
 
@@ -282,6 +300,7 @@ void main() {
     testWidgets('edit dialog: saving 250 ml unchanged (shown as 8 fl oz) '
         'keeps 250 ml and the assumed flag', (tester) async {
       final s = await ozStore();
+      await tester.runAsync(() => s.setGoal(2000)); // tracking on
       await tester.runAsync(
         () => s.addEntry(
           amountMl: 250,
@@ -315,6 +334,7 @@ void main() {
       tester,
     ) async {
       final s = await ozStore();
+      await tester.runAsync(() => s.setGoal(2000)); // tracking on
       await tester.runAsync(
         () => s.addEntry(
           amountMl: 250,
@@ -350,6 +370,17 @@ void main() {
       await tester.runAsync(() => s.setGoal(2000));
       await tester.pumpWidget(MaterialApp(home: WaterScreen(store: s)));
       await tester.pumpAndSettle();
+      // Mock B composition: the goal card's select row opens the
+      // goal editor dialog; the field and Save keep their keys.
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('water-goal-select')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(find.byKey(const ValueKey('water-goal-select')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('water-goal-select')));
+      await tester.pumpAndSettle();
       final field = tester.widget<TextField>(
         find.byKey(const ValueKey('water-goal-field')),
       );
@@ -363,6 +394,9 @@ void main() {
       tester,
     ) async {
       final s = await ozStore();
+      // A goal turns tracking on (Dec 6, 2026) so the settings
+      // section renders at all.
+      await tester.runAsync(() => s.setGoal(2000));
       await tester.pumpWidget(MaterialApp(home: WaterScreen(store: s)));
       await tester.pumpAndSettle();
       final fieldFinder = find.byKey(const ValueKey('water-serving-Glass-oz'));

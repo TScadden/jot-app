@@ -29,9 +29,11 @@ class WaterSummaryRow extends StatelessWidget {
 
   WaterStore get _store => store ?? WaterStore.instance;
 
-  /// D7 + D12 visibility rule.
-  static bool visibleFor(WaterStore s) =>
-      s.featureEnabled && (s.todayGoal != null || s.hasDrinkToday);
+  /// Visibility rule. Founder amendment (Dec 6, 2026):
+  /// [WaterStore.featureEnabled] IS "a goal is in effect", so
+  /// the goal alone decides — the old drink-logged clause is
+  /// subsumed (no drink can be logged while tracking is off).
+  static bool visibleFor(WaterStore s) => s.featureEnabled;
 
   @override
   Widget build(BuildContext context) {
