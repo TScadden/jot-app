@@ -460,6 +460,14 @@ class _NavDockState extends State<NavDock>
 /// or not — the black capsule behind it is the only selection
 /// signal (NAVBAR_SPEC section 4), so this cell takes no selected
 /// state at all: there is nothing for it to change.
+///
+/// Tap Targets package (Dec 6, 2026): the InkWell fills the whole
+/// cell — full slot width x the full 62dp bar height. An earlier
+/// vertical 4dp padding around the InkWell shaved its hit rect to
+/// 54dp and left dead bands at the bar's top and bottom edges
+/// where near-icon taps missed; the Center keeps the glyph
+/// exactly where it was, so only the hit rect (and the press
+/// ripple that follows it) grows.
 class _DockIcon extends StatelessWidget {
   final IconData icon;
   final String semanticLabel;
@@ -474,18 +482,15 @@ class _DockIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Expanded(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(16),
-          onTap: onTap,
-          child: Center(
-            child: Icon(
-              icon,
-              size: 24,
-              semanticLabel: semanticLabel,
-              color: LabBlackColors.textPrimary,
-            ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Center(
+          child: Icon(
+            icon,
+            size: 24,
+            semanticLabel: semanticLabel,
+            color: LabBlackColors.textPrimary,
           ),
         ),
       ),
