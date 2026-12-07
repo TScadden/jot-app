@@ -69,6 +69,7 @@ import 'package:tabs_lab/src/features/settings/settings_profile.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/lab_black_colors.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/theme/notel_glass.dart';
 import 'package:tabs_lab/src/theme/theme_mode_controller.dart';
 import 'package:tabs_lab/src/widgets/user_avatar.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
@@ -2402,7 +2403,23 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
-  // ── MEMBERSHIP (native :589-911) ─────────────────────────────────
+  // ── MEMBERSHIP (rebuilt to the approved v2 mock, Dec 6, 2026) ────
+  //
+  // Package: ~/workspace/build-membership-screen/ (ACCEPTANCE.md;
+  // JUNO-RULING.md). The mock is the locked spec: one NotelGlass
+  // card (tier name + status pill + ONE includes line + the
+  // account row + a quiet Refresh status action), the six-tile
+  // access grid under it, the disclaimer closing the page. The
+  // old header block, MEMBERSHIP LEVEL caption, thank-you
+  // paragraph, and outlined refresh button are gone.
+  //
+  // Tier + copy of record (founder taxonomy, Dec 6, 2026; Juno
+  // ruling M-01..M-07): Premium / Early access / Dev / Free via
+  // [SettingsProfileData.membershipTier]. The grid renders
+  // UNLOCKED only where the account truly holds the six verified
+  // Premium gates (Premium and Early access); Free and Dev-only
+  // render it LOCKED under "WHAT PREMIUM UNLOCKS" (M-04) — a
+  // tile never claims access the account cannot open.
 
   Widget _membershipPage() {
     final d = _data;
@@ -2411,207 +2428,482 @@ class _SettingsScreenState extends State<SettingsScreen>
     // false and this is exactly _data.isUnlimited, byte-for-byte.
     final effectiveUnlimited =
         d.isUnlimited || (_isIos && (_rcPremium ?? false));
-    return _card([
-      Row(
+    final tier = d.membershipTier(effectiveUnlimited: effectiveUnlimited);
+    final gridUnlocked = tier == MembershipTier.premium ||
+        tier == MembershipTier.earlyAccess;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _membershipCard(tier),
+        const SizedBox(height: 24),
+        Padding(
+          padding: const EdgeInsets.only(left: 4),
+          child: Text(
+            gridUnlocked
+                ? 'WHAT YOU HAVE ACCESS TO'
+                : 'WHAT PREMIUM UNLOCKS',
+            style: TextStyle(
+                color: NotelColors.textSecondary,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.2),
+          ),
+        ),
+        const SizedBox(height: 12),
+        _membershipAccessGrid(unlocked: gridUnlocked),
+        if (tier == MembershipTier.free) ...[
+          const SizedBox(height: 24),
+          ..._membershipSubscribeSection(),
+        ],
+        const SizedBox(height: 36),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Text(
+            'Tabs Premium is for education and personal self tracking only. It does not provide medical advice, diagnosis, or treatment. Talk to a qualified health professional about any health decisions.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+                color: NotelColors.textSecondary.withValues(alpha: 0.8),
+                fontSize: 11,
+                height: 16 / 11),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// The one glass card. Tier name in large type with the status
+  /// pill beside it (no pill for Free — Juno M-02), ONE includes
+  /// line, the tier's account row, and the quiet Refresh status
+  /// action (the same [_refreshMembership] the old outlined
+  /// button called).
+  Widget _membershipCard(MembershipTier tier) {
+    final tierName = switch (tier) {
+      MembershipTier.premium => 'Premium',
+      MembershipTier.earlyAccess => 'Early access',
+      MembershipTier.dev => 'Dev',
+      MembershipTier.free => 'Free',
+    };
+    // Includes lines verbatim: Premium / Early access from the
+    // founder-approved mock; Dev from Juno M-05; Free from M-03.
+    final includesLine = switch (tier) {
+      MembershipTier.premium ||
+      MembershipTier.earlyAccess =>
+        'All features unlocked, including every AI tool.',
+      MembershipTier.dev =>
+        'Labs and the developer area are unlocked on this account.',
+      MembershipTier.free =>
+        'Premium unlocks every AI tool, Patterns, Medication timeline, and Clinician report.',
+    };
+    return Container(
+      decoration: NotelGlass.decoration(
+        radius: 18,
+        lightFallback: BoxDecoration(
+          color: NotelColors.surface,
+          borderRadius: BorderRadius.circular(18),
+        ),
+      ),
+      child: Stack(
         children: [
-          Expanded(
+          Positioned.fill(
+            child: IgnorePointer(
+              child: CustomPaint(
+                painter: NotelGlass.rimPainter(18),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(d.membershipTitle,
-                    style: TextStyle(
-                        color: NotelColors.textPrimary,
-                        fontWeight: FontWeight.bold,
-                        // R49 SE7: card-title role = 16 bold.
-                        fontSize: 16)),
-                const SizedBox(height: 4),
-                Text(d.membershipSubtitle,
-                    style: TextStyle(
-                        color: effectiveUnlimited
-                            ? NotelColors.success
-                            : NotelColors.textSecondary,
-                        fontSize: 13)),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        tierName,
+                        style: TextStyle(
+                          color: NotelColors.primary,
+                          // The mock sets Early access one step
+                          // smaller so the two words fit beside
+                          // the pill at phone widths.
+                          fontSize:
+                              tier == MembershipTier.earlyAccess ? 30 : 34,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.5,
+                          height: 1.1,
+                        ),
+                      ),
+                    ),
+                    if (tier != MembershipTier.free)
+                      _membershipStatusPill(),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  includesLine,
+                  style: TextStyle(
+                      color:
+                          NotelColors.textPrimary.withValues(alpha: 0.78),
+                      fontSize: 14.5,
+                      height: 1.4),
+                ),
+                if (tier == MembershipTier.premium)
+                  _membershipManageRow(),
+                if (tier == MembershipTier.earlyAccess)
+                  _membershipAccountRow(
+                      Icons.science_outlined, 'Early access account'),
+                if (tier == MembershipTier.dev)
+                  _membershipAccountRow(Icons.code, 'Dev account'),
+                const SizedBox(height: 12),
+                _membershipRefreshAction(),
               ],
             ),
           ),
-          Container(
-            padding:
-                // R49 SE8: vertical padding on the 8dp grid (was 6).
-                const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: effectiveUnlimited
-                  ? NotelColors.success.withValues(alpha: 0.15)
-                  : NotelColors.surfaceHigh,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Text(d.membershipBadge,
-                style: TextStyle(
-                    color: effectiveUnlimited
-                        ? NotelColors.success
-                        : NotelColors.textSecondary,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w900)),
-          ),
         ],
       ),
-      const SizedBox(height: 16),
-      Center(
-        child: Column(
-          children: [
-            Text(d.membershipLevel,
-                style: const TextStyle(
-                    color: NotelColors.primary,
-                    fontSize: 32,
-                    fontWeight: FontWeight.w900)),
-            Text('MEMBERSHIP LEVEL',
-                style: TextStyle(
-                    color: NotelColors.textSecondary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 1)),
-          ],
-        ),
+    );
+  }
+
+  /// The green ACTIVE pill (mock construction; the palette
+  /// success at the mock's fill alpha, brightened text in Dark
+  /// to the mock's green).
+  Widget _membershipStatusPill() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: NotelColors.success.withValues(alpha: 0.22),
+        borderRadius: BorderRadius.circular(999),
       ),
-      const SizedBox(height: 12),
-      Text(
-        effectiveUnlimited
-            ? 'You have full unlimited access to all AI features.'
-            : 'Standard account. Upgrade for unlimited AI insights and clinical reports.',
-        textAlign: TextAlign.center,
-        style:
-            TextStyle(color: NotelColors.textSecondary, fontSize: 13),
+      child: Text(
+        'ACTIVE',
+        style: TextStyle(
+            color: NotelColors.isLight
+                ? NotelColors.success
+                : const Color(0xFF57D977),
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 1),
       ),
-      const SizedBox(height: 12),
-      Center(
-        child: OutlinedButton.icon(
-          key: const ValueKey('refresh_membership'),
-          // R49 SE6/S2: 48dp button height (stock M3 default is 40).
-          style:
-              OutlinedButton.styleFrom(minimumSize: const Size(64, 48)),
-          onPressed: _loaded ? _refreshMembership : null,
-          icon: const Icon(Icons.sync, size: 16, color: NotelColors.primary),
-          label: const Text('Refresh Subscription Status',
-              style: TextStyle(
-                  color: NotelColors.primary,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600)),
-        ),
-      ),
-      if (!effectiveUnlimited) ...[
-        const SizedBox(height: 24),
-        if (_isIos) ...[
-          // iOS: RevenueCat flow (or its honest unconfigured state
-          // inside the panel). The Google Play dialog and Play
-          // management link below are Android-only from here on.
-          if (_revenueCat != null)
-            RevenueCatPlansPanel(
-              service: _revenueCat!,
-              ctaKey: const ValueKey('membership_cta'),
-              onUnlimited: () => unawaited(_reloadFromServer()),
-            )
-          else ...[
-            // No RC service threaded (defensive; AppFlow always
-            // threads one on iOS): honest iOS unavailable block —
-            // plan cards with the App Store fallback line and NO
-            // purchase CTA. Never the Google Play dialog.
-            ..._iosUnavailablePlans(),
-            // Wave D closing item C1 (Vera, Train 2 review
-            // follow-up): the iOS manage row also renders below
-            // the unavailable plans, for Android parity — the Play
-            // branch's fallback has always carried its manage row.
-            // Same row, same copy, same spacing discipline as the
-            // subscribed branch's rendering; no new copy.
-            const SizedBox(height: 12),
-            _iosManageRow(),
-          ],
-        ] else if (_billing != null) ...[
-          // Takeover Phase 2 — the REAL flow (production build):
-          // live Play catalog, user-picked offer, server-verified
-          // purchase. The panel carries its own plan cards, CTA
-          // (label driven by the offer Play actually returned),
-          // terms, and visible error states.
-          BillingPlansPanel(
-            service: _billing!,
-            ctaKey: const ValueKey('membership_cta'),
-            onUnlimited: () => unawaited(_reloadFromServer()),
+    );
+  }
+
+  /// The mock's inset row construction (dark inset fill, hairline
+  /// border, 11dp radius, 48dp tall) shared by the Premium manage
+  /// row and the Early access / Dev account rows.
+  BoxDecoration _membershipInsetDecoration() {
+    return BoxDecoration(
+      color: NotelColors.isLight
+          ? NotelColors.surfaceHigh
+          : Colors.black.withValues(alpha: 0.28),
+      border: Border.all(
+          color: NotelColors.isLight
+              ? NotelColors.fieldBorderIdle
+              : const Color(0xFF302E3A)),
+      borderRadius: BorderRadius.circular(11),
+    );
+  }
+
+  /// Premium's row: "Manage subscription" with the store the tap
+  /// actually opens named at the right (Juno M-07 / K-MEM-5) —
+  /// Google Play on Android, the App Store on iOS — opening the
+  /// SAME management URLs the old manage rows opened.
+  Widget _membershipManageRow() {
+    final ios = _isIos;
+    return Padding(
+      padding: const EdgeInsets.only(top: 18),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: ValueKey(
+              ios ? 'manage_subscription_ios' : 'manage_subscription_play'),
+          onTap: () => _openUrl(ios
+              ? appStoreSubscriptionManagementUrl
+              : BillingProducts.subscriptionManagementUrl),
+          borderRadius: BorderRadius.circular(11),
+          child: Container(
+            height: 48,
+            padding: const EdgeInsets.symmetric(horizontal: 13),
+            decoration: _membershipInsetDecoration(),
+            child: Row(
+              children: [
+                Icon(Icons.credit_card,
+                    size: 18, color: NotelColors.primaryText),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text('Manage subscription',
+                      style: TextStyle(
+                          color: NotelColors.textPrimary,
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600)),
+                ),
+                Text(ios ? 'App Store' : 'Google Play',
+                    style: TextStyle(
+                        color: NotelColors.textSecondary, fontSize: 12.5)),
+                const SizedBox(width: 4),
+                Icon(Icons.chevron_right,
+                    size: 15, color: NotelColors.textSecondary),
+              ],
+            ),
           ),
-        ] else ...[
-          // Lab build — honest state: no Play catalog exists here,
-          // so no price and NO trial is claimed (the old hardcoded
-          // "Start 7-day free trial" label is removed; a trial may
-          // only be named when Play actually returns one).
-          _planCard('monthly', 'Monthly Plan', '', NotelColors.primary),
-          const SizedBox(height: 12),
-          // Takeover review fix (Juno): no "BEST VALUE" chip in the
-          // Lab — there is no catalog price data here to compute
-          // savings from, so the chip would be an unbacked claim.
-          _planCard('yearly', 'Yearly Plan', '', NotelColors.success),
-          const SizedBox(height: 24),
+        ),
+      ),
+    );
+  }
+
+  /// The Early access / Dev account row: the same inset
+  /// construction, naming the account's tier. Not a button —
+  /// these tiers hold no subscription to manage (founder
+  /// taxonomy, Dec 6, 2026).
+  Widget _membershipAccountRow(IconData icon, String label) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 18),
+      child: Container(
+        height: 48,
+        padding: const EdgeInsets.symmetric(horizontal: 13),
+        decoration: _membershipInsetDecoration(),
+        child: Row(
+          children: [
+            Icon(icon, size: 18, color: NotelColors.primaryText),
+            const SizedBox(width: 10),
+            Text(label,
+                style: TextStyle(
+                    color: NotelColors.textPrimary,
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The quiet Refresh status text action — [_refreshMembership]
+  /// exactly as the old outlined button invoked it (billing sync
+  /// reconcile, then the pull reload), disabled until the first
+  /// load lands, as before.
+  Widget _membershipRefreshAction() {
+    final enabled = _loaded;
+    final color =
+        enabled ? NotelColors.primaryText : NotelColors.textSecondary;
+    return InkWell(
+      key: const ValueKey('refresh_membership'),
+      onTap: enabled ? _refreshMembership : null,
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.refresh, size: 15, color: color),
+            const SizedBox(width: 7),
+            Text('Refresh status',
+                style: TextStyle(
+                    color: color,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The six verified Premium tiles (verified-access-note.md).
+  /// Display only, as mocked. [unlocked] is the account's REAL
+  /// entitlement to all six (Premium / Early access); locked
+  /// tiles render dimmed with a lock mark and never claim access.
+  Widget _membershipAccessGrid({required bool unlocked}) {
+    const tiles = <(IconData, String)>[
+      (Icons.chat_bubble_outline, 'AI Coach'),
+      (Icons.lightbulb_outline, 'AI suggestions'),
+      (Icons.link, 'AI connections'),
+      (Icons.trending_up, 'Patterns'),
+      (Icons.medication, 'Medication timeline'),
+      (Icons.description_outlined, 'Clinician report'),
+    ];
+    // Two rows of three, stretched to each row's tallest tile —
+    // the mock's grid geometry (a one-line-label row is ~85dp,
+    // the two-line row ~100dp), not a uniform cell height.
+    Widget row(int first) => Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = first; i < first + 3; i++) ...[
+              if (i > first) const SizedBox(width: 10),
+              Expanded(
+                child: _membershipAccessTile(tiles[i].$1, tiles[i].$2,
+                    unlocked: unlocked),
+              ),
+            ],
+          ],
+        );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IntrinsicHeight(child: row(0)),
+        const SizedBox(height: 10),
+        IntrinsicHeight(child: row(3)),
+      ],
+    );
+  }
+
+  Widget _membershipAccessTile(IconData icon, String label,
+      {required bool unlocked}) {
+    final iconColor =
+        unlocked ? NotelColors.primaryText : NotelColors.textSecondary;
+    return Container(
+      decoration: NotelGlass.decoration(
+        radius: 14,
+        lightFallback: BoxDecoration(
+          color: NotelColors.surface,
+          borderRadius: BorderRadius.circular(14),
+        ),
+      ),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: IgnorePointer(
+              child: CustomPaint(
+                painter: NotelGlass.rimPainter(14),
+              ),
+            ),
+          ),
+          // Full-width content: the column must span the tile
+          // or it sizes to its widest child and hugs the left
+          // edge (measured: short labels sat 26dp off-center).
+          // A SizedBox, not Positioned.fill — positioned
+          // children give the Stack no intrinsic height and
+          // the tiles collapse to slivers.
           SizedBox(
             width: double.infinity,
-            child: ElevatedButton.icon(
-              key: const ValueKey('membership_cta'),
-              style: ElevatedButton.styleFrom(
-                  backgroundColor: NotelColors.primary,
-                  // R49 SE6/S1+S2: dark-ink foreground (5.21:1 on
-                  // primary; white was 3.80:1) and 48dp height.
-                  foregroundColor: NotelColors.onPrimary,
-                  minimumSize: const Size(64, 48)),
-              onPressed: _showPurchaseUnavailable,
-              icon: const Icon(Icons.star, size: 18),
-              label: const Text('Subscribe with Google Play',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(6, 12, 6, 11),
+              child: Column(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: unlocked
+                          ? NotelColors.primary.withValues(alpha: 0.14)
+                          : NotelColors.textSecondary
+                              .withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(icon, size: 21, color: iconColor),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    label,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    style: TextStyle(
+                        color: unlocked
+                            ? NotelColors.textPrimary
+                            : NotelColors.textSecondary,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        height: 1.25),
+                  ),
+                ],
+              ),
             ),
           ),
-          const SizedBox(height: 10),
-          Text(
-            'Auto-renews until canceled. Billed by Google Play.',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
-          ),
+          if (!unlocked)
+            Positioned(
+              top: 6,
+              right: 6,
+              child: Icon(Icons.lock,
+                  size: 11, color: NotelColors.textSecondary),
+            ),
         ],
-        // Android only: on iOS, subscription management is the App
-        // Store's; the RC panel carries Restore + the App Store
-        // cancel line, so no link is rendered (no substituted URL).
-        if (!_isIos) ...[
-        const SizedBox(height: 12),
-        _playManageRow(),
-        ],
-      ] else ...[
-        const SizedBox(height: 20),
-        Text(
-            'Thank you for being a member! Your support keeps Tabs improving.',
-            style: TextStyle(
-                color: NotelColors.textSecondary,
-                fontSize: 12,
-                fontWeight: FontWeight.w500)),
-        // Wave E1 (SCORECARD-12 item 8): the manage/cancel row
-        // renders for subscribed users too — previously it lived
-        // only in the !effectiveUnlimited branch above, so the
-        // one person who needs it (an active subscriber) never
-        // saw it in this section.
-        //
-        // effectiveUnlimited rule: effectiveUnlimited conflates
-        // Play subscribers, admin accounts, and server-granted
-        // unlimited comps (isUnlimited = isAdmin ||
-        // users.is_unlimited) plus iOS RevenueCat premium, and
-        // the client carries NO field distinguishing a store
-        // subscriber from a comp — so the row renders for every
-        // effectiveUnlimited user on their platform's store. For
-        // an admin/comp with no store subscription the store page
-        // simply has nothing to cancel (no charge is possible);
-        // gating on a provenance the client does not have would
-        // re-hide the row from real subscribers.
-        const SizedBox(height: 12),
-        if (_isIos) _iosManageRow() else _playManageRow(),
-      ],
-      const SizedBox(height: 12),
-      Text(
-        'Tabs Premium is for education and personal self tracking only. It does not provide medical advice, diagnosis, or treatment. Talk to a qualified health professional about any health decisions.',
-        textAlign: TextAlign.center,
-        style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
       ),
-    ]);
+    );
+  }
+
+  /// The Free state's subscribe section — the pre-rebuild free
+  /// branch's content, unchanged (Juno F-MEM-3: this area ships
+  /// exactly as it exists today): the platform plan panels and
+  /// CTAs, then the Android manage link.
+  List<Widget> _membershipSubscribeSection() {
+    return [
+      if (_isIos) ...[
+        // iOS: RevenueCat flow (or its honest unconfigured state
+        // inside the panel). The Google Play dialog and Play
+        // management link below are Android-only from here on.
+        if (_revenueCat != null)
+          RevenueCatPlansPanel(
+            service: _revenueCat!,
+            ctaKey: const ValueKey('membership_cta'),
+            onUnlimited: () => unawaited(_reloadFromServer()),
+          )
+        else ...[
+          // No RC service threaded (defensive; AppFlow always
+          // threads one on iOS): honest iOS unavailable block —
+          // plan cards with the App Store fallback line and NO
+          // purchase CTA. Never the Google Play dialog.
+          ..._iosUnavailablePlans(),
+          // Wave D closing item C1 (Vera, Train 2 review
+          // follow-up): the iOS manage row also renders below
+          // the unavailable plans, for Android parity — the Play
+          // branch's fallback has always carried its manage row.
+          // Same row, same copy, same spacing discipline as the
+          // subscribed branch's rendering; no new copy.
+          const SizedBox(height: 12),
+          _iosManageRow(),
+        ],
+      ] else if (_billing != null) ...[
+        // Takeover Phase 2 — the REAL flow (production build):
+        // live Play catalog, user-picked offer, server-verified
+        // purchase. The panel carries its own plan cards, CTA
+        // (label driven by the offer Play actually returned),
+        // terms, and visible error states.
+        BillingPlansPanel(
+          service: _billing!,
+          ctaKey: const ValueKey('membership_cta'),
+          onUnlimited: () => unawaited(_reloadFromServer()),
+        ),
+      ] else ...[
+        // Lab build — honest state: no Play catalog exists here,
+        // so no price and NO trial is claimed (the old hardcoded
+        // "Start 7-day free trial" label is removed; a trial may
+        // only be named when Play actually returns one).
+        _planCard('monthly', 'Monthly Plan', '', NotelColors.primary),
+        const SizedBox(height: 12),
+        // Takeover review fix (Juno): no "BEST VALUE" chip in the
+        // Lab — there is no catalog price data here to compute
+        // savings from, so the chip would be an unbacked claim.
+        _planCard('yearly', 'Yearly Plan', '', NotelColors.success),
+        const SizedBox(height: 24),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton.icon(
+            key: const ValueKey('membership_cta'),
+            style: ElevatedButton.styleFrom(
+                backgroundColor: NotelColors.primary,
+                // R49 SE6/S1+S2: dark-ink foreground (5.21:1 on
+                // primary; white was 3.80:1) and 48dp height.
+                foregroundColor: NotelColors.onPrimary,
+                minimumSize: const Size(64, 48)),
+            onPressed: _showPurchaseUnavailable,
+            icon: const Icon(Icons.star, size: 18),
+            label: const Text('Subscribe with Google Play',
+                style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          'Auto-renews until canceled. Billed by Google Play.',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 11),
+        ),
+      ],
+      // Android only: on iOS, subscription management is the App
+      // Store's; the RC panel carries Restore + the App Store
+      // cancel line, so no link is rendered (no substituted URL).
+      if (!_isIos) ...[
+      const SizedBox(height: 12),
+      _playManageRow(),
+      ],
+    ];
   }
 
   /// The Play manage/cancel row — ONE construction shared by the

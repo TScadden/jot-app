@@ -168,22 +168,26 @@ void main() {
     });
 
     testWidgets(
-        'SUBSCRIBED branch shows the Play manage row (fails under '
-        'the old !effectiveUnlimited-only rendering)', (tester) async {
+        'SUBSCRIBED state shows the card Manage subscription row',
+        (tester) async {
       final launched = <Uri>[];
       await _pumpSettings(tester, isUnlimited: true, launched: launched);
       await _openMembership(tester);
 
-      // The subscribed branch's thank-you line still renders…
+      // Membership rebuild (Dec 6, 2026): the thank-you line and
+      // the old manage/cancel text link are gone from the
+      // subscribed state — subscription management is the card's
+      // own row now, and it opens the same Play URL.
       expect(
           find.text('Thank you for being a member! Your support '
               'keeps Tabs improving.'),
-          findsOneWidget);
-      // …AND the manage/cancel row now renders with it.
+          findsNothing);
       expect(
           find.text(
               'Manage or cancel anytime in Google Play Subscriptions'),
-          findsOneWidget);
+          findsNothing);
+      expect(find.text('Manage subscription'), findsOneWidget);
+      expect(find.text('Google Play'), findsOneWidget);
       await tester.tap(find.byKey(
           const ValueKey('manage_subscription_play')));
       await tester.pumpAndSettle();
@@ -204,8 +208,14 @@ void main() {
         await _pumpSettings(tester, isUnlimited: true, launched: launched);
         await _openMembership(tester);
 
+        // Membership rebuild (Dec 6, 2026): the subscribed iOS
+        // state manages from the card row — 'Manage subscription'
+        // with the 'App Store' destination label (Juno M-07);
+        // the old cancel line no longer renders here.
+        expect(find.text('Manage subscription'), findsOneWidget);
+        expect(find.text('App Store'), findsOneWidget);
         expect(find.text('Cancel anytime in the App Store'),
-            findsOneWidget);
+            findsNothing);
         expect(
             find.text(
                 'Manage or cancel anytime in Google Play Subscriptions'),
