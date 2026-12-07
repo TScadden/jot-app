@@ -175,7 +175,16 @@ class HeartHistoryBackfill {
             ownerEmail: _historyStore.ownerEmail,
           );
           filled++;
-        } else if (!partial || hasSummaryRow) {
+        } else if ((!partial || hasSummaryRow) &&
+            !(verdict != null && verdict.needsRefill)) {
+          // Diagnosis 2 (Dec 7, 2026): the second condition
+          // is the screen finalize's own guard — an empty
+          // fill never replaces a refillable DETAIL verdict
+          // with a summaryOnly. The summaryOnly would
+          // discard the stored bundle and is final by rule,
+          // ending the repair for a day this fill did not
+          // examine. The day stays a gap and a later run
+          // retries it.
           // Clean-empty (an examined-empty day), or a
           // partial-empty landing with a stored summary
           // standing behind the day: the summary-only
