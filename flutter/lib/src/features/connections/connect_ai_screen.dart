@@ -138,7 +138,15 @@ class ShareCopy {
       'pick exactly what they can see. They can only read, never '
       'change anything.';
 
-  // §a2 — the 8 categories, in order, names + descriptions.
+  // §a2 — the categories, in order, names + descriptions. The
+  // original 8 are Juno's signed pack (build-mcp-sharing
+  // JUNO-COPY.md §a2), verbatim, EXCEPT Summaries: its surface
+  // grew (it also gates the friend Daily Summary read), and
+  // Juno re-ruled it in full in the Shared Home ruling
+  // (build-shared-home/JUNO-RULING.md item 7) — the text below
+  // is her replacement, verbatim. The 6 taxonomy-v2 entries
+  // (resting_heart_rate, hrv, blood_pressure, water, habits,
+  // reports) are her Shared Home ruling items 5a–5f, verbatim.
   static const List<(String, String, String)> categories = [
     (
       'medications',
@@ -165,6 +173,39 @@ class ShareCopy {
           'highest heart rate, and minutes over 100 and over 120.'
     ),
     (
+      'resting_heart_rate',
+      'Resting heart rate',
+      'Your daily resting heart rate, and how it compares with '
+          'your usual.'
+    ),
+    (
+      'hrv',
+      'HRV',
+      'Your daily HRV readings in milliseconds, which '
+          'measurement series they belong to, and how they '
+          'compare with your usual.'
+    ),
+    (
+      'blood_pressure',
+      'Blood pressure',
+      'The blood pressure readings you entered in Tabs '
+          'yourself, including both numbers and the time of each '
+          'reading. Tabs does not import blood pressure from '
+          'anywhere else.'
+    ),
+    (
+      'water',
+      'Water',
+      'How much water you logged each day, your daily goal, '
+          'and whether you reached it.'
+    ),
+    (
+      'habits',
+      'Habits',
+      'Your habit names and target times, and the days you '
+          'completed each one.'
+    ),
+    (
       'streak',
       'Streak',
       'Your current streak, your best streak, and your streak '
@@ -185,9 +226,20 @@ class ShareCopy {
     (
       'summaries',
       'Summaries',
-      'Basic facts about your generated reports — when one was '
-          'made and how many entries it covered. Never the report '
-          'itself.'
+      'When a report was made and how many entries it covered. '
+          'Never the report itself. Also, your Daily Summary '
+          'for a day: the day\'s status, what was planned and '
+          'what was finished, including medication and habit '
+          'names, your 1 to 5 feeling check-in, and your '
+          'Morning Score.'
+    ),
+    (
+      'reports',
+      'Reports',
+      'Reports their AI can make from your data. A report '
+          'covers your data as a whole, not just the other '
+          'categories you have on, and never includes your lab '
+          'results.'
     ),
   ];
 
@@ -331,6 +383,71 @@ class ShareCopy {
   static const String shareActionError =
       "Couldn't do that right now — try again.";
 }
+
+/// Shared Home copy — Juno's Shared Home ruling
+/// (build-shared-home/JUNO-RULING.md), verbatim. The screen and
+/// entry names are the founder's word: "Shared".
+class SharedCopy {
+  // Item 1 — the Connected Apps entry subline.
+  static const String entrySubline =
+      "See who you're sharing with and what they can see.";
+
+  // The entry row title + the Shared screen's title (founder's
+  // word, kept by the ruling).
+  static const String title = 'Shared';
+
+  // Item 2 — the Shared screen explainer.
+  static const String explainer =
+      "Everyone you're sharing your Tabs data with, and exactly "
+      'what each of them can see. Changes take effect right away.';
+
+  // Item 3 — the outgoing section label (pairs with the signed
+  // ShareCopy.sharedWithYouTitle for the incoming direction).
+  static const String outgoingLabel = "You're sharing with";
+
+  // Item 6 — the screen-level empty state (both directions
+  // empty).
+  static const String emptyState =
+      "You're not sharing with anyone, and no one is sharing "
+      'with you right now.';
+
+  // Item 4 — the one multi-member group name. "Heart" alone was
+  // narrower than the group: blood pressure is in it, so the
+  // name says so.
+  static const String heartGroupLabel = 'Heart and blood pressure';
+}
+
+/// One display group over the flat category keys (taxonomy v2,
+/// Shared Home package). Groups are presentation + bulk-write
+/// only: the stored state is always the share row's flat
+/// category set, and a group toggle writes all of its member
+/// keys through the same update path as a member toggle.
+/// Single-member groups take their member's name (Juno ruling
+/// item 4 note); the heart group's name is her item 4 ruling.
+class ShareCategoryGroup {
+  final String label;
+  final List<String> memberKeys;
+  const ShareCategoryGroup(this.label, this.memberKeys);
+}
+
+const List<ShareCategoryGroup> shareCategoryGroups = [
+  ShareCategoryGroup(SharedCopy.heartGroupLabel, [
+    'heart_rate_spikes',
+    'resting_heart_rate',
+    'hrv',
+    'blood_pressure',
+  ]),
+  ShareCategoryGroup('Sleep', ['sleep']),
+  ShareCategoryGroup('Water', ['water']),
+  ShareCategoryGroup('Habits', ['habits']),
+  ShareCategoryGroup('Medications', ['medications']),
+  ShareCategoryGroup('Daily Scores', ['daily_scores']),
+  ShareCategoryGroup('Streak', ['streak']),
+  ShareCategoryGroup('Badges and gems', ['badges_and_gems']),
+  ShareCategoryGroup('Log entries', ['log_entries']),
+  ShareCategoryGroup('Summaries', ['summaries']),
+  ShareCategoryGroup('Reports', ['reports']),
+];
 
 /// The help page (Juno copy pack §d), live with the v1.1 server
 /// deploy. Opened in the browser, never in-app.

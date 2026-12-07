@@ -3415,8 +3415,11 @@ class TabsBackend {
   }
 }
 
-/// The 8 shareable category keys, in Juno's signed order
-/// (build-mcp-sharing/JUNO-COPY.md §a2). Stable server strings
+/// The 14 shareable category keys (taxonomy v2, Shared Home
+/// package, Dec 6, 2026), in Juno's signed order (the original 8
+/// from build-mcp-sharing/JUNO-COPY.md §a2 keep their relative
+/// order; the v2 entries slot into taxonomy position per
+/// build-shared-home/JUNO-RULING.md). Stable server strings
 /// (jot-server `CATEGORY_KEYS`); the server re-sorts any payload
 /// into this order, and the app renders category lists in this
 /// order too (Juno's {categories} slot rule).
@@ -3425,10 +3428,16 @@ const List<String> dataShareCategoryKeys = [
   'sleep',
   'daily_scores',
   'heart_rate_spikes',
+  'resting_heart_rate',
+  'hrv',
+  'blood_pressure',
+  'water',
+  'habits',
   'streak',
   'badges_and_gems',
   'log_entries',
   'summaries',
+  'reports',
 ];
 
 /// Friend data sharing — one grant row from
