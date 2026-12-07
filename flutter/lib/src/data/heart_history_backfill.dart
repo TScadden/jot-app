@@ -12,7 +12,15 @@ import 'heart_day_series_store.dart';
 ///
 /// A day is a GAP when it has no verdict in
 /// [HeartDayDetailStore] and no COMPLETE raw series in
-/// [HeartDaySeriesStore] (ACCEPTANCE C1). A stored heart
+/// [HeartDaySeriesStore] (ACCEPTANCE C1).
+///
+/// Past-Day Heart Read Truncation Fix (Dec 7, 2026): the
+/// gap definition is no FINAL verdict (truncation-fix
+/// ACCEPTANCE C2/D1) — a refillable detail verdict (its
+/// source read was stopped early by its budget) is a gap
+/// like any other, and the fill below is a COMPLETION
+/// read, so the verdict it writes is the day's examined
+/// truth rather than another reader-chosen subset. A stored heart
 /// summary row does NOT close a gap — the founder's Dec 5
 /// day (summary facts present, detail never landed) is the
 /// shape this walk exists to heal — it only serves as the
@@ -91,7 +99,25 @@ class HeartHistoryBackfill {
         // (ruling book §6).
         final day = DateTime(today.year, today.month, today.day - back);
         final dateStr = _fmtDate(day);
-        if (_detailStore.hasVerdict(dateStr)) continue;
+        // Gap test (cache ACCEPTANCE C1 as amended by the
+        // truncation fix, Dec 7, 2026, ACCEPTANCE D1): a
+        // day is a gap when it has no FINAL verdict — none
+        // at all, or a refillable detail whose source read
+        // was stopped early. The verdict probe mirrors the
+        // series probe's proven-IO discipline below:
+        // memory first, disk only when the store is warmed
+        // and the date is index-known.
+        HeartDayDetail? verdict = _detailStore.peekDay(dateStr);
+        if (verdict == null &&
+            _detailStore.isWarmed &&
+            _detailStore.hasVerdict(dateStr)) {
+          try {
+            verdict = await _detailStore.readDay(dateStr);
+          } catch (_) {
+            verdict = null;
+          }
+        }
+        if (verdict != null && verdict.isFinal) continue;
         // The series probe reads MEMORY first, then disk —
         // but only on proven IO (the store is warmed and the
         // date is index-known), the Heart screen resolution's
@@ -116,7 +142,12 @@ class HeartHistoryBackfill {
             (row.spikeCount != null || row.maxHrBpm != null);
         HcReadOutcome<List<HrSample>> outcome;
         try {
-          outcome = await _hc.readHrDayChunked(day: day);
+          // A fill is a COMPLETION read (truncation fix
+          // ACCEPTANCE B1/D1): every window is attempted,
+          // however long the day takes — a budget-cut fill
+          // is the very defect this package repairs.
+          outcome = await _hc.readHrDayChunked(
+              day: day, runToCompletion: true);
         } catch (_) {
           break; // a thrown read is a hard failure: stop.
         }
@@ -139,6 +170,7 @@ class HeartHistoryBackfill {
               dateStr: dateStr,
               samples: merged,
               partial: partial,
+              readComplete: outcome.attemptedWholeRange,
             ),
             ownerEmail: _historyStore.ownerEmail,
           );
@@ -150,7 +182,11 @@ class HeartHistoryBackfill {
           // verdict, carrying the read's partial truth
           // (ACCEPTANCE B1).
           await _detailStore.writeDetail(
-            HeartDayDetail.summaryOnly(dateStr: dateStr, partial: partial),
+            HeartDayDetail.summaryOnly(
+              dateStr: dateStr,
+              partial: partial,
+              readComplete: outcome.attemptedWholeRange,
+            ),
             ownerEmail: _historyStore.ownerEmail,
           );
           filled++;

@@ -706,6 +706,12 @@ class _HeartScreenState extends State<HeartScreen> {
     // the pre-package screen, and its terminal persist
     // populates the store for the next open.
     var resolvedSeries = _seriesStore.peekDay(dateStr);
+    // Past-Day Heart Read Truncation Fix (Dec 7, 2026): set
+    // when the day's stored detail verdict is REFILLABLE —
+    // its bundle paints as this load's seed, but the load
+    // falls through and fills the day instead of serving
+    // the subset as truth (ACCEPTANCE D2).
+    var refillingDetail = false;
     // Heart History Cache (Dec 6, 2026) — a PAST day resolves
     // locally before any Health Connect read is considered
     // (ACCEPTANCE D1–D3): a complete raw series may sit on
@@ -766,6 +772,16 @@ class _HeartScreenState extends State<HeartScreen> {
       }
       if (detail != null &&
           (resolvedSeries == null || !resolvedSeries.complete)) {
+        if (!detail.isFinal) {
+          // A refillable verdict does NOT resolve the day
+          // (truncation fix, ACCEPTANCE D2): the bundle is
+          // already the seed paint, and this load falls
+          // through to the read path to fill the day. The
+          // in-flight join stays in the set — the read path
+          // owns it from here, exactly like the pre-package
+          // fall-through in the doctrine comment above.
+          refillingDetail = true;
+        } else {
         if (joinedInFlight) _inFlightDates.remove(dateStr);
         final resolvedDetail = detail;
         if (mounted && dateStr == _dateStr) {
@@ -800,6 +816,7 @@ class _HeartScreenState extends State<HeartScreen> {
           });
         }
         return;
+        }
       }
       if (resolvedSeries != null && resolvedSeries.complete) {
         // The complete-series branch below paints and
@@ -866,6 +883,7 @@ class _HeartScreenState extends State<HeartScreen> {
     int? windowsMissing;
     int? readElapsedMs;
     int? readCoveredThroughMs;
+    var readComplete = false;
     DateTime? loadDayStart;
     var threw = false;
     // Delta bounds (ACCEPTANCE C2): with a persisted series,
@@ -938,8 +956,22 @@ class _HeartScreenState extends State<HeartScreen> {
         day: dayStart,
         fromMs: deltaFromMs,
         untilMs: deltaUntilMs,
+        // Truncation fix (ACCEPTANCE D3): a PAST day's read
+        // runs to completion — full reads and delta reads
+        // alike — because its terminal outcome is the day's
+        // finalization verdict, and a budget-cut verdict
+        // would freeze a subset as the day's truth. Today's
+        // read keeps the budget: its data is still arriving
+        // and nothing finalizes today.
+        runToCompletion: dateStr != _fmtDate(_now()),
         onProgress: (accumulated, ledger) {
           if (!mounted) return;
+          // While a refillable day's stored bundle is on
+          // screen, progressive paints stand down (ACCEPTANCE
+          // D2): the accumulating subset must never downgrade
+          // the paint below the bundle already showing. The
+          // terminal apply below swaps the completed day in.
+          if (refillingDetail) return;
           // Heart Instant Load (ACCEPTANCE E2): a delta load
           // over a painted series does NOT re-derive the day
           // per window — the local data is already on screen
@@ -991,6 +1023,7 @@ class _HeartScreenState extends State<HeartScreen> {
       windowsMissing = outcome.windowsMissing;
       readElapsedMs = outcome.elapsedMs;
       readCoveredThroughMs = outcome.coveredThroughMs;
+      readComplete = outcome.attemptedWholeRange;
     } catch (_) {
       threw = true;
     }
@@ -1093,6 +1126,7 @@ class _HeartScreenState extends State<HeartScreen> {
             clean: errCode == null &&
                 partialCode == null &&
                 (windowsMissing ?? 0) == 0,
+            readComplete: readComplete,
           ));
         }
       }
@@ -1240,30 +1274,43 @@ class _HeartScreenState extends State<HeartScreen> {
   /// behind it records nothing — its unread windows may hold
   /// the day's data, and the next open retries. Best-effort:
   /// losing a finalization costs a re-read on the next open,
-  /// never the day's data.
+  /// never the day's data. A verdict is recorded with the
+  /// read's completeness ([readComplete]); a budget-cut
+  /// outcome records a refillable verdict, never a final one
+  /// (truncation fix, Dec 7, 2026).
   Future<void> _finalizePastDayAfterLoad({
     required String dateStr,
     required List<HrSample> mergedSamples,
     required bool hardFailed,
     required bool partial,
     required bool clean,
+    required bool readComplete,
   }) async {
     try {
       if (hardFailed) return;
-      if (await _detailStore.readDay(dateStr) != null) return;
+      // Truncation fix (ACCEPTANCE C2/D3): only a FINAL
+      // verdict bars this write — a refillable verdict is
+      // exactly what this load may have just repaired.
+      final existing = await _detailStore.readDay(dateStr);
+      if (existing != null && existing.isFinal) return;
       if (mergedSamples.isNotEmpty) {
         await _detailStore.writeDetail(
           HeartDayDetail.fromSamples(
             dateStr: dateStr,
             samples: mergedSamples,
             partial: partial,
+            readComplete: readComplete,
           ),
           ownerEmail: widget.email,
         );
       } else if (clean ||
           _storeSeedFor(dateStr, _store.peekDay(dateStr)) != null) {
         await _detailStore.writeDetail(
-          HeartDayDetail.summaryOnly(dateStr: dateStr, partial: partial),
+          HeartDayDetail.summaryOnly(
+            dateStr: dateStr,
+            partial: partial,
+            readComplete: readComplete,
+          ),
           ownerEmail: widget.email,
         );
       }

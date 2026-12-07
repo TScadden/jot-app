@@ -2210,6 +2210,16 @@ class HealthConnectService {
   /// ledger so the string lands in the shipped binary.
   static const String chunkedReadMarker = 'hr_chunked_read_v1';
 
+  /// Past-Day Heart Read Truncation Fix (Dec 7, 2026) — the
+  /// ship marker for the reader completion contract
+  /// (ACCEPTANCE B): a fill read runs to completion and the
+  /// outcome says whether its budget cut it short. Consumed
+  /// on the live path by [HcReadOutcome.attemptedWholeRange]
+  /// through the [HcReadOutcome.completionMarker] runtime
+  /// getter — the LabsGateDecision shape (ruling book §4).
+  static const String heartReadCompletionMarker =
+      'heart_read_completion_v1';
+
   /// Ship marker for HEART RIDER 3 (Dec 5, 2026): referenced by
   /// the capture's pass-diagnostics log line in
   /// health_history_sync.dart so the string lands in the
@@ -2305,6 +2315,20 @@ class HealthConnectService {
   /// [clock] is injectable so budget behaviour is testable on a
   /// fake clock; production callers leave it null (wall clock).
   ///
+  /// Past-Day Heart Read Truncation Fix (Dec 7, 2026) —
+  /// COMPLETION READS: with [runToCompletion] the whole-read
+  /// budget never stops the read — every slice is attempted,
+  /// each still bounded by [windowTimeout] and the one
+  /// half-window retry, so the read still always terminates
+  /// (at most 12 slices + 24 halves of bounded calls). The
+  /// one-time fill of a finished day uses this mode: the
+  /// day never changes, so a fill that stops early would
+  /// freeze a subset as the day's truth. The outcome's
+  /// `budgetExhausted` reports whether a budgeted read was
+  /// in fact stopped early — some part of the range never
+  /// attempted — as opposed to attempted everywhere with
+  /// some windows genuinely failing.
+  ///
   /// Heart Instant Load (Dec 6, 2026) — DELTA READS: [fromMs] /
   /// [untilMs] bound the read to a span of the day (the span
   /// since the day-series store's watermark, plus overlap).
@@ -2325,13 +2349,18 @@ class HealthConnectService {
     DateTime Function()? clock,
     int? fromMs,
     int? untilMs,
+    bool runToCompletion = false,
   }) async {
     final now = clock ?? DateTime.now;
     final startedAt = now();
     int elapsedMs() => now().difference(startedAt).inMilliseconds;
-    bool budgetSpent() => elapsedMs() >= budget.inMilliseconds;
+    bool budgetSpent() =>
+        !runToCompletion && elapsedMs() >= budget.inMilliseconds;
 
     final accumulated = <HrSample>[];
+    // Set only at the two budget breaks below: the reader,
+    // not the data, decided what was read (ACCEPTANCE B2).
+    var budgetCut = false;
     String? firstErrorCode;
     String? firstErrorDetails;
     String? firstPartialCode;
@@ -2456,6 +2485,7 @@ class HealthConnectService {
         // Budget end: every unread slice is missing; the read
         // finalizes with what landed (partial, never a hang).
         missingWindows += slices.length - i;
+        budgetCut = true;
         break;
       }
       final (windowStartMs, windowEndMs) = slices[i];
@@ -2472,6 +2502,7 @@ class HealthConnectService {
         for (final (halfStartMs, halfEndMs) in sliceHalves[i]) {
           if (budgetSpent()) {
             windowMissing = true;
+            budgetCut = true;
             break;
           }
           final halfOutcome =
@@ -2517,6 +2548,7 @@ class HealthConnectService {
           windowsMissing: missingWindows,
           elapsedMs: elapsed,
           coveredThroughMs: coveredThrough,
+          budgetExhausted: budgetCut,
         );
     if (missingWindows == 0) {
       // Clean — including a clean zero-sample (honestly-empty) day.
@@ -3049,6 +3081,19 @@ class HcReadOutcome<T> {
   /// did not land clean. Null on non-chunked reads.
   final int? coveredThroughMs;
 
+  /// Past-Day Heart Read Truncation Fix (Dec 7, 2026) — true
+  /// iff a chunked day-read stopped starting slices or
+  /// halves because its whole-read budget ran out: some part
+  /// of the requested range was NEVER attempted, so the
+  /// landed samples are a reader-chosen subset, not the
+  /// day's examined truth. A read that attempted every
+  /// slice — however many windows genuinely failed —
+  /// reports false. False on every non-chunked read. The
+  /// finalization writers (Heart screen, history backfill)
+  /// refuse to freeze a day on a true outcome: the verdict
+  /// is recorded refillable instead (ACCEPTANCE C).
+  final bool budgetExhausted;
+
   const HcReadOutcome({
     required this.value,
     this.errorCode,
@@ -3059,7 +3104,38 @@ class HcReadOutcome<T> {
     this.windowsMissing,
     this.elapsedMs,
     this.coveredThroughMs,
+    this.budgetExhausted = false,
   });
+
+  /// The truncation fix's ship marker, carried on every
+  /// outcome object the read paths produce. Consumption
+  /// follows the full proven shape (ruling book §4; the
+  /// LabsGateDecision / LabsSharingDecision pattern, whose
+  /// comments record the two earlier tree-shake losses): this
+  /// runtime getter, a dependent value consumed on the live
+  /// path ([attemptedWholeRange], read by both finalization
+  /// writers on every past-day fill), and the [toString]
+  /// interpolation below — an uncalled getter alone is
+  /// tree-shaken, as Vera's M1 trace showed (Dec 7, 2026).
+  String get completionMarker =>
+      HealthConnectService.heartReadCompletionMarker;
+
+  /// Whether this read ATTEMPTED its whole requested range —
+  /// the finalization writers' `readComplete` input
+  /// (ACCEPTANCE C1). Evaluated through the runtime
+  /// [completionMarker] getter (the LabsGateDecision.on
+  /// shape: `marker.isNotEmpty && …`) so the AOT compiler
+  /// cannot const-fold the marker away; the marker is a
+  /// non-empty const, so this is exactly `!budgetExhausted`
+  /// on every outcome.
+  bool get attemptedWholeRange =>
+      completionMarker.isNotEmpty && !budgetExhausted;
+
+  @override
+  String toString() => 'HcReadOutcome($completionMarker '
+      'error=$errorCode partial=$partialCode '
+      'windows=$windowsLanded/$windowsTotal '
+      'budgetExhausted=$budgetExhausted)';
 
   bool get failed => errorCode != null;
   bool get partial => partialCode != null;
