@@ -53,37 +53,40 @@ void main() {
     });
   });
 
-  group('amount dialog hint', () {
+  group('custom amount row hint', () {
+    // Mock B composition (Dec 6, 2026): the custom amount is an
+    // inline row in the Add card, not the amount dialog. The
+    // hint behavior and the exact-storage assertion are the
+    // shipped ones, moved with the control.
     testWidgets('typing 1500 in ml shows the gallon equivalent live', (
       tester,
     ) async {
       final s = await _store();
+      await s.setGoal(2000); // tracking on, so the Add card renders
       await tester.pumpWidget(MaterialApp(home: WaterScreen(store: s)));
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(
-        find.text(WaterStrings.customAmount),
+        find.byKey(const ValueKey('water-custom-field')),
         200,
         scrollable: find.byType(Scrollable).first,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text(WaterStrings.customAmount));
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('water-amount-conversion')),
-        findsNothing,
-      );
       await tester.enterText(
-        find.byKey(const ValueKey('water-amount-field')),
+        find.byKey(const ValueKey('water-custom-field')),
         '1500',
       );
       await tester.pump();
       expect(
-        find.byKey(const ValueKey('water-amount-conversion')),
+        find.byKey(const ValueKey('water-custom-conversion')),
         findsOneWidget,
       );
       expect(find.text('≈ 1.5 L · 0.4 gal'), findsOneWidget);
-      // Display only: confirming still stores the typed ml exactly.
-      await tester.tap(find.byKey(const ValueKey('water-amount-confirm')));
+      // Display only: adding still stores the typed ml exactly.
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('water-custom-add')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('water-custom-add')));
       await tester.pumpAndSettle();
       expect(s.allEntries.single.amountMl, 1500);
     });
@@ -92,18 +95,17 @@ void main() {
       tester,
     ) async {
       final s = await _store(unit: WaterUnit.oz);
+      await s.setGoal(2000); // tracking on, so the Add card renders
       await tester.pumpWidget(MaterialApp(home: WaterScreen(store: s)));
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(
-        find.text(WaterStrings.customAmount),
+        find.byKey(const ValueKey('water-custom-field')),
         200,
         scrollable: find.byType(Scrollable).first,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text(WaterStrings.customAmount));
-      await tester.pumpAndSettle();
       await tester.enterText(
-        find.byKey(const ValueKey('water-amount-field')),
+        find.byKey(const ValueKey('water-custom-field')),
         '128',
       );
       await tester.pump();
@@ -117,6 +119,15 @@ void main() {
     ) async {
       final s = await _store();
       await tester.pumpWidget(MaterialApp(home: WaterScreen(store: s)));
+      await tester.pumpAndSettle();
+      // Mock B composition: the goal editor opens from the goal
+      // card's select row; the field keeps its key.
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('water-goal-select')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.byKey(const ValueKey('water-goal-select')));
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('water-goal-field')),

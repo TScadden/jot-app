@@ -49,6 +49,9 @@ class _Harness {
     );
     store.debugSetStore(read: disk.read, write: disk.write, delete: disk.delete);
     await store.warmFromDisk(currentEmail: _owner);
+    // The goal is the switch (Dec 6, 2026): this harness studies
+    // the mirror while tracking is ON.
+    await store.setGoal(2000);
 
     final outboxDisk = _Disk();
     outbox.debugReset();
@@ -450,7 +453,7 @@ void main() {
       },
     );
 
-    test('feature off: no creates, but log-side deletes still honored',
+    test('goal cleared: no creates, but log-side deletes still honored',
         () async {
       final w = await h.store.addEntry(
         amountMl: 250,
@@ -462,7 +465,7 @@ void main() {
       final m = h.mirrorRecord!;
       expect(m, isNotNull);
 
-      await h.store.setFeatureOn(false);
+      await h.store.setGoal(null);
       await h.store.addEntry(
         amountMl: 250,
         drinkType: DrinkType.water,

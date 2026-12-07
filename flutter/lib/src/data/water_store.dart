@@ -39,21 +39,24 @@ import 'package:tabs_lab/src/data/water_parse.dart';
 /// zero-hit lesson).
 const String waterIntakeMarker = 'water_intake_v1';
 
-/// The outcome of one feature-switch read. Created and stored on
+/// The outcome of one tracking-state read. Created and stored on
 /// every [WaterStore.featureEnabled] read (Home's summary row, the
 /// Water screen, sync and reminders), so [marker] is runtime code.
+///
+/// Founder amendment (Dec 6, 2026): there is no tracking toggle —
+/// [goalSet] (a goal in effect today) IS the switch.
 class WaterFeatureDecision {
-  final bool featureOn;
+  final bool goalSet;
 
-  const WaterFeatureDecision({required this.featureOn});
+  const WaterFeatureDecision({required this.goalSet});
 
   String get marker => waterIntakeMarker;
 
-  bool get on => marker.isNotEmpty && featureOn;
+  bool get on => marker.isNotEmpty && goalSet;
 
   @override
   String toString() =>
-      'WaterFeatureDecision($marker featureOn=$featureOn on=$on)';
+      'WaterFeatureDecision($marker goalSet=$goalSet on=$on)';
 }
 
 /// Records the latest [WaterFeatureDecision] (LabsGate.lastDecision
@@ -383,10 +386,15 @@ class WaterStore extends ChangeNotifier {
   WaterServings get servings => _settings.servings;
   WaterUnit get displayUnit => _settings.displayUnit;
 
-  /// The feature switch (D12), read through the marker-carrying
-  /// runtime decision.
+  /// Whether water tracking is on, read through the
+  /// marker-carrying runtime decision. Founder amendment
+  /// (Dec 6, 2026): the goal is the switch — tracking is on
+  /// exactly when a goal is in effect today ([todayGoal]).
+  /// There is no separate toggle anywhere. Clearing the goal
+  /// turns every tracking surface off and disarms reminders;
+  /// logged data is never deleted by a clear.
   bool get featureEnabled {
-    final decision = WaterFeatureDecision(featureOn: _settings.featureOn);
+    final decision = WaterFeatureDecision(goalSet: todayGoal != null);
     WaterFeatureGate.lastDecision = decision;
     return decision.on;
   }
@@ -400,12 +408,6 @@ class WaterStore extends ChangeNotifier {
   Future<void> setDisplayUnit(WaterUnit unit) async {
     await _ensureWarmed();
     _settings = _settings.copyWith(displayUnit: unit);
-    await _commit();
-  }
-
-  Future<void> setFeatureOn(bool on) async {
-    await _ensureWarmed();
-    _settings = _settings.copyWith(featureOn: on);
     await _commit();
   }
 

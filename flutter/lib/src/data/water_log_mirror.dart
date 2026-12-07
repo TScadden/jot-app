@@ -51,18 +51,22 @@ const String waterLogMirrorMarker = 'water_log_mirror_v1';
 
 /// The outcome of one mirror-activity read. Created on every
 /// reconcile pass, so [marker] is runtime code.
+///
+/// Founder amendment (Dec 6, 2026): [trackingOn] is the goal
+/// rule — tracking is on exactly when a goal is in effect
+/// (see [WaterStore.featureEnabled]); there is no toggle.
 class WaterMirrorDecision {
-  final bool featureOn;
+  final bool trackingOn;
 
-  const WaterMirrorDecision({required this.featureOn});
+  const WaterMirrorDecision({required this.trackingOn});
 
   String get marker => waterLogMirrorMarker;
 
-  bool get on => marker.isNotEmpty && featureOn;
+  bool get on => marker.isNotEmpty && trackingOn;
 
   @override
   String toString() =>
-      'WaterMirrorDecision($marker featureOn=$featureOn on=$on)';
+      'WaterMirrorDecision($marker trackingOn=$trackingOn on=$on)';
 }
 
 /// Records the latest [WaterMirrorDecision] so the marker path
@@ -365,10 +369,11 @@ class WaterLogMirror {
 
   String? _categoryId;
 
-  /// The feature switch, read through the marker-carrying runtime
-  /// decision (mirrors [WaterStore.featureEnabled]).
+  /// The tracking state, read through the marker-carrying
+  /// runtime decision (mirrors [WaterStore.featureEnabled] —
+  /// the goal rule, founder amendment Dec 6, 2026).
   bool get _featureOn {
-    final decision = WaterMirrorDecision(featureOn: store.settings.featureOn);
+    final decision = WaterMirrorDecision(trackingOn: store.featureEnabled);
     WaterMirrorGate.lastDecision = decision;
     return decision.on;
   }
