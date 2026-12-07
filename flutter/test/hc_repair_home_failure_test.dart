@@ -154,6 +154,12 @@ Future<void> _tapRepairAndContinue(WidgetTester tester) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  // Dad's field reports (Dec 6, 2026): the repair flow's verdict
+  // now probes the core reads through the service, so the channel
+  // gets the sibling suites' standard mock — anything the fake
+  // service does not override fails fast as UNAVAILABLE instead
+  // of leaving the probe's bounded legs to burn their timeouts.
+  setUp(mockHealthConnectUnavailable);
   setUp(() => HomeDataCache.instance.debugReset());
   tearDown(() => HomeDataCache.instance.debugReset());
 

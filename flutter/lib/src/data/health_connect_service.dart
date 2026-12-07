@@ -4,7 +4,7 @@ import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
+    show TargetPlatform, debugPrint, defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
@@ -803,6 +803,112 @@ class HealthConnectService {
       lastProbeErrorDetails = 'Probe read could not run.';
       return HcReadProbeOutcome.failed;
     }
+  }
+
+  /// Dad's field reports package (Dec 6, 2026) — ship marker for
+  /// the repair-verdict probe below. Consumed on the live path:
+  /// [coreWedgeProbeMarker] is read by [probeCoreWedgePermissions]
+  /// on every verdict run.
+  static const String dadFieldReportsMarker = 'dad_field_reports_v1';
+
+  /// The marker-dependent value the verdict probe consumes (see
+  /// [dadFieldReportsMarker]).
+  String get coreWedgeProbeMarker => dadFieldReportsMarker;
+
+  /// The repair-verdict probe (Dad's field reports, Dec 6, 2026):
+  /// the set of CORE permissions whose data type is full-granted
+  /// AND whose tiny real read just failed with a SecurityException
+  /// — the same evidence the Home/Heart wedge derivations convict
+  /// on (`TodayVitals.coreReadWedged`, the Heart read path).
+  ///
+  /// Why this exists: the repair flow's verdict was previously
+  /// taken from the Steps probe alone ([probeReadAccess] via the
+  /// availability snapshot), but Steps is not one of the vitals
+  /// core reads that raises the repair card. A grant stale for
+  /// heart rate (or sleep, or calories) with a healthy Steps read
+  /// certified a "cleared" repair that the host's reload
+  /// immediately contradicted — the card came straight back, which
+  /// is exactly what the field report described. The verdict now
+  /// measures the reads that raised the card:
+  ///
+  /// - heart rate: a one-hour outcome read (bounded, tiny next to
+  ///   a day read) judged by its OWN outcome object;
+  /// - sleep and calories: the value reads, run one at a time with
+  ///   the shared error slots reset first, so each read's
+  ///   SecurityException evidence is attributable to it alone (the
+  ///   repository's attribution discipline);
+  /// - steps: the existing probe read.
+  ///
+  /// A type is attempted only when its grant is full; when the
+  /// grant layer is unknown, every type is attempted (the
+  /// `hcShouldAttemptRead` unknown⇒attempt rule). A type whose
+  /// read fails any other way is NOT wedge evidence. Never throws.
+  Future<Set<String>> probeCoreWedgePermissions() async {
+    final wedged = <String>{};
+    try {
+      Set<String>? granted;
+      try {
+        granted = (await probeAvailability()).grantedPermissions;
+      } catch (_) {
+        granted = null;
+      }
+      bool grantedOrUnknown(String permission) =>
+          granted == null || granted.contains(permission);
+      final today = _localDateStr(DateTime.now());
+
+      if (grantedOrUnknown('android.permission.health.READ_STEPS')) {
+        if (await probeReadAccess() ==
+            HcReadProbeOutcome.securityFailure) {
+          wedged.add('android.permission.health.READ_STEPS');
+        }
+      }
+      if (grantedOrUnknown('android.permission.health.READ_HEART_RATE')) {
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final outcome = await readHrSamplesRangeWithOutcome(
+            startMs: nowMs - 3600000, endMs: nowMs);
+        if (outcome.failedWithSecurityException) {
+          wedged.add('android.permission.health.READ_HEART_RATE');
+        }
+      }
+      if (grantedOrUnknown('android.permission.health.READ_SLEEP')) {
+        lastReadErrorCode = null;
+        lastReadErrorDetails = null;
+        // Bounded like every probe leg: the value reads carry no
+        // bound of their own, and a verdict probe behind a user
+        // tap must never hang on a dead channel — expiry is a
+        // soft no-evidence outcome, never a wedge verdict.
+        await readSleepMinutes(today)
+            .timeout(_probeTimeout, onTimeout: () => null);
+        if (lastReadErrorDetails?.contains('SecurityException') ??
+            false) {
+          wedged.add('android.permission.health.READ_SLEEP');
+        }
+      }
+      if (grantedOrUnknown(
+              'android.permission.health.READ_ACTIVE_CALORIES_BURNED') ||
+          grantedOrUnknown(
+              'android.permission.health.READ_TOTAL_CALORIES_BURNED')) {
+        lastReadErrorCode = null;
+        lastReadErrorDetails = null;
+        await readActiveCalories(today)
+            .timeout(_probeTimeout, onTimeout: () => null);
+        if (lastReadErrorDetails?.contains('SecurityException') ??
+            false) {
+          // The read is a pair (active ?: total); either leg can
+          // be the wedged one, so the pair is reported together —
+          // the verdict consumes only non-emptiness.
+          wedged.add('android.permission.health.READ_ACTIVE_CALORIES_BURNED');
+          wedged.add('android.permission.health.READ_TOTAL_CALORIES_BURNED');
+        }
+      }
+    } catch (_) {
+      // A probe that cannot run reports the evidence it gathered;
+      // it never manufactures a wedge and never throws into the
+      // repair flow.
+    }
+    debugPrint('core wedge probe [$coreWedgeProbeMarker]: '
+        '${wedged.length} core type(s) wedged');
+    return wedged;
   }
 
   /// Dart-side deactivation: clears persisted state. System permissions can

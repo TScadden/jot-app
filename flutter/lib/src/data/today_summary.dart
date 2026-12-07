@@ -1509,6 +1509,57 @@ class TodaySummaryLoader {
     return ok;
   }
 
+  /// Posts the Round 41 completion entry for [habitTitle] — THE
+  /// completion evidence [buildTodayPlan] reads (see
+  /// [habitCompletedFromEntries]). Public because completion has
+  /// more than one writer surface: the plan card (through
+  /// [setHabitCompleted]) and the Habits screen, whose toggle
+  /// mirrors the entry through here so both surfaces write the
+  /// SAME record (Dad's field reports, Dec 6, 2026 — a Habits-
+  /// panel check-off used to write only the habit-side record,
+  /// leaving the habit standing open, then overdue, in Today's
+  /// Plan). Idempotent: a standing entry is not duplicated.
+  Future<bool> postHabitCompletionEntry(String habitTitle,
+          {DateTime? now}) =>
+      _postCompletionEntry(
+          habitCompletionBody(habitTitle), now ?? DateTime.now());
+
+  /// Removes today's standing completion entry for [habitTitle]
+  /// (the un-complete mirror of [postHabitCompletionEntry], and
+  /// the same record the founder's delete-in-History undo removes
+  /// by hand). Idempotent: no standing entry is already the
+  /// un-completed state, and reads true. False only when the
+  /// category cannot be resolved or the delete fails.
+  Future<bool> deleteHabitCompletionEntry(String habitTitle,
+          {DateTime? now}) =>
+      _runEntryWrite(() =>
+          _deleteHabitCompletionEntryLocked(habitTitle, now ?? DateTime.now()));
+
+  /// The body of [deleteHabitCompletionEntry], run inside
+  /// [_runEntryWrite]'s serialized section.
+  Future<bool> _deleteHabitCompletionEntryLocked(
+      String habitTitle, DateTime at) async {
+    backend.invalidateSyncPull();
+    final entries = await backend.fetchLogEntryDtos();
+    final categories = await backend.fetchLogCategories();
+    final goalsCategoryId = resolveSummaryCategoryId(categories,
+        name: 'Goals & Habits', fallbackId: 4);
+    if (goalsCategoryId == null) return false;
+    final body = habitCompletionBody(habitTitle);
+    final todayStr = dateStrOf(at);
+    for (final e in entries) {
+      if (e.categoryId == goalsCategoryId &&
+          e.body.trim() == body &&
+          dateStrOf(DateTime.fromMillisecondsSinceEpoch(e.timestamp)) ==
+              todayStr) {
+        final ok = await backend.deleteLogEntry(e.id);
+        if (ok) backend.invalidateSyncPull();
+        return ok;
+      }
+    }
+    return true; // Nothing stands — already un-completed.
+  }
+
   // Reminders train (Dec 1, 2026): the loader's reminder
   // checkbox action (Round 41's setReminderCompleted) is REMOVED
   // with the reminder plan items themselves — reminders are
@@ -1521,9 +1572,13 @@ class TodaySummaryLoader {
   /// (payload byte-identical, kept first: streaks/widgets read the
   /// habit-side record), PLUS the Round 41 completion entry (see
   /// [habitCompletionBody]) that makes the check-off a real,
-  /// deletable log entry like a med take. False when either write
-  /// failed — the row keeps its current state and does not
-  /// dissolve, so a failed check-off never reads as done.
+  /// deletable log entry like a med take. Un-completing removes
+  /// the standing entry again (through
+  /// [deleteHabitCompletionEntry]) — before Dad's field reports
+  /// (Dec 6, 2026) it survived, so the plan kept reading the habit
+  /// complete after any surface un-checked it. False when either
+  /// record's write failed — the row keeps its current state and
+  /// does not dissolve, so a failed check-off never reads as done.
   Future<bool> setHabitCompleted(TodayPlanItem item, bool completed,
       {DateTime? now}) async {
     final at = now ?? DateTime.now();
@@ -1534,19 +1589,52 @@ class TodaySummaryLoader {
         completed: completed,
       );
       if (!logged) return false;
+      // The completion entry lands NEXT — immediately after the
+      // habit-side record, never behind the notification
+      // re-projection below (Dad's field reports, Dec 6, 2026).
+      // The entry is the plan's ONLY completion evidence, and the
+      // re-projection's bridge calls can stall indefinitely (the
+      // settings screen's load-bearing-placement lesson): while
+      // it stalled, the entry never posted, the card's action
+      // chain never drained, and the item came right back on the
+      // next load with the two records split.
+      final entryOk = completed
+          ? await postHabitCompletionEntry(item.title, now: at)
+          : await deleteHabitCompletionEntry(item.title, now: at);
       // The habit-side write landed, so the habit daily aggregate
-      // reminder re-projects NOW (this path previously triggered
-      // no notification sync at all): completing the last habit
+      // reminder re-projects (this path previously triggered no
+      // notification sync at all): completing the last habit
       // drops tonight's 19:00 one-shot, un-completing re-arms it.
-      // Runs before the completion-entry post so it lands even
-      // when that entry write fails — the habit log, which is
-      // what the gate reads, already changed.
-      await _resyncHabitDailyReminder(at);
-      if (!completed) return true;
-      return await _postCompletionEntry(
-          habitCompletionBody(item.title), at);
+      // It runs even when the entry write failed — the habit log,
+      // which is what its gate reads, already changed — and it is
+      // bounded, so a stalled bridge can never hold the check-off
+      // (or the card's chain behind it) hostage; the projection
+      // self-heals at the next sync.
+      await _resyncHabitDailyReminderBounded(at);
+      return entryOk;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// [_resyncHabitDailyReminder] with a hard bound (Dad's field
+  /// reports, Dec 6, 2026): the re-projection is housekeeping
+  /// behind a completion write, so a bridge call that stalls can
+  /// delay it by at most this long. On expiry the write's verdict
+  /// stands on the records that already landed; the abandoned
+  /// projection is idempotent and re-runs at the next sync.
+  Future<void> _resyncHabitDailyReminderBounded(DateTime at) async {
+    try {
+      await _resyncHabitDailyReminder(at)
+          .timeout(const Duration(seconds: 10), onTimeout: () {
+        debugPrint('HabitDailyReminderSync exceeded its bound; '
+            'the completion stands and the projection self-heals '
+            'at the next sync.');
+      });
+    } catch (_) {
+      // _resyncHabitDailyReminder never throws by contract; this
+      // is a defensive last resort — housekeeping never fails a
+      // habit write.
     }
   }
 
