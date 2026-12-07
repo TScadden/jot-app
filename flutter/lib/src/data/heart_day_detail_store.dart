@@ -80,6 +80,16 @@ class HeartDayDetail {
   /// missing-data banner is part of the cached truth.
   final bool partial;
 
+  /// True iff the fetch that produced this verdict ATTEMPTED
+  /// the whole day — its reader was not stopped early by its
+  /// own budget (Past-Day Heart Read Truncation Fix, Dec 7,
+  /// 2026; ACCEPTANCE C1). A detail verdict without it is a
+  /// reader-chosen subset: it paints as a seed but is
+  /// refillable, never the day's final truth. Recorded on
+  /// summaryOnly verdicts for the record; never consulted
+  /// for them (final by rule, ACCEPTANCE C3).
+  final bool readComplete;
+
   const HeartDayDetail({
     required this.dateStr,
     required this.verdict,
@@ -96,6 +106,7 @@ class HeartDayDetail {
     ),
     this.spikeEvents = const [],
     this.partial = false,
+    this.readComplete = false,
   });
 
   /// Computes a detail bundle from a completed fetch's merged
@@ -107,6 +118,7 @@ class HeartDayDetail {
     required String dateStr,
     required List<HrSample> samples,
     required bool partial,
+    required bool readComplete,
   }) {
     final derived = HeartDayData.fromSamples(samples);
     return HeartDayDetail(
@@ -120,19 +132,35 @@ class HeartDayDetail {
       spikesCard: derived.spikesCard,
       spikeEvents: derived.spikeEvents,
       partial: partial,
+      readComplete: readComplete,
     );
   }
 
   factory HeartDayDetail.summaryOnly({
     required String dateStr,
     required bool partial,
+    bool readComplete = true,
   }) => HeartDayDetail(
     dateStr: dateStr,
     verdict: HeartDayVerdict.summaryOnly,
     partial: partial,
+    readComplete: readComplete,
   );
 
   bool get isDetail => verdict == HeartDayVerdict.detail;
+
+  /// The verdict is FINAL (ACCEPTANCE C2): the open path
+  /// serves it with zero Health Connect calls and no writer
+  /// replaces it. summaryOnly verdicts are final by the
+  /// cache package's rule; a detail verdict is final only
+  /// when its fetch attempted the whole day.
+  bool get isFinal =>
+      verdict == HeartDayVerdict.summaryOnly || readComplete;
+
+  /// A detail verdict a later completed fetch may replace:
+  /// its source read was stopped early, so the bundle is a
+  /// subset standing in for the day, not the day's truth.
+  bool get needsRefill => isDetail && !readComplete;
 
   /// The renderable day for a detail verdict: the stored
   /// values carried on an empty sample list (the chart paints
@@ -377,6 +405,19 @@ class HeartDayDetailStore {
           }
         }
       }
+      final storedPartial = map['partial'] == true;
+      // Repair rule (ACCEPTANCE C4): day files written by
+      // VC 100250 carry no readComplete key. A budget cut
+      // forces missing windows, which forces partial — so a
+      // legacy CLEAN detail provably completed, and a legacy
+      // PARTIAL detail cannot be proven to have completed
+      // and parses refillable (presumed reader-caused). A
+      // legacy summaryOnly parses final through the same
+      // expression. New files always carry the key.
+      final storedReadComplete = switch (map['readComplete']) {
+        final bool b => b,
+        _ => !(verdict == HeartDayVerdict.detail && storedPartial),
+      };
       final lastMs = (map['lastMs'] as num?)?.toInt();
       final lastBpm = (map['lastBpm'] as num?)?.toInt();
       return HeartDayDetail(
@@ -396,7 +437,8 @@ class HeartDayDetailStore {
           baselineP10: (map['cardBaseline'] as num?)?.toInt() ?? 0,
         ),
         spikeEvents: events,
-        partial: map['partial'] == true,
+        partial: storedPartial,
+        readComplete: storedReadComplete,
       );
     } catch (_) {
       return null;
@@ -409,6 +451,7 @@ class HeartDayDetailStore {
     'date': day.dateStr,
     'verdict': day.isDetail ? 'detail' : 'summaryOnly',
     'partial': day.partial,
+    'readComplete': day.readComplete,
     'buckets': [
       for (final b in day.buckets)
         {'t': b.timeMs, 'avg': b.avgBpm, 'min': b.minBpm, 'max': b.maxBpm},

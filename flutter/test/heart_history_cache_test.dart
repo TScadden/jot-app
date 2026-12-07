@@ -211,6 +211,7 @@ void main() {
         dateStr: '2026-12-05',
         samples: withZero,
         partial: false,
+        readComplete: true,
       );
       final derived = HeartDayData.fromSamples(samples);
       expect(detail.verdict, HeartDayVerdict.detail);
@@ -276,6 +277,7 @@ void main() {
         dateStr: '2026-12-05',
         samples: _daySamples(day),
         partial: true,
+        readComplete: true,
       );
       await store.writeDetail(detail, ownerEmail: 'a@b.c');
       await store.pendingWrites;
@@ -353,6 +355,7 @@ void main() {
           dateStr: dStr,
           samples: samples,
           partial: false,
+          readComplete: true,
         ),
         ownerEmail: 'a@b.c',
       );
@@ -405,6 +408,7 @@ void main() {
           dateStr: dStr,
           samples: _daySamples(day),
           partial: true,
+          readComplete: true,
         ),
         ownerEmail: 'a@b.c',
       );
@@ -815,6 +819,7 @@ void main() {
         dateStr: '2026-12-05',
         samples: _daySamples(day),
         partial: false,
+        readComplete: true,
       );
       expect(detail.spikeEvents, isNotEmpty);
       await tester.pumpWidget(
