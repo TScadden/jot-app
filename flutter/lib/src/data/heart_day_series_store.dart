@@ -189,6 +189,14 @@ class HeartDaySeriesStore {
   /// warm, no disk (the HeartDataCache.peekDay contract).
   HeartDaySeries? peekDay(String dateStr) => _days[dateStr];
 
+  /// True when a series for [dateStr] is held in memory or
+  /// recorded in the index (Heart History Cache, Dec 6,
+  /// 2026): the Heart screen's past-day resolution probes
+  /// disk only for index-known dates on an already-warmed
+  /// store, so a wedged storage layer can never gate a load.
+  bool hasDay(String dateStr) =>
+      _days.containsKey(dateStr) || _knownDates.contains(dateStr);
+
   /// Memory, then disk. Returns null when the day has no
   /// persisted series anywhere.
   Future<HeartDaySeries?> readDay(String dateStr) async {

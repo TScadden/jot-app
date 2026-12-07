@@ -15,7 +15,9 @@ import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart'
     show HistoryMetric;
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
+import 'package:tabs_lab/src/data/heart_history_backfill.dart';
 import 'package:tabs_lab/src/data/workout_sync.dart';
 import 'package:tabs_lab/src/data/progress_report.dart'
     show DataSourceStatus, deriveMetricStatus;
@@ -249,6 +251,7 @@ class HealthHistorySync {
         _workoutSync = WorkoutSyncService.instance,
         _coverage = HcCoverageStore.instance,
         _seriesStore = HeartDaySeriesStore.instance,
+        _detailStore = HeartDayDetailStore.instance,
         _readTimeout = HealthConnectService.readTimeout;
 
   /// Injectable for tests / WS2 wiring. [readTimeoutOverride]
@@ -276,6 +279,7 @@ class HealthHistorySync {
     WorkoutSyncService? workoutSync,
     HcCoverageStore? coverageStore,
     HeartDaySeriesStore? seriesStore,
+    HeartDayDetailStore? detailStore,
   }) =>
       HealthHistorySync._(
           hc ?? HealthConnectService(),
@@ -286,7 +290,8 @@ class HealthHistorySync {
           biometricsSync,
           workoutSync,
           coverageStore ?? HcCoverageStore.instance,
-          seriesStore ?? HeartDaySeriesStore.instance);
+          seriesStore ?? HeartDaySeriesStore.instance,
+          detailStore);
 
   HealthHistorySync._(
       this._hc,
@@ -297,7 +302,8 @@ class HealthHistorySync {
       this._biometricsSync,
       this._workoutSync,
       this._coverage,
-      this._seriesStore);
+      this._seriesStore,
+      this._detailStore);
 
   HealthConnectService _hc;
   HealthHistoryStore _store;
@@ -315,6 +321,14 @@ class HealthHistorySync {
   /// open is a pure local read. Injectable like the other
   /// deps; production uses [HeartDaySeriesStore.instance].
   HeartDaySeriesStore _seriesStore;
+
+  /// The finalized-day detail store (Heart History Cache,
+  /// Dec 6, 2026): the capture tail runs the backfill against
+  /// it (see the tail leg in [captureFromHealthConnect]).
+  /// Injectable like the other deps; [instance] passes it,
+  /// test constructions that leave it null run no backfill —
+  /// the workout-leg pattern.
+  final HeartDayDetailStore? _detailStore;
 
   /// The Daily Score server-sync hook handed to the post-capture
   /// engine run (see the factory doc). Null = sync off.
@@ -1966,6 +1980,37 @@ class HealthHistorySync {
           settleLeg('workouts',
               clean: true, windowDays: WorkoutSyncService.readWindowDays);
         }
+      }
+      // Heart History Cache backfill (Dec 6, 2026) — a
+      // fire-and-forget tail leg on the same terms as the
+      // workout leg above: the capture's own result never
+      // waits on it and its failure never fails the capture.
+      // It walks past days lacking a finalized detail verdict
+      // (oldest gap first, bounded per run) and stores what
+      // Health Connect returns, so a past day the user has
+      // never opened still paints instantly the first time
+      // they do. It inherits every capture door unchanged —
+      // app-open, background, manual — and adds no scheduler,
+      // no permission, and no always-on machinery.
+      final detailStore = _detailStore;
+      if (detailStore != null) {
+        unawaited(() async {
+          try {
+            await detailStore.warmFromDisk(
+                currentEmail: _store.ownerEmail);
+            await HeartHistoryBackfill(
+              hc: _hc,
+              detailStore: detailStore,
+              seriesStore: _seriesStore,
+              historyStore: _store,
+              now: _now,
+            ).fillMissing();
+          } catch (_) {
+            // Best-effort by design (the backfill itself also
+            // never throws): a failed fill leaves the gaps
+            // for the next capture.
+          }
+        }());
       }
       await recordPassDiagnostics();
       return true;
