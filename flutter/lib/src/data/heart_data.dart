@@ -1,0 +1,526 @@
+import 'package:tabs_lab/src/data/health_data.dart';
+
+/// Ship marker (Heart screen fix, Dec 2, 2026) — the string the
+/// ship gate greps for in every ABI's libapp.so to prove this fix
+/// is in the built AAB (the appointmentPrepAutoV1 pattern).
+/// REFERENCED from reachable code — spike_report_pdf.dart passes
+/// it as the export document's keywords (the designedReportPdfV1
+/// pattern); an unreferenced const is tree-shaken out of the AOT
+/// binary and the gate would miss (Vera F-2).
+const String heartScreenFixMarker = 'heartScreenFixV1';
+
+/// Round 25 — pure logic for the Heart screen, ported from the native
+/// Heart screen's OWN code paths (not the weekly-snapshot summary):
+///
+/// - Summary card: `FitbitViewModel.syncFromHealthConnect` /
+///   `fetchHeartRateForDate` (FitbitViewModel.kt) — awake/asleep split
+///   computed inline there.
+/// - Spikes card: the `todaySpikes` block inside `FitbitScreen.kt`.
+/// - Spike review list: `HeartSpikeReviewScreen.kt`'s detection block.
+///
+/// AWAKE WINDOW UNIFIED (Round 26, founder decision Oct 12, 2026):
+/// the awake/daytime heart-rate window is **7 AM–11 PM everywhere** —
+/// the Heart screen's ViewModel splits awake/asleep by device-local
+/// hour **7..22 awake** / **23..6 asleep** (`h in 7..22`,
+/// `h >= 23 || h < 7`), and `daytimeHeartRateAvg` in health_data.dart
+/// (the Home/snapshot surfaces) now uses the same 7..22 window. This
+/// supersedes the older 7 AM–10 PM (7..21) snapshot rule; the Heart
+/// tab and the snapshot surfaces now agree on the 22:00–22:59 hour.
+///
+/// FOUNDER HARD RULES (non-negotiable):
+/// - A 0 bpm sample is a failed read — filtered out BEFORE every
+///   computation here, so it is never charted, averaged, counted, or
+///   (via HeartDataCache) cached. Native's HC read does not filter
+///   zeros; the founder rule wins.
+/// - Missing data → null → the UI's "--" states. Never invented.
+
+/// The valid (bpm > 0) samples, ascending by time. Every public
+/// function in this file runs its input through this first.
+List<HrSample> validHrSamples(List<HrSample> samples) {
+  final valid = samples.where((s) => s.bpm > 0).toList()
+    ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
+  return valid;
+}
+
+int _hourOf(int timeMs) => DateTime.fromMillisecondsSinceEpoch(timeMs).hour;
+
+int? _avgOrNull(List<HrSample> samples) {
+  if (samples.isEmpty) return null;
+  final sum = samples.fold<int>(0, (a, s) => a + s.bpm);
+  // Native: Double.average().toInt() — truncates toward zero.
+  return (sum / samples.length).toInt();
+}
+
+/// "Awake average" — native FitbitViewModel: mean of samples whose
+/// device-local hour is in 7..22, truncated to int. NO fallback when
+/// the window is empty (native yields 0 → the UI shows "-- bpm").
+int? heartAwakeAverage(List<HrSample> samples) {
+  final valid = validHrSamples(samples);
+  return _avgOrNull(valid.where((s) => _hourOf(s.timeMs) >= 7 && _hourOf(s.timeMs) <= 22).toList());
+}
+
+/// "Asleep" average — native FitbitViewModel: mean of samples whose
+/// device-local hour is >= 23 or < 7. This is a time-of-day split of
+/// the intraday samples, NOT an average over recorded sleep sessions.
+/// Null when the window is empty (native yields 0 → "Asleep -- bpm").
+int? heartAsleepAverage(List<HrSample> samples) {
+  final valid = validHrSamples(samples);
+  return _avgOrNull(valid.where((s) {
+    final h = _hourOf(s.timeMs);
+    return h >= 23 || h < 7;
+  }).toList());
+}
+
+/// Peak bpm of the day (native: `maxOfOrNull { it.second }`), or null.
+int? heartPeakBpm(List<HrSample> samples) {
+  final valid = validHrSamples(samples);
+  if (valid.isEmpty) return null;
+  return valid.map((s) => s.bpm).reduce((a, b) => a > b ? a : b);
+}
+
+/// 10th-percentile baseline — native (both FitbitScreen.kt and
+/// HeartSpikeReviewScreen.kt): sorted bpms, index
+/// `(size * 0.10).toInt().coerceAtLeast(0)`. Null when empty.
+int? heartBaselineP10(List<HrSample> samples) {
+  final valid = validHrSamples(samples);
+  if (valid.isEmpty) return null;
+  final sorted = valid.map((s) => s.bpm).toList()..sort();
+  var idx = (sorted.length * 0.10).toInt();
+  if (idx < 0) idx = 0;
+  if (idx > sorted.length - 1) idx = sorted.length - 1;
+  return sorted[idx];
+}
+
+/// `SimpleDateFormat("h:mm a")` — e.g. "9:05 AM", "12:00 PM".
+String formatHrTime(int timeMs) {
+  final dt = DateTime.fromMillisecondsSinceEpoch(timeMs);
+  final suffix = dt.hour < 12 ? 'AM' : 'PM';
+  var h = dt.hour % 12;
+  if (h == 0) h = 12;
+  final m = dt.minute.toString().padLeft(2, '0');
+  return '$h:$m $suffix';
+}
+
+/// Date-pill label — native FitbitScreen `displayDateLabel`: "Today"
+/// for today, else `MMM d` (e.g. "Oct 3") for a "YYYY-MM-DD" string.
+String heartDateLabel(String dateStr, String todayStr) {
+  if (dateStr == 'today' || dateStr == todayStr) return 'Today';
+  final parts = dateStr.split('-');
+  if (parts.length == 3) {
+    final month = int.tryParse(parts[1]) ?? 0;
+    final day = int.tryParse(parts[2]) ?? 0;
+    const months = [
+      '', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+    ];
+    if (month >= 1 && month <= 12 && day >= 1) return '${months[month]} $day';
+  }
+  return dateStr;
+}
+
+/// The Health Connect row subtitle. Native hardcodes the literal
+/// "Synced 2 min ago" (FitbitScreen.kt) — it is NOT derived from any
+/// timestamp. This port derives it honestly from the last successful
+/// load instead (founder rule: no invented values): null → the honest
+/// "Not synced yet".
+String formatSyncedAgo(DateTime? lastSyncAt, DateTime now) {
+  if (lastSyncAt == null) return 'Not synced yet';
+  final diff = now.difference(lastSyncAt);
+  if (diff.isNegative || diff.inMinutes < 1) return 'Synced just now';
+  if (diff.inMinutes < 60) {
+    return diff.inMinutes == 1
+        ? 'Synced 1 min ago'
+        : 'Synced ${diff.inMinutes} min ago';
+  }
+  if (diff.inHours < 24) {
+    return diff.inHours == 1
+        ? 'Synced 1 hr ago'
+        : 'Synced ${diff.inHours} hr ago';
+  }
+  return diff.inDays == 1
+      ? 'Synced 1 day ago'
+      : 'Synced ${diff.inDays} days ago';
+}
+
+/// Load classification — native FitbitScreen.kt thresholds, verbatim:
+/// High when max ≥ 130 or count ≥ 5; Moderate when max ≥ 110 or
+/// count ≥ 2; otherwise Normal. Empty data (max 0, count 0) → Normal.
+String heartLoadLevel({required int maxBpm, required int spikeCount}) {
+  if (maxBpm >= 130 || spikeCount >= 5) return 'High load';
+  if (maxBpm >= 110 || spikeCount >= 2) return 'Moderate load';
+  return 'Normal load';
+}
+
+/// Spikes-card summary — verbatim port of the `todaySpikes` block in
+/// FitbitScreen.kt:
+///
+/// - readings sorted; max = last; p10 = sorted[(size * 0.10).toInt()];
+///   largest jump ("delta") = max − p10 (a GLOBAL max-vs-baseline
+///   figure, not a per-event jump).
+/// - spike count: walk samples in time order; a sample ≥ 100 starts a
+///   new event when not already in one OR when its timestamp is after
+///   `eventEndMs`; every ≥100 sample sets
+///   `eventEndMs = t + 5 minutes`. So an event absorbs ≥100 samples
+///   that arrive within 5 minutes of the previous ≥100 sample.
+///
+/// Empty input → all zeros (native's `listOf(0, 0, 0, 0)`), which the
+/// UI renders as "--" / 0 / Normal load.
+class HeartSpikesCardSummary {
+  final int maxBpm;
+  final int spikeCount;
+  final int maxDelta; // max − p10
+  final int baselineP10;
+
+  const HeartSpikesCardSummary({
+    required this.maxBpm,
+    required this.spikeCount,
+    required this.maxDelta,
+    required this.baselineP10,
+  });
+
+  String get loadLevel =>
+      heartLoadLevel(maxBpm: maxBpm, spikeCount: spikeCount);
+}
+
+HeartSpikesCardSummary computeHeartSpikesCard(List<HrSample> samples) {
+  final valid = validHrSamples(samples);
+  if (valid.isEmpty) {
+    return const HeartSpikesCardSummary(
+        maxBpm: 0, spikeCount: 0, maxDelta: 0, baselineP10: 0);
+  }
+  final sortedBpms = valid.map((s) => s.bpm).toList()..sort();
+  final max = sortedBpms.last;
+  var p10Idx = (sortedBpms.length * 0.10).toInt();
+  if (p10Idx < 0) p10Idx = 0;
+  final p10 = sortedBpms[p10Idx];
+
+  var spikeCount = 0;
+  var inEvent = false;
+  var eventEndMs = 0;
+  var currentPeak = 0; // tracked by native; not used in card stats
+  for (final s in valid) {
+    if (s.bpm >= 100) {
+      if (!inEvent || s.timeMs > eventEndMs) {
+        spikeCount++;
+        inEvent = true;
+        currentPeak = s.bpm;
+      } else {
+        if (s.bpm > currentPeak) currentPeak = s.bpm;
+      }
+      eventEndMs = s.timeMs + 5 * 60 * 1000;
+    }
+  }
+  return HeartSpikesCardSummary(
+    maxBpm: max,
+    spikeCount: spikeCount,
+    maxDelta: max - p10,
+    baselineP10: p10,
+  );
+}
+
+/// One spike event for the review list — port of native
+/// `SpikeEventInfo` (HeartSpikeReviewScreen.kt). [source] is always
+/// "Health Connect" in native.
+class SpikeEvent {
+  final int startTimeMs;
+  final int endTimeMs; // timestamp of the LAST ≥100 sample in the event
+  final int peakBpm;
+  final int jumpDelta; // max(0, peak − p10 baseline)
+  final String source;
+
+  const SpikeEvent({
+    required this.startTimeMs,
+    required this.endTimeMs,
+    required this.peakBpm,
+    required this.jumpDelta,
+    this.source = 'Health Connect',
+  });
+
+  /// Native: `maxOf(1, ((end − start) / 60000).toInt())`.
+  int get durationMins {
+    final mins = (endTimeMs - startTimeMs) ~/ 60000;
+    return mins < 1 ? 1 : mins;
+  }
+}
+
+/// Spike-review detection — verbatim port of HeartSpikeReviewScreen.kt:
+///
+/// - baseline = the same 10th-percentile rule as the card.
+/// - a sample ≥ 100 starts a new event when not in one OR when its
+///   timestamp is more than **3 minutes** after the previous event's
+///   end (`tMs > currentSpikeEndMs + 3 * 60 * 1000`), where end is the
+///   last ≥100 sample's timestamp. NOTE: this 3-minute gap rule
+///   DIFFERS from the card's 5-minute window, so the review count can
+///   differ from the card count on the same data — native behavior,
+///   mirrored deliberately.
+/// - jump = max(0, peak − baseline).
+/// - the list is sorted by peak, descending.
+List<SpikeEvent> detectSpikeEvents(List<HrSample> samples) {
+  final valid = validHrSamples(samples);
+  if (valid.isEmpty) return const [];
+  final baseline = heartBaselineP10(valid) ?? 60;
+
+  final detected = <SpikeEvent>[];
+  var startMs = 0;
+  var peakBpm = 0;
+  var endMs = 0;
+  var inEvent = false;
+
+  void closeEvent() {
+    final jump = peakBpm - baseline;
+    detected.add(SpikeEvent(
+      startTimeMs: startMs,
+      endTimeMs: endMs,
+      peakBpm: peakBpm,
+      jumpDelta: jump < 0 ? 0 : jump,
+    ));
+  }
+
+  for (final s in valid) {
+    if (s.bpm >= 100) {
+      if (!inEvent || s.timeMs > endMs + 3 * 60 * 1000) {
+        if (inEvent) closeEvent();
+        inEvent = true;
+        startMs = s.timeMs;
+        peakBpm = s.bpm;
+      } else {
+        if (s.bpm > peakBpm) peakBpm = s.bpm;
+      }
+      endMs = s.timeMs;
+    }
+  }
+  if (inEvent) closeEvent();
+  detected.sort((a, b) => b.peakBpm.compareTo(a.peakBpm));
+  return detected;
+}
+
+/// Context readings around a spike (native review expansion):
+/// samples within [start − 10 min, end + 10 min], time order.
+List<HrSample> spikeContextReadings(List<HrSample> samples, SpikeEvent spike) {
+  final valid = validHrSamples(samples);
+  final lo = spike.startTimeMs - 10 * 60 * 1000;
+  final hi = spike.endTimeMs + 10 * 60 * 1000;
+  return valid.where((s) => s.timeMs >= lo && s.timeMs <= hi).toList();
+}
+
+/// Perf package (Nov 2, 2026) — display-only downsampling of a raw
+/// HR series for the pattern chart. The bridge returns EVERY sample
+/// for the day (a dense watch day is thousands of points for a
+/// ~300 px-wide plot); the painter now draws this bucketed series
+/// instead. Each time bucket contributes its minimum and maximum
+/// sample (in time order), so:
+/// - the output has at most [maxPoints] points,
+/// - the day's peak sample survives EXACTLY (it is its bucket's max,
+///   keeping its own timestamp — the chart's peak marker is
+///   unchanged),
+/// - no value is invented: every output point is a real sample.
+///
+/// This is a CHART input only. The cards, the spike computations
+/// ([computeHeartSpikesCard]'s 5-minute window, [detectSpikeEvents]'
+/// 3-minute gap rule) and every average keep running on the full
+/// raw series in [HeartDayData] — their semantics do not move.
+List<HrSample> downsampleHrForChart(List<HrSample> samples, int maxPoints) {
+  final valid = validHrSamples(samples);
+  if (maxPoints < 2 || valid.length <= maxPoints) return valid;
+  final bucketCount = (maxPoints / 2).ceil();
+  final startMs = valid.first.timeMs;
+  final span = valid.last.timeMs - startMs;
+  if (span <= 0) return valid;
+  final out = <HrSample>[];
+  var bucket = -1;
+  HrSample? lo;
+  HrSample? hi;
+  void flush() {
+    final l = lo;
+    final h = hi;
+    if (l == null || h == null) return;
+    if (l.timeMs == h.timeMs) {
+      out.add(l);
+    } else if (l.timeMs < h.timeMs) {
+      out
+        ..add(l)
+        ..add(h);
+    } else {
+      out
+        ..add(h)
+        ..add(l);
+    }
+  }
+
+  for (final s in valid) {
+    final b = ((s.timeMs - startMs) * bucketCount) ~/ (span + 1);
+    if (b != bucket) {
+      flush();
+      bucket = b;
+      lo = s;
+      hi = s;
+    } else {
+      if (s.bpm < lo!.bpm) lo = s;
+      if (s.bpm > hi!.bpm) hi = s;
+    }
+  }
+  flush();
+  return out;
+}
+
+/// Everything the Heart screen renders for one date, derived from the
+/// raw samples in one pass.
+class HeartDayData {
+  /// Valid (bpm > 0) samples, ascending — the ONLY series the chart,
+  /// cards, and review ever see.
+  final List<HrSample> samples;
+  final int? awakeAvg;
+  final int? asleepAvg;
+  final HrSample? latest;
+  final int? peakBpm;
+  final HeartSpikesCardSummary spikesCard;
+  final List<SpikeEvent> spikeEvents;
+
+  /// Heart store-first fix (Nov 24, 2026): true when this data was
+  /// built from a HealthHistoryStore summary row because no intraday
+  /// series for the date is on the phone. The summary fields
+  /// (spike count, max HR, minutes-over, resting HR) are real stored
+  /// values; the chart has nothing to draw and the screen marks it
+  /// stored-summary-only instead of rendering an empty day.
+  final bool storedSummaryOnly;
+
+  /// The stored summary's own fields, carried for surfaces that
+  /// render them directly (Spike Review's stored count, the pattern
+  /// card's minutes-over line). Null on series-derived data.
+  final int? storedSpikeCount;
+  final int? storedMaxHrBpm;
+  final int? storedMinutesOver100;
+  final int? storedMinutesOver120;
+  final int? storedRestingHrBpm;
+
+  const HeartDayData({
+    required this.samples,
+    required this.awakeAvg,
+    required this.asleepAvg,
+    required this.latest,
+    required this.peakBpm,
+    required this.spikesCard,
+    required this.spikeEvents,
+    this.storedSummaryOnly = false,
+    this.storedSpikeCount,
+    this.storedMaxHrBpm,
+    this.storedMinutesOver100,
+    this.storedMinutesOver120,
+    this.storedRestingHrBpm,
+  });
+
+  factory HeartDayData.fromSamples(List<HrSample> raw) {
+    final valid = validHrSamples(raw);
+    return HeartDayData(
+      samples: valid,
+      awakeAvg: heartAwakeAverage(valid),
+      asleepAvg: heartAsleepAverage(valid),
+      latest: valid.isEmpty ? null : valid.last,
+      peakBpm: heartPeakBpm(valid),
+      spikesCard: computeHeartSpikesCard(valid),
+      spikeEvents: detectSpikeEvents(valid),
+    );
+  }
+
+  /// Builds the renderable day from a stored summary row's fields
+  /// (HealthHistoryStore's DailyBiometrics heart fields) when no raw
+  /// series exists for the date. Only values the store actually
+  /// holds are carried — awake/asleep averages and the latest
+  /// reading have no stored equivalent and stay null (the UI's
+  /// honest "--" for those two fields); the spike card is built
+  /// from the stored count/max, with the stored resting HR as the
+  /// baseline stand-in for the largest-jump figure (max − resting,
+  /// floored at 0).
+  ///
+  /// Vera Condition 1a (Nov 24, 2026): a NULL stored spike count is
+  /// an UNEXAMINED day — the store never recorded a count, so none
+  /// may be rendered. [HeartSpikesCardSummary.spikeCount] is
+  /// non-nullable and carries 0 as a numeric placeholder in that
+  /// case; it is NOT data. Consumers must gate every count /
+  /// load-level claim on [hasExaminedSpikeData] (or equivalently on
+  /// [storedSpikeCount] being non-null) — exactly the discipline
+  /// Juno's label addendum applies to the stored-summary metrics,
+  /// extended to the spike-count claim itself. A stored count of 0
+  /// IS examined data and may render as 0.
+  factory HeartDayData.fromStoredSummary({
+    int? spikeCount,
+    int? maxHrBpm,
+    int? minutesOver100,
+    int? minutesOver120,
+    int? restingHrBpm,
+    List<HrSpikeEvent>? storedSpikeEvents,
+  }) {
+    final maxBpm = maxHrBpm ?? 0;
+    final baseline = restingHrBpm ?? 0;
+    final delta = maxBpm > baseline ? maxBpm - baseline : 0;
+    // Heart fix F5 — the store row's saved spike events ride
+    // through as review events instead of being discarded: the
+    // end is the stored event's own extent (start + duration),
+    // and the jump is peak − resting baseline floored at 0,
+    // matching this summary path's own card arithmetic above.
+    // STORED ORDER IS PRESERVED VERBATIM (Juno F5 ruling §2:
+    // "Do not re-sort") — storage already ranks the saved top
+    // list by peak descending, ties by earlier start, and the
+    // review renders the list exactly as persisted.
+    final events = <SpikeEvent>[
+      for (final e in storedSpikeEvents ?? const <HrSpikeEvent>[])
+        SpikeEvent(
+          startTimeMs: e.startMs,
+          endTimeMs: e.startMs + e.durationMinutes * 60000,
+          peakBpm: e.peakBpm,
+          jumpDelta: e.peakBpm > baseline ? e.peakBpm - baseline : 0,
+        ),
+    ];
+    return HeartDayData(
+      samples: const [],
+      awakeAvg: null,
+      asleepAvg: null,
+      latest: null,
+      peakBpm: maxHrBpm,
+      spikesCard: HeartSpikesCardSummary(
+        maxBpm: maxBpm,
+        spikeCount: spikeCount ?? 0,
+        maxDelta: delta,
+        baselineP10: baseline,
+      ),
+      spikeEvents: events,
+      storedSummaryOnly: true,
+      storedSpikeCount: spikeCount,
+      storedMaxHrBpm: maxHrBpm,
+      storedMinutesOver100: minutesOver100,
+      storedMinutesOver120: minutesOver120,
+      storedRestingHrBpm: restingHrBpm,
+    );
+  }
+
+  /// True when this data carries anything renderable as the day's
+  /// data: a non-empty series, or a stored summary row's heart
+  /// fields. The Heart screen's honest-resolution states key off
+  /// this — a day with neither is "no stored data", never a
+  /// placeholder day.
+  bool get hasRenderableData =>
+      samples.isNotEmpty ||
+      storedSpikeCount != null ||
+      storedMaxHrBpm != null;
+
+  /// True when the spikes card's count / load-level claims are
+  /// backed by EXAMINED data (Juno §4 all-clear gate; Vera
+  /// Condition 1): a non-empty valid series was actually examined,
+  /// or the store recorded a spike count for the date (a stored 0
+  /// included — it is recorded data). An empty series with no
+  /// stored count is an unexamined day, whatever the reason the
+  /// series is empty, and backs no zero-spike or load-level claim.
+  bool get hasExaminedSpikeData =>
+      samples.isNotEmpty || storedSpikeCount != null;
+
+  static const empty = HeartDayData(
+    samples: [],
+    awakeAvg: null,
+    asleepAvg: null,
+    latest: null,
+    peakBpm: null,
+    spikesCard:
+        HeartSpikesCardSummary(maxBpm: 0, spikeCount: 0, maxDelta: 0, baselineP10: 0),
+    spikeEvents: [],
+  );
+}

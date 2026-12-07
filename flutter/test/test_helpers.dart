@@ -1,0 +1,307 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/notification_service.dart';
+import 'package:tabs_lab/src/data/session_store.dart';
+
+/// [n] calendar days before [from], at the same wall-clock time
+/// (A2 test health, Dec 2026 — the A1 test-side annex's shared fix).
+/// Built by calendar construction, never `from.subtract(Duration(days:
+/// n))`: elapsed 24 h steps land on the wrong calendar day across a
+/// DST transition (America/Denver: after Mar 8 at 00:xx, after Nov 1
+/// at 23:xx).
+DateTime calendarDaysBefore(DateTime from, int n) => DateTime(
+      from.year,
+      from.month,
+      from.day - n,
+      from.hour,
+      from.minute,
+      from.second,
+      from.millisecond,
+      from.microsecond,
+    );
+
+/// Intraday gate harness (Dec 4, 2026): mock the Health Connect method
+/// channel to fail fast with the same UNAVAILABLE [PlatformException]
+/// the heart_sleep_capture harness throws (implementer deviation 2,
+/// generalized). The Home score chain's background capture builds its
+/// own service over the real channel, whose calls never answer in a
+/// test harness; under the day-granular SEQUENTIAL spike-summary walk
+/// those reads can only resolve by their per-window timeouts, leaving
+/// timers pending past disposal. Fail-fast replies complete each read
+/// immediately — the already-declared-unavailable-bridge world these
+/// harnesses' probes model. Call from setUp; unregisters on tearDown.
+void mockHealthConnectUnavailable() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel(HealthConnectService.channelName);
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(channel, (call) async {
+    throw PlatformException(
+      code: 'UNAVAILABLE',
+      message: 'Health Connect unavailable in the test harness.',
+    );
+  });
+  addTearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
+  });
+}
+
+/// HC Grant Hardening — builds the availability snapshot a screen
+/// or repository load would have probed, for tests that used to
+/// pass a bare connected flag. [granted] defaults to the full
+/// required set (the old connected=true); pass an explicit set to
+/// model a partial grant, or the empty set for not-granted.
+HcAvailability fakeHcSnapshot({
+  Set<String>? granted,
+  bool serviceAvailable = true,
+  HcReadProbeOutcome? stepsProbe,
+  bool persistedConnected = true,
+}) {
+  final g = granted ?? HealthConnectService.requiredPermissions.toSet();
+  return HcAvailability(
+    serviceAvailable: serviceAvailable,
+    grantedPermissions: g,
+    bridgeErrorCode: null,
+    stepsProbe: stepsProbe,
+    persistedConnected: persistedConnected,
+  );
+}
+
+/// In-memory stand-in for [SessionStore] so widget tests never touch
+/// platform channels (flutter_secure_storage) or real credentials.
+class FakeSessionStore extends SessionStore {
+  String? token;
+  String? refreshToken;
+  String? email;
+
+  /// VC 100134 — the persisted verified flag. Null = absent =
+  /// verified (grandfathering), exactly like the real store.
+  bool? emailVerified;
+
+  /// The persisted server account ID (RevenueCat plumbing).
+  /// Written only when the caller carries one, exactly like the
+  /// real store.
+  String? userId;
+
+  @override
+  Future<void> saveSession({
+    required String token,
+    required String refreshToken,
+    required String email,
+    bool? emailVerified,
+    String? userId,
+  }) async {
+    this.token = token;
+    this.refreshToken = refreshToken;
+    this.email = email;
+    // A null flag leaves a stored flag untouched (refresh path).
+    if (emailVerified != null) this.emailVerified = emailVerified;
+    if (userId != null && userId.isNotEmpty) this.userId = userId;
+  }
+
+  @override
+  Future<String?> readUserId() async => userId;
+
+  @override
+  Future<void> saveEmailVerified(bool verified) async {
+    emailVerified = verified;
+  }
+
+  @override
+  Future<bool?> readEmailVerified() async => emailVerified;
+
+  @override
+  Future<void> saveRotatedTokens({
+    required String token,
+    required String refreshToken,
+  }) async {
+    this.token = token;
+    this.refreshToken = refreshToken;
+    // Email deliberately untouched — partial save (H1-02).
+  }
+
+  @override
+  Future<String?> readToken() async => token;
+
+  @override
+  Future<String?> readRefreshToken() async => refreshToken;
+
+  @override
+  Future<String?> readEmail() async => email;
+
+  @override
+  Future<void> clear() async {
+    token = null;
+    refreshToken = null;
+    email = null;
+    emailVerified = null;
+    userId = null;
+  }
+}
+
+/// Round 30 — in-memory [ReminderNotificationService] so Settings
+/// widget tests never touch the notifications plugin. Records every
+/// scheduled id so tests can assert the schedule state.
+class FakeReminderNotificationService implements ReminderNotificationService {
+  bool enabled;
+  bool grantOnRequest;
+  bool exact = true;
+  int requestCount = 0;
+
+  /// Fix round (Juno F1) — ordered record of the permission-gate
+  /// calls (`canScheduleExact`, `requestNotificationsPermission`,
+  /// `requestExactAlarmsPermission`, `areNotificationsEnabled`) so
+  /// tests can assert the gate's call order.
+  final List<String> calls = [];
+  final Map<int, String> daily = {};
+
+  /// Per-id title/body/channelId recorded by [scheduleDaily], so
+  /// tests can assert the exact notification copy and channel
+  /// without changing the existing [daily] ('$hour:$minute')
+  /// behaviour other tests depend on.
+  final Map<int, ({String title, String body, String channelId})>
+      dailyDetails = {};
+  final Map<int, DateTime> once = {};
+  final Map<int, String> weekly = {};
+
+  /// Per-id record of [scheduleStreakCountdownOnce] calls (fire
+  /// time, chronometer target, and the exact copy/channel), so
+  /// tests can assert the countdown's configuration without a
+  /// platform plugin.
+  final Map<
+      int,
+      ({
+        DateTime when,
+        DateTime countdownTo,
+        String title,
+        String body,
+        String channelId,
+        String channelName,
+        String channelDescription,
+        bool highImportance,
+      })> countdown = {};
+  final List<int> cancelled = [];
+
+  FakeReminderNotificationService(
+      {this.enabled = true, this.grantOnRequest = true});
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<bool> areNotificationsEnabled() async {
+    calls.add('areNotificationsEnabled');
+    return enabled;
+  }
+
+  @override
+  Future<bool> requestNotificationsPermission() async {
+    calls.add('requestNotificationsPermission');
+    requestCount++;
+    enabled = grantOnRequest;
+    return enabled;
+  }
+
+  @override
+  Future<bool> canScheduleExact() async {
+    calls.add('canScheduleExact');
+    return exact;
+  }
+
+  @override
+  Future<void> requestExactAlarmsPermission() async {
+    calls.add('requestExactAlarmsPermission');
+    exact = true;
+  }
+
+  @override
+  Future<void> scheduleDaily({
+    required int id,
+    required String title,
+    required String body,
+    required String channelId,
+    required String channelName,
+    required int hour,
+    required int minute,
+    required bool highImportance,
+  }) async {
+    daily[id] = '$hour:$minute';
+    dailyDetails[id] = (title: title, body: body, channelId: channelId);
+  }
+
+  @override
+  Future<void> scheduleOnce({
+    required int id,
+    required String title,
+    required String body,
+    required String channelId,
+    required String channelName,
+    required DateTime when,
+    required bool highImportance,
+  }) async {
+    once[id] = when;
+  }
+
+  @override
+  Future<void> scheduleWeekly({
+    required int id,
+    required String title,
+    required String body,
+    required String channelId,
+    required String channelName,
+    required int weekday,
+    required int hour,
+    required int minute,
+    required bool highImportance,
+  }) async {
+    weekly[id] = '$weekday $hour:$minute';
+  }
+
+  @override
+  Future<void> scheduleStreakCountdownOnce({
+    required int id,
+    required String title,
+    required String body,
+    required String channelId,
+    required String channelName,
+    required String channelDescription,
+    required DateTime when,
+    required DateTime countdownTo,
+    required bool highImportance,
+  }) async {
+    countdown[id] = (
+      when: when,
+      countdownTo: countdownTo,
+      title: title,
+      body: body,
+      channelId: channelId,
+      channelName: channelName,
+      channelDescription: channelDescription,
+      highImportance: highImportance,
+    );
+  }
+
+  @override
+  Future<void> cancel(int id) async {
+    cancelled.add(id);
+    daily.remove(id);
+    dailyDetails.remove(id);
+    once.remove(id);
+    weekly.remove(id);
+    countdown.remove(id);
+  }
+
+  /// Every id this fake currently holds as scheduled — the
+  /// pending set the verify-and-heal read-back compares against.
+  @override
+  Future<List<int>> pendingRequests() async {
+    return <int>{
+      ...daily.keys,
+      ...once.keys,
+      ...weekly.keys,
+      ...countdown.keys,
+    }.toList()
+      ..sort();
+  }
+}

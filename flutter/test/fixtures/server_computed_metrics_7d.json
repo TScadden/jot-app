@@ -1,0 +1,1504 @@
+{
+ "range": {
+  "start": "2026-11-24",
+  "end": "2026-11-30",
+  "days": 7,
+  "preset": null
+ },
+ "rangeClass": "R7",
+ "labels": {
+  "snapshotTitle": "Tyson \u00b7 Weekly snapshot, Nov 24\u201330, 2026",
+  "rangeLabel": "Weekly (7 Days)",
+  "periodColumnHeader": "This week",
+  "priorColumnHeader": "Last week",
+  "changedSectionTitle": "What medication changed this week",
+  "noChangesLine": "No medication changes this week.",
+  "priorChangeLinePrefix": "Most recent change before this week",
+  "gridSectionTitle": "Day by day",
+  "gridGranularity": "day"
+ },
+ "windows": {
+  "priorPeriod": {
+   "start": "2026-11-17",
+   "end": "2026-11-23",
+   "days": 7,
+   "hasData": true
+  },
+  "lastWeek": {
+   "start": "2026-11-17",
+   "end": "2026-11-23",
+   "days": 7,
+   "hasData": true
+  },
+  "normal": {
+   "start": "2026-10-25",
+   "end": "2026-11-23",
+   "days": 30,
+   "hasData": true
+  },
+  "long": {
+   "start": "2026-08-27",
+   "end": "2026-11-23",
+   "days": 89
+  }
+ },
+ "scorecard": [
+  {
+   "key": "dailyScore",
+   "label": "Daily Score (avg)",
+   "thisWeek": {
+    "value": 71,
+    "n": 7,
+    "display": "71"
+   },
+   "lastWeek": {
+    "value": 71,
+    "n": 7,
+    "display": "71"
+   },
+   "normal": {
+    "value": 71,
+    "n": 7,
+    "display": "71"
+   },
+   "thisPeriod": {
+    "value": 71,
+    "n": 7,
+    "display": "71"
+   },
+   "priorPeriod": {
+    "value": 71,
+    "n": 7,
+    "display": "71"
+   },
+   "normalLong": {
+    "value": 71,
+    "n": 7,
+    "display": "71 (89-day avg)",
+    "statistic": "mean",
+    "windowDays": 89
+   },
+   "displayNormal": {
+    "value": 71,
+    "n": 7,
+    "display": "71 (89-day avg)",
+    "statistic": "mean",
+    "windowDays": 89
+   },
+   "trend": "Same",
+   "trendPrimary": "same",
+   "trendSecondary": "same"
+  },
+  {
+   "key": "flareDays",
+   "label": "Flare days",
+   "thisWeek": {
+    "value": 0,
+    "n": 7,
+    "display": "0 days"
+   },
+   "lastWeek": {
+    "value": 0,
+    "n": 7,
+    "display": "0 days"
+   },
+   "normal": {
+    "value": 0,
+    "n": 0,
+    "display": "0.0 days (30-day avg, per week)",
+    "statistic": "daysPerWeek",
+    "windowDays": 30
+   },
+   "thisPeriod": {
+    "value": 0,
+    "n": 7,
+    "display": "0 days"
+   },
+   "priorPeriod": {
+    "value": 0,
+    "n": 7,
+    "display": "0 days"
+   },
+   "normalLong": null,
+   "displayNormal": {
+    "value": 0,
+    "n": 0,
+    "display": "0.0 days (30-day avg, per week)",
+    "statistic": "daysPerWeek",
+    "windowDays": 30
+   },
+   "trend": "Same",
+   "trendPrimary": "same",
+   "trendSecondary": "same"
+  },
+  {
+   "key": "headacheDays",
+   "label": "Headache days",
+   "thisWeek": {
+    "value": 0,
+    "n": 7,
+    "display": "0 days"
+   },
+   "lastWeek": {
+    "value": 0,
+    "n": 7,
+    "display": "0 days"
+   },
+   "normal": {
+    "value": 0,
+    "n": 0,
+    "display": "0.0 days (30-day avg, per week)",
+    "statistic": "daysPerWeek",
+    "windowDays": 30
+   },
+   "thisPeriod": {
+    "value": 0,
+    "n": 7,
+    "display": "0 days"
+   },
+   "priorPeriod": {
+    "value": 0,
+    "n": 7,
+    "display": "0 days"
+   },
+   "normalLong": null,
+   "displayNormal": {
+    "value": 0,
+    "n": 0,
+    "display": "0.0 days (30-day avg, per week)",
+    "statistic": "daysPerWeek",
+    "windowDays": 30
+   },
+   "trend": "Same",
+   "trendPrimary": "same",
+   "trendSecondary": "same"
+  },
+  {
+   "key": "restingHr",
+   "label": "Resting heart rate",
+   "thisWeek": {
+    "value": 61.6,
+    "n": 7,
+    "display": "62 bpm"
+   },
+   "lastWeek": {
+    "value": 61.6,
+    "n": 7,
+    "display": "62 bpm"
+   },
+   "normal": {
+    "value": 61.6,
+    "n": 7,
+    "display": "62 bpm"
+   },
+   "thisPeriod": {
+    "value": 61.6,
+    "n": 7,
+    "display": "62 bpm"
+   },
+   "priorPeriod": {
+    "value": 61.6,
+    "n": 7,
+    "display": "62 bpm"
+   },
+   "normalLong": null,
+   "displayNormal": {
+    "value": 61.6,
+    "n": 7,
+    "display": "62 bpm"
+   },
+   "trend": "Same",
+   "trendPrimary": "same",
+   "trendSecondary": "same"
+  },
+  {
+   "key": "hrv",
+   "label": "HRV (RMSSD)",
+   "thisWeek": {
+    "value": 43,
+    "n": 7,
+    "display": "43 ms"
+   },
+   "lastWeek": {
+    "value": 43,
+    "n": 7,
+    "display": "43 ms"
+   },
+   "normal": {
+    "value": 43,
+    "n": 7,
+    "display": "43 ms"
+   },
+   "thisPeriod": {
+    "value": 43,
+    "n": 7,
+    "display": "43 ms"
+   },
+   "priorPeriod": {
+    "value": 43,
+    "n": 7,
+    "display": "43 ms"
+   },
+   "normalLong": null,
+   "displayNormal": {
+    "value": 43,
+    "n": 7,
+    "display": "43 ms"
+   },
+   "trend": "Same",
+   "trendPrimary": "same",
+   "trendSecondary": "same"
+  },
+  {
+   "key": "sleepVsNeed",
+   "label": "Sleep vs his need",
+   "thisWeek": {
+    "value": 92,
+    "n": 7,
+    "display": "7h23m (92% of his need)",
+    "sleepMinutes": 443,
+    "needMinutes": 480,
+    "pct": 92,
+    "statistic": "pctOfNeed"
+   },
+   "lastWeek": {
+    "value": 92,
+    "n": 7,
+    "display": "7h23m (92% of his need)",
+    "sleepMinutes": 443,
+    "needMinutes": 480,
+    "pct": 92,
+    "statistic": "pctOfNeed"
+   },
+   "normal": {
+    "value": 480,
+    "n": 7,
+    "display": "8h00m (his Sleep Need)",
+    "statistic": "pctOfNeed",
+    "sleepMinutes": 443,
+    "needMinutes": 480,
+    "pct": 92
+   },
+   "thisPeriod": {
+    "value": 92,
+    "n": 7,
+    "display": "7h23m (92% of his need)",
+    "sleepMinutes": 443,
+    "needMinutes": 480,
+    "pct": 92,
+    "statistic": "pctOfNeed"
+   },
+   "priorPeriod": {
+    "value": 92,
+    "n": 7,
+    "display": "7h23m (92% of his need)",
+    "sleepMinutes": 443,
+    "needMinutes": 480,
+    "pct": 92,
+    "statistic": "pctOfNeed"
+   },
+   "normalLong": null,
+   "displayNormal": {
+    "value": 480,
+    "n": 7,
+    "display": "8h00m (his Sleep Need)",
+    "statistic": "pctOfNeed",
+    "sleepMinutes": 443,
+    "needMinutes": 480,
+    "pct": 92
+   },
+   "trend": "Worse",
+   "trendPrimary": "worse",
+   "trendSecondary": "same"
+  },
+  {
+   "key": "minutesOver100",
+   "label": "Minutes over 100 bpm (avg per day)",
+   "thisWeek": {
+    "value": 34.4,
+    "n": 7,
+    "display": "34 min"
+   },
+   "lastWeek": {
+    "value": 34.4,
+    "n": 7,
+    "display": "34 min"
+   },
+   "normal": {
+    "value": 34.4,
+    "n": 7,
+    "display": "34 min (30-day avg, 7 days of data)",
+    "statistic": "mean",
+    "windowDays": 30
+   },
+   "thisPeriod": {
+    "value": 34.4,
+    "n": 7,
+    "display": "34 min"
+   },
+   "priorPeriod": {
+    "value": 34.4,
+    "n": 7,
+    "display": "34 min"
+   },
+   "normalLong": null,
+   "displayNormal": {
+    "value": 34.4,
+    "n": 7,
+    "display": "34 min (30-day avg, 7 days of data)",
+    "statistic": "mean",
+    "windowDays": 30
+   },
+   "trend": "Same",
+   "trendPrimary": "same",
+   "trendSecondary": "same"
+  },
+  {
+   "key": "minutesOver120",
+   "label": "Minutes over 120 bpm (avg per day)",
+   "thisWeek": {
+    "value": 3.9,
+    "n": 7,
+    "display": "4 min"
+   },
+   "lastWeek": {
+    "value": 3.9,
+    "n": 7,
+    "display": "4 min"
+   },
+   "normal": {
+    "value": 3.9,
+    "n": 7,
+    "display": "4 min (30-day avg, 7 days of data)",
+    "statistic": "mean",
+    "windowDays": 30
+   },
+   "thisPeriod": {
+    "value": 3.9,
+    "n": 7,
+    "display": "4 min"
+   },
+   "priorPeriod": {
+    "value": 3.9,
+    "n": 7,
+    "display": "4 min"
+   },
+   "normalLong": null,
+   "displayNormal": {
+    "value": 3.9,
+    "n": 7,
+    "display": "4 min (30-day avg, 7 days of data)",
+    "statistic": "mean",
+    "windowDays": 30
+   },
+   "trend": "Same",
+   "trendPrimary": "same",
+   "trendSecondary": "same"
+  },
+  {
+   "key": "peakHr",
+   "label": "Peak heart rate (weekly high)",
+   "thisWeek": {
+    "value": 124,
+    "n": 7,
+    "display": "124 bpm",
+    "date": "2026-11-30"
+   },
+   "lastWeek": {
+    "value": 124,
+    "n": 7,
+    "display": "124 bpm",
+    "date": "2026-11-30"
+   },
+   "normal": {
+    "value": 124,
+    "n": 7,
+    "display": "124 bpm (30-day high, Nov 30)",
+    "statistic": "max",
+    "windowDays": 30,
+    "date": "2026-11-30"
+   },
+   "thisPeriod": {
+    "value": 124,
+    "n": 7,
+    "display": "124 bpm",
+    "date": "2026-11-30"
+   },
+   "priorPeriod": {
+    "value": 124,
+    "n": 7,
+    "display": "124 bpm",
+    "date": "2026-11-30"
+   },
+   "normalLong": null,
+   "displayNormal": {
+    "value": 124,
+    "n": 7,
+    "display": "124 bpm (30-day high, Nov 30)",
+    "statistic": "max",
+    "windowDays": 30,
+    "date": "2026-11-30"
+   },
+   "trend": "Same",
+   "trendPrimary": "same",
+   "trendSecondary": "same"
+  },
+  {
+   "key": "bloodPressure",
+   "label": "Blood pressure",
+   "thisWeek": {
+    "value": {
+     "systolic": 121,
+     "diastolic": 78
+    },
+    "n": 2,
+    "display": "121/78 mmHg",
+    "statistic": "mean"
+   },
+   "lastWeek": {
+    "value": null,
+    "n": 0,
+    "display": "\u2014"
+   },
+   "normal": {
+    "value": null,
+    "n": 0,
+    "display": "\u2014"
+   },
+   "thisPeriod": {
+    "value": {
+     "systolic": 121,
+     "diastolic": 78
+    },
+    "n": 2,
+    "display": "121/78 mmHg",
+    "statistic": "mean"
+   },
+   "priorPeriod": {
+    "value": null,
+    "n": 0,
+    "display": "\u2014"
+   },
+   "normalLong": null,
+   "displayNormal": {
+    "value": null,
+    "n": 0,
+    "display": "\u2014"
+   },
+   "trend": "No data",
+   "trendPrimary": "nodata",
+   "trendSecondary": "nodata"
+  }
+ ],
+ "tally": {
+  "worse": 1,
+  "better": 0,
+  "same": 8,
+  "mixed": 0,
+  "noData": 1,
+  "total": 10,
+  "noDataRowLabels": [
+   "blood pressure"
+  ]
+ },
+ "headlineKey": 4,
+ "headline": "About the same as his usual week.",
+ "tallySentence": "Of the 10 measures on the scorecard, 1 is worse, 8 are the same, and 1 has no data this week (blood pressure).",
+ "verdict": {
+  "headline": "About the same as his usual week.",
+  "supporting": "His Daily Score averaged 71, against his normal of 71 (89-day avg). He logged flares on 0 days, against his normal of 0.0 days (30-day avg, per week). He logged headaches on 0 days, against his normal of 0.0 days (30-day avg, per week). His sleep averaged 7h23m (92% of his need); his Sleep Need is 8h00m.",
+  "tallySentence": "Of the 10 measures on the scorecard, 1 is worse, 8 are the same, and 1 has no data this week (blood pressure).",
+  "text": "About the same as his usual week. His Daily Score averaged 71, against his normal of 71 (89-day avg). He logged flares on 0 days, against his normal of 0.0 days (30-day avg, per week). He logged headaches on 0 days, against his normal of 0.0 days (30-day avg, per week). His sleep averaged 7h23m (92% of his need); his Sleep Need is 8h00m. Of the 10 measures on the scorecard, 1 is worse, 8 are the same, and 1 has no data this week (blood pressure)."
+ },
+ "disclaimer": "This report is built from Tyson's self-tracked data in Tabs. It is not a diagnosis. A dash (\u2014) means the value was not available.",
+ "normalNote": "His normal is his trailing 30-day average before this week, unless a row says otherwise in its cell.",
+ "allTimeNote": null,
+ "entriesTruncated": false,
+ "notableCandidates": {
+  "worstScoreDay": {
+   "date": "2026-11-24",
+   "score": 68
+  },
+  "highestPeakDay": {
+   "date": "2026-11-30",
+   "peakHr": 124
+  },
+  "longestOver100Day": {
+   "date": "2026-11-29",
+   "minutesOver100": 43
+  },
+  "bestDay": {
+   "date": "2026-11-30",
+   "score": 74
+  }
+ },
+ "notableDays": [
+  {
+   "date": "2026-11-24",
+   "slots": [
+    "worstScoreDay"
+   ],
+   "facts": {
+    "score": 68,
+    "flare": false,
+    "headache": false,
+    "palpitationsText": null,
+    "minutesOver100": 28,
+    "minutesOver120": 3,
+    "peakHr": 118,
+    "rhr": 60,
+    "hrv": 42,
+    "sleepMinutes": 425
+   }
+  },
+  {
+   "date": "2026-11-29",
+   "slots": [
+    "longestOver100Day"
+   ],
+   "facts": {
+    "score": 73,
+    "flare": false,
+    "headache": false,
+    "palpitationsText": null,
+    "minutesOver100": 43,
+    "minutesOver120": 5,
+    "peakHr": 123,
+    "rhr": 60,
+    "hrv": 43,
+    "sleepMinutes": 455
+   }
+  },
+  {
+   "date": "2026-11-30",
+   "slots": [
+    "highestPeakDay",
+    "bestDay"
+   ],
+   "facts": {
+    "score": 74,
+    "flare": false,
+    "headache": false,
+    "palpitationsText": null,
+    "minutesOver100": 28,
+    "minutesOver120": 3,
+    "peakHr": 124,
+    "rhr": 61,
+    "hrv": 44,
+    "sleepMinutes": 461
+   }
+  }
+ ],
+ "medChanges": {
+  "inWindow": [
+   {
+    "drugKey": "id:iva1",
+    "drugName": "Ivabradine",
+    "kind": "doseChange",
+    "fromDose": "5mg",
+    "toDose": "7.5mg",
+    "fromFrequency": "Twice daily",
+    "toFrequency": "Twice daily",
+    "changeDate": "2026-11-25",
+    "dateSource": "recordedAt",
+    "monthOnly": false,
+    "recordedAt": 1795651200000,
+    "paired": false,
+    "phrasing": "Ivabradine: dose increased, 5 mg \u2192 7.5 mg"
+   }
+  ],
+  "latestPrior": [],
+  "latestPriorNamed": null,
+  "currentMedications": [
+   {
+    "name": "Desvenlafaxine Succinate ER",
+    "dose": "100mg",
+    "frequency": "Once daily",
+    "startDate": "",
+    "endDate": "present",
+    "isPresent": true
+   },
+   {
+    "name": "Ivabradine",
+    "dose": "7.5mg",
+    "frequency": "Twice daily",
+    "startDate": "",
+    "endDate": "present",
+    "isPresent": true
+   },
+   {
+    "name": "BPC-157 Peptide",
+    "dose": "0.05",
+    "frequency": "Once daily",
+    "startDate": "",
+    "endDate": "present",
+    "isPresent": true
+   }
+  ],
+  "all": [
+   {
+    "drugKey": "id:iva1",
+    "drugName": "Ivabradine",
+    "kind": "doseChange",
+    "fromDose": "5mg",
+    "toDose": "7.5mg",
+    "fromFrequency": "Twice daily",
+    "toFrequency": "Twice daily",
+    "changeDate": "2026-11-25",
+    "dateSource": "recordedAt",
+    "monthOnly": false,
+    "recordedAt": 1795651200000,
+    "paired": false,
+    "phrasing": "Ivabradine: dose increased, 5 mg \u2192 7.5 mg"
+   }
+  ],
+  "windowsOverlap": false
+ },
+ "grid": [
+  {
+   "date": "2026-11-24",
+   "score": {
+    "state": "value",
+    "value": 68
+   },
+   "flare": {
+    "state": "value",
+    "value": false
+   },
+   "headache": {
+    "state": "value",
+    "value": false
+   },
+   "palpitations": {
+    "state": "value",
+    "value": false,
+    "text": null
+   },
+   "feeling": {
+    "state": "noneLogged",
+    "value": null
+   },
+   "spikeCount": {
+    "state": "value",
+    "value": 0
+   },
+   "minutesOver100": {
+    "state": "value",
+    "value": 28
+   },
+   "peakHr": {
+    "state": "value",
+    "value": 118
+   },
+   "pt": {
+    "state": "value",
+    "value": false
+   },
+   "coldExposure": {
+    "state": "value",
+    "value": false
+   }
+  },
+  {
+   "date": "2026-11-25",
+   "score": {
+    "state": "value",
+    "value": 69
+   },
+   "flare": {
+    "state": "value",
+    "value": false
+   },
+   "headache": {
+    "state": "value",
+    "value": false
+   },
+   "palpitations": {
+    "state": "value",
+    "value": false,
+    "text": null
+   },
+   "feeling": {
+    "state": "noneLogged",
+    "value": null
+   },
+   "spikeCount": {
+    "state": "value",
+    "value": 1
+   },
+   "minutesOver100": {
+    "state": "value",
+    "value": 31
+   },
+   "peakHr": {
+    "state": "value",
+    "value": 119
+   },
+   "pt": {
+    "state": "value",
+    "value": false
+   },
+   "coldExposure": {
+    "state": "value",
+    "value": false
+   }
+  },
+  {
+   "date": "2026-11-26",
+   "score": {
+    "state": "value",
+    "value": 70
+   },
+   "flare": {
+    "state": "value",
+    "value": false
+   },
+   "headache": {
+    "state": "value",
+    "value": false
+   },
+   "palpitations": {
+    "state": "value",
+    "value": false,
+    "text": null
+   },
+   "feeling": {
+    "state": "noneLogged",
+    "value": null
+   },
+   "spikeCount": {
+    "state": "value",
+    "value": 2
+   },
+   "minutesOver100": {
+    "state": "value",
+    "value": 34
+   },
+   "peakHr": {
+    "state": "value",
+    "value": 120
+   },
+   "pt": {
+    "state": "value",
+    "value": false
+   },
+   "coldExposure": {
+    "state": "value",
+    "value": false
+   }
+  },
+  {
+   "date": "2026-11-27",
+   "score": {
+    "state": "value",
+    "value": 71
+   },
+   "flare": {
+    "state": "value",
+    "value": false
+   },
+   "headache": {
+    "state": "value",
+    "value": false
+   },
+   "palpitations": {
+    "state": "value",
+    "value": false,
+    "text": null
+   },
+   "feeling": {
+    "state": "noneLogged",
+    "value": null
+   },
+   "spikeCount": {
+    "state": "value",
+    "value": 3
+   },
+   "minutesOver100": {
+    "state": "value",
+    "value": 37
+   },
+   "peakHr": {
+    "state": "value",
+    "value": 121
+   },
+   "pt": {
+    "state": "value",
+    "value": false
+   },
+   "coldExposure": {
+    "state": "value",
+    "value": false
+   }
+  },
+  {
+   "date": "2026-11-28",
+   "score": {
+    "state": "value",
+    "value": 72
+   },
+   "flare": {
+    "state": "value",
+    "value": false
+   },
+   "headache": {
+    "state": "value",
+    "value": false
+   },
+   "palpitations": {
+    "state": "value",
+    "value": false,
+    "text": null
+   },
+   "feeling": {
+    "state": "noneLogged",
+    "value": null
+   },
+   "spikeCount": {
+    "state": "value",
+    "value": 0
+   },
+   "minutesOver100": {
+    "state": "value",
+    "value": 40
+   },
+   "peakHr": {
+    "state": "value",
+    "value": 122
+   },
+   "pt": {
+    "state": "value",
+    "value": false
+   },
+   "coldExposure": {
+    "state": "value",
+    "value": false
+   }
+  },
+  {
+   "date": "2026-11-29",
+   "score": {
+    "state": "value",
+    "value": 73
+   },
+   "flare": {
+    "state": "value",
+    "value": false
+   },
+   "headache": {
+    "state": "value",
+    "value": false
+   },
+   "palpitations": {
+    "state": "value",
+    "value": false,
+    "text": null
+   },
+   "feeling": {
+    "state": "noneLogged",
+    "value": null
+   },
+   "spikeCount": {
+    "state": "value",
+    "value": 1
+   },
+   "minutesOver100": {
+    "state": "value",
+    "value": 43
+   },
+   "peakHr": {
+    "state": "value",
+    "value": 123
+   },
+   "pt": {
+    "state": "value",
+    "value": false
+   },
+   "coldExposure": {
+    "state": "value",
+    "value": false
+   }
+  },
+  {
+   "date": "2026-11-30",
+   "score": {
+    "state": "value",
+    "value": 74
+   },
+   "flare": {
+    "state": "value",
+    "value": false
+   },
+   "headache": {
+    "state": "value",
+    "value": false
+   },
+   "palpitations": {
+    "state": "value",
+    "value": false,
+    "text": null
+   },
+   "feeling": {
+    "state": "noneLogged",
+    "value": null
+   },
+   "spikeCount": {
+    "state": "value",
+    "value": 2
+   },
+   "minutesOver100": {
+    "state": "value",
+    "value": 28
+   },
+   "peakHr": {
+    "state": "value",
+    "value": 124
+   },
+   "pt": {
+    "state": "value",
+    "value": false
+   },
+   "coldExposure": {
+    "state": "value",
+    "value": false
+   }
+  }
+ ],
+ "gridRollup": null,
+ "questionAnchors": [
+  {
+   "kind": "medChangeDelta",
+   "date": "2026-11-25",
+   "priority": 2,
+   "scorecardKey": "dailyScore",
+   "values": {
+    "value": "71",
+    "normal": "71 (89-day avg)"
+   },
+   "text": "Ivabradine was increased from 5 mg to 7.5 mg on November 25, 2026. In the week of Nov 24\u201330, 2026, his Daily Score averaged 71, against his normal of 71. Is any change needed, or should this dose continue?"
+  },
+  {
+   "kind": "motsCStatus",
+   "priority": 3,
+   "scorecardKey": null,
+   "values": {},
+   "text": "Tyson is taking BPC-157 Peptide 0.05. It appears in his current medications and supplements with no prescriber recorded. Do you approve of him taking it, and should it stay on his list?"
+  },
+  {
+   "kind": "sleepVsNeed",
+   "priority": 5,
+   "scorecardKey": "sleepVsNeed",
+   "values": {
+    "pct": 92
+   },
+   "text": "Tyson averaged 7h23m of sleep this week, 92% of his Sleep Need of 8h00m \u2014 0h37m short per night on average. Is there anything you would change or check about his sleep?"
+  }
+ ],
+ "questions": [
+  "Ivabradine was increased from 5 mg to 7.5 mg on November 25, 2026. In the week of Nov 24\u201330, 2026, his Daily Score averaged 71, against his normal of 71. Is any change needed, or should this dose continue?",
+  "Tyson is taking BPC-157 Peptide 0.05. It appears in his current medications and supplements with no prescriber recorded. Do you approve of him taking it, and should it stay on his list?",
+  "Tyson averaged 7h23m of sleep this week, 92% of his Sleep Need of 8h00m \u2014 0h37m short per night on average. Is there anything you would change or check about his sleep?"
+ ],
+ "charts": {
+  "series": {
+   "dailyScore": [
+    {
+     "date": "2026-11-24",
+     "value": 68
+    },
+    {
+     "date": "2026-11-25",
+     "value": 69
+    },
+    {
+     "date": "2026-11-26",
+     "value": 70
+    },
+    {
+     "date": "2026-11-27",
+     "value": 71
+    },
+    {
+     "date": "2026-11-28",
+     "value": 72
+    },
+    {
+     "date": "2026-11-29",
+     "value": 73
+    },
+    {
+     "date": "2026-11-30",
+     "value": 74
+    }
+   ],
+   "restingHr": [
+    {
+     "date": "2026-11-24",
+     "value": 60
+    },
+    {
+     "date": "2026-11-25",
+     "value": 61
+    },
+    {
+     "date": "2026-11-26",
+     "value": 62
+    },
+    {
+     "date": "2026-11-27",
+     "value": 63
+    },
+    {
+     "date": "2026-11-28",
+     "value": 64
+    },
+    {
+     "date": "2026-11-29",
+     "value": 60
+    },
+    {
+     "date": "2026-11-30",
+     "value": 61
+    }
+   ],
+   "hrv": [
+    {
+     "date": "2026-11-24",
+     "value": 42
+    },
+    {
+     "date": "2026-11-25",
+     "value": 43
+    },
+    {
+     "date": "2026-11-26",
+     "value": 44
+    },
+    {
+     "date": "2026-11-27",
+     "value": 45
+    },
+    {
+     "date": "2026-11-28",
+     "value": 42
+    },
+    {
+     "date": "2026-11-29",
+     "value": 43
+    },
+    {
+     "date": "2026-11-30",
+     "value": 44
+    }
+   ],
+   "sleepMinutes": [
+    {
+     "date": "2026-11-24",
+     "value": 425
+    },
+    {
+     "date": "2026-11-25",
+     "value": 431
+    },
+    {
+     "date": "2026-11-26",
+     "value": 437
+    },
+    {
+     "date": "2026-11-27",
+     "value": 443
+    },
+    {
+     "date": "2026-11-28",
+     "value": 449
+    },
+    {
+     "date": "2026-11-29",
+     "value": 455
+    },
+    {
+     "date": "2026-11-30",
+     "value": 461
+    }
+   ],
+   "minutesOver100": [
+    {
+     "date": "2026-11-24",
+     "value": 28
+    },
+    {
+     "date": "2026-11-25",
+     "value": 31
+    },
+    {
+     "date": "2026-11-26",
+     "value": 34
+    },
+    {
+     "date": "2026-11-27",
+     "value": 37
+    },
+    {
+     "date": "2026-11-28",
+     "value": 40
+    },
+    {
+     "date": "2026-11-29",
+     "value": 43
+    },
+    {
+     "date": "2026-11-30",
+     "value": 28
+    }
+   ],
+   "peakHr": [
+    {
+     "date": "2026-11-24",
+     "value": 118
+    },
+    {
+     "date": "2026-11-25",
+     "value": 119
+    },
+    {
+     "date": "2026-11-26",
+     "value": 120
+    },
+    {
+     "date": "2026-11-27",
+     "value": 121
+    },
+    {
+     "date": "2026-11-28",
+     "value": 122
+    },
+    {
+     "date": "2026-11-29",
+     "value": 123
+    },
+    {
+     "date": "2026-11-30",
+     "value": 124
+    }
+   ],
+   "spikeCount": [
+    {
+     "date": "2026-11-24",
+     "value": 0
+    },
+    {
+     "date": "2026-11-25",
+     "value": 1
+    },
+    {
+     "date": "2026-11-26",
+     "value": 2
+    },
+    {
+     "date": "2026-11-27",
+     "value": 3
+    },
+    {
+     "date": "2026-11-28",
+     "value": 0
+    },
+    {
+     "date": "2026-11-29",
+     "value": 1
+    },
+    {
+     "date": "2026-11-30",
+     "value": 2
+    }
+   ],
+   "calories": [
+    {
+     "date": "2026-11-24",
+     "value": 2150
+    },
+    {
+     "date": "2026-11-25",
+     "value": 2175
+    },
+    {
+     "date": "2026-11-26",
+     "value": 2200
+    },
+    {
+     "date": "2026-11-27",
+     "value": 2225
+    },
+    {
+     "date": "2026-11-28",
+     "value": 2250
+    },
+    {
+     "date": "2026-11-29",
+     "value": 2275
+    },
+    {
+     "date": "2026-11-30",
+     "value": 2300
+    }
+   ],
+   "bloodPressure": [
+    {
+     "date": "2026-11-24",
+     "value": null,
+     "systolic": null,
+     "diastolic": null
+    },
+    {
+     "date": "2026-11-25",
+     "value": 120,
+     "systolic": 120,
+     "diastolic": 77
+    },
+    {
+     "date": "2026-11-26",
+     "value": null,
+     "systolic": null,
+     "diastolic": null
+    },
+    {
+     "date": "2026-11-27",
+     "value": 121,
+     "systolic": 121,
+     "diastolic": 80
+    },
+    {
+     "date": "2026-11-28",
+     "value": null,
+     "systolic": null,
+     "diastolic": null
+    },
+    {
+     "date": "2026-11-29",
+     "value": null,
+     "systolic": null,
+     "diastolic": null
+    },
+    {
+     "date": "2026-11-30",
+     "value": null,
+     "systolic": null,
+     "diastolic": null
+    }
+   ]
+  },
+  "normalRef": {
+   "dailyScore": 71,
+   "restingHr": 61.6,
+   "hrv": 43,
+   "sleepMinutes": 480,
+   "minutesOver100": 34.4,
+   "peakHr": 124,
+   "spikeCount": null,
+   "calories": null,
+   "bloodPressure": null
+  },
+  "medMarkers": [
+   {
+    "date": "2026-11-25",
+    "changeRef": {
+     "drugKey": "id:iva1",
+     "drugName": "Ivabradine",
+     "kind": "doseChange",
+     "fromDose": "5mg",
+     "toDose": "7.5mg",
+     "fromFrequency": "Twice daily",
+     "toFrequency": "Twice daily",
+     "changeDate": "2026-11-25",
+     "dateSource": "recordedAt",
+     "monthOnly": false,
+     "recordedAt": 1795651200000,
+     "paired": false,
+     "phrasing": "Ivabradine: dose increased, 5 mg \u2192 7.5 mg"
+    },
+    "label": "Nov 25: Ivabradine dose 5 mg \u2192 7.5 mg"
+   }
+  ],
+  "medMarkerLabels": [
+   {
+    "date": "2026-11-25",
+    "label": "Nov 25: Ivabradine dose 5 mg \u2192 7.5 mg"
+   }
+  ]
+ },
+ "correlations": {
+  "text": null,
+  "lines": [],
+  "lineCount": 0,
+  "windowsOverlap": false,
+  "counterintuitivePresent": false,
+  "caveat": "Early signal, not proof. Small samples, overlapping windows, and several changes at once mean none of these show cause."
+ },
+ "availability": [
+  {
+   "key": "logs",
+   "statusText": "Available (12 records)",
+   "latestDate": "2026-11-30"
+  },
+  {
+   "key": "hrv",
+   "statusText": "Available (7 records)",
+   "latestDate": "2026-11-30"
+  },
+  {
+   "key": "bloodPressure",
+   "statusText": "Available (2 records)",
+   "latestDate": "2026-11-27"
+  }
+ ],
+ "improvementsConcerns": {
+  "better": [],
+  "worse": [
+   {
+    "key": "sleepVsNeed",
+    "label": "Sleep vs his need",
+    "trend": "Worse",
+    "display": "7h23m (92% of his need) (his normal: 8h00m (his Sleep Need))"
+   }
+  ]
+ },
+ "longTermTrends": {
+  "rows": [
+   {
+    "key": "dailyScore",
+    "label": "Daily Score (avg)",
+    "earlierDisplay": "71",
+    "recentDisplay": "71",
+    "trend": "Same"
+   },
+   {
+    "key": "restingHr",
+    "label": "Resting heart rate",
+    "earlierDisplay": "62 bpm",
+    "recentDisplay": "62 bpm",
+    "trend": "Same"
+   },
+   {
+    "key": "hrv",
+    "label": "HRV (RMSSD)",
+    "earlierDisplay": "43 ms",
+    "recentDisplay": "43 ms",
+    "trend": "Same"
+   },
+   {
+    "key": "sleepMinutes",
+    "label": "Sleep",
+    "earlierDisplay": "7h23m",
+    "recentDisplay": "7h23m",
+    "trend": "Same"
+   },
+   {
+    "key": "minutesOver100",
+    "label": "Minutes over 100 bpm (avg per day)",
+    "earlierDisplay": "34 min",
+    "recentDisplay": "34 min",
+    "trend": "Same"
+   }
+  ],
+  "earlierLabel": "Earlier (about 90 days)",
+  "recentLabel": "Last 30 days"
+ },
+ "medAnalysis": {
+  "currentMedications": [
+   {
+    "name": "Desvenlafaxine Succinate ER",
+    "dose": "100mg",
+    "frequency": "Once daily",
+    "startDate": "",
+    "endDate": "present",
+    "isPresent": true
+   },
+   {
+    "name": "Ivabradine",
+    "dose": "7.5mg",
+    "frequency": "Twice daily",
+    "startDate": "",
+    "endDate": "present",
+    "isPresent": true
+   },
+   {
+    "name": "BPC-157 Peptide",
+    "dose": "0.05",
+    "frequency": "Once daily",
+    "startDate": "",
+    "endDate": "present",
+    "isPresent": true
+   }
+  ],
+  "rows": [
+   {
+    "name": "Desvenlafaxine Succinate ER",
+    "dose": "100mg",
+    "frequency": "Once daily",
+    "startedOrChanged": "Desvenlafaxine Succinate ER: on the current list; no change on record",
+    "changeDate": null,
+    "beforeDisplay": "\u2014",
+    "afterDisplay": "\u2014"
+   },
+   {
+    "name": "Ivabradine",
+    "dose": "7.5mg",
+    "frequency": "Twice daily",
+    "startedOrChanged": "Ivabradine: dose increased, 5 mg \u2192 7.5 mg",
+    "changeDate": "2026-11-25",
+    "beforeDisplay": "Daily Score 71 (14 days before)",
+    "afterDisplay": "Daily Score 71 (14 days after)"
+   },
+   {
+    "name": "BPC-157 Peptide",
+    "dose": "0.05",
+    "frequency": "Once daily",
+    "startedOrChanged": "BPC-157 Peptide: on the current list; no change on record",
+    "changeDate": null,
+    "beforeDisplay": "\u2014",
+    "afterDisplay": "\u2014"
+   }
+  ],
+  "overlapStatement": null
+ },
+ "logData": {
+  "totalEntries": 4,
+  "daysLogged": 4,
+  "items": [
+   {
+    "label": "Medication",
+    "evidence": "4 entries logged in this period.",
+    "count": 4
+   },
+   {
+    "label": "Recurring term: logged",
+    "evidence": "\"logged\" appears in 4 log entries in this period.",
+    "count": 4
+   },
+   {
+    "label": "Recurring term: symptoms",
+    "evidence": "\"symptoms\" appears in 4 log entries in this period.",
+    "count": 4
+   },
+   {
+    "label": "Recurring term: ivabradine",
+    "evidence": "\"ivabradine\" appears in 4 log entries in this period.",
+    "count": 4
+   }
+  ]
+ },
+ "focus": {
+  "labels": [
+   "Blood pressure",
+   "Heart rate spikes",
+   "Sleep",
+   "HRV",
+   "Resting heart rate"
+  ],
+  "source": "inferred",
+  "printedLine": "This report focuses on Blood pressure, Heart rate spikes, Sleep, HRV, Resting heart rate, based on what you log and have on file. You can change the focus for future reports, and your saved focus will be used instead."
+ },
+ "gridGranularity": "day",
+ "nextAppointment": null,
+ "gridLegend": "\u2014 means nothing was logged for that day. n/a means the value is not in the source data for that day.",
+ "feelingGloss": "Feeling is Tyson's Daily Summary check-in: a 1\u20135 rating of the day as a whole. It is not a rating of sleep."
+}

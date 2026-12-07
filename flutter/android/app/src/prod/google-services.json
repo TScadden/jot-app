@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "309178591258",
+    "project_id": "jotapp-489722",
+    "storage_bucket": "jotapp-489722.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:309178591258:android:e764e742788b94e65ac9a3",
+        "android_client_info": {
+          "package_name": "com.notel.notel"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "309178591258-9da8qs8sigdnr7qvfblbeiid2d0190kn.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDJYJZrHx7KzlyzgyCTZLPCaFUUBYGxdac"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "309178591258-9da8qs8sigdnr7qvfblbeiid2d0190kn.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

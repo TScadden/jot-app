@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2">
+  <Activities>
+    <Activity Sport="Running">
+      <Id>2026-11-20T14:00:00Z</Id>
+      <Lap StartTime="2026-11-20T14:00:00Z">
+        <TotalTimeSeconds>900</TotalTimeSeconds>
+        <DistanceMeters>2500</DistanceMeters>
+        <Calories>150</Calories>
+        <AverageHeartRateBpm><Value>145</Value></AverageHeartRateBpm>
+        <MaximumHeartRateBpm><Value>160</Value></MaximumHeartRateBpm>
+        <Track>
+          <Trackpoint><Time>2026-11-20T14:00:00Z</Time><Position><LatitudeDegrees>40.000</LatitudeDegrees><LongitudeDegrees>-111.000</LongitudeDegrees></Position><AltitudeMeters>1400</AltitudeMeters><DistanceMeters>0</DistanceMeters><HeartRateBpm><Value>140</Value></HeartRateBpm></Trackpoint>
+          <Trackpoint><Time>2026-11-20T14:07:30Z</Time><Position><LatitudeDegrees>40.005</LatitudeDegrees><LongitudeDegrees>-111.000</LongitudeDegrees></Position><AltitudeMeters>1410</AltitudeMeters><DistanceMeters>1250</DistanceMeters><HeartRateBpm><Value>150</Value></HeartRateBpm></Trackpoint>
+          <Trackpoint><Time>2026-11-20T14:15:00Z</Time><Position><LatitudeDegrees>40.010</LatitudeDegrees><LongitudeDegrees>-111.000</LongitudeDegrees></Position><AltitudeMeters>1420</AltitudeMeters><DistanceMeters>2500</DistanceMeters><HeartRateBpm><Value>145</Value></HeartRateBpm></Trackpoint>
+        </Track>
+      </Lap>
+      <Lap StartTime="2026-11-20T14:15:00Z">
+        <TotalTimeSeconds>900</TotalTimeSeconds>
+        <DistanceMeters>2600</DistanceMeters>
+        <Calories>155</Calories>
+        <AverageHeartRateBpm><Value>155</Value></AverageHeartRateBpm>
+        <MaximumHeartRateBpm><Value>175</Value></MaximumHeartRateBpm>
+        <Track>
+          <Trackpoint><Time>2026-11-20T14:22:30Z</Time><Position><LatitudeDegrees>40.015</LatitudeDegrees><LongitudeDegrees>-111.000</LongitudeDegrees></Position><AltitudeMeters>1430</AltitudeMeters><DistanceMeters>3750</DistanceMeters><HeartRateBpm><Value>160</Value></HeartRateBpm></Trackpoint>
+          <Trackpoint><Time>2026-11-20T14:30:00Z</Time><Position><LatitudeDegrees>40.020</LatitudeDegrees><LongitudeDegrees>-111.000</LongitudeDegrees></Position><AltitudeMeters>1440</AltitudeMeters><DistanceMeters>5000</DistanceMeters><HeartRateBpm><Value>170</Value></HeartRateBpm></Trackpoint>
+        </Track>
+      </Lap>
+    </Activity>
+  </Activities>
+</TrainingCenterDatabase>

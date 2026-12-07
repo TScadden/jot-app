@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="RunsFixture" xmlns="http://www.topografix.com/GPX/1/1">
+  <trk>
+    <type>running</type>
+    <trkseg>
+      <trkpt lat="0.0000000" lon="0.0000000"><time>2026-11-20T14:00:00Z</time></trkpt>
+      <trkpt lat="0.0000000" lon="0.0049965"><time>2026-11-20T14:03:20Z</time></trkpt>
+      <trkpt lat="0.0000000" lon="0.0099930"><time>2026-11-20T14:06:40Z</time></trkpt>
+      <trkpt lat="0.0000000" lon="0.0149895"><time>2026-11-20T14:10:00Z</time></trkpt>
+      <trkpt lat="0.0000000" lon="0.0199860"><time>2026-11-20T14:13:20Z</time></trkpt>
+      <trkpt lat="0.0000000" lon="0.0249825"><time>2026-11-20T14:16:40Z</time></trkpt>
+      <trkpt lat="0.0000000" lon="0.0299790"><time>2026-11-20T14:20:00Z</time></trkpt>
+      <trkpt lat="0.0000000" lon="0.0349755"><time>2026-11-20T14:23:20Z</time></trkpt>
+      <trkpt lat="0.0000000" lon="0.0399720"><time>2026-11-20T14:26:40Z</time></trkpt>
+      <trkpt lat="0.0000000" lon="0.0449685"><time>2026-11-20T14:30:00Z</time></trkpt>
+    </trkseg>
+  </trk>
+</gpx>

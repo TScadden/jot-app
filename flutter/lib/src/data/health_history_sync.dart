@@ -1,0 +1,1937 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show debugPrint;
+
+import 'package:tabs_lab/src/data/crash_reporting.dart';
+import 'package:tabs_lab/src/data/daily_score.dart';
+import 'package:tabs_lab/src/data/daily_score_sync.dart';
+import 'package:tabs_lab/src/data/daily_biometrics_sync.dart';
+import 'package:tabs_lab/src/data/health_data.dart'
+    show HrSample, HrSpikeEvent, computeDailyHrSpikeSummary;
+import 'package:tabs_lab/src/data/hc_availability.dart';
+import 'package:tabs_lab/src/data/hc_coverage.dart';
+import 'package:tabs_lab/src/data/hc_coverage_store.dart';
+import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/health_history_queries.dart'
+    show HistoryMetric;
+import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/workout_sync.dart';
+import 'package:tabs_lab/src/data/progress_report.dart'
+    show DataSourceStatus, deriveMetricStatus;
+
+/// R70 WS1b — Health Connect → [HealthHistoryStore] capture.
+///
+/// Every capture merges through `mergeRefresh`: Health Connect is
+/// the source of truth inside its retention window, and everything
+/// older than the window survives untouched (the store never
+/// shrinks — the Sep 30, 2026 lesson).
+///
+/// Throttle: captures are skipped when the last successful capture
+/// was < [throttle] ago, unless forced — or unless the capture is
+/// an app-open capture ([captureOnAppOpen], founder directive,
+/// Oct 22, 2026: "we sync every time the app is opened and every
+/// 30 minutes in the background"). The throttle relaxation is
+/// SCOPED to that foreground entry point: every other non-forced
+/// caller — the background runner included — stays governed by
+/// the shared [throttle] stamp exactly as before (Juno ruling,
+/// Oct 22, 2026, C1/C2). The first-ever capture (empty store) is
+/// a forced full backfill. Capture NEVER throws — a failure must
+/// never break a screen.
+///
+/// Perf-lag fix (Nov 23, 2026): the app-open relaxation now has
+/// its own freshness floor, [appOpenMinInterval] — an app-open
+/// capture whose last successful capture stamp is younger than
+/// that floor is skipped, so every home landing / app resume no
+/// longer pays a full capture. Opens after a real gap (>= the
+/// floor) still capture, preserving the founder's
+/// freshness-on-open intent.
+///
+/// Background Health Connect Sync (Dec 1, 2026, DESIGN §§2–3):
+/// every non-forced run of [captureFromHealthConnect] is a
+/// DUE-DAYS PASS (marker `HC_DUE_PASS`). Per-day / per-type
+/// coverage watermarks ([HcCoverageStore], key `hc-coverage-v1`)
+/// decide what is owed: a leg reads a window covering its oldest
+/// due day (never narrower than its legacy window), a clean leg
+/// success marks every day its read covered, and a failed or
+/// partial leg marks nothing — its days stay due and are
+/// retried by the next pass. One pass implementation serves
+/// every door; the doors differ only in their entry gate:
+/// - app-open ([captureOnAppOpen]): the 30-min freshness floor
+///   above — unchanged;
+/// - background ([captureInBackground]): NO 6h throttle and no
+///   freshness floor — the coordinator ruling (DESIGN §3) is
+///   that coverage makes the blunt 6h throttle unnecessary for
+///   the background door (due work is by construction unfinished
+///   work), and the WorkManager 30-minute cadence bounds its
+///   frequency. It is neither the app-open bypass nor a force:
+///   Juno's no-bypass / no-force discipline for the background
+///   is preserved as its own distinct intent;
+/// - plain ([capture]): the shared 6h [throttle] — unchanged
+///   (Juno ruling, Oct 22, 2026, C2: the relaxation was scoped
+///   to the open entry point; Home / repository callers keep
+///   the throttle the cadence tests pin);
+/// - forced: no entry gate and no due scoping — full legacy
+///   windows, exactly as before (post-grant + refresh
+///   semantics).
+///
+/// Per-metric read failures are never swallowed either: each
+/// read's outcome object (Phase 2 §1 — `HcReadOutcome`) carries
+/// its own failure code, which is persisted to the store's
+/// capture diagnostics (see
+/// [HealthHistoryStore.recordCaptureDiagnostics]) — a failed HRV
+/// read leaves a visible trace instead of looking like no HRV.
+/// The HRV leg also records its outcome numbers there (partial
+/// code, raw sample count, attributed day count). Since PR-3 the
+/// capture path claims NOTHING from the service's legacy
+/// error-slot fields: attribution rides on the outcome objects
+/// alone, exactly as the union's does.
+/// Phase 2 PR-3 — one capture leg's read evidence, claimed from
+/// THAT leg's own `HcReadOutcome` object (never from the service's
+/// legacy slot fields). This is the capture path's input surface
+/// for the ONE shared per-metric derivation
+/// ([deriveMetricStatus]): the booleans below are exactly that
+/// function's `readFailed` / `partialRead` /
+/// `readSecurityException` inputs, recorded per capture metric
+/// (`restingHr`, `sleep`, `hrv`, `calories`, `spikes` — the
+/// capture's own names) so the P2 identity fixtures can derive
+/// the capture path's per-metric availability states from the
+/// capture's OWN recorded evidence and assert them identical to
+/// the report collector's, instead of restaging the reads.
+class CaptureMetricEvidence {
+  /// The leg's outcome carried a non-empty failure code.
+  final bool readFailed;
+
+  /// The leg's outcome carried a non-empty partial code (real
+  /// data, some chunks missing — not a failure).
+  final bool partialRead;
+
+  /// The leg failed AND its outcome's detail names a
+  /// SecurityException — the stale/wedged grant signature for
+  /// that metric (mirrors `HcReadOutcome.failedWithSecurityException`).
+  final bool readSecurityException;
+
+  /// The leg's failure code (null unless [readFailed]).
+  final String? errorCode;
+
+  /// The leg's partial code (null unless [partialRead]).
+  final String? partialCode;
+
+  const CaptureMetricEvidence({
+    required this.readFailed,
+    required this.partialRead,
+    required this.readSecurityException,
+    this.errorCode,
+    this.partialCode,
+  });
+}
+
+/// Sync-settings package (Nov 23, 2026) — the honest end state
+/// of the FIRST capture after a new Health Connect grant, for
+/// the Settings Connected Apps card and the Connections row
+/// (Juno's binding show conditions, JUNO-COPY.md Part 2):
+/// - [dataCameThrough]: the capture finished and data of a
+///   newly granted kind actually came through;
+/// - [noDataYet]: the capture's reads succeeded but Health
+///   Connect held no data of that kind;
+/// - [readFailed]: the capture's relevant reads failed.
+enum PostGrantCaptureOutcome { dataCameThrough, noDataYet, readFailed }
+
+/// Lifecycle of a post-grant capture (see
+/// [HealthHistorySync.captureAfterGrant]).
+enum PostGrantCapturePhase { idle, running, settled }
+
+/// The shared post-grant capture status: written by whichever
+/// host ran the post-grant capture, read by the Settings
+/// Connected Apps card and the Connections row so both surfaces
+/// tell the same story about the same run.
+class PostGrantCaptureStatus {
+  final PostGrantCapturePhase phase;
+
+  /// Non-null only when [phase] is settled.
+  final PostGrantCaptureOutcome? outcome;
+
+  /// The permissions the capture was run for (the newly granted
+  /// set's relevant subset, as passed by the host).
+  final Set<String> relevantPermissions;
+
+  const PostGrantCaptureStatus({
+    required this.phase,
+    this.outcome,
+    this.relevantPermissions = const {},
+  });
+}
+
+class HealthHistorySync {
+  static const Duration throttle = Duration(hours: 6);
+
+  /// Perf-lag fix (Nov 23, 2026) — the app-open path's own
+  /// freshness floor: [captureOnAppOpen] (the `bypassThrottle`
+  /// path) skips a run when the last successful capture stamp —
+  /// the SAME stamp the 6h [throttle] uses — is younger than
+  /// this. The first-ever capture (no stamp / empty store)
+  /// still runs. Plain [capture] and forced captures are
+  /// unaffected.
+  static const Duration appOpenMinInterval = Duration(minutes: 30);
+
+  /// Pure gate decision for the app-open path (testable form of
+  /// the check in [captureFromHealthConnect]): true when an
+  /// app-open capture should be SKIPPED because the last
+  /// successful capture is younger than [appOpenMinInterval].
+  /// A missing stamp or a first-ever capture never skips, and a
+  /// negative age (clock moved backwards) never skips — exactly
+  /// the shared throttle's age handling.
+  static bool shouldSkipAppOpenCapture({
+    required int nowMs,
+    required int? lastCaptureMs,
+    required bool isFirst,
+  }) {
+    if (isFirst || lastCaptureMs == null) return false;
+    final age = nowMs - lastCaptureMs;
+    return age >= 0 && age < appOpenMinInterval.inMilliseconds;
+  }
+
+  /// Pure flag decision for the spike backfill (perf-lag fix,
+  /// Nov 23, 2026): the persisted spike-backfill flag sets when
+  /// the counts walk covered the full 180-day window with NO
+  /// error (`errorCode == null`). A partial walk (some 30-day
+  /// chunks failed, their days keep their stored values — the
+  /// summary leg's existing contract) no longer blocks the
+  /// flag: the successful chunks DID cover their part of the
+  /// window, and keeping the flag unset re-walked all 180 days
+  /// on every capture forever. [partialCode] is accepted so
+  /// callers/tests state it explicitly; it deliberately does
+  /// not affect the decision.
+  ///
+  /// HEART RIDER 3 (Dec 5, 2026, F2): the capture no longer
+  /// consults this decision — the flag is now set by the
+  /// no-spike-days-due rule at the end of the pass (see
+  /// [captureFromHealthConnect]). The function stays as the
+  /// pinned record of the retired counts-walk rule.
+  static bool spikeBackfillShouldComplete({
+    required String? errorCode,
+    required String? partialCode,
+    required int windowDays,
+  }) =>
+      errorCode == null && windowDays == 180;
+
+  /// Coverage cleanliness of one leg's outcome (DESIGN §1):
+  /// a leg marks its days ONLY on a fully clean read — no
+  /// failure code and no partial code (the [noteRead] empty-
+  /// string convention: an empty code is no code). A partial
+  /// read returned real data, but it did not succeed for every
+  /// day in its window, so it marks nothing and its due days
+  /// are retried whole.
+  static bool _outcomeClean(HcReadOutcome<dynamic> outcome) =>
+      (outcome.errorCode == null || outcome.errorCode!.isEmpty) &&
+      (outcome.partialCode == null || outcome.partialCode!.isEmpty);
+
+  /// Intraday heart-read fix (Dec 4, 2026) — the spike-summary
+  /// leg's budgets. The leg now walks due days ONE at a time
+  /// through the chunked day-reader (concurrency 1 — the old
+  /// chunk-concurrency cap, `spikeSummaryMaxConcurrentChunks`,
+  /// is retired with the 7-day chunk shape it governed): each
+  /// day gets at most [spikeSummaryDayBudget] (a day that
+  /// exhausts it defers and stays due), and the leg stops
+  /// starting new days after [spikeSummaryPassBudget] (unstarted
+  /// days stay due; persisted per-day progress means the
+  /// backlog drains across successive captures).
+  static const Duration spikeSummaryDayBudget = Duration(seconds: 45);
+  static const Duration spikeSummaryPassBudget = Duration(minutes: 4);
+
+  static final HealthHistorySync instance = HealthHistorySync._internal();
+  HealthHistorySync._internal()
+      : _hc = HealthConnectService(),
+        _store = HealthHistoryStore.instance,
+        _now = DateTime.now,
+        _scoreSync = DailyScoreSync.instance,
+        _biometricsSync = DailyBiometricsSync.instance,
+        _workoutSync = WorkoutSyncService.instance,
+        _coverage = HcCoverageStore.instance,
+        _readTimeout = HealthConnectService.readTimeout;
+
+  /// Injectable for tests / WS2 wiring. [readTimeoutOverride]
+  /// shortens the per-read bound (see [captureFromHealthConnect])
+  /// so a wedged-read test does not wait the production 30 s —
+  /// the same pattern as the HC service's probe timeout override.
+  /// [scoreSync] wires the post-capture engine's Daily Score
+  /// server-sync hook (Oct 28, 2026): the shared [instance] and
+  /// the screens' explicit wiring pass it; test constructions
+  /// leave it null and scoring stays exactly pre-sync.
+  /// [biometricsSync] wires the post-capture daily-biometrics
+  /// server sync (MCP spike-data package, Nov 23, 2026) the same
+  /// way: [instance] passes it, test constructions leave it null
+  /// and captures stay exactly pre-sync.
+  /// [workoutSync] wires the post-capture workout sync (Nov 27,
+  /// 2026) the same way again: [instance] passes it, test
+  /// constructions leave it null.
+  factory HealthHistorySync.withDeps({
+    HealthConnectService? hc,
+    HealthHistoryStore? store,
+    DateTime Function()? now,
+    Duration? readTimeoutOverride,
+    DailyScoreSync? scoreSync,
+    DailyBiometricsSync? biometricsSync,
+    WorkoutSyncService? workoutSync,
+    HcCoverageStore? coverageStore,
+  }) =>
+      HealthHistorySync._(
+          hc ?? HealthConnectService(),
+          store ?? HealthHistoryStore.instance,
+          now ?? DateTime.now,
+          readTimeoutOverride ?? HealthConnectService.readTimeout,
+          scoreSync,
+          biometricsSync,
+          workoutSync,
+          coverageStore ?? HcCoverageStore.instance);
+
+  HealthHistorySync._(
+      this._hc,
+      this._store,
+      this._now,
+      this._readTimeout,
+      this._scoreSync,
+      this._biometricsSync,
+      this._workoutSync,
+      this._coverage);
+
+  HealthConnectService _hc;
+  HealthHistoryStore _store;
+  DateTime Function() _now;
+
+  /// The per-day / per-type coverage store the due-days pass
+  /// reads and marks (DESIGN §1). Injectable like the other
+  /// deps; the shared instance and production wiring use
+  /// [HcCoverageStore.instance].
+  HcCoverageStore _coverage;
+
+  /// The Daily Score server-sync hook handed to the post-capture
+  /// engine run (see the factory doc). Null = sync off.
+  final DailyScoreSync? _scoreSync;
+
+  /// The daily-biometrics server-sync hook fired after a capture
+  /// (see the factory doc). Null = sync off.
+  final DailyBiometricsSync? _biometricsSync;
+
+  /// The workout-sync hook fired after a capture (see the
+  /// factory doc). Null = sync off.
+  final WorkoutSyncService? _workoutSync;
+
+  /// STATIC — shared across ALL instances, like the flight
+  /// state below (Vera Condition 1, sync-settings package):
+  /// production constructs fresh [HealthHistorySync.withDeps]
+  /// instances per call while the single flight is shared, so
+  /// a caller that JOINS another instance's flight (e.g.
+  /// [captureAfterGrant] joining DailyScoreRefresher's forced
+  /// run) must read the evidence THAT run wrote — as an
+  /// instance field it read its own stale/empty map and
+  /// settled on the wrong run's outcome. Replaced leg-by-leg
+  /// as each capture runs; every capture writes every leg, and
+  /// [lastCaptureRowCounts] is replaced whole at run end, so a
+  /// completed run's evidence never mixes with a prior run's.
+  static final Map<String, CaptureMetricEvidence>
+      _lastCaptureEvidence = {};
+
+  /// Phase 2 PR-3 — the most recent capture run's per-metric
+  /// read evidence (see [CaptureMetricEvidence]), keyed by the
+  /// capture's metric names. In-memory only: the PERSISTED trace
+  /// of a capture stays the store's capture diagnostics (codes +
+  /// HRV counts); this map additionally carries the
+  /// SecurityException flag the diagnostics deliberately do not
+  /// persist, so the shared derivation can run over the capture's
+  /// own evidence. Replaced leg-by-leg as each capture runs.
+  Map<String, CaptureMetricEvidence> get lastCaptureEvidence =>
+      Map.unmodifiable(_lastCaptureEvidence);
+
+  /// Phase 2 PR-3 — THE capture path's per-metric availability
+  /// state for [metric]: the shared derivation
+  /// ([deriveMetricStatus]) over the capture's recorded
+  /// [evidence] for that leg, the metric's grant state, and
+  /// whether the store holds data for the metric after the
+  /// capture (the capture-side analogue of the report union's
+  /// data presence: capture is merge-only, so a failed leg's
+  /// surviving store data is exactly what a later union would
+  /// surface from the store).
+  ///
+  /// Capture's own bookkeeping (the failures map, the succeeded
+  /// set, partial suppression of the post-capture score compute)
+  /// is NOT an availability derivation and does not go through
+  /// this function: it answers a different question — did THIS
+  /// run's read fail, partially return, or succeed — with no
+  /// grant or data-presence inputs, and its rules (an HRV partial
+  /// is recorded via the diagnostics' partial code, never as a
+  /// failure; any partial leg suppresses scoring) are
+  /// capture-local by design (design §5). What IS shared is the
+  /// availability STATE vocabulary: any per-metric state claimed
+  /// ABOUT a capture is derived here, through the same function
+  /// the report collector uses, from the same-named inputs.
+  static DataSourceStatus deriveCaptureMetricStatus({
+    required HcMetricGrantState grant,
+    required CaptureMetricEvidence evidence,
+    required bool storeHasData,
+  }) =>
+      deriveMetricStatus(
+        grant: grant,
+        partialRead: evidence.partialRead,
+        readFailed: evidence.readFailed,
+        readSecurityException: evidence.readSecurityException,
+        unionHasData: storeHasData,
+      );
+
+  /// The [HistoryMetric] a capture metric name feeds, for grant
+  /// derivation via [hcMetricGrantState] (the capture's names are
+  /// its diagnostics names; `sleep` covers deep sleep exactly as
+  /// the report's deepSleep section mirrors its sleep section).
+  static HistoryMetric? historyMetricForCaptureMetric(String metric) =>
+      switch (metric) {
+        'restingHr' => HistoryMetric.restingHr,
+        'sleep' => HistoryMetric.sleep,
+        'hrv' => HistoryMetric.hrv,
+        'calories' => HistoryMetric.calories,
+        'spikes' => HistoryMetric.spikes,
+        _ => null,
+      };
+
+  /// The bound applied to every Health Connect read inside a
+  /// capture (V-2): [HealthConnectService.readTimeout] in
+  /// production.
+  final Duration _readTimeout;
+
+  /// Test hook: swap the dependencies of the shared instance.
+  void debugSetDeps({
+    HealthConnectService? hc,
+    HealthHistoryStore? store,
+    DateTime Function()? now,
+    HcCoverageStore? coverageStore,
+  }) {
+    if (hc != null) _hc = hc;
+    if (store != null) _store = store;
+    if (now != null) _now = now;
+    if (coverageStore != null) _coverage = coverageStore;
+  }
+
+  /// The most recent completed due-days pass's diagnostics
+  /// (DESIGN §5: per-type due / read / failed counts — counts
+  /// only, no health values), or null when no pass has
+  /// completed in this isolate. STATIC / shared across
+  /// instances for the same reason as [_lastCaptureEvidence]:
+  /// the pass runs on the shared single flight, so its record
+  /// describes the flight's run, not any one instance. The
+  /// durable copy lives in the coverage store
+  /// ([HcCoverageStore.lastPass]).
+  static HcPassDiagnostics? _lastPassDiagnostics;
+  HcPassDiagnostics? get lastPassDiagnostics => _lastPassDiagnostics;
+
+  /// Test hook (the [debugResetFlight] pattern): clear the
+  /// shared last-pass diagnostics so a test cannot inherit a
+  /// prior run's record.
+  static void debugResetPassDiagnostics() {
+    _lastPassDiagnostics = null;
+  }
+
+  // ── Single-flight (V-2 correction, delta-2) ─────────────────
+  //
+  // Repeated snapshot triggers (Home's _loadDailyScore fires from
+  // several lifecycle points) used to stack CONCURRENT captures:
+  // the throttle stamps only at the END of a run, so parallel
+  // callers all passed the check and all read Health Connect.
+  // Now one run is shared:
+  // - a non-forced call while a run is in flight JOINS that run
+  //   (same future, no second read);
+  // - an app-open call ([captureOnAppOpen]) while a run is in
+  //   flight joins it too — it never chains;
+  // - a forced call while a FORCED run is in flight joins it;
+  // - a forced call while a NON-forced run is in flight waits for
+  //   that run to finish, then starts its own forced run (the
+  //   refresh button's semantics are preserved: its capture is
+  //   never silently downgraded to the in-flight throttled run).
+  //
+  // The flight state is STATIC — shared across ALL instances in
+  // the isolate (delta-2): production defaults construct a FRESH
+  // [HealthHistorySync.withDeps] per call (Home's
+  // _loadDailyScore, DailyScoreScreen, DailyScoreRefresher),
+  // while HealthRepository and the background runner use
+  // [instance] — as instance fields those were four separate
+  // flight domains and the dedupe never engaged in production.
+  // Shared state makes any instance's in-flight run the one run
+  // every other instance joins or chains behind. The chained
+  // forced run is started by the instance that received the
+  // forced call, exactly as before.
+  static Future<bool>? _inFlightCapture;
+  static bool _inFlightForced = false;
+
+  /// Test hook (the [debugSetDeps] pattern): clear the shared
+  /// single-flight state so tests that pend a capture cannot
+  /// leak an in-flight run into the next test. Production code
+  /// never calls this — a live run's own identity cleanup in
+  /// [_trackFlight] is the only clearing path there.
+  static void debugResetFlight() {
+    _inFlightCapture = null;
+    _inFlightForced = false;
+  }
+
+  /// Sync-settings package (Nov 23, 2026) — the in-flight
+  /// capture future, exposed so surfaces can show a truthful
+  /// working state while a capture runs (the flight itself was
+  /// previously private, so no surface could observe it).
+  /// Null when no capture is running.
+  Future<bool>? get inFlightCapture => _inFlightCapture;
+
+  /// Whether a capture is running right now (any entry point).
+  bool get captureInFlight => _inFlightCapture != null;
+
+  // ── Post-grant capture (sync-settings package) ────────────
+  //
+  // After a NEW permission grant, the data the user just
+  // approved must actually be read — promptly, and visibly.
+  // The pre-package app had no such trigger: hosts stopped at
+  // re-probing grant state, and the only follow-on capture was
+  // the repository's throttled plain capture, which a fresh
+  // stamp from a pre-grant run could suppress for 6h.
+  //
+  // Entry design (verified against PR #161, 0e2a5119): the
+  // post-grant capture is `capture(force: true)`. In
+  // [captureFromHealthConnect] BOTH skip gates — the 6h
+  // throttle and #161's 30-min app-open floor
+  // ([shouldSkipAppOpenCapture]) — are conditioned on
+  // `!force`, so a forced run is guaranteed against both,
+  // including a successful capture 10 minutes before the
+  // grant. `captureOnAppOpen()` is NOT sufficient for this
+  // (it is the floor's subject). Single-flight semantics are
+  // force's own: join an in-flight forced run, or chain a
+  // fresh forced run behind an in-flight non-forced run — the
+  // post-grant run is never silently downgraded to a run that
+  // started before the grant.
+  static PostGrantCaptureStatus _postGrantStatus =
+      const PostGrantCaptureStatus(phase: PostGrantCapturePhase.idle);
+
+  /// The shared post-grant capture status (static, like the
+  /// flight state: hosts and surfaces construct different
+  /// [HealthHistorySync] instances, and the status must be the
+  /// same object of truth for all of them).
+  PostGrantCaptureStatus get postGrantStatus => _postGrantStatus;
+
+  /// Test hook: reset the shared post-grant status. Also
+  /// clears the shared capture evidence the status derives
+  /// from (see [debugResetCaptureEvidence]) — resetting one
+  /// without the other would leave a test's settled outcome
+  /// readable from a prior test's run.
+  static void debugResetPostGrantStatus() {
+    _postGrantStatus =
+        const PostGrantCaptureStatus(phase: PostGrantCapturePhase.idle);
+    debugResetCaptureEvidence();
+  }
+
+  /// Test hook (the [debugResetFlight] pattern): clear the
+  /// shared capture evidence + row counts so a test that
+  /// constructs multiple instances cannot inherit a prior
+  /// run's outcome evidence. Production code never calls
+  /// this — a capture run's own writes are the only clearing
+  /// path there (each run replaces the row counts whole and
+  /// rewrites every leg's evidence).
+  static void debugResetCaptureEvidence() {
+    _lastCaptureEvidence.clear();
+    _lastCaptureRowCounts = const {};
+  }
+
+  /// The most recent completed capture's per-metric row counts
+  /// (how many day-rows each leg's read returned THIS run),
+  /// keyed by the capture's metric names. This is the "data
+  /// came through" evidence for the post-grant end states: a
+  /// clean read that returned zero rows is the no-data state,
+  /// not a success-with-data. STATIC/shared across instances
+  /// for the same reason as [_lastCaptureEvidence] (Vera
+  /// Condition 1): it describes the shared flight's run, not
+  /// any one instance.
+  Map<String, int> get lastCaptureRowCounts =>
+      Map.unmodifiable(_lastCaptureRowCounts);
+  static Map<String, int> _lastCaptureRowCounts = const {};
+
+  /// Pure mapping: the capture metric names a permission set
+  /// is relevant to, via [reportMetricPermissions] (the ONE
+  /// metric→permissions map). Permissions no capture leg reads
+  /// (Steps, Weight, …) map to nothing.
+  static Set<String> captureMetricsForPermissions(
+      Set<String> permissions) {
+    final out = <String>{};
+    for (final name
+        in const ['restingHr', 'sleep', 'hrv', 'calories', 'spikes']) {
+      final metric = historyMetricForCaptureMetric(name);
+      if (metric == null) continue;
+      final perms = reportMetricPermissions[metric] ?? const {};
+      if (perms.intersection(permissions).isNotEmpty) out.add(name);
+    }
+    return out;
+  }
+
+  /// Pure end-state derivation for a post-grant capture
+  /// (Juno's binding conditions):
+  /// - if the run did not complete → read failed (checked
+  ///   FIRST: a run that did not complete produced no evidence
+  ///   of its own, so no row count can belong to it — the
+  ///   row-count map is only reassigned at the end of a capture
+  ///   body that completes, and an incomplete run must never
+  ///   settle on a prior completed run's counts; Vera
+  ///   Condition 1 remainder);
+  /// - else, any relevant leg returned rows → data came
+  ///   through;
+  /// - else, if EVERY relevant leg failed → read failed;
+  /// - else (at least one relevant leg read cleanly or
+  ///   partially, none returned rows) → no data yet.
+  /// A partial leg (real data, some chunks missing — e.g.
+  /// #161's SPIKE_COUNTS_PARTIAL) is NOT a failure here.
+  /// [relevantMetrics] empty means every capture metric is
+  /// relevant (a grant of a kind no leg reads still gets an
+  /// honest verdict from the capture as a whole).
+  static PostGrantCaptureOutcome derivePostGrantOutcome({
+    required bool ran,
+    required Map<String, CaptureMetricEvidence> evidence,
+    required Map<String, int> rowCounts,
+    required Set<String> relevantMetrics,
+  }) {
+    final relevant = relevantMetrics.isEmpty
+        ? const {'restingHr', 'sleep', 'hrv', 'calories', 'spikes'}
+        : relevantMetrics;
+    if (!ran) return PostGrantCaptureOutcome.readFailed;
+    for (final m in relevant) {
+      if ((rowCounts[m] ?? 0) > 0) {
+        return PostGrantCaptureOutcome.dataCameThrough;
+      }
+    }
+    var anyRelevant = false;
+    var allFailed = true;
+    for (final m in relevant) {
+      final e = evidence[m];
+      if (e == null) continue;
+      anyRelevant = true;
+      if (!e.readFailed) allFailed = false;
+    }
+    if (!anyRelevant || allFailed) {
+      return PostGrantCaptureOutcome.readFailed;
+    }
+    return PostGrantCaptureOutcome.noDataYet;
+  }
+
+  /// Runs the post-grant capture for a grant that newly
+  /// included [relevantPermissions] and records the shared
+  /// [postGrantStatus] (running → settled with the derived
+  /// outcome). Never throws. Hosts call this fire-and-forget
+  /// or awaited, as their surface requires; surfaces read the
+  /// status and [inFlightCapture] to render the working state.
+  Future<PostGrantCaptureOutcome> captureAfterGrant({
+    Set<String> relevantPermissions = const {},
+  }) async {
+    _postGrantStatus = PostGrantCaptureStatus(
+      phase: PostGrantCapturePhase.running,
+      relevantPermissions: relevantPermissions,
+    );
+    var ran = false;
+    try {
+      ran = await capture(force: true);
+    } catch (_) {
+      ran = false;
+    }
+    final outcome = derivePostGrantOutcome(
+      ran: ran,
+      evidence: _lastCaptureEvidence,
+      rowCounts: _lastCaptureRowCounts,
+      relevantMetrics: captureMetricsForPermissions(relevantPermissions),
+    );
+    _postGrantStatus = PostGrantCaptureStatus(
+      phase: PostGrantCapturePhase.settled,
+      outcome: outcome,
+      relevantPermissions: relevantPermissions,
+    );
+    return outcome;
+  }
+
+  /// The WS2-facing entry point: fire-and-forget safe, never throws.
+  /// Returns true when a capture actually ran.
+  Future<bool> capture({bool force = false}) {
+    final inFlight = _inFlightCapture;
+    if (inFlight != null) {
+      if (!force || _inFlightForced) return inFlight;
+      // Forced call arriving mid-flight of a non-forced run:
+      // chain a fresh forced run behind it.
+      final chained = inFlight.then((_) => _startCapture(force: true));
+      _trackFlight(chained, forced: true);
+      return chained;
+    }
+    return _startCapture(force: force);
+  }
+
+  /// The app-open entry point (founder directive, Oct 22, 2026):
+  /// every app open — cold start and return-from-background —
+  /// syncs, so an open-triggered capture is NOT skipped by the
+  /// [throttle]. Perf-lag fix (Nov 23, 2026): it IS skipped when
+  /// the last successful capture is younger than
+  /// [appOpenMinInterval] (30 min) — see [shouldSkipAppOpenCapture].
+  /// It is deliberately a DISTINCT intent from
+  /// `force`:
+  /// - it runs the identical capture (same five reads, same
+  ///   merge-only store writes, same post-capture engine run,
+  ///   same TODAY RULE, same diagnostics, same end-of-run stamp);
+  /// - while ANY run is in flight it JOINS that run — it never
+  ///   chains a second run behind it (force's chain-a-second-run
+  ///   behavior belongs to the day-detail refresh button alone),
+  ///   so one app open produces exactly one capture attempt even
+  ///   when Home, the score history, and the health repository
+  ///   all attempt one in the same open (they use the plain
+  ///   throttled [capture]: they join this run in flight, or are
+  ///   throttled by the stamp this run leaves behind);
+  /// - an open run counts as NON-forced for flight purposes: a
+  ///   forced refresh arriving during it still chains behind it,
+  ///   exactly as it does behind any non-forced run.
+  ///
+  /// FOREGROUND ONLY (Juno ruling, Oct 22, 2026, F1/F2): callers
+  /// invoke this synchronously at cold start / resume, while the
+  /// app is actually foregrounded, and the read executes in that
+  /// foreground window — it is never scheduled for later, and no
+  /// background path may call it.
+  Future<bool> captureOnAppOpen() {
+    final inFlight = _inFlightCapture;
+    if (inFlight != null) return inFlight;
+    return _startCapture(force: false, bypassThrottle: true);
+  }
+
+  /// The BACKGROUND entry point (Background Health Connect
+  /// Sync, Dec 1, 2026, DESIGN §§3–4): the due-days pass as the
+  /// background runner's door. Its entry gate is due-ness
+  /// itself — it is NOT subject to the shared 6h [throttle]
+  /// (coordinator ruling, DESIGN §3: coverage makes the blunt
+  /// throttle unnecessary for this door; the WorkManager
+  /// 30-minute cadence is its frequency bound) and NOT subject
+  /// to the app-open freshness floor (a foreground concept).
+  /// It is a DISTINCT intent from both [captureOnAppOpen] and
+  /// `force`: the background never borrows the app-open bypass
+  /// and never forces (Juno's no-bypass / no-force discipline,
+  /// preserved) — this door simply has its own gate. Inside the
+  /// pass it additionally runs the workout leg FIRST and
+  /// AWAITED (DESIGN §4), so a background wake cannot end
+  /// before its workout sync settles.
+  ///
+  /// BACKGROUND ONLY: the sole production caller is the Daily
+  /// Score background runner's production capture wiring,
+  /// itself gated on the verified background grant. Like the
+  /// app-open entry, it joins any in-flight run and never
+  /// chains; it counts as NON-forced for flight purposes.
+  Future<bool> captureInBackground() {
+    final inFlight = _inFlightCapture;
+    if (inFlight != null) return inFlight;
+    return _startCapture(force: false, backgroundDoor: true);
+  }
+
+  Future<bool> _startCapture(
+      {required bool force,
+      bool bypassThrottle = false,
+      bool backgroundDoor = false}) {
+    final run = captureFromHealthConnect(
+        force: force,
+        bypassThrottle: bypassThrottle,
+        backgroundDoor: backgroundDoor);
+    _trackFlight(run, forced: force);
+    return run;
+  }
+
+  void _trackFlight(Future<bool> run, {required bool forced}) {
+    _inFlightCapture = run;
+    _inFlightForced = forced;
+    unawaited(run.then((_) {
+      if (identical(_inFlightCapture, run)) {
+        _inFlightCapture = null;
+        _inFlightForced = false;
+      }
+    }, onError: (_) {
+      if (identical(_inFlightCapture, run)) {
+        _inFlightCapture = null;
+        _inFlightForced = false;
+      }
+    }));
+  }
+
+  /// Reads the Health Connect windows and merge-refreshes them into
+  /// the history store. The reads run CRITICAL-FIRST — resting HR,
+  /// sleep, HRV, then the sibling reads (calories, spikes) — so the
+  /// score-critical reads are never delayed behind the siblings,
+  /// and never contend with zombie native reads a sibling's Dart
+  /// timeout left behind (a Dart timeout does not cancel the
+  /// native read):
+  /// - resting HR: full window 180 days (`readRestingHrHistory`)
+  /// - sleep + deep: full window 90 days (`readSleepHistory`)
+  /// - HRV: ONE range read (`readHrvSamples`) over 90 days until
+  ///   the backfill completes, 31 days after (iOS instead runs the
+  ///   SDNN leg — `readHrvSdnnSamples` into `hrvSdnnMs` only,
+  ///   scored by the chunk-7 SDNN adaptation in `daily_score.dart`;
+  ///   see the platform-split HRV leg in the method body)
+  ///   (see
+  ///   [HealthHistoryStore.hrvBackfillComplete]: the window is
+  ///   keyed off that persisted flag — set only by a CLEAN HRV
+  ///   read — not off the day count, B-02); raw samples
+  ///   are attributed to local calendar days and reduced to the
+  ///   daily top-tier average in Dart (`attributeDailyHrv`). The
+  ///   range window retro-fills HRV for days the store already
+  ///   holds from other metrics (merge-only: stored values are
+  ///   never erased, only refreshed/filled).
+  /// - calories: full window 180 days (`readCaloriesHistory`)
+  /// - spikes: the chunked day-walk over the raw HR samples
+  ///   (HEART RIDER 3, Dec 5, 2026: the SOLE spike-count writer
+  ///   — the monolithic `readSpikeCounts` window read is retired
+  ///   from the capture, see the leg in the method body) over
+  ///   180 days until the spike backfill completes, 31 days on
+  ///   routine captures after that; each due day's spike summary
+  ///   (count, max + when, minutes over 100/120, top-5 events)
+  ///   is computed in Dart and applied per fully clean day, with
+  ///   the leg's outcome recorded in the capture diagnostics
+  ///   under its own `spikeSummary` entry and the `spikes`
+  ///   entry fed from the same walk. VC 100132: the
+  ///   window is keyed off the store's persisted
+  ///   spikeBackfillComplete flag — set, since HEART RIDER 3,
+  ///   by a pass that finds no spike days due inside the full
+  ///   180-day sweep (F2) — not off the
+  ///   dayCount-derived first-capture test, which collapsed the
+  ///   window to 31 days as soon as any sibling metric merged
+  ///   data or the first spike read failed, so older spike days
+  ///   were never persisted (the B-02 defect shape, spikes
+  ///   edition).
+  ///
+  /// Resting HR / calories / sleep windows are GAP-AWARE on
+  /// routine captures: the full window above applies on the
+  /// first-ever capture and whenever the store carries no
+  /// last-capture stamp; a routine capture instead reads
+  /// `clamp(ceil(gapDays) + 2, 31, fullCap)` days, where gapDays
+  /// is the time since the last capture — only the gap plus
+  /// margin needs re-reading, floored at 31 days so the score's
+  /// 28-day baseline window is always fully re-read. The spikes
+  /// and HRV windows are not gap-aware (fixed windows, above:
+  /// spikes first/routine, HRV keyed off the backfill flag).
+  ///
+  /// Sleep-totals upgrade (Oct 28, 2026): when the store's
+  /// sleep-totals rule version is stale (see
+  /// [HealthHistoryStore.currentSleepTotalsRuleVersion]), the
+  /// sleep read ignores the gap-aware window and re-reads the
+  /// FULL 90 days once — stored nights inside Health Connect's
+  /// window were computed under the legacy single-best-bout rule
+  /// and would otherwise keep those stale totals indefinitely,
+  /// since routine captures only re-read the gap-aware window.
+  /// The store is stamped to the current version only when that
+  /// full sleep read completes cleanly (no error, no partial);
+  /// a failed or partial sleep read leaves the version stale so
+  /// the next capture retries the full window.
+  /// [bypassThrottle] is the app-open intent (see
+  /// [captureOnAppOpen]): it skips ONLY the 6h throttle check
+  /// below, subject to its own [appOpenMinInterval] freshness
+  /// floor — nothing else about the run changes. Direct callers
+  /// outside the sync's own entry points should not pass it;
+  /// [force] keeps its exact prior meaning for its existing
+  /// callers.
+  /// [backgroundDoor] is the background intent (see
+  /// [captureInBackground]): it skips BOTH the 6h throttle and
+  /// the freshness floor (its gate is due-ness + the caller's
+  /// grant gate + the WorkManager cadence), runs the workout
+  /// leg first and awaited, and is never combined with [force]
+  /// or [bypassThrottle] by any caller.
+  ///
+  /// Due-days pass (DESIGN §§2–3): on every NON-forced run the
+  /// legs' read windows and coverage marks are driven by the
+  /// per-day / per-type coverage watermarks (see the class
+  /// doc). A forced run bypasses due scoping entirely — full
+  /// legacy windows for every leg — but its successful reads
+  /// still MARK coverage (a read that landed is a read that
+  /// landed, whatever door opened it).
+  Future<bool> captureFromHealthConnect(
+      {bool force = false,
+      bool bypassThrottle = false,
+      bool backgroundDoor = false}) async {
+    try {
+      await _store.warmFromDisk();
+      final sleepRuleUpgradePending = _store.sleepTotalsRuleVersion <
+          HealthHistoryStore.currentSleepTotalsRuleVersion;
+      final now = _now();
+      final nowMs = now.millisecondsSinceEpoch;
+      final isFirst = (await _store.dayCount()) == 0;
+      final last = _store.lastCaptureMs;
+      if (!force && bypassThrottle &&
+          shouldSkipAppOpenCapture(
+              nowMs: now.millisecondsSinceEpoch,
+              lastCaptureMs: last,
+              isFirst: isFirst)) {
+        return false;
+      }
+      if (!force &&
+          !bypassThrottle &&
+          !backgroundDoor &&
+          !isFirst &&
+          last != null) {
+        final age = now.millisecondsSinceEpoch - last;
+        if (age >= 0 && age < throttle.inMilliseconds) return false;
+      }
+
+      // ── Due-days pass setup (DESIGN §§1–2) ──────────────────
+      // The coverage store is warmed owner-bound at bootstrap /
+      // by the background runner (main.dart / the runner's warm
+      // seam), exactly like its sibling stores, so its marks
+      // are already in memory here. This head call is the safety
+      // net for any isolate that reaches a capture unwarmed: it
+      // is STARTED but not awaited — the marks snapshot below is
+      // either authoritative (a completed warm) or empty (a
+      // fresh isolate's memory, where every pair is honestly
+      // due), never foreign, because in-memory marks can only
+      // exist after a completed warm or a mark write (both
+      // owner-checked). The mark/persist paths are gated on a
+      // completed warm inside the store (never blocking): a
+      // warm that cannot land means this pass's marks are
+      // skipped and the days stay due — fail-open toward
+      // re-reading, never toward wedging the capture.
+      // One exception, awaited: when the in-memory marks are
+      // bound to a DIFFERENT account than the history store's
+      // (an in-isolate account switch), the mismatch drop must
+      // land before the snapshot — it is a memory clear + disk
+      // delete over an already-warmed store, never a read.
+      final coverageOwner = _coverage.ownerEmail;
+      final historyOwner = _store.ownerEmail;
+      if (coverageOwner != null &&
+          historyOwner != null &&
+          coverageOwner != historyOwner) {
+        try {
+          await _coverage.clearIfOwnerMismatch(historyOwner);
+        } catch (_) {}
+      }
+      unawaited(_coverage.warmFromDisk(currentEmail: historyOwner));
+      final coverageMarks = _coverage.marks;
+      int sweepFor(String type) => hcCoverageSweepDays(
+            type,
+            hrvBackfillComplete: _store.hrvBackfillComplete,
+            spikeBackfillComplete: _store.spikeBackfillComplete,
+            // HEART RIDER 3 (Dec 5, 2026, F2): the counts-walk
+            // timeout backoff no longer shrinks any window — the
+            // mechanism retired with the monolithic counts walk
+            // it fed. The store's persisted deferred fields stay
+            // in the tree (and in old blobs) but are never
+            // consulted again; the sweep is keyed off the
+            // backfill flag alone.
+            spikeBackfillDeferred: false,
+          );
+      final dueByType = <String, List<String>>{
+        for (final type in kHcCoverageTypes)
+          type: force
+              ? hcWindowDates(
+                  windowDays: hcCoverageFullWindowDays(type), now: now)
+              : hcDueDays(
+                  marks: coverageMarks,
+                  type: type,
+                  now: now,
+                  sweepDays: sweepFor(type)),
+      };
+      int dueSpanFor(String type) =>
+          hcDueSpanDays(dueDays: dueByType[type] ?? const [], now: now);
+      // The window a leg actually reads: its legacy window,
+      // widened (never narrowed) to cover its oldest due day,
+      // capped at the type's full window. Forced runs keep the
+      // legacy window exactly. The window-shaped HC APIs cannot
+      // address individual days, so the span to the oldest due
+      // day is the scoping the API allows; days inside the
+      // window that were already final ride along and are
+      // re-marked by the clean read that covered them.
+      int scopedWindow(String type, int legacyWindow) {
+        if (force) return legacyWindow;
+        final span = dueSpanFor(type);
+        final widened = span > legacyWindow ? span : legacyWindow;
+        final cap = hcCoverageFullWindowDays(type);
+        return widened > cap ? cap : widened;
+      }
+
+      // Per-type pass bookkeeping for the DESIGN §5 diagnostics
+      // (counts only): how many of each type's due days this run
+      // read (marked) vs left failed. Filled as each leg lands;
+      // recorded whole at the end of the pass.
+      final passReadDue = <String, int>{};
+      final passFailedDue = <String, int>{};
+      // HEART RIDER 3 (F3): due days a budget-bounded leg never
+      // STARTED — reported separately from attempted-and-failed,
+      // so a backlogged pass no longer reads as mass failure.
+      final passDeferredDue = <String, int>{};
+      void settleLeg(String type,
+          {required bool clean, required int windowDays}) {
+        final due = dueByType[type] ?? const [];
+        if (clean) {
+          final covered =
+              hcWindowDates(windowDays: windowDays, now: now).toSet();
+          passReadDue[type] =
+              due.where((d) => covered.contains(d)).length;
+          passFailedDue[type] = 0;
+        } else {
+          passReadDue[type] = 0;
+          passFailedDue[type] = due.length;
+        }
+      }
+
+      Future<void> markLeg(String type, int windowDays) async {
+        try {
+          await _coverage.markRead(
+            dates: hcWindowDates(windowDays: windowDays, now: now),
+            type: type,
+            readAtMs: nowMs,
+            now: now,
+          );
+        } catch (_) {}
+      }
+
+      // Background door (DESIGN §4): the workout leg runs
+      // FIRST and AWAITED, under the runner's existing grant
+      // gate + owner-bound warming (both already done by the
+      // caller / the capture head). Other doors keep the
+      // historical tail placement (see the capture tail below).
+      var backgroundWorkoutsSettled = false;
+      if (backgroundDoor && !force) {
+        final workoutSync = _workoutSync;
+        if (workoutSync != null &&
+            (dueByType['workouts'] ?? const []).isNotEmpty) {
+          var ok = false;
+          try {
+            ok = await workoutSync.syncAfterCapture();
+          } catch (_) {
+            ok = false;
+          }
+          backgroundWorkoutsSettled = true;
+          settleLeg('workouts',
+              clean: ok, windowDays: WorkoutSyncService.readWindowDays);
+          if (ok) {
+            await markLeg('workouts', WorkoutSyncService.readWindowDays);
+          }
+        }
+      }
+
+      // Gap-aware routine windows (resting HR / calories /
+      // sleep only — spikes and HRV keep their fixed
+      // first/routine windows): routine captures only need to
+      // cover the gap since the last capture plus margin,
+      // floored at 31 days so the score's 28-day baseline window
+      // is always fully re-read; first/absent-stamp captures
+      // keep the full backfill.
+      int windowDays(int fullCap) {
+        final lastCaptureMs = last;
+        if (isFirst || lastCaptureMs == null) return fullCap;
+        final gapDays =
+            ((now.millisecondsSinceEpoch - lastCaptureMs) / 86400000)
+                .ceil();
+        final days = gapDays + 2;
+        if (days < 31) return 31;
+        if (days > fullCap) return fullCap;
+        return days;
+      }
+
+      // Due-days scoping (DESIGN §3): each window is its legacy
+      // window widened to cover the leg's oldest due day — a
+      // leg whose days stayed due while the shared stamp
+      // advanced (a failed leg beside successful siblings)
+      // re-reads deep enough to retry them, instead of the
+      // gap-aware window stranding them forever (gap 2).
+      final restingHrWindowDays =
+          scopedWindow('restingHr', windowDays(180));
+      final caloriesWindowDays =
+          scopedWindow('calories', windowDays(180));
+      // A stale sleep-totals rule version forces the full
+      // 90-day sleep backfill (like a first capture) regardless
+      // of the gap-aware window; the other windows are unchanged.
+      final sleepWindowDays = scopedWindow(
+          'sleep', sleepRuleUpgradePending ? 90 : windowDays(90));
+
+      final byDate = <String, DailyBiometrics>{};
+      void put(String date,
+          {int? hr,
+          int? sleep,
+          int? deep,
+          int? spikes,
+          int? kcal,
+          double? hrv,
+          double? sdnn,
+          int? maxHr,
+          int? maxHrAt,
+          int? over100,
+          int? over120,
+          List<HrSpikeEvent>? spikeEvents}) {
+        final prev = byDate[date];
+        byDate[date] = DailyBiometrics(
+          date: date,
+          restingHrBpm: hr ?? prev?.restingHrBpm,
+          sleepMinutes: sleep ?? prev?.sleepMinutes,
+          deepSleepMinutes: deep ?? prev?.deepSleepMinutes,
+          spikeCount: spikes ?? prev?.spikeCount,
+          caloriesKcal: kcal ?? prev?.caloriesKcal,
+          hrvRmssdMs: hrv ?? prev?.hrvRmssdMs,
+          hrvSdnnMs: sdnn ?? prev?.hrvSdnnMs,
+          maxHrBpm: maxHr ?? prev?.maxHrBpm,
+          maxHrAtMs: maxHrAt ?? prev?.maxHrAtMs,
+          minutesOver100: over100 ?? prev?.minutesOver100,
+          minutesOver120: over120 ?? prev?.minutesOver120,
+          spikeEvents: spikeEvents ?? prev?.spikeEvents,
+        );
+      }
+
+      // Capture diagnostics (HRV visibility fix): the HC service
+      // fails closed — a failed read returns [] — and the capture
+      // used to never look, so e.g. an HRV read blocked by a
+      // missing grant (HRV_SAMPLES_READ_FAILED) vanished without
+      // a trace while markCaptured still stamped success. Since
+      // PR-3 each leg is read through its outcome-carrying
+      // variant (Phase 2 §1) and the leg's bookkeeping claims its
+      // signals from THAT read's outcome object alone — the
+      // reset-then-snapshot protocol over the service's legacy
+      // slot fields is DELETED from the capture path, so no code
+      // here reads the slots any more and attribution cannot
+      // cross-talk with any other reader of the shared service
+      // instance. The per-metric outcome is persisted to the
+      // store (failures recorded, successes clear their metric's
+      // entry), exactly as the slot protocol's snapshots were.
+      final captureFailures = <String, String>{};
+      final captureSucceeded = <String>{};
+      // Sync-settings package: per-leg row counts for THIS run
+      // (the post-grant end states' data evidence — see
+      // [lastCaptureRowCounts]). Filled as each leg lands.
+      final captureRowCounts = <String, int>{};
+      // B-02 — set when ANY leg of this capture came back
+      // partial (real data, some chunks missing). A partial
+      // capture is not a clean capture: it must not complete
+      // the HRV backfill, must not clear the affected metric's
+      // recorded failure, and must not run the post-capture
+      // score compute (write-once scores would lock past days
+      // without the components the failed chunks held).
+      var captureHadPartial = false;
+      void noteRead(String metric, HcReadOutcome<dynamic> outcome) {
+        // PR-3: the leg's evidence for the shared derivation is
+        // recorded from the outcome object, in the derivation's
+        // own input vocabulary (see [CaptureMetricEvidence]).
+        final code = outcome.errorCode;
+        final failed = code != null && code.isNotEmpty;
+        final partialCode = outcome.partialCode;
+        final partial = partialCode != null && partialCode.isNotEmpty;
+        _lastCaptureEvidence[metric] = CaptureMetricEvidence(
+          readFailed: failed,
+          partialRead: !failed && partial,
+          readSecurityException:
+              failed && outcome.failedWithSecurityException,
+          errorCode: failed ? code : null,
+          partialCode: partial ? partialCode : null,
+        );
+        if (failed) {
+          captureFailures[metric] = code;
+          return;
+        }
+        if (partial) {
+          captureHadPartial = true;
+          if (metric == 'hrv') {
+            // The HRV partial is already durably recorded via
+            // the hrvPartialCode passed to
+            // recordCaptureDiagnostics below (its entry is
+            // rewritten with the partial code, never cleared) —
+            // adding it to captureFailures here would rewrite
+            // that entry's errorCode with the partial code and
+            // regress that contract. It is in NEITHER set.
+          } else {
+            // A partial read is NOT a success for its metric:
+            // recording the partial code as the metric's failure
+            // keeps its earlier failure entry on record instead
+            // of the succeeded-loop clearing it (B-02: a partial
+            // sleep read used to clear sleep's recorded failure).
+            captureFailures[metric] = partialCode;
+          }
+          return;
+        }
+        captureSucceeded.add(metric);
+      }
+
+      // V-2 — every read is bounded by the HC service's
+      // readTimeout, per that service's contract ("callers bound
+      // reads with readTimeout"): the sync is a caller and now
+      // bounds its own reads. A timeout degrades EXACTLY like a
+      // failed read — empty result, a `READ_TIMEOUT` outcome
+      // recorded in the metric's diagnostics via noteRead below,
+      // the capture completes, and the screens score from store
+      // truth and render. Without the bound, one wedged bridge
+      // read stalled the snapshot-first loads (Home face, score
+      // history) indefinitely.
+      Future<HcReadOutcome<List<T>>> boundedRead<T>(
+          Future<HcReadOutcome<List<T>>> read) async {
+        try {
+          return await read.timeout(_readTimeout);
+        } on TimeoutException {
+          return HcReadOutcome<List<T>>(
+              value: <T>[], errorCode: 'READ_TIMEOUT');
+        }
+      }
+
+      // Critical-first order: resting HR → sleep → HRV, then
+      // the sibling reads (calories, spikes). Each read's block
+      // (bounded outcome read / note / put loop) moves intact.
+      final hrOutcome = await boundedRead(
+          _hc.readRestingHrHistoryWithOutcome(restingHrWindowDays));
+      noteRead('restingHr', hrOutcome);
+      captureRowCounts['restingHr'] = hrOutcome.value.length;
+      // Coverage (DESIGN §1): a clean read marks every day its
+      // window covered; a failed/partial read marks nothing.
+      final hrClean = _outcomeClean(hrOutcome);
+      settleLeg('restingHr', clean: hrClean, windowDays: restingHrWindowDays);
+      if (hrClean) await markLeg('restingHr', restingHrWindowDays);
+      for (final r in hrOutcome.value) {
+        put(r.date, hr: r.bpm);
+      }
+      final sleepOutcome = await boundedRead(
+          _hc.readSleepHistoryWithOutcome(sleepWindowDays));
+      noteRead('sleep', sleepOutcome);
+      captureRowCounts['sleep'] = sleepOutcome.value.length;
+      // Snapshot the sleep leg's cleanliness NOW, from its own
+      // outcome: the upgrade stamp below requires the sleep read
+      // to have completed with NO error and NO partial. (Strict
+      // null checks, exactly as the slot snapshot read them: an
+      // empty-string code counted as not-clean for the stamp
+      // even though noteRead treats it as no failure.)
+      final sleepReadClean =
+          sleepOutcome.errorCode == null && sleepOutcome.partialCode == null;
+      // Coverage (DESIGN §1): clean sleep read marks its window.
+      final sleepClean = _outcomeClean(sleepOutcome);
+      settleLeg('sleep', clean: sleepClean, windowDays: sleepWindowDays);
+      if (sleepClean) await markLeg('sleep', sleepWindowDays);
+      for (final r in sleepOutcome.value) {
+        put(r.date, sleep: r.mins, deep: r.deep);
+      }
+
+      // HRV — the platform-split leg (chunk 4, design §5).
+      //
+      // The diagnostics locals are lifted out of the branches:
+      // the RMSSD branch fills them exactly as the pre-split code
+      // did; the iOS branch leaves them null, so the persisted
+      // `hrv` diagnostics entry and the RMSSD backfill flag keep
+      // their RMSSD-only meaning on iOS (an SDNN read is not an
+      // HRV-RMSSD read and must not rewrite either).
+      String? hrvPartialCode;
+      int? hrvSampleCount;
+      int? hrvDayCount;
+      var hrvReadClean = false;
+      if (_hc.isIOS) {
+        // ── iOS: SDNN (design §5, BINDING) ──────────────────────
+        //
+        // SETTLED DECISION (chunk 7): the Daily Score's iOS HRV
+        // component is scored from SDNN against the user's own
+        // personal baselines (series never mixed with RMSSD,
+        // baselines rebuilt on platform switch).
+        // SDNN SCORING WIRED (chunk 7): `daily_score.dart` reads
+        // `hrvSdnnMs` for SDNN-only days, against a baseline
+        // drawn only from SDNN days — so an SDNN-only day WITH
+        // ≥7 earlier SDNN days scores its HRV component, and one
+        // without an SDNN baseline has no HRV component (exactly
+        // like an Android day with no RMSSD baseline). Capture
+        // itself is unchanged from chunk 4: SDNN days write into
+        // `hrvSdnnMs` ONLY and `hrvRmssdMs` stays null on iOS.
+        // No SDNN↔RMSSD conversion factor exists or is applied.
+        //
+        // Bookkeeping deliberately does NOT go through noteRead:
+        // the RMSSD backfill flag / `hrv` diagnostics belong to
+        // the RMSSD leg alone, and the SDNN leg records its own
+        // evidence and its own `sdnn` diagnostics entry instead.
+        // One chunk-7 change: an SDNN PARTIAL now sets
+        // captureHadPartial (below) — SDNN feeds the score now,
+        // so a partial SDNN read gets the same B-02 protection
+        // as every other score-feeding leg (a partial capture
+        // must not write-once-lock past days missing the HRV
+        // component their failed chunks held).
+        const sdnnWindowDays = 90;
+        final sdnnToday = DateTime(now.year, now.month, now.day);
+        final sdnnDates = <String>{
+          for (var i = 0; i < sdnnWindowDays; i++)
+            _historyDateStr(DateTime(
+                sdnnToday.year, sdnnToday.month, sdnnToday.day - i)),
+        };
+        final sdnnOutcome = await boundedRead(
+            _hc.readHrvSdnnSamplesWithOutcome(sdnnWindowDays));
+        final sdnnCode = sdnnOutcome.errorCode;
+        final sdnnPartialCode = sdnnOutcome.partialCode;
+        // Coverage (DESIGN §1): the SDNN leg fills the `hrv`
+        // coverage slot on iOS — clean marks, failed/partial
+        // marks nothing, exactly like the RMSSD branch below.
+        final sdnnClean = _outcomeClean(sdnnOutcome);
+        settleLeg('hrv', clean: sdnnClean, windowDays: sdnnWindowDays);
+        if (sdnnClean) await markLeg('hrv', sdnnWindowDays);
+        if (sdnnCode != null && sdnnCode.isNotEmpty) {
+          captureFailures['sdnn'] = sdnnCode;
+          _lastCaptureEvidence['sdnn'] = CaptureMetricEvidence(
+            readFailed: true,
+            partialRead: false,
+            readSecurityException: sdnnOutcome.failedWithSecurityException,
+            errorCode: sdnnCode,
+          );
+        } else {
+          captureSucceeded.add('sdnn');
+          _lastCaptureEvidence['sdnn'] = CaptureMetricEvidence(
+            readFailed: false,
+            partialRead:
+                sdnnPartialCode != null && sdnnPartialCode.isNotEmpty,
+            readSecurityException: false,
+            partialCode: sdnnPartialCode,
+          );
+          // Chunk 7: SDNN feeds the Daily Score now, so a
+          // partial SDNN read suppresses this capture's
+          // post-capture score compute like any other partial
+          // score-feeding leg (B-02 write-once protection).
+          if (sdnnPartialCode != null && sdnnPartialCode.isNotEmpty) {
+            captureHadPartial = true;
+          }
+        }
+        final dailySdnn = attributeDailySdnn(sdnnOutcome.value, sdnnDates);
+        captureRowCounts['hrv'] = dailySdnn.length;
+        for (final entry in dailySdnn.entries) {
+          put(entry.key, sdnn: entry.value);
+        }
+      } else {
+        // ── Android: RMSSD (unchanged) ──────────────────────────
+        // ONE range read of raw samples; day attribution + the
+        // daily top-tier rule run in Dart (attributeDailyHrv).
+        // The window retro-fills HRV onto days already in the
+        // store from other metrics: it reaches back 90 days UNTIL
+        // the backfill completes and 31 days after. B-02: the
+        // window is keyed off the store's persisted
+        // backfill-complete flag — NOT the dayCount-derived
+        // isFirst, which collapsed to "routine" the moment any
+        // sibling metric merged data, so HRV in chunks that
+        // failed during the first capture (days 31–90) was never
+        // re-read.
+        // Due-days scoping (DESIGN §3): the backfill-flag
+        // window widened to the HRV due span, capped at 90.
+        final hrvWindowDays = scopedWindow(
+            'hrv', _store.hrvBackfillComplete ? 31 : 90);
+        final today = DateTime(now.year, now.month, now.day);
+        final hrvDates = <String>{
+          for (var i = 0; i < hrvWindowDays; i++)
+            _historyDateStr(
+                DateTime(today.year, today.month, today.day - i)),
+        };
+        final hrvOutcome =
+            await boundedRead(_hc.readHrvSamplesWithOutcome(hrvWindowDays));
+        noteRead('hrv', hrvOutcome);
+        // Coverage (DESIGN §1): a clean HRV read marks its
+        // window; a failed/partial read marks nothing.
+        final hrvClean = _outcomeClean(hrvOutcome);
+        settleLeg('hrv', clean: hrvClean, windowDays: hrvWindowDays);
+        if (hrvClean) await markLeg('hrv', hrvWindowDays);
+        final hrvSamples = hrvOutcome.value;
+        // Defect 1b — HRV outcome numbers: the partial code (the
+        // read returned data with chunks missing — Defect 0's new
+        // contract), the raw sample count the bridge returned, and
+        // the attributed day count are recorded alongside any error
+        // code, so a recurrence is diagnosable from the diagnostics
+        // record alone. Counts are operational metadata, not values.
+        hrvPartialCode = hrvOutcome.partialCode;
+        // Snapshot the HRV leg's cleanliness NOW, from its own
+        // outcome: the backfill flag below may be set only by a
+        // clean read (no error, no partial — strict null checks,
+        // exactly as the slot snapshot read them).
+        hrvReadClean =
+            hrvOutcome.errorCode == null && hrvPartialCode == null;
+        hrvSampleCount = hrvSamples.length;
+        final dailyHrv = attributeDailyHrv(hrvSamples, hrvDates);
+        captureRowCounts['hrv'] = dailyHrv.length;
+        hrvDayCount = dailyHrv.length;
+        for (final entry in dailyHrv.entries) {
+          put(entry.key, hrv: entry.value);
+        }
+      }
+
+      final calOutcome = await boundedRead(
+          _hc.readCaloriesHistoryWithOutcome(caloriesWindowDays));
+      noteRead('calories', calOutcome);
+      captureRowCounts['calories'] = calOutcome.value.length;
+      // Coverage (DESIGN §1): clean calories read marks its window.
+      final calClean = _outcomeClean(calOutcome);
+      settleLeg('calories', clean: calClean, windowDays: caloriesWindowDays);
+      if (calClean) await markLeg('calories', caloriesWindowDays);
+      for (final r in calOutcome.value) {
+        put(r.date, kcal: r.kcal);
+      }
+      // HEART RIDER 3 (Dec 5, 2026, F1) — the monolithic counts
+      // read is RETIRED from the capture. The convicted shape
+      // (STAGE-LOG Q1): one window call for the whole due span
+      // (up to 180 days, ~1M+ samples per native 30-day chunk)
+      // under one 30 s Dart bound — structurally incapable of
+      // succeeding on the founder's dataset, it timed out on
+      // EVERY pass, counted all due days failed, and its
+      // abandoned native pagination kept running underneath the
+      // summary walk and foreground reads (zombie contention).
+      // The chunked summary walk below is now the SOLE
+      // spike-count writer: its day set is the union of the
+      // spikeSummary and spikeCounts due sets, and a fully clean
+      // day settles BOTH coverage types and stores its computed
+      // count (the F6 write). The native `readSpikeCounts`
+      // bridge method and the Dart service wrapper stay in the
+      // tree as a dormant probe surface (ACCEPTANCE A7) — the
+      // capture never calls them on any path.
+      //
+      // Window scoping is unchanged (VC 100132 + DESIGN §3):
+      // the backfill-flag window widened to each spike type's
+      // own due span, capped at 180; the walk reaches as far as
+      // the wider of the two, since it now serves both. The
+      // Nov 24 timeout backoff that used to shrink this window
+      // is retired with the walk that fed it (F2) — the flag
+      // alone keys the window now.
+      final spikeWindowDays = scopedWindow(
+          'spikeCounts', _store.spikeBackfillComplete ? 31 : 180);
+      final spikeSummaryWindowDays = scopedWindow(
+          'spikeSummary', _store.spikeBackfillComplete ? 31 : 180);
+      final spikeWalkWindowDays = spikeWindowDays > spikeSummaryWindowDays
+          ? spikeWindowDays
+          : spikeSummaryWindowDays;
+
+      // MCP spike-data package (Nov 23, 2026) — the spike SUMMARY
+      // leg, inside the same pass and over the same window as the
+      // counts above: range reads of the raw HR samples, then one
+      // Dart walk per day (computeDailyHrSpikeSummary) that
+      // produces max + when, minutes over 100/120, and the top-5
+      // events from the count's own segmentation.
+      //
+      // Heart fix F6 (Dec 2, 2026) — DUAL-WRITER contract for the
+      // stored spikeCount: this leg now also writes the count its
+      // walk computes (summary.spikeCount, the uncapped event
+      // count), alongside the bridge counts leg above. Both walks
+      // run the identical segmentation over the identical
+      // (nonMock, zero-filtered) sample set and agree by
+      // construction (health_data.dart; the bridge plugin asserts
+      // the same agreement), and the store merge is merge-only, so
+      // the redundant writes are safe. Before F6 the bridge count
+      // was the ONLY writer — a single monolithic window read
+      // under one 30 s bound — and under the background-sync
+      // capture regime (PR #215) that read yields nothing while
+      // this leg's chunked reads land, which left Nov 30 – Dec 2
+      // rows with summary fields present and spikeCount null.
+      // This leg's per-day clean gate applies to the count
+      // exactly as to the other fields: a count is written only
+      // for days whose read landed fully clean, never an
+      // understatement from a partial day.
+      //
+      // HEART RIDER 3 (Dec 5, 2026, F1) — the dual-writer
+      // contract is over: the bridge counts leg is retired from
+      // the capture (see the window-scoping comment above), so
+      // this walk is the SOLE spike-count writer, and it now
+      // also owns the `spikes` diagnostics/coverage contract the
+      // counts leg used to own — fed from the walk's aggregate
+      // outcome below, so every existing consumer of the
+      // `spikes` evidence / row counts / diagnostics entry (the
+      // post-grant end states, DailyScoreRefresher's new-failure
+      // scan, the Daily Score screen's failure labels, the
+      // Phase-2 identity derivation) reads the same-named data,
+      // now sourced from the only read that can succeed.
+      //
+      // MCP HR-spike FIX (Nov 23, 2026): the shipped leg made ONE
+      // readHrSamples call over the WHOLE window (up to 180 days
+      // of raw samples as a single MethodChannel list) under the
+      // shared 30 s bound and applied summaries only when that
+      // single read was fully clean — one bad/slow stretch meant
+      // partial → nothing filled, on every capture, forever (the
+      // founder's VC 100167 store: summary fields NULL on every
+      // row). The Nov 23 fix walked the window in 7-day chunks
+      // with a per-chunk clean gate.
+      //
+      // Intraday heart-read fix (Dec 4, 2026): the 7-day chunk
+      // shape failed wholesale on the founder's dense dataset
+      // (Dec 4 probe: due=180, read=0, failed=180 — every chunk
+      // a single paginated read over 7 dense days under one 25 s
+      // native deadline, 13 of them flooding the bridge at
+      // once). The leg now walks DUE DAYS day-granularly through
+      // the chunked day-reader — see the walk below. The clean
+      // gate survives at day granularity: a day's summary is
+      // written only when every window of that day landed, never
+      // an understatement from a partial day (a partial day's
+      // surviving samples would UNDERSTATE its max/minutes, and
+      // mergeRefresh would overwrite the stored summary with
+      // that understatement — the shipped rationale, now per
+      // day).
+      //
+      // The leg's OWN `spikeSummary` diagnostics entry is
+      // recorded from its aggregate outcome below — success, the
+      // first failing day's code when no day was clean,
+      // SPIKE_SUMMARY_PARTIAL when some days failed, plus how
+      // many samples were applied and how many days were filled
+      // this capture — so the Developer Terminal evidence can say
+      // WHY summaries did not fill on a given capture.
+      //
+      // HEART RIDER 3 (F1): the walk ALSO feeds noteRead for the
+      // `spikes` metric, from the same aggregate (all attempted
+      // days failed → the first failure code; some attempted days
+      // failed → SPIKE_SUMMARY_PARTIAL; none failed → clean).
+      // Historically the counts read owned that evidence and the
+      // summary leg deliberately stayed out of noteRead so its
+      // failures could not disturb the counts leg's contract;
+      // with the counts read retired there is one leg and one
+      // contract, and the `spikes` evidence keeps the counts
+      // leg's exact semantics (a partial walk sets
+      // captureHadPartial exactly as SPIKE_COUNTS_PARTIAL did).
+      // The leg is additive, so it is wrapped to be incapable of
+      // failing the capture: the outcome cores convert channel
+      // failures to outcomes, but a read that still throws (a
+      // channel that cannot be reached at all, e.g. no platform
+      // binding) degrades here to a failed day — never a
+      // capture failure, never a counts disturbance.
+      var spikeSummarySamplesApplied = 0;
+      var spikeSummaryDaysFilled = 0;
+      var spikeSummaryDaysClean = 0;
+      var spikeSummaryDaysFailed = 0;
+      String? spikeSummaryFirstFailureCode;
+      // HEART RIDER 3: the first failing day's outcome DETAILS
+      // ride along too — the `spikes` evidence's
+      // SecurityException signature (the stale-wedge marker)
+      // derives from them, exactly as it did from the counts
+      // outcome's details.
+      String? spikeSummaryFirstFailureDetails;
+      // Coverage (DESIGN §1): the dates that read fully clean —
+      // the summary leg marks per DAY now, so one failed day
+      // leaves only itself due.
+      final spikeSummaryCleanDates = <String>{};
+      // HEART RIDER 3 (F3): the dates the walk actually STARTED,
+      // split by outcome — the pass accounting's attempted set.
+      // Due days outside this set were deferred (budget), never
+      // failed.
+      final spikeWalkAttemptedDates = <String>{};
+      final spikeWalkFailedDates = <String>{};
+      {
+        // Intraday heart-read fix (Dec 4, 2026) — the leg is
+        // DAY-GRANULAR: each due day is read with the chunked
+        // day-reader (2-hour windows, per-window retry as 1-hour
+        // halves), ONE day at a time, under a per-day budget.
+        // The 7-day chunk and its all-or-nothing clean gate are
+        // retired for this leg: the clean gate is preserved at
+        // DAY granularity (anti-understatement doctrine
+        // unchanged — a day's summary is written ONLY when every
+        // window of that day landed; a day with any missing
+        // window contributes nothing and stays due, but it now
+        // holds back only itself, never six neighbouring days).
+        // The 13-way concurrent range reads are gone, so this
+        // leg no longer floods the shared bridge (the contention
+        // accelerant behind the Heart screen's own failures).
+        //
+        // Walk set: the leg's due days inside its read window
+        // (the window still scopes how far back a pass may
+        // reach; forced runs make every window day due). Walk
+        // order: today first (always due, founder-visible),
+        // then the remaining due days oldest → newest, so the
+        // backlog drains chronologically across passes. Each
+        // clean day's summary is written and its coverage
+        // recorded AS IT LANDS, so a pass that is interrupted,
+        // killed, or hits the pass budget keeps every day it
+        // completed. A day that exhausts its per-day budget
+        // defers — stays due, pass moves on; one slow day can
+        // no longer fail, stall, or poison the pass. The leg
+        // stops starting new days after the pass budget;
+        // unstarted days stay due for the next pass.
+        //
+        // HEART RIDER 3 (F1, A2/A4): the walk set is the UNION
+        // of the spikeSummary and spikeCounts due sets inside
+        // the walk window — a day due only for its count
+        // (summary already read) is walked and counted exactly
+        // like a summary-due day, and a clean day settles both
+        // coverage types (below).
+        final todayStr = _historyDateStr(now);
+        final windowStart = DateTime(now.year, now.month,
+            now.day - (spikeWalkWindowDays - 1));
+        final windowStartStr = _historyDateStr(windowStart);
+        final dueInWindow = <String>{
+          ...(dueByType['spikeSummary'] ?? const []),
+          ...(dueByType['spikeCounts'] ?? const []),
+        }
+            .where((d) =>
+                d.compareTo(windowStartStr) >= 0 &&
+                d.compareTo(todayStr) <= 0)
+            .toSet();
+        final walkDates = <String>[
+          if (dueInWindow.contains(todayStr)) todayStr,
+          ...dueInWindow.where((d) => d != todayStr).toList()..sort(),
+        ];
+        final passStartedAt = _now();
+        for (final dateStr in walkDates) {
+          if (_now().difference(passStartedAt) >=
+              spikeSummaryPassBudget) {
+            break; // unstarted days stay due for the next pass
+          }
+          spikeWalkAttemptedDates.add(dateStr);
+          final parts = dateStr.split('-');
+          final day = DateTime(int.parse(parts[0]),
+              int.parse(parts[1]), int.parse(parts[2]));
+          HcReadOutcome<List<HrSample>> dayOutcome;
+          try {
+            dayOutcome = await _hc.readHrDayChunked(
+              day: day,
+              budget: spikeSummaryDayBudget,
+              clock: _now,
+              // The per-window bound is the reader's 12 s in
+              // production; a test's injected shorter read bound
+              // wins so a wedged-window test does not wait the
+              // production 12 s per window (the old leg's
+              // boundedRead contract, carried over).
+              windowTimeout: _readTimeout <
+                      HealthConnectService.chunkedWindowTimeout
+                  ? _readTimeout
+                  : HealthConnectService.chunkedWindowTimeout,
+            );
+          } catch (_) {
+            dayOutcome = HcReadOutcome<List<HrSample>>(
+                value: const [],
+                errorCode: 'HR_SAMPLES_READ_FAILED');
+          }
+          // Clean gate, per day: every window landed (no error,
+          // no partial, ledger shows zero missing).
+          final dayClean = _outcomeClean(dayOutcome) &&
+              (dayOutcome.windowsMissing ?? 0) == 0;
+          if (!dayClean) {
+            spikeSummaryDaysFailed++;
+            spikeWalkFailedDates.add(dateStr);
+            spikeSummaryFirstFailureCode ??=
+                dayOutcome.errorCode ??
+                    dayOutcome.partialCode ??
+                    'HR_SAMPLES_READ_FAILED';
+            spikeSummaryFirstFailureDetails ??= dayOutcome.errorDetails;
+            continue; // the day stays due; the pass moves on
+          }
+          spikeSummaryDaysClean++;
+          spikeSummaryCleanDates.add(dateStr);
+          spikeSummarySamplesApplied += dayOutcome.value.length;
+          final summary =
+              computeDailyHrSpikeSummary(dayOutcome.value);
+          if (summary != null) {
+            spikeSummaryDaysFilled++;
+            put(
+              dateStr,
+              maxHr: summary.maxBpm,
+              maxHrAt: summary.maxAtMs,
+              over100: summary.minutesOver100,
+              over120: summary.minutesOver120,
+              spikeEvents: summary.spikeEvents,
+              // Heart fix F6: the summary leg also writes the
+              // count it already computes (dual-writer contract
+              // at the leg's design comment above).
+              spikes: summary.spikeCount,
+            );
+            // Persisted partial progress: this clean day's
+            // summary is written as it lands, not held for the
+            // end-of-capture merge (which still runs below and
+            // re-merges the same rows idempotently).
+            final row = byDate[dateStr];
+            if (row != null) {
+              try {
+                await _store.mergeRefresh([row]);
+              } catch (_) {}
+            }
+          }
+          // Coverage recorded as the day lands (the bulk mark
+          // below remains as the backstop). HEART RIDER 3 (F1,
+          // A3): a fully clean day settles BOTH spike coverage
+          // types for its date — the walk is the sole count
+          // writer now, so its clean day IS the counts read for
+          // that day. An unclean day settles neither (the failed
+          // branch above marks nothing).
+          try {
+            await _coverage.markRead(
+              dates: {dateStr},
+              type: 'spikeSummary',
+              readAtMs: nowMs,
+              now: now,
+            );
+            await _coverage.markRead(
+              dates: {dateStr},
+              type: 'spikeCounts',
+              readAtMs: nowMs,
+              now: now,
+            );
+          } catch (_) {}
+        }
+      }
+      final String? spikeSummaryErrorCode =
+          spikeSummaryDaysFailed > 0 && spikeSummaryDaysClean == 0
+              ? (spikeSummaryFirstFailureCode ?? 'HR_SAMPLES_READ_FAILED')
+              : null;
+      final String? spikeSummaryPartialCode =
+          spikeSummaryDaysFailed > 0 && spikeSummaryDaysClean > 0
+              ? 'SPIKE_SUMMARY_PARTIAL'
+              : null;
+      // Coverage (DESIGN §1): the summary leg settles per
+      // chunk — due days inside clean chunks are read, due
+      // days inside failed/partial chunks stay due.
+      //
+      // HEART RIDER 3 (F1 + F3): the walk settles BOTH spike
+      // types from the same per-day outcomes, and the pass
+      // accounting splits three ways per type — read (due ∩
+      // clean), failed (due ∩ attempted-and-unclean), deferred
+      // (due but never started: the pass budget stopped the
+      // walk first). Before F3, failed was due − clean, which
+      // counted every budget deferral as a failure.
+      {
+        for (final type in const ['spikeSummary', 'spikeCounts']) {
+          final due = (dueByType[type] ?? const []).toSet();
+          passReadDue[type] =
+              due.intersection(spikeSummaryCleanDates).length;
+          passFailedDue[type] =
+              due.intersection(spikeWalkFailedDates).length;
+          passDeferredDue[type] =
+              due.difference(spikeWalkAttemptedDates).length;
+        }
+        if (spikeSummaryCleanDates.isNotEmpty) {
+          try {
+            await _coverage.markRead(
+              dates: spikeSummaryCleanDates,
+              type: 'spikeSummary',
+              readAtMs: nowMs,
+              now: now,
+            );
+            await _coverage.markRead(
+              dates: spikeSummaryCleanDates,
+              type: 'spikeCounts',
+              readAtMs: nowMs,
+              now: now,
+            );
+          } catch (_) {}
+        }
+      }
+      // HEART RIDER 3 (F1): the `spikes` metric's evidence, row
+      // counts and diagnostics entry — formerly the counts
+      // read's — are fed from the walk's aggregate (see the
+      // leg's design comment): every attempted day failed → the
+      // first failure code; some attempted days failed →
+      // SPIKE_SUMMARY_PARTIAL (the walk's own partial code);
+      // none failed → clean. The row count is the days the walk
+      // filled this pass (the post-grant "data came through"
+      // evidence for the metric).
+      noteRead(
+        'spikes',
+        HcReadOutcome<dynamic>(
+          value: null,
+          errorCode: spikeWalkFailedDates.isNotEmpty &&
+                  spikeSummaryCleanDates.isEmpty
+              ? (spikeSummaryFirstFailureCode ?? 'HR_SAMPLES_READ_FAILED')
+              : null,
+          partialCode: spikeWalkFailedDates.isNotEmpty &&
+                  spikeSummaryCleanDates.isNotEmpty
+              ? 'SPIKE_SUMMARY_PARTIAL'
+              : null,
+          errorDetails: spikeSummaryFirstFailureDetails,
+        ),
+      );
+      captureRowCounts['spikes'] = spikeSummaryDaysFilled;
+
+      await _store.mergeRefresh(byDate.values);
+      // A failed read leaves a visible trace even though the
+      // capture itself still completes (merge + throttle stamp
+      // unchanged): the diagnostics record is on the store.
+      await _store.recordCaptureDiagnostics(
+        failures: captureFailures,
+        succeeded: captureSucceeded,
+        atMs: now.millisecondsSinceEpoch,
+        hrvPartialCode: hrvPartialCode,
+        hrvSampleCount: hrvSampleCount,
+        hrvDayCount: hrvDayCount,
+        spikeSummaryErrorCode: spikeSummaryErrorCode,
+        spikeSummaryPartialCode: spikeSummaryPartialCode,
+        spikeSummarySampleCount: spikeSummarySamplesApplied,
+        spikeSummaryDayCount: spikeSummaryDaysFilled,
+      );
+      // Sleep-totals upgrade: stamp the current rule version
+      // only when the pending full-window sleep re-read above
+      // completed cleanly. A failed or partial sleep read does
+      // NOT stamp — the version stays stale and the next
+      // capture retries the full 90-day window.
+      if (sleepRuleUpgradePending && sleepReadClean) {
+        await _store.markSleepTotalsRuleVersion(
+            HealthHistoryStore.currentSleepTotalsRuleVersion);
+      }
+      // HRV backfill (B-02): the persisted flag is set ONLY by a
+      // clean HRV read — a partial or failed read leaves it
+      // unset, so the next capture still spans the full 90 days
+      // and the chunks that failed get re-read.
+      if (hrvReadClean) {
+        await _store.markHrvBackfillComplete();
+      }
+      // Spike backfill (HEART RIDER 3, Dec 5, 2026, F2 —
+      // supersedes the VC 100132 / Nov 23 rule): the persisted
+      // flag is set when a pass finds NO spike days due inside
+      // the full 180-day sweep, and by nothing else (ACCEPTANCE
+      // A6). The due computation is re-run here, after this
+      // pass's marks have landed, over the coverage store's
+      // current marks. One scoping note, forced by the coverage
+      // rule itself: today is ALWAYS due and yesterday always
+      // owes its PAST_DAY_FINAL re-read (its final threshold is
+      // tomorrow), so a literal zero-due sweep can never occur
+      // — the flag's operative meaning is the one it has always
+      // carried (the window may shrink 180 → 31): no due days
+      // DEEPER than the routine 31-day window, for either spike
+      // type. An unwarmed coverage store reads as all-due, so
+      // the flag can never be set from an empty snapshot. The
+      // retired rule (a full-window counts read with no error)
+      // and the Nov 24 counts-walk timeout backoff
+      // (recordSpikeWalkTimeout / clearSpikeWalkTimeout /
+      // isSpikeBackfillDeferred) are no longer consulted
+      // anywhere in the capture — the mechanism retired with
+      // the monolithic walk, Dec 5, 2026; the store fields and
+      // their persistence stay intact for old blobs.
+      if (!_store.spikeBackfillComplete) {
+        final marksNow = _coverage.marks;
+        final routineFloor = _historyDateStr(
+            DateTime(now.year, now.month, now.day - 30));
+        bool noDeepSpikeDaysDue(String type) => hcDueDays(
+              marks: marksNow,
+              type: type,
+              now: now,
+              sweepDays: 180,
+            ).every((d) => d.compareTo(routineFloor) >= 0);
+        if (noDeepSpikeDaysDue('spikeSummary') &&
+            noDeepSpikeDaysDue('spikeCounts')) {
+          await _store.markSpikeBackfillComplete();
+        }
+      }
+      _lastCaptureRowCounts = captureRowCounts;
+      // Throttle-poison hardening (sync-settings package,
+      // Nov 23, 2026): the stamp this writes is read by BOTH
+      // the 6h throttle and #161's 30-min app-open floor as
+      // "the last SUCCESSFUL capture". A run whose core reads
+      // ALL failed — or which ran with an empty grant (every
+      // leg permission-blocked) — is not a successful capture
+      // and must not stamp: before this, a pre-grant app-open
+      // run stamped unconditionally and poisoned the follow-on
+      // post-grant capture for up to 6h. The stamp is earned
+      // by at least one core metric reading successfully —
+      // cleanly (in [captureSucceeded]) or partially (a partial
+      // leg returned real data; [captureHadPartial] — #161's
+      // SPIKE_COUNTS_PARTIAL included: a partial spike
+      // envelope is NOT a core-read failure). A clean-but-empty
+      // run stamps exactly as before.
+      // HEART RIDER 3 (F4, C1): a pass whose summary walk
+      // filled ≥1 day ALSO earns the stamp, on the same terms —
+      // the summary leg is additive and used to feed NEITHER
+      // set, so a pass that demonstrably landed data (the
+      // founder's 10:08 pass: 11 days, 381k samples) left the
+      // Heart stamp stale by design when its core legs failed.
+      if (captureSucceeded.isNotEmpty ||
+          captureHadPartial ||
+          spikeSummaryDaysFilled > 0) {
+        await _store.markCaptured(now.millisecondsSinceEpoch);
+      }
+      // R70 Daily Score — after-capture compute trigger: any day
+      // whose inputs now exist gets its (write-once) score. The
+      // engine never throws and never rewrites a scored day.
+      // TODAY RULE (see daily_score.dart header, amended Oct 20,
+      // 2026): this post-capture run is the ONLY trigger allowed
+      // to score the current day — it runs after the capture merge
+      // (the snapshot), on the day's freshest data — so it
+      // deliberately passes NO beforeDate cutoff; every other
+      // trigger passes beforeDate: today. But it now names today
+      // as the completeness-gated date: today is scored only when
+      // ALL THREE components are available, otherwise it stays
+      // pending for a later capture to retry. Past days in the
+      // same run score under the day-boundary fallback.
+      //
+      // B-02: the run is skipped ENTIRELY on a capture where any
+      // leg was partial. Past days carry no completeness gate
+      // (only today does), so scoring after a partial capture
+      // would write-once-lock past days whose sleep/HRV is
+      // missing BECAUSE a chunk failed. The merged partial data
+      // stays in the store; the next clean capture scores those
+      // days exactly as a clean capture always did.
+      if (!captureHadPartial) {
+        await DailyScoreEngine(store: _store, scoreSync: _scoreSync)
+            .computeMissingScores(
+          completeOnlyDate: _historyDateStr(now),
+        );
+      }
+      // Daily biometrics server sync (MCP spike-data package):
+      // fire-and-forget after the capture's store writes land —
+      // the sync re-sends the store's full series (idempotent
+      // merge-upsert) and fill-merges the server's rows, so a
+      // dropped or failed run is healed by the next capture. It
+      // never throws and never delays the capture's return.
+      final biometricsSync = _biometricsSync;
+      if (biometricsSync != null) {
+        unawaited(biometricsSync.syncAfterCapture());
+      }
+      // ── Pass diagnostics (DESIGN §5) ────────────────────────
+      // Per-type due / read / failed counts for THIS pass —
+      // counts only, no health values, no session content, no
+      // exception text (Juno ruling §3.2) — recorded in the
+      // coverage store beside the marks and mirrored in the
+      // shared [lastPassDiagnostics]. The `HC_DUE_PASS` marker
+      // names the pass in the log line (counts only there too).
+      HcPassDiagnostics? thisPassRecord;
+      Future<void> recordPassDiagnostics() async {
+        final record = HcPassDiagnostics(
+          atMs: nowMs,
+          perType: {
+            for (final type in kHcCoverageTypes)
+              type: HcPassTypeCounts(
+                due: (dueByType[type] ?? const []).length,
+                read: passReadDue[type] ?? 0,
+                failed: passFailedDue[type] ?? 0,
+                deferred: passDeferredDue[type] ?? 0,
+              ),
+          },
+        );
+        thisPassRecord = record;
+        _lastPassDiagnostics = record;
+        debugPrint('${HcPassDiagnostics.marker} '
+            '${HealthConnectService.heartRider3Marker} at=$nowMs '
+            '${record.perType.entries.map((e) => '${e.key}:${e.value.due}/${e.value.read}/${e.value.failed}').join(' ')}');
+        try {
+          await _coverage.recordPass(record);
+        } catch (_) {}
+      }
+
+      // Workout sync (Nov 27, 2026, DESIGN §3.1): fire-and-forget
+      // at the same capture tail, so the one hook covers
+      // foreground, post-grant, manual refresh, and background
+      // captures and inherits the capture's throttles — workout
+      // sync can never run more often than the biometrics
+      // capture already does. The service is fail-closed and
+      // never throws into the capture.
+      //
+      // Background Health Sync (Dec 1, 2026, DESIGN §§3–4): the
+      // tail now fires only when workout (day, type) pairs are
+      // DUE, and a completed run marks the workout window's
+      // coverage (an aborted run marks nothing — its days stay
+      // due). The BACKGROUND door already ran this leg first
+      // and awaited at the pass head, so it never re-fires here.
+      final workoutSync = _workoutSync;
+      if (workoutSync != null && !backgroundWorkoutsSettled) {
+        if ((dueByType['workouts'] ?? const []).isNotEmpty) {
+          final workoutFuture = workoutSync.syncAfterCapture();
+          unawaited(workoutFuture.then((ok) async {
+            settleLeg('workouts',
+                clean: ok, windowDays: WorkoutSyncService.readWindowDays);
+            if (ok) {
+              await markLeg(
+                  'workouts', WorkoutSyncService.readWindowDays);
+            }
+            // Refresh this pass's diagnostics record with the
+            // workout leg's settled counts — only while this
+            // pass is still the latest recorded one, so a slow
+            // workout leg can never overwrite a newer pass's
+            // record with its own stale counts.
+            if (identical(_lastPassDiagnostics, thisPassRecord)) {
+              await recordPassDiagnostics();
+            }
+          }, onError: (_) {}));
+        } else {
+          // Nothing due: the leg does not run (its window is
+          // fully covered), and the diagnostics settle at zero.
+          settleLeg('workouts',
+              clean: true, windowDays: WorkoutSyncService.readWindowDays);
+        }
+      }
+      await recordPassDiagnostics();
+      return true;
+    } catch (e, st) {
+      // Capture failure must never break a screen. C7 allowlisted
+      // call site (CRASH_REPORTING_CALLSITES.md #3): type + static
+      // message only — a Health Connect read error can embed health
+      // values, which never leave the device.
+      CrashReporting.captureError(e,
+          stackTrace: st, staticMessage: 'health history capture failed');
+      return false;
+    }
+  }
+
+}
+
+String _historyDateStr(DateTime d) =>
+    '${d.year.toString().padLeft(4, '0')}-'
+    '${d.month.toString().padLeft(2, '0')}-'
+    '${d.day.toString().padLeft(2, '0')}';

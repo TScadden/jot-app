@@ -1,0 +1,405 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/tabs_backend.dart';
+
+/// Device aggregates for Wrapped (DESIGN.md §6): the server holds
+/// no REM/awakenings, no workouts/distance, and no HC flagged
+/// hours, so the app computes them ON-DEVICE from Health Connect
+/// history and uploads them to
+/// `POST /api/sync/wrapped-device-aggregates`.
+///
+/// Method discipline (the R1 lesson): heart coverage comes from
+/// hourly BPM_MAX AGGREGATE buckets (the bridge's
+/// `readWrappedYearAggregates` uses aggregateGroupByDuration) —
+/// never raw intraday sample reads. Sleep stages and exercise
+/// sessions are session RECORDS (HC exposes no stage aggregate);
+/// distance is one aggregate() call. All reduction below is pure
+/// Dart over the seam's raw rows, so the math is testable against
+/// a fake seam with no platform channel.
+
+// ── Raw seam rows ────────────────────────────────────────────────
+
+/// One sleep session's stage totals, as shipped by the bridge.
+class WrappedRawSleepSession {
+  final int startMs;
+  final int endMs;
+  final int remMinutes;
+  final int deepMinutes;
+
+  /// Count of awake-stage segments in the session (awakenings).
+  final int awakeCount;
+  final int asleepMinutes;
+
+  const WrappedRawSleepSession({
+    required this.startMs,
+    required this.endMs,
+    required this.remMinutes,
+    required this.deepMinutes,
+    required this.awakeCount,
+    required this.asleepMinutes,
+  });
+}
+
+/// One exercise session's span, as shipped by the bridge.
+class WrappedRawExerciseSession {
+  final int startMs;
+  final int endMs;
+
+  const WrappedRawExerciseSession({required this.startMs, required this.endMs});
+}
+
+/// One hourly heart-rate aggregate bucket (BPM_MAX for that hour).
+class WrappedRawHourlyHr {
+  final int hourStartMs;
+  final int maxBpm;
+
+  const WrappedRawHourlyHr({required this.hourStartMs, required this.maxBpm});
+}
+
+/// Everything the bridge read for one year window.
+class WrappedRawYearData {
+  final List<WrappedRawSleepSession> sleepSessions;
+  final List<WrappedRawExerciseSession> exerciseSessions;
+
+  /// Window distance total in meters, or null when absent (no
+  /// READ_DISTANCE grant on current builds — see the bridge doc).
+  final double? distanceMeters;
+  final List<WrappedRawHourlyHr> hourlyHr;
+
+  const WrappedRawYearData({
+    this.sleepSessions = const [],
+    this.exerciseSessions = const [],
+    this.distanceMeters,
+    this.hourlyHr = const [],
+  });
+}
+
+/// The source seam. Production is [HealthConnectWrappedSource];
+/// tests substitute a fake.
+abstract class WrappedHcSource {
+  Future<WrappedRawYearData> readYear(int year);
+}
+
+/// Production source: the Health Connect bridge's
+/// `readWrappedYearAggregates` method (aggregate queries — see
+/// the file header). Throws on any channel failure; the sync
+/// service below is failure-silent around it.
+class HealthConnectWrappedSource implements WrappedHcSource {
+  final MethodChannel _channel;
+
+  HealthConnectWrappedSource({MethodChannel? channel})
+      : _channel =
+            channel ?? const MethodChannel(HealthConnectService.channelName);
+
+  @override
+  Future<WrappedRawYearData> readYear(int year) async {
+    final raw = await _channel
+        .invokeMethod<Map<dynamic, dynamic>>('readWrappedYearAggregates', {
+      'year': year,
+    });
+    if (raw == null) return const WrappedRawYearData();
+
+    int asInt(dynamic v) => v is num ? v.toInt() : 0;
+
+    List<T> parseList<T>(dynamic v, T Function(Map<dynamic, dynamic>) f) {
+      if (v is! List) return const [];
+      return [
+        for (final item in v)
+          if (item is Map<dynamic, dynamic>) f(item),
+      ];
+    }
+
+    final distanceRaw = raw['distanceMeters'];
+    return WrappedRawYearData(
+      sleepSessions: parseList(
+        raw['sleepSessions'],
+        (m) => WrappedRawSleepSession(
+          startMs: asInt(m['startMs']),
+          endMs: asInt(m['endMs']),
+          remMinutes: asInt(m['remMinutes']),
+          deepMinutes: asInt(m['deepMinutes']),
+          awakeCount: asInt(m['awakeCount']),
+          asleepMinutes: asInt(m['asleepMinutes']),
+        ),
+      ),
+      exerciseSessions: parseList(
+        raw['exerciseSessions'],
+        (m) => WrappedRawExerciseSession(
+          startMs: asInt(m['startMs']),
+          endMs: asInt(m['endMs']),
+        ),
+      ),
+      distanceMeters:
+          distanceRaw is num && distanceRaw > 0 ? distanceRaw.toDouble() : null,
+      hourlyHr: parseList(
+        raw['hourlyHr'],
+        (m) => WrappedRawHourlyHr(
+          hourStartMs: asInt(m['hourStartMs']),
+          maxBpm: asInt(m['maxBpm']),
+        ),
+      ),
+    );
+  }
+}
+
+// ── The reduced payload (DESIGN §6 upload shape) ─────────────────
+
+class WrappedDeviceAggregatePayload {
+  final int year;
+
+  /// Sleep stage totals for the window.
+  final int sleepRemMinutes;
+  final int sleepDeepMinutes;
+  final int sleepAwakenings;
+  final int sleepSessions;
+
+  /// Workout totals for the window.
+  final int workoutSessions;
+  final int workoutMinutes;
+  final double? workoutDistanceMeters;
+
+  /// Per-day heart coverage: local date (`yyyy-MM-dd`) → hours in
+  /// that day whose hourly BPM_MAX crossed 100 (flagged hours).
+  final Map<String, int> heartFlaggedHoursByDay;
+
+  /// Days with any HC heart-rate coverage at all.
+  final Set<String> heartCoveredDays;
+
+  final DateTime computedAt;
+
+  /// The ACTUAL span of the data read (C-A2 / B-5 honesty): the
+  /// earliest and latest local dates carrying any session or
+  /// heart-coverage data in the computed sections — never an
+  /// unconditional full-year claim. Null when the read carried no
+  /// data at all (the sync layer does not upload in that case).
+  final String? sourceWindowStart;
+  final String? sourceWindowEnd;
+
+  const WrappedDeviceAggregatePayload({
+    required this.year,
+    required this.sleepRemMinutes,
+    required this.sleepDeepMinutes,
+    required this.sleepAwakenings,
+    required this.sleepSessions,
+    required this.workoutSessions,
+    required this.workoutMinutes,
+    required this.workoutDistanceMeters,
+    required this.heartFlaggedHoursByDay,
+    required this.heartCoveredDays,
+    required this.computedAt,
+    required this.sourceWindowStart,
+    required this.sourceWindowEnd,
+  });
+
+  /// The upload body, key-by-key against the pinned contract
+  /// (CONTRACT-device-aggregate.json; ground truth = the server
+  /// validator in wt-server `src/routes/sync.js`,
+  /// POST /wrapped-device-aggregates):
+  ///
+  /// - `payload.heartCoverage` is the FLAT `{date: flaggedHours}`
+  ///   map (DESIGN §6, J-8) — integer hours 0–24 per `yyyy-MM-dd`
+  ///   date. The server validator rejects any other shape with
+  ///   400 `invalid_device_aggregate` (F-A2: the earlier nested
+  ///   `{flaggedHoursByDay, coveredDays}` object never landed).
+  ///   The covered-day set is NOT uploaded: the server derives
+  ///   coverage from `daily_biometrics`, and no extra key rides
+  ///   without a contract amendment.
+  /// - `payload.sleep` / `payload.workouts` carry the section
+  ///   totals the generation service reads (`sleep.remMinutes`,
+  ///   `sleep.awakenings`, `workouts.sessions/minutes/
+  ///   distanceMeters`).
+  /// - Top level: `{year, payload, computedAt, sourceWindowStart,
+  ///   sourceWindowEnd}` — the window bounds are the real data
+  ///   span (C-A2), null only when no data was read.
+  Map<String, dynamic> toUploadJson() => {
+        'year': year,
+        'payload': {
+          'sleep': {
+            'remMinutes': sleepRemMinutes,
+            'deepMinutes': sleepDeepMinutes,
+            'awakenings': sleepAwakenings,
+            'sessions': sleepSessions,
+          },
+          'workouts': {
+            'sessions': workoutSessions,
+            'minutes': workoutMinutes,
+            if (workoutDistanceMeters != null)
+              'distanceMeters': workoutDistanceMeters,
+          },
+          'heartCoverage': {
+            for (final day in heartFlaggedHoursByDay.keys.toList()..sort())
+              day: heartFlaggedHoursByDay[day],
+          },
+        },
+        'computedAt': computedAt.millisecondsSinceEpoch,
+        'sourceWindowStart': sourceWindowStart,
+        'sourceWindowEnd': sourceWindowEnd,
+      };
+}
+
+String _dayKey(DateTime local) {
+  final m = local.month.toString().padLeft(2, '0');
+  final d = local.day.toString().padLeft(2, '0');
+  return '${local.year}-$m-$d';
+}
+
+/// Pure reduction: raw seam rows → the §6 payload.
+///
+/// Zero rule (founder standing rule): a 0 in biometric data is a
+/// failed read, never a value — a session's REM/deep minutes count
+/// only when > 0, an hourly bucket counts only when its max is
+/// > 0, and a bucket flags its hour only when max > 100. Counts of
+/// things (sessions, awake segments) are not biometric values and
+/// keep their natural zeros.
+WrappedDeviceAggregatePayload computeWrappedDeviceAggregates({
+  required int year,
+  required WrappedRawYearData raw,
+  required DateTime computedAt,
+}) {
+  var rem = 0;
+  var deep = 0;
+  var awakenings = 0;
+  for (final s in raw.sleepSessions) {
+    if (s.remMinutes > 0) rem += s.remMinutes;
+    if (s.deepMinutes > 0) deep += s.deepMinutes;
+    if (s.awakeCount > 0) awakenings += s.awakeCount;
+  }
+
+  var workoutMinutes = 0;
+  for (final e in raw.exerciseSessions) {
+    final mins = (e.endMs - e.startMs) ~/ 60000;
+    if (mins > 0) workoutMinutes += mins;
+  }
+
+  final flagged = <String, int>{};
+  final covered = <String>{};
+  for (final bucket in raw.hourlyHr) {
+    if (bucket.maxBpm <= 0) continue;
+    final day = _dayKey(
+        DateTime.fromMillisecondsSinceEpoch(bucket.hourStartMs));
+    covered.add(day);
+    if (bucket.maxBpm > 100) {
+      flagged[day] = (flagged[day] ?? 0) + 1;
+    }
+  }
+
+  // C-A2 (B-5 honesty): the source window is the ACTUAL span of
+  // the data read — min/max local dates across every computed
+  // section (sleep sessions span start→end days, exercise
+  // sessions likewise, heart coverage days from buckets that
+  // carried a real read). A full-year claim here would make the
+  // server's ≥90% REM/awakenings coverage gate vacuous.
+  final dataDays = <String>{
+    for (final s in raw.sleepSessions) ...[
+      _dayKey(DateTime.fromMillisecondsSinceEpoch(s.startMs)),
+      _dayKey(DateTime.fromMillisecondsSinceEpoch(s.endMs)),
+    ],
+    for (final e in raw.exerciseSessions) ...[
+      _dayKey(DateTime.fromMillisecondsSinceEpoch(e.startMs)),
+      _dayKey(DateTime.fromMillisecondsSinceEpoch(e.endMs)),
+    ],
+    ...covered,
+  }.toList()
+    ..sort();
+
+  return WrappedDeviceAggregatePayload(
+    year: year,
+    sleepRemMinutes: rem,
+    sleepDeepMinutes: deep,
+    sleepAwakenings: awakenings,
+    sleepSessions: raw.sleepSessions.length,
+    workoutSessions: raw.exerciseSessions.length,
+    workoutMinutes: workoutMinutes,
+    workoutDistanceMeters:
+        (raw.distanceMeters != null && raw.distanceMeters! > 0)
+            ? raw.distanceMeters
+            : null,
+    heartFlaggedHoursByDay: flagged,
+    heartCoveredDays: covered,
+    computedAt: computedAt,
+    sourceWindowStart: dataDays.isEmpty ? null : dataDays.first,
+    sourceWindowEnd: dataDays.isEmpty ? null : dataDays.last,
+  );
+}
+
+// ── Throttled, failure-silent upload ─────────────────────────────
+
+/// Computes + uploads the device aggregates at most once per day
+/// per (owner, year), and only when there is anything to send.
+/// Every failure is silent: Wrapped works without the aggregate
+/// (the server falls back per DESIGN §6), and this must never
+/// block app open — callers fire it unawaited.
+class WrappedDeviceAggregateSync {
+  final TabsBackend Function() _backendFactory;
+  final WrappedHcSource _source;
+  final DateTime Function() _now;
+  final Future<String?> Function(String key) _read;
+  final Future<void> Function(String key, String value) _write;
+
+  WrappedDeviceAggregateSync({
+    TabsBackend Function()? backendFactory,
+    WrappedHcSource? source,
+    DateTime Function()? now,
+    Future<String?> Function(String key)? read,
+    Future<void> Function(String key, String value)? write,
+  })  : _backendFactory = backendFactory ?? (() => TabsBackend()),
+        _source = source ?? HealthConnectWrappedSource(),
+        _now = now ?? DateTime.now,
+        _read = read ??
+            ((key) => const FlutterSecureStorage().read(key: key)),
+        _write = write ??
+            ((key, value) =>
+                const FlutterSecureStorage().write(key: key, value: value));
+
+  static String _stampKey(String owner, int year) =>
+      'wrapped_device_agg_last_upload_${owner.trim().toLowerCase()}_$year';
+
+  /// True when an upload landed. Never throws.
+  Future<bool> maybeUpload({
+    required String ownerEmail,
+    required int year,
+    bool force = false,
+  }) async {
+    try {
+      final owner = ownerEmail.trim().toLowerCase();
+      if (owner.isEmpty) return false;
+      final today = _dayKey(_now());
+      if (!force) {
+        final last = await _read(_stampKey(owner, year));
+        if (last == today) return false; // once per day, per §6
+      }
+      final raw = await _source.readYear(year);
+      final hasData = raw.sleepSessions.isNotEmpty ||
+          raw.exerciseSessions.isNotEmpty ||
+          raw.hourlyHr.isNotEmpty;
+      if (!hasData) return false;
+      final payload = computeWrappedDeviceAggregates(
+        year: year,
+        raw: raw,
+        computedAt: _now(),
+      );
+      final ok = await _backendFactory()
+          .postWrappedDeviceAggregates(payload.toUploadJson());
+      if (ok) {
+        await _write(_stampKey(owner, year), today);
+      }
+      return ok;
+    } catch (_) {
+      // Failure-silent by contract (§6): absence degrades, never
+      // fabricates, never blocks.
+      return false;
+    }
+  }
+
+  /// Debug/testing view of the payload encoding (the upload body
+  /// is otherwise only observable at the backend seam).
+  @visibleForTesting
+  static String debugEncodeUpload(WrappedDeviceAggregatePayload p) =>
+      jsonEncode(p.toUploadJson());
+}
