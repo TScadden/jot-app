@@ -231,9 +231,12 @@ void main() {
 
       // Drain the load's per-window timeout timers so the test
       // does not end with a pending timer: the chunked reader
-      // resolves a never-answering day through 12 windows x
-      // (12 s window + two 12 s halves) of fake time.
-      await tester.pump(const Duration(seconds: 500));
+      // resolves a never-answering day through its windows x
+      // (12 s window + two 12 s halves) of fake time. This is
+      // a PAST day, so its read is a completion read —
+      // Diagnosis 2 (Dec 7, 2026) slices those at one hour:
+      // 24 windows x 36 s = 864 s of fake time.
+      await tester.pump(const Duration(seconds: 900));
       await tester.pump();
     });
 

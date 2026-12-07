@@ -2320,14 +2320,20 @@ class HealthConnectService {
   /// budget never stops the read — every slice is attempted,
   /// each still bounded by [windowTimeout] and the one
   /// half-window retry, so the read still always terminates
-  /// (at most 12 slices + 24 halves of bounded calls). The
+  /// (at most 24 slices + 48 halves of bounded calls). The
   /// one-time fill of a finished day uses this mode: the
   /// day never changes, so a fill that stops early would
   /// freeze a subset as the day's truth. The outcome's
   /// `budgetExhausted` reports whether a budgeted read was
   /// in fact stopped early — some part of the range never
   /// attempted — as opposed to attempted everywhere with
-  /// some windows genuinely failing.
+  /// some windows genuinely failing. Diagnosis 2 (same
+  /// day): completion reads slice at one hour, not two
+  /// (the bridge answers the smaller window; see the slice
+  /// construction), and a window no call ever answered —
+  /// timeouts at both granularities — reports through
+  /// `windowUnanswered`, which [attemptedWholeRange]
+  /// treats exactly like a budget cut: not attempted.
   ///
   /// Heart Instant Load (Dec 6, 2026) — DELTA READS: [fromMs] /
   /// [untilMs] bound the read to a span of the day (the span
@@ -2374,6 +2380,20 @@ class HealthConnectService {
     // calendar shape); a bounded (delta) read slices its span
     // into ≤2-hour windows from the span start, halves split
     // at the slice midpoint.
+    //
+    // Diagnosis 2 (Dec 7, 2026): a COMPLETION read slices at
+    // ONE hour (30-minute halves) instead. The founder's
+    // bridge has already proven it cannot answer a 2-hour
+    // raw window inside the window timeout — every 2-hour
+    // call burned the full timeout before the read fell
+    // back to the 1-hour halves that land, ~30 s per slice,
+    // ~6 minutes for a full-day fill. Slicing the fill at
+    // the granularity that lands removes the discovery cost
+    // from every slice (scripted shape: ~216 s for the full
+    // day) without touching any derivation — the same
+    // samples merge. Budgeted reads keep the 2-hour slicing
+    // byte-for-byte.
+    final sliceStepH = runToCompletion ? 1 : 2;
     final dayStartMs =
         DateTime(day.year, day.month, day.day).millisecondsSinceEpoch;
     final dayEndMs = DateTime(day.year, day.month, day.day + 1)
@@ -2384,24 +2404,30 @@ class HealthConnectService {
     final slices = <(int, int)>[];
     final sliceHalves = <List<(int, int)>>[];
     if (fromMs == null && untilMs == null) {
-      for (var h = 0; h < 24; h += 2) {
+      for (var h = 0; h < 24; h += sliceStepH) {
         slices.add((
           DateTime(day.year, day.month, day.day, h)
               .millisecondsSinceEpoch,
-          DateTime(day.year, day.month, day.day, h + 2)
+          DateTime(day.year, day.month, day.day, h + sliceStepH)
               .millisecondsSinceEpoch,
         ));
+        // Halves are DateTime-constructed too (never epoch
+        // stepping — ruling book §6): the 2-hour slicing's
+        // midpoint is the next clock hour, exactly as before
+        // this package; the 1-hour slicing's is the half
+        // hour.
+        final mid = sliceStepH == 2
+            ? DateTime(day.year, day.month, day.day, h + 1)
+            : DateTime(day.year, day.month, day.day, h, 30);
         sliceHalves.add([
           (
             DateTime(day.year, day.month, day.day, h)
                 .millisecondsSinceEpoch,
-            DateTime(day.year, day.month, day.day, h + 1)
-                .millisecondsSinceEpoch,
+            mid.millisecondsSinceEpoch,
           ),
           (
-            DateTime(day.year, day.month, day.day, h + 1)
-                .millisecondsSinceEpoch,
-            DateTime(day.year, day.month, day.day, h + 2)
+            mid.millisecondsSinceEpoch,
+            DateTime(day.year, day.month, day.day, h + sliceStepH)
                 .millisecondsSinceEpoch,
           ),
         ]);
@@ -2409,7 +2435,7 @@ class HealthConnectService {
     } else {
       var s = rangeStartMs;
       while (s < rangeEndMs) {
-        final e = math.min(s + 2 * 3600 * 1000, rangeEndMs);
+        final e = math.min(s + sliceStepH * 3600 * 1000, rangeEndMs);
         slices.add((s, e));
         final mid = s + (e - s) ~/ 2;
         sliceHalves.add([(s, mid), (mid, e)]);
@@ -2480,6 +2506,19 @@ class HealthConnectService {
     var coveredThrough = rangeStartMs;
     var prefixOpen = true;
 
+    // Diagnosis 2 (Dec 7, 2026): a slice is ANSWERED when any
+    // call in its chain produced a definitive signal from the
+    // bridge — a landing, a partial outcome, or a non-timeout
+    // error. A slice that ends missing with no answered call
+    // (every call READ_TIMEOUT) was never examined: the
+    // bridge simply never replied about that span.
+    var anyUnansweredWindow = false;
+    bool answered(HcReadOutcome<List<HrSample>> o) =>
+        (o.partialCode != null && o.partialCode!.isNotEmpty) ||
+        (o.errorCode != null &&
+            o.errorCode!.isNotEmpty &&
+            o.errorCode != 'READ_TIMEOUT');
+
     for (var i = 0; i < slices.length; i++) {
       if (budgetSpent()) {
         // Budget end: every unread slice is missing; the read
@@ -2491,6 +2530,7 @@ class HealthConnectService {
       final (windowStartMs, windowEndMs) = slices[i];
       final outcome = await readWindow(windowStartMs, windowEndMs);
       var sliceLanded = false;
+      var sliceAnswered = answered(outcome);
       if (clean(outcome)) {
         landedWindows++;
         sliceLanded = true;
@@ -2507,6 +2547,7 @@ class HealthConnectService {
           }
           final halfOutcome =
               await readWindow(halfStartMs, halfEndMs);
+          if (answered(halfOutcome)) sliceAnswered = true;
           if (clean(halfOutcome)) {
             anyHourLanded = true;
             accumulated.addAll(halfOutcome.value);
@@ -2517,6 +2558,7 @@ class HealthConnectService {
         }
         if (windowMissing) {
           missingWindows++;
+          if (!sliceAnswered) anyUnansweredWindow = true;
         } else {
           landedWindows++;
           sliceLanded = true;
@@ -2549,6 +2591,7 @@ class HealthConnectService {
           elapsedMs: elapsed,
           coveredThroughMs: coveredThrough,
           budgetExhausted: budgetCut,
+          windowUnanswered: anyUnansweredWindow,
         );
     if (missingWindows == 0) {
       // Clean — including a clean zero-sample (honestly-empty) day.
@@ -3094,6 +3137,27 @@ class HcReadOutcome<T> {
   /// is recorded refillable instead (ACCEPTANCE C).
   final bool budgetExhausted;
 
+  /// Diagnosis 2 (Dec 7, 2026) — true iff a chunked day-read
+  /// left at least one window UNANSWERED: every call in the
+  /// window's chain (the slice call and both half calls)
+  /// ended in READ_TIMEOUT, so the bridge never replied
+  /// about that span at all. A timeout carries no
+  /// information about the day's data — the native call may
+  /// still be running past the Dart window bound — so an
+  /// unanswered window is not an examined window, whatever
+  /// the read's mode: a completion fill that leaves windows
+  /// unanswered has NOT attempted the whole day in the sense
+  /// finalization requires, and the writers record its
+  /// verdict refillable (see [attemptedWholeRange]). A
+  /// window that produced any definitive signal — landed,
+  /// a partial outcome, or a non-timeout error — is
+  /// answered, and keeps the B2 semantics (attempted;
+  /// its partial is finalizable). False on every
+  /// non-chunked read and on reads that answered every
+  /// window. NOT part of the persisted diagnostics key set
+  /// (Juno Ruling 3 stands).
+  final bool windowUnanswered;
+
   const HcReadOutcome({
     required this.value,
     this.errorCode,
@@ -3105,6 +3169,7 @@ class HcReadOutcome<T> {
     this.elapsedMs,
     this.coveredThroughMs,
     this.budgetExhausted = false,
+    this.windowUnanswered = false,
   });
 
   /// The truncation fix's ship marker, carried on every
@@ -3126,16 +3191,21 @@ class HcReadOutcome<T> {
   /// [completionMarker] getter (the LabsGateDecision.on
   /// shape: `marker.isNotEmpty && …`) so the AOT compiler
   /// cannot const-fold the marker away; the marker is a
-  /// non-empty const, so this is exactly `!budgetExhausted`
-  /// on every outcome.
-  bool get attemptedWholeRange =>
-      completionMarker.isNotEmpty && !budgetExhausted;
+  /// non-empty const, so on every outcome this is exactly
+  /// `!budgetExhausted && !windowUnanswered` (Diagnosis 2:
+  /// a window the bridge never answered was not attempted
+  /// in the sense finalization requires, even when the
+  /// budget never engaged).
+  bool get attemptedWholeRange => completionMarker.isNotEmpty &&
+      !budgetExhausted &&
+      !windowUnanswered;
 
   @override
   String toString() => 'HcReadOutcome($completionMarker '
       'error=$errorCode partial=$partialCode '
       'windows=$windowsLanded/$windowsTotal '
-      'budgetExhausted=$budgetExhausted)';
+      'budgetExhausted=$budgetExhausted '
+      'windowUnanswered=$windowUnanswered)';
 
   bool get failed => errorCode != null;
   bool get partial => partialCode != null;

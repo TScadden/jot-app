@@ -85,6 +85,48 @@ List<HrSample> _earlyHours(DateTime day) => _shapedDay(day)
     )
     .toList();
 
+/// The founder's Dec 4 shape (Diagnosis 2): a full day whose
+/// REAL peak (169) sits at 10:15 — in the morning span a
+/// tail-only bundle never sees — with a 138 reading at 15:30
+/// inside the tail span, asleep hours at 58 and awake hours
+/// at 74, exactly like the Dec 5 shape.
+List<HrSample> _dec4Full(DateTime day) {
+  final out = <HrSample>[];
+  final start = DateTime(day.year, day.month, day.day);
+  for (var m = 30; m < 24 * 60; m += 30) {
+    final hour = m ~/ 60;
+    var bpm = (hour < 7 || hour >= 23) ? 58 : 74;
+    if (hour == 15 && m == 15 * 60 + 30) bpm = 138;
+    out.add(
+      HrSample(
+        timeMs: start.add(Duration(minutes: m)).millisecondsSinceEpoch,
+        bpm: bpm,
+      ),
+    );
+  }
+  out.add(
+    HrSample(
+      timeMs: start
+          .add(const Duration(hours: 10, minutes: 15))
+          .millisecondsSinceEpoch,
+      bpm: 169,
+    ),
+  );
+  out.sort((a, b) => a.timeMs.compareTo(b.timeMs));
+  return out;
+}
+
+/// What a tail-only fill of the Dec 4 shape lands: samples
+/// from 14:00 to 20:00 only — peak 138, awake average
+/// present, asleep average absent. The delta-over-a-
+/// watermark-only-series producer (DIAGNOSIS-2).
+List<HrSample> _tailHours(DateTime day) => _dec4Full(day)
+    .where((s) {
+      final h = DateTime.fromMillisecondsSinceEpoch(s.timeMs).hour;
+      return h >= 14 && h < 20;
+    })
+    .toList();
+
 int _peakOf(List<HrSample> samples) =>
     samples.map((s) => s.bpm).reduce((a, b) => a > b ? a : b);
 
@@ -331,6 +373,10 @@ void main() {
 
       // Completion (the fill's mode): the same slow day,
       // every slice attempted — the whole day lands clean.
+      // Diagnosis 2: completion reads slice at ONE hour
+      // (the granularity this bridge answers), so the day
+      // lands as 24 windows, not 12 — the samples, and
+      // every derived value, are identical.
       fakeNow = DateTime(2026, 12, 7, 9);
       final complete = await make().readHrDayChunked(
         day: day,
@@ -340,7 +386,8 @@ void main() {
       expect(complete.budgetExhausted, isFalse);
       expect(complete.errorCode, isNull);
       expect(complete.partialCode, isNull);
-      expect(complete.windowsLanded, 12);
+      expect(complete.windowsTotal, 24);
+      expect(complete.windowsLanded, 24);
       expect(complete.windowsMissing, 0);
       expect(complete.value, hasLength(samples.length));
       expect(_peakOf(complete.value), 169);
@@ -416,6 +463,15 @@ void main() {
         budgetExhausted: true,
       );
       expect(cut.attemptedWholeRange, isFalse);
+      // Diagnosis 2: a window the bridge never answered
+      // (timeouts at both granularities) is not an attempt
+      // either — the dependent value the writers consume
+      // folds it in exactly like a budget cut.
+      const unanswered = HcReadOutcome<List<HrSample>>(
+        value: [],
+        windowUnanswered: true,
+      );
+      expect(unanswered.attemptedWholeRange, isFalse);
       expect(
         outcome.toString(),
         contains('heart_read_completion_v1'),
@@ -746,6 +802,481 @@ void main() {
       expect(hc.aggregateCalls, 0);
       expect(find.text('Peak 117 bpm'), findsOneWidget);
       expect(find.text(heartPartialMessage), findsOneWidget);
+    });
+  });
+
+  group('G: the VC 100251 on-device failure (Diagnosis 2)', () {
+    /// The founder's bridge shape, extended past the B1
+    /// script: every 2-hour call times out; 1-hour calls
+    /// land (9 s) for the early hours and are UNANSWERED
+    /// (timeout) from 06:00 on — the bridge never replies
+    /// at either granularity for the rest of the day.
+    _ScriptedHc unansweredAfter6(List<HrSample> samples) {
+      var fakeNow = DateTime(2026, 12, 7, 9);
+      return _ScriptedHc((startMs, endMs) async {
+        final spanH = (endMs - startMs) / 3600000;
+        final startHour =
+            DateTime.fromMillisecondsSinceEpoch(startMs).hour;
+        if (spanH == 2) {
+          fakeNow = fakeNow.add(const Duration(seconds: 12));
+          return HcReadOutcome(
+            value: const [],
+            errorCode: 'READ_TIMEOUT',
+          );
+        }
+        if (startHour < 6) {
+          fakeNow = fakeNow.add(const Duration(seconds: 9));
+          return HcReadOutcome(
+            value: samples
+                .where((s) => s.timeMs >= startMs && s.timeMs < endMs)
+                .toList(),
+          );
+        }
+        fakeNow = fakeNow.add(const Duration(seconds: 12));
+        return HcReadOutcome(
+          value: const [],
+          errorCode: 'READ_TIMEOUT',
+        );
+      });
+    }
+
+    Future<HeartDayDetail> roundTripFile(
+      HeartDayDetail detail, {
+      bool stripReadComplete = false,
+    }) async {
+      final fs = _MemFs();
+      final writer = _detailStore(fs);
+      await writer.writeDetail(detail, ownerEmail: 'a@b.c');
+      await writer.pendingWrites;
+      final map =
+          jsonDecode(fs.dayFiles[detail.dateStr]!)
+              as Map<String, dynamic>;
+      if (stripReadComplete) map.remove('readComplete');
+      // The 100251-era file shape: no examined stamp exists
+      // in that build's writer at all.
+      map.remove('examined');
+      fs.dayFiles[detail.dateStr] = jsonEncode(map);
+      final reader = _detailStore(fs);
+      return (await reader.readDay(detail.dateStr))!;
+    }
+
+    test('G1: partial detail verdicts parse REFILLABLE in '
+        'both founder shapes — head-only and tail-only, '
+        'legacy and 100251-written alike', () async {
+      final d5 = _daysAgo(3);
+      final head = await roundTripFile(
+        HeartDayDetail.fromSamples(
+          dateStr: _ds(d5),
+          samples: _earlyHours(d5),
+          partial: true,
+          readComplete: true, // stripped below: the VC 100250 file
+        ),
+        stripReadComplete: true,
+      );
+      expect(head.peakBpm, 117);
+      expect(head.needsRefill, isTrue);
+      expect(head.isFinal, isFalse);
+
+      final d4 = _daysAgo(4);
+      final tailLegacy = await roundTripFile(
+        HeartDayDetail.fromSamples(
+          dateStr: _ds(d4),
+          samples: _tailHours(d4),
+          partial: true,
+          readComplete: true, // stripped below
+        ),
+        stripReadComplete: true,
+      );
+      expect(tailLegacy.peakBpm, 138);
+      expect(tailLegacy.asleepAvg, isNull);
+      expect(tailLegacy.awakeAvg, isNotNull);
+      expect(tailLegacy.needsRefill, isTrue);
+      expect(tailLegacy.isFinal, isFalse);
+
+      // The Dec 4 file as VC 100251's own writer left it:
+      // readComplete present and TRUE (its defective fill
+      // recorded the subset as examined), no examined
+      // stamp. Repair rule v2: a partial detail whose
+      // completeness was recorded by a pre-fix writer is
+      // not honored as final — it parses refillable.
+      // FAILS on the shipped head (parses final).
+      final tailRefrozen = await roundTripFile(
+        HeartDayDetail.fromSamples(
+          dateStr: _ds(d4),
+          samples: _tailHours(d4),
+          partial: true,
+          readComplete: true, // KEPT: the 100251 file shape
+        ),
+      );
+      expect(tailRefrozen.peakBpm, 138);
+      expect(tailRefrozen.readComplete, isFalse);
+      expect(tailRefrozen.needsRefill, isTrue);
+      expect(tailRefrozen.isFinal, isFalse);
+    });
+
+    test('G2: a completion read whose later windows are '
+        'unanswered at both granularities does NOT claim '
+        'the whole range was attempted', () async {
+      final day = DateTime(2026, 12, 5);
+      final outcome = await unansweredAfter6(_shapedDay(day))
+          .readHrDayChunked(
+            day: day,
+            clock: () => DateTime(2026, 12, 7, 9),
+            runToCompletion: true,
+          );
+      expect(outcome.partialCode, 'HR_SAMPLES_PARTIAL');
+      expect(outcome.windowsMissing, greaterThan(0));
+      expect(_peakOf(outcome.value), 117);
+      expect(outcome.budgetExhausted, isFalse);
+      // The bridge never answered the post-06:00 windows;
+      // the day was not examined there, whatever the mode.
+      // FAILS on the shipped head (true by construction).
+      expect(outcome.attemptedWholeRange, isFalse);
+    });
+
+    test('G3: the backfill, handed a fill whose later '
+        'windows go unanswered, records a REFILLABLE '
+        'verdict — the day does not freeze at peak 117',
+        () async {
+      final detailStore = _detailStore(_MemFs());
+      final seriesStore = _seriesStore(_MemFs());
+      final d3 = _daysAgo(3);
+      for (var n = 1; n <= 180; n++) {
+        if (n == 3) continue;
+        await detailStore.writeDetail(
+          HeartDayDetail.summaryOnly(
+            dateStr: _ds(_daysAgo(n)),
+            partial: false,
+          ),
+          ownerEmail: 'a@b.c',
+        );
+      }
+      await detailStore.writeDetail(
+        HeartDayDetail.fromSamples(
+          dateStr: _ds(d3),
+          samples: _earlyHours(d3),
+          partial: true,
+          readComplete: false,
+        ),
+        ownerEmail: 'a@b.c',
+      );
+      await detailStore.pendingWrites;
+      final bf = HeartHistoryBackfill(
+        hc: unansweredAfter6(_shapedDay(d3)),
+        detailStore: detailStore,
+        seriesStore: seriesStore,
+        historyStore: await _historyStore(const []),
+        now: DateTime.now,
+      );
+      expect(await bf.fillMissing(), 1);
+      final verdict = await detailStore.readDay(_ds(d3));
+      expect(verdict!.verdict, HeartDayVerdict.detail);
+      expect(verdict.partial, isTrue);
+      expect(verdict.peakBpm, 117);
+      // FAILS on the shipped head: the shipped writer
+      // records readComplete=true here and the truncated
+      // day is final forever.
+      expect(verdict.readComplete, isFalse);
+      expect(verdict.isFinal, isFalse);
+      expect(verdict.needsRefill, isTrue);
+    });
+
+    Future<void> pumpScreenG(
+      WidgetTester tester, {
+      required HealthConnectService hc,
+      required HealthHistoryStore store,
+      required HeartDaySeriesStore seriesStore,
+      required HeartDayDetailStore detailStore,
+      required DateTime initialDate,
+    }) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HeartScreen(
+            email: 'a@b.c',
+            healthConnectService: hc,
+            cache: HeartDataCache.instance,
+            historyStore: store,
+            seriesStore: seriesStore,
+            detailStore: detailStore,
+            initialDate: initialDate,
+            staleCaptureTrigger: () async => false,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    /// Seeds a day file on a FRESH detail store (memory
+    /// empty, index carrying the date, warmed) so the
+    /// screen's probe reads it through the real parse —
+    /// the on-device shape, where no writer in this
+    /// process has the verdict in memory.
+    Future<({HeartDayDetailStore store, _MemFs fs})> seedFile(
+      HeartDayDetail detail, {
+      bool stripReadComplete = false,
+    }) async {
+      final fs = _MemFs();
+      final writer = _detailStore(fs);
+      await writer.writeDetail(detail, ownerEmail: 'a@b.c');
+      await writer.pendingWrites;
+      final map =
+          jsonDecode(fs.dayFiles[detail.dateStr]!)
+              as Map<String, dynamic>;
+      if (stripReadComplete) map.remove('readComplete');
+      map.remove('examined');
+      fs.dayFiles[detail.dateStr] = jsonEncode(map);
+      fs.indexJson = jsonEncode({
+        'format': 'heart_history_cache_v1',
+        'ownerEmail': 'a@b.c',
+        'days': [detail.dateStr],
+      });
+      final store = _detailStore(fs);
+      await store.warmFromDisk(currentEmail: 'a@b.c');
+      return (store: store, fs: fs);
+    }
+
+    testWidgets('G4a: the Dec 5 shape (legacy head-only '
+        'bundle) heals on screen open: whole day painted, '
+        'final verdict stored', (tester) async {
+      final day = _daysAgo(2);
+      final dStr = _ds(day);
+      final seeded = await seedFile(
+        HeartDayDetail.fromSamples(
+          dateStr: dStr,
+          samples: _earlyHours(day),
+          partial: true,
+          readComplete: true, // stripped: the legacy file
+        ),
+        stripReadComplete: true,
+      );
+      final hc = _FakeHc(samplesFor: () => _shapedDay(day));
+      await pumpScreenG(
+        tester,
+        hc: hc,
+        store: await _historyStore(const []),
+        seriesStore: _seriesStore(_MemFs()),
+        detailStore: seeded.store,
+        initialDate: day,
+      );
+      expect(hc.rangeRequests, isNotEmpty);
+      expect(find.text('Peak 169 bpm'), findsOneWidget);
+      expect(find.text(heartPartialMessage), findsNothing);
+      await seeded.store.pendingWrites;
+      final verdict = await seeded.store.readDay(dStr);
+      expect(verdict!.isFinal, isTrue);
+      expect(verdict.partial, isFalse);
+      expect(verdict.peakBpm, 169);
+      expect(seeded.fs.dayFiles[dStr], contains('"examined":true'));
+    });
+
+    testWidgets('G4b: the Dec 4 shape (a 100251-written '
+        'FINAL tail-only bundle) heals on screen open — '
+        'the open reads, the whole day paints, the '
+        'verdict is replaced', (tester) async {
+      final day = _daysAgo(3);
+      final dStr = _ds(day);
+      // The file VC 100251's backfill left: tail-only,
+      // partial, readComplete recorded TRUE by the
+      // defective fill. On the shipped head this open
+      // serves it with ZERO reads and the test fails.
+      final seeded = await seedFile(
+        HeartDayDetail.fromSamples(
+          dateStr: dStr,
+          samples: _tailHours(day),
+          partial: true,
+          readComplete: true, // KEPT: the 100251 file shape
+        ),
+      );
+      final hc = _FakeHc(samplesFor: () => _dec4Full(day));
+      await pumpScreenG(
+        tester,
+        hc: hc,
+        store: await _historyStore(const []),
+        seriesStore: _seriesStore(_MemFs()),
+        detailStore: seeded.store,
+        initialDate: day,
+      );
+      expect(hc.rangeRequests, isNotEmpty);
+      expect(find.text('Peak 169 bpm'), findsOneWidget);
+      expect(find.text(heartPartialMessage), findsNothing);
+      await seeded.store.pendingWrites;
+      final verdict = await seeded.store.readDay(dStr);
+      expect(verdict!.isFinal, isTrue);
+      expect(verdict.partial, isFalse);
+      expect(verdict.peakBpm, 169);
+      expect(verdict.awakeAvg, isNotNull);
+      expect(verdict.asleepAvg, isNotNull);
+      expect(seeded.fs.dayFiles[dStr], contains('"examined":true'));
+    });
+
+    test('G5: the completion fill of the shaped day stays '
+        'inside a watchable bound — no range call spans '
+        'more than an hour, and total bridge time at the '
+        'scripted shape is at most 240 s', () async {
+      final day = DateTime(2026, 12, 5);
+      final samples = _shapedDay(day);
+      var fakeNow = DateTime(2026, 12, 7, 9);
+      final start = fakeNow;
+      final hc = _ScriptedHc((startMs, endMs) async {
+        final spanH = (endMs - startMs) ~/ 3600000;
+        if (spanH == 2) {
+          // The 2-hour call cannot land inside the window
+          // timeout (the B1 bridge shape).
+          fakeNow = fakeNow.add(const Duration(seconds: 12));
+          return HcReadOutcome(
+            value: const [],
+            errorCode: 'READ_TIMEOUT',
+          );
+        }
+        fakeNow = fakeNow.add(const Duration(seconds: 9));
+        return HcReadOutcome(
+          value: samples
+              .where((s) => s.timeMs >= startMs && s.timeMs < endMs)
+              .toList(),
+        );
+      });
+      final outcome = await hc.readHrDayChunked(
+        day: day,
+        clock: () => fakeNow,
+        runToCompletion: true,
+      );
+      expect(outcome.windowsMissing, 0);
+      expect(_peakOf(outcome.value), 169);
+      // FAILS on the shipped head: 12 slices x 30 s = 360 s
+      // of bridge time, every call spanning 2 hours.
+      expect(
+        fakeNow.difference(start).inSeconds,
+        lessThanOrEqualTo(240),
+      );
+      expect(
+        hc.rangeCalls.every((c) => c.$2 - c.$1 <= 3600000),
+        isTrue,
+      );
+    });
+
+    test('G6 (F2): a backfill fill that lands NOTHING over '
+        'a refillable detail verdict writes nothing — the '
+        'bundle stands, refillable, instead of being '
+        'replaced by a final summaryOnly', () async {
+      final detailStore = _detailStore(_MemFs());
+      final seriesStore = _seriesStore(_MemFs());
+      final d3 = _daysAgo(3);
+      for (var n = 1; n <= 180; n++) {
+        if (n == 3) continue;
+        await detailStore.writeDetail(
+          HeartDayDetail.summaryOnly(
+            dateStr: _ds(_daysAgo(n)),
+            partial: false,
+          ),
+          ownerEmail: 'a@b.c',
+        );
+      }
+      // The founder shape: a refillable truncated bundle,
+      // with a stored summary row standing behind the day
+      // (the summaryOnly branch's precondition).
+      await detailStore.writeDetail(
+        HeartDayDetail.fromSamples(
+          dateStr: _ds(d3),
+          samples: _earlyHours(d3),
+          partial: true,
+          readComplete: false,
+        ),
+        ownerEmail: 'a@b.c',
+      );
+      await detailStore.pendingWrites;
+      final hc = _CannedChunkedHc(
+        canned: (day) => HcReadOutcome(
+          value: const [],
+          partialCode: 'HR_SAMPLES_PARTIAL',
+          windowsTotal: 24,
+          windowsLanded: 0,
+          windowsMissing: 24,
+        ),
+      );
+      final bf = HeartHistoryBackfill(
+        hc: hc,
+        detailStore: detailStore,
+        seriesStore: seriesStore,
+        historyStore: await _historyStore([
+          DailyBiometrics(
+            date: _ds(d3),
+            restingHrBpm: 61,
+            spikeCount: 2,
+            maxHrBpm: 117,
+            minutesOver100: 4,
+            minutesOver120: 0,
+          ),
+        ]),
+        now: DateTime.now,
+      );
+      // The fill ran (it read the day) but recorded
+      // nothing: the empty landing must not downgrade the
+      // bundle. FAILS on the shipped head: the shipped
+      // branch writes a FINAL summaryOnly here and the
+      // bundle (chart, events, peak 117) is discarded.
+      expect(await bf.fillMissing(), 0);
+      final verdict = await detailStore.readDay(_ds(d3));
+      expect(verdict!.verdict, HeartDayVerdict.detail);
+      expect(verdict.peakBpm, 117);
+      expect(verdict.needsRefill, isTrue);
+      expect(verdict.isFinal, isFalse);
+    });
+
+    testWidgets('G7 (F2): a Heart-screen load that lands '
+        'NOTHING over a refillable detail verdict writes '
+        'nothing — the finalize keeps the bundle',
+        (tester) async {
+      final day = _daysAgo(2);
+      final dStr = _ds(day);
+      final detailStore = _detailStore(_MemFs());
+      await detailStore.writeDetail(
+        HeartDayDetail.fromSamples(
+          dateStr: dStr,
+          samples: _earlyHours(day),
+          partial: true,
+          readComplete: false,
+        ),
+        ownerEmail: 'a@b.c',
+      );
+      await detailStore.pendingWrites;
+      // Every range answers partial-empty: the read is a
+      // partial landing of zero samples — the finalize's
+      // summaryOnly precondition, with a summary row
+      // standing behind the day.
+      final hc = _ScriptedHc(
+        (startMs, endMs) async => HcReadOutcome(
+          value: const [],
+          partialCode: 'HR_SAMPLES_RANGE_PARTIAL',
+        ),
+      );
+      await pumpScreenG(
+        tester,
+        hc: hc,
+        store: await _historyStore([
+          DailyBiometrics(
+            date: dStr,
+            restingHrBpm: 61,
+            spikeCount: 2,
+            maxHrBpm: 117,
+            minutesOver100: 4,
+            minutesOver120: 0,
+          ),
+        ]),
+        seriesStore: _seriesStore(_MemFs()),
+        detailStore: detailStore,
+        initialDate: day,
+      );
+      await detailStore.pendingWrites;
+      // FAILS on the shipped head: the shipped finalize
+      // writes a FINAL summaryOnly over the bundle.
+      final verdict = await detailStore.readDay(dStr);
+      expect(verdict!.verdict, HeartDayVerdict.detail);
+      expect(verdict.peakBpm, 117);
+      expect(verdict.needsRefill, isTrue);
+      expect(verdict.isFinal, isFalse);
     });
   });
 }

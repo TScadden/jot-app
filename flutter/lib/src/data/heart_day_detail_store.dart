@@ -418,6 +418,31 @@ class HeartDayDetailStore {
         final bool b => b,
         _ => !(verdict == HeartDayVerdict.detail && storedPartial),
       };
+      // Repair rule v2 (Diagnosis 2, Dec 7, 2026): VC 100251
+      // files DO carry readComplete — but that build's
+      // completion fills recorded it from a rule that
+      // counted unanswered windows as attempted, so a
+      // partial detail stamped readComplete:true by a
+      // pre-fix writer may still be a reader-chosen subset
+      // (the founder's Dec 4: a tail-only bundle served as
+      // final). Files written by the fixed writers carry
+      // the `examined` stamp (see _encodeDay): only a
+      // partial detail WITH the stamp has its stored
+      // readComplete honored. A partial detail without it
+      // parses refillable, whatever era wrote it; its
+      // re-fill under the fixed rule either completes the
+      // day, re-finalizes it honestly (windows answered),
+      // or leaves it refillable (windows unanswered).
+      // Clean details are untouched (their windows all
+      // landed — examined by construction), and summaryOnly
+      // verdicts stay final by verdict exactly as C3 rules.
+      final examinedStamp = map['examined'] == true;
+      final parsedReadComplete =
+          verdict == HeartDayVerdict.detail &&
+                  storedPartial &&
+                  !examinedStamp
+              ? false
+              : storedReadComplete;
       final lastMs = (map['lastMs'] as num?)?.toInt();
       final lastBpm = (map['lastBpm'] as num?)?.toInt();
       return HeartDayDetail(
@@ -438,7 +463,7 @@ class HeartDayDetailStore {
         ),
         spikeEvents: events,
         partial: storedPartial,
-        readComplete: storedReadComplete,
+        readComplete: parsedReadComplete,
       );
     } catch (_) {
       return null;
@@ -452,6 +477,16 @@ class HeartDayDetailStore {
     'verdict': day.isDetail ? 'detail' : 'summaryOnly',
     'partial': day.partial,
     'readComplete': day.readComplete,
+    // Repair rule v2 (Diagnosis 2): every verdict this
+    // build writes is stamped `examined` — its readComplete
+    // was recorded under the examined definition (a window
+    // the bridge never answered does not count as
+    // attempted). The parse rule honors a stored
+    // readComplete on a partial detail only under this
+    // stamp; pre-fix files (VC 100250 / VC 100251) carry no
+    // stamp, so their partial details parse refillable and
+    // are re-filled once under the fixed rule.
+    'examined': true,
     'buckets': [
       for (final b in day.buckets)
         {'t': b.timeMs, 'avg': b.avgBpm, 'min': b.minBpm, 'max': b.maxBpm},

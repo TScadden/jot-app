@@ -444,9 +444,15 @@ void main() {
 
       await pumpHeart(tester, hc: hc, store: store, initialDate: yesterday);
 
-      // Per-window retry replaced the single F4 retry: 12
-      // windows x (1 window call + 2 half calls) = 36 calls.
-      expect(hc.rangeArgs, hasLength(36));
+      // Per-window retry replaced the single F4 retry: the
+      // day's windows x (1 window call + 2 half calls).
+      // Yesterday is a PAST day, so its read is a completion
+      // read — Diagnosis 2 (Dec 7, 2026) slices those at one
+      // hour: 24 windows x 3 calls = 72 calls (was 36 under
+      // the 2-hour slicing). The state assertions below are
+      // unchanged: every window failing with a definitive
+      // error leaves the stored state exactly as before.
+      expect(hc.rangeArgs, hasLength(72));
       expect(find.text(heartChartSummaryOnlyMessage), findsOneWidget);
       expect(find.text('24 significant spikes'), findsOneWidget);
     });

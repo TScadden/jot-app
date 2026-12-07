@@ -1293,6 +1293,19 @@ class _HeartScreenState extends State<HeartScreen> {
       // exactly what this load may have just repaired.
       final existing = await _detailStore.readDay(dateStr);
       if (existing != null && existing.isFinal) return;
+      // Diagnosis 2 (Dec 7, 2026): a load that landed
+      // NOTHING never replaces a refillable detail bundle.
+      // The summaryOnly write below would discard the
+      // stored bundle (chart, spike events) for a day this
+      // fetch did not examine at all — and a summaryOnly
+      // verdict is final by rule, so the repair would end
+      // for that day on an empty read. The bundle stands,
+      // refillable, and a later fill retries the day.
+      if (mergedSamples.isEmpty &&
+          existing != null &&
+          existing.needsRefill) {
+        return;
+      }
       if (mergedSamples.isNotEmpty) {
         await _detailStore.writeDetail(
           HeartDayDetail.fromSamples(
