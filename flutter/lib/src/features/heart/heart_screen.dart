@@ -9,6 +9,7 @@ import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/heart_data.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
+import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/features/connections/connections_screen.dart';
 import 'package:tabs_lab/src/features/connections/health_connect_disclosure.dart';
@@ -137,6 +138,12 @@ class HeartScreen extends StatefulWidget {
   /// Instant Load, Dec 6, 2026).
   final HeartDaySeriesStore? seriesStore;
 
+  /// Injectable for tests; defaults to the shared
+  /// [HeartDayDetailStore] — the finalized-day detail store a
+  /// past day paints from with zero Health Connect reads
+  /// (Heart History Cache, Dec 6, 2026).
+  final HeartDayDetailStore? detailStore;
+
   /// Test seam: the date the screen opens on. Production leaves it
   /// null and the screen opens on today, exactly as before.
   final DateTime? initialDate;
@@ -170,6 +177,7 @@ class HeartScreen extends StatefulWidget {
     this.cache,
     this.historyStore,
     this.seriesStore,
+    this.detailStore,
     this.initialDate,
     this.onShowSleep,
     this.staleCaptureTrigger,
@@ -185,6 +193,7 @@ class _HeartScreenState extends State<HeartScreen> {
   late final HeartDataCache _cache;
   late final HealthHistoryStore _store;
   late final HeartDaySeriesStore _seriesStore;
+  late final HeartDayDetailStore _detailStore;
 
   /// Heart Instant Load (Dec 6, 2026) — the overlap a delta
   /// read re-reads behind the day's watermark: small enough to
@@ -344,6 +353,20 @@ class _HeartScreenState extends State<HeartScreen> {
       _data = HeartDayData.fromSamples(series.samples);
       return;
     }
+    // Heart History Cache (Dec 6, 2026) — a finalized day's
+    // stored bundle outranks the summary seed: it carries the
+    // day's real averages, chart buckets, and spike events,
+    // where the seed carries only the summary's fields. A
+    // raw series (above) still supersedes it — the capture
+    // walk may have clean-read the day after the screen
+    // finalized it from a partial fetch.
+    final detail = _detailStore.peekDay(_dateStr);
+    if (detail != null && detail.isDetail) {
+      _data = detail.toDayData();
+      _chartBucketsByDate[_dateStr] = detail.buckets;
+      if (detail.partial) _error = heartPartialMessage;
+      return;
+    }
     final seed = _storeSeedFor(_dateStr, _storeRow);
     if (seed != null) {
       _data = seed;
@@ -446,6 +469,7 @@ class _HeartScreenState extends State<HeartScreen> {
     _cache = widget.cache ?? HeartDataCache.instance;
     _store = widget.historyStore ?? HealthHistoryStore.instance;
     _seriesStore = widget.seriesStore ?? HeartDaySeriesStore.instance;
+    _detailStore = widget.detailStore ?? HeartDayDetailStore.instance;
     _selectedDate = widget.initialDate ?? _now();
     // Instant first paint from local sources (memory): the cache's
     // series, or the history store's summary for the date — the
@@ -461,6 +485,7 @@ class _HeartScreenState extends State<HeartScreen> {
   Future<void> _init() async {
     await _cache.clearIfOwnerMismatch(widget.email);
     await _seriesStore.clearIfOwnerMismatch(widget.email);
+    await _detailStore.clearIfOwnerMismatch(widget.email);
     if (_data == null) {
       await _cache.warmFromDisk(currentEmail: widget.email);
     }
@@ -499,6 +524,23 @@ class _HeartScreenState extends State<HeartScreen> {
     // cold-open paint path — the summary seed never blocks it).
     unawaited(
       _seriesStore.warmFromDisk(currentEmail: widget.email).then((_) {
+        if (!mounted) return;
+        final d = _data;
+        if (d == null || d.storedSummaryOnly || d.samples.isEmpty) {
+          setState(() {
+            _seedFromLocalSources();
+            _lastSyncAt = _effectiveLastSyncAt() ?? _lastSyncAt;
+          });
+        }
+      }),
+    );
+    // Heart History Cache (Dec 6, 2026) — the finalized-day
+    // detail store warms concurrently the same way: when it
+    // lands, a seed-only screen upgrades to the day's stored
+    // bundle (a finalized day's full paint, still with zero
+    // Health Connect reads — _load resolves it locally).
+    unawaited(
+      _detailStore.warmFromDisk(currentEmail: widget.email).then((_) {
         if (!mounted) return;
         final d = _data;
         if (d == null || d.storedSummaryOnly || d.samples.isEmpty) {
@@ -663,7 +705,110 @@ class _HeartScreenState extends State<HeartScreen> {
     // that runs before the warm lands behaves exactly like
     // the pre-package screen, and its terminal persist
     // populates the store for the next open.
-    final series = _seriesStore.peekDay(dateStr);
+    var resolvedSeries = _seriesStore.peekDay(dateStr);
+    // Heart History Cache (Dec 6, 2026) — a PAST day resolves
+    // locally before any Health Connect read is considered
+    // (ACCEPTANCE D1–D3): a complete raw series may sit on
+    // disk unloaded (it supersedes any verdict — the capture
+    // walk may have clean-read the day after the screen
+    // finalized it from a partial fetch), and a finalized
+    // verdict paints with ZERO bridge reads. Today never
+    // resolves here — it keeps the instant-load behavior
+    // (paint from the store, delta sync behind it) and
+    // finalizes when it rolls over.
+    //
+    // The probes obey the doctrine above: memory first
+    // (peek), and a disk probe ONLY when the store is
+    // already warmed AND the date is index-known — i.e. only
+    // on IO the warm already proved, so a slow or wedged
+    // storage layer can never gate this load. An unwarmed
+    // store or an unknown date falls straight through to
+    // the shipped read path with its timing unchanged; the
+    // warm-upgrade re-seed paints the bundle when the warm
+    // lands, and the load's own terminal finalizes the day.
+    if (dateStr != _fmtDate(_now())) {
+      var detail = _detailStore.peekDay(dateStr);
+      // The disk probes await, so a date they engage joins
+      // the in-flight set first: the spinner strip keeps its
+      // timing and a concurrent load for this date joins at
+      // the entry check above. [joinedInFlight] tracks the
+      // join so every exit hands the set back correctly: the
+      // local paints and the complete-series branch remove
+      // it (they return without a read); a fall-through to
+      // the read path leaves it in, and the read path owns
+      // it from there (its own add is a no-op) and removes
+      // it at its terminal, exactly as before this package.
+      var joinedInFlight = false;
+      if (resolvedSeries == null &&
+          _seriesStore.isWarmed &&
+          _seriesStore.hasDay(dateStr)) {
+        _inFlightDates.add(dateStr);
+        joinedInFlight = true;
+        try {
+          resolvedSeries = await _seriesStore.readDay(dateStr);
+        } catch (_) {
+          resolvedSeries = null;
+        }
+      }
+      if ((resolvedSeries == null || !resolvedSeries.complete) &&
+          detail == null &&
+          _detailStore.isWarmed &&
+          _detailStore.hasVerdict(dateStr)) {
+        if (!joinedInFlight) {
+          _inFlightDates.add(dateStr);
+          joinedInFlight = true;
+        }
+        try {
+          detail = await _detailStore.readDay(dateStr);
+        } catch (_) {
+          detail = null;
+        }
+      }
+      if (detail != null &&
+          (resolvedSeries == null || !resolvedSeries.complete)) {
+        if (joinedInFlight) _inFlightDates.remove(dateStr);
+        final resolvedDetail = detail;
+        if (mounted && dateStr == _dateStr) {
+          setState(() {
+            if (resolvedDetail.isDetail) {
+              _data = resolvedDetail.toDayData();
+              _chartBucketsByDate[dateStr] = resolvedDetail.buckets;
+              if (_noReadingsDateStr == dateStr) {
+                _noReadingsDateStr = null;
+              }
+            } else {
+              // summaryOnly: the stored-summary seed stands
+              // (painted at seed time); with no seed the day
+              // is examined-empty — the Juno §1b mark.
+              final seed =
+                  _storeSeedFor(dateStr, _store.peekDay(dateStr));
+              if (seed != null) {
+                _data = seed;
+              } else {
+                _noReadingsDateStr = dateStr;
+              }
+            }
+            if (_failedDateStr == dateStr) _failedDateStr = null;
+            _storeRow = _store.peekDay(dateStr);
+            _lastSyncAt = _effectiveLastSyncAt();
+            // The banner is part of the cached truth: a day
+            // whose source fetch was partial keeps its honest
+            // banner, painted in the same paint as the bundle
+            // (ACCEPTANCE D4).
+            _error =
+                resolvedDetail.partial ? heartPartialMessage : null;
+          });
+        }
+        return;
+      }
+      if (resolvedSeries != null && resolvedSeries.complete) {
+        // The complete-series branch below paints and
+        // returns without touching the in-flight set — hand
+        // it the set clean.
+        if (joinedInFlight) _inFlightDates.remove(dateStr);
+      }
+    }
+    final series = resolvedSeries;
     if (series != null && series.complete) {
       if (mounted && dateStr == _dateStr) {
         setState(() {
@@ -932,6 +1077,24 @@ class _HeartScreenState extends State<HeartScreen> {
               (windowsMissing ?? 0) == 0,
           wasDelta: series != null,
         ));
+        // Heart History Cache (Dec 6, 2026) — a PAST day's
+        // terminal outcome is also its finalization verdict
+        // (ACCEPTANCE B1/B2): the first completed fetch of a
+        // finished day is the day's last fetch. `raw` here is
+        // the merged series this load applied (delta reads
+        // merge over the local series first), so the bundle
+        // is computed from exactly what the read path painted.
+        if (dateStr != _fmtDate(_now())) {
+          unawaited(_finalizePastDayAfterLoad(
+            dateStr: dateStr,
+            mergedSamples: raw,
+            hardFailed: hardFailed,
+            partial: partialCode != null || (windowsMissing ?? 0) > 0,
+            clean: errCode == null &&
+                partialCode == null &&
+                (windowsMissing ?? 0) == 0,
+          ));
+        }
       }
       // Real samples landed for the date: chart aggregates
       // stand down (ACCEPTANCE D2).
@@ -1062,6 +1225,51 @@ class _HeartScreenState extends State<HeartScreen> {
       }
     } catch (_) {
       // The read paths remain the fallback, exactly as before.
+    }
+  }
+
+  /// Heart History Cache (Dec 6, 2026) — records a past day's
+  /// finalization verdict from its terminal load outcome
+  /// (ACCEPTANCE B1). The discipline mirrors the backfill's:
+  /// a hard failure is never a verdict; samples landed
+  /// (clean or partial) finalize a detail bundle computed
+  /// from the merged series this load applied; an empty
+  /// landing finalizes summary-only only when the read was
+  /// clean (an examined-empty day) or a stored summary stands
+  /// behind the day; a partial-empty landing with nothing
+  /// behind it records nothing — its unread windows may hold
+  /// the day's data, and the next open retries. Best-effort:
+  /// losing a finalization costs a re-read on the next open,
+  /// never the day's data.
+  Future<void> _finalizePastDayAfterLoad({
+    required String dateStr,
+    required List<HrSample> mergedSamples,
+    required bool hardFailed,
+    required bool partial,
+    required bool clean,
+  }) async {
+    try {
+      if (hardFailed) return;
+      if (await _detailStore.readDay(dateStr) != null) return;
+      if (mergedSamples.isNotEmpty) {
+        await _detailStore.writeDetail(
+          HeartDayDetail.fromSamples(
+            dateStr: dateStr,
+            samples: mergedSamples,
+            partial: partial,
+          ),
+          ownerEmail: widget.email,
+        );
+      } else if (clean ||
+          _storeSeedFor(dateStr, _store.peekDay(dateStr)) != null) {
+        await _detailStore.writeDetail(
+          HeartDayDetail.summaryOnly(dateStr: dateStr, partial: partial),
+          ownerEmail: widget.email,
+        );
+      }
+    } catch (_) {
+      // Finalization is a serving optimization; the read
+      // paths remain the fallback, exactly as before.
     }
   }
 

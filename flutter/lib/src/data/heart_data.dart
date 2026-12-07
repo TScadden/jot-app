@@ -18,6 +18,61 @@ const String heartScreenFixMarker = 'heartScreenFixV1';
 /// persist, so it cannot be tree-shaken out.
 const String heartInstantLoadMarker = 'heart_instant_load_v1';
 
+/// Ship marker (Heart History Cache, Dec 6, 2026) — the string
+/// the ship gate greps for in every ABI's libapp.so to prove
+/// the finalized-day detail cache (per-day paint bundles,
+/// summary-only verdicts, backfill) is in the built AAB.
+/// REFERENCED from reachable code — heart_day_detail_store.dart
+/// writes it as the persisted files' format tag on every
+/// persist, so it cannot be tree-shaken out.
+const String heartHistoryCacheMarker = 'heart_history_cache_v1';
+
+/// Minute buckets computed from a day's valid raw samples in
+/// Dart (Heart History Cache, Dec 6, 2026): per wall-clock
+/// minute, the samples' own average / min / max — the same
+/// statistics Health Connect's aggregate API returns for the
+/// same samples (the readHrMinuteAggregates bridge read),
+/// grouped here so a finalized day's chart series can be
+/// stored without keeping the raw samples. A minute with no
+/// valid sample produces no bucket; no value is invented.
+List<HrMinuteBucket> hrMinuteBucketsFromSamples(
+    List<HrSample> samples) {
+  final valid = validHrSamples(samples);
+  final out = <HrMinuteBucket>[];
+  var minuteStart = -1;
+  var sum = 0;
+  var count = 0;
+  var minBpm = 0;
+  var maxBpm = 0;
+  void flush() {
+    if (count == 0) return;
+    out.add(HrMinuteBucket(
+      timeMs: minuteStart,
+      avgBpm: sum / count,
+      minBpm: minBpm,
+      maxBpm: maxBpm,
+    ));
+  }
+
+  for (final s in valid) {
+    final m = s.timeMs - (s.timeMs % 60000);
+    if (m != minuteStart) {
+      flush();
+      minuteStart = m;
+      sum = 0;
+      count = 0;
+      minBpm = s.bpm;
+      maxBpm = s.bpm;
+    }
+    sum += s.bpm;
+    count++;
+    if (s.bpm < minBpm) minBpm = s.bpm;
+    if (s.bpm > maxBpm) maxBpm = s.bpm;
+  }
+  flush();
+  return out;
+}
+
 /// Chart points synthesized from Health Connect minute
 /// aggregates (Heart Instant Load, Dec 6, 2026): per bucket,
 /// the average at the bucket start, then the bucket max, then
@@ -422,6 +477,17 @@ class HeartDayData {
   final int? storedMinutesOver120;
   final int? storedRestingHrBpm;
 
+  /// Heart History Cache (Dec 6, 2026): true when this data was
+  /// built from a finalized day's stored detail bundle
+  /// (HeartDayDetailStore) — the day's one completed fetch was
+  /// computed into stored values (summaries, spikes card, spike
+  /// events) and the raw series was not kept, so [samples] is
+  /// empty while every value is EXAMINED data from that read.
+  /// Spike Review renders the bundle's stored events for such
+  /// a day instead of re-deriving events from samples it does
+  /// not have.
+  final bool finalizedDetail;
+
   const HeartDayData({
     required this.samples,
     required this.awakeAvg,
@@ -436,6 +502,7 @@ class HeartDayData {
     this.storedMinutesOver100,
     this.storedMinutesOver120,
     this.storedRestingHrBpm,
+    this.finalizedDetail = false,
   });
 
   factory HeartDayData.fromSamples(List<HrSample> raw) {
@@ -540,7 +607,7 @@ class HeartDayData {
   /// stored count is an unexamined day, whatever the reason the
   /// series is empty, and backs no zero-spike or load-level claim.
   bool get hasExaminedSpikeData =>
-      samples.isNotEmpty || storedSpikeCount != null;
+      samples.isNotEmpty || storedSpikeCount != null || finalizedDetail;
 
   static const empty = HeartDayData(
     samples: [],
