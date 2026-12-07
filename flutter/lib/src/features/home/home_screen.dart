@@ -2607,6 +2607,23 @@ class _HomeScreenState extends State<HomeScreen>
     // this future, the counters load, the feeling load, and the
     // vitals log-count all share ONE network request.
     final streakFuture = _healthRepo.loadStreak();
+    // Streak open-paint fix (Dec 6, 2026): the app-open settlement
+    // starts off THIS pull's landing — not at this load's tail,
+    // where it used to sit behind the Health Connect probe +
+    // vitals awaits below. That sequencing starved the settled
+    // write (the pill flame's lit flag is written on a plain open
+    // ONLY by the settlement) for the whole length of any HC
+    // stall: the founder's open showed the cached counters with
+    // the flame grey until he navigated to the streak screen —
+    // whose tap path starts this same settle directly — and back.
+    // The settle runs its own gated record pull and is fail-soft
+    // end to end; the terminal block below still reads the pull
+    // for the provisional apply, and its _streakSettleLanded
+    // guards arbitrate the two writers in either landing order.
+    unawaited(streakFuture.then((_) {
+      _streakSettle = _settleStreakWithEngine();
+      unawaited(_streakSettle!);
+    }));
     final hc = _healthRepo.hc;
     // Round 23 — track the full status enum, not just connected/not.
     // Phase 2 PR-2 — the status now comes from ONE
@@ -2700,11 +2717,12 @@ class _HomeScreenState extends State<HomeScreen>
     // engine is NEVER awaited here: its store is a real platform
     // channel, and awaiting real I/O in this path stalls every
     // fake-async-driven flow (the harness deadlock lesson). The
-    // settle future is kept in [_streakSettle] so the streak
-    // screen's tap target can await the SAME settle instead of
-    // ever evaluating on its own. See [_settleStreakWithEngine].
-    _streakSettle = _settleStreakWithEngine();
-    unawaited(_streakSettle!);
+    // settle itself was started off the streak pull's landing at
+    // the top of this load (Dec 6, 2026 open-paint fix — it no
+    // longer waits for the Health Connect chain above); its
+    // future is kept in [_streakSettle] so the streak screen's
+    // tap target can await the SAME settle instead of ever
+    // evaluating on its own. See [_settleStreakWithEngine].
     final cache = HomeDataCache.instance;
     // C-02a — a FAILED streak pull (succeeded: false) is not data:
     // its nulls must not overwrite the cached streak (the cache's
