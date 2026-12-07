@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert' show utf8;
+import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart'
@@ -2197,6 +2198,18 @@ class HealthConnectService {
   ///
   /// [clock] is injectable so budget behaviour is testable on a
   /// fake clock; production callers leave it null (wall clock).
+  ///
+  /// Heart Instant Load (Dec 6, 2026) — DELTA READS: [fromMs] /
+  /// [untilMs] bound the read to a span of the day (the span
+  /// since the day-series store's watermark, plus overlap).
+  /// The span is sliced into the same ≤2-hour windows with the
+  /// same per-window timeout, half-window retry, budget, and
+  /// terminal classification; the ledger's total is the span's
+  /// slice count. The outcome's `coveredThroughMs` reports the
+  /// end of the longest clean prefix of the span — the bound a
+  /// watermark may honestly advance to. With both bounds null
+  /// the read is the original full-day read, window for window
+  /// (clock-hour boundaries, DateTime-constructed).
   Future<HcReadOutcome<List<HrSample>>> readHrDayChunked({
     required DateTime day,
     void Function(List<HrSample> accumulated, HrWindowLedger ledger)?
@@ -2204,6 +2217,8 @@ class HealthConnectService {
     Duration windowTimeout = chunkedWindowTimeout,
     Duration budget = chunkedDayBudget,
     DateTime Function()? clock,
+    int? fromMs,
+    int? untilMs,
   }) async {
     final now = clock ?? DateTime.now;
     final startedAt = now();
@@ -2218,8 +2233,70 @@ class HealthConnectService {
     var missingWindows = 0;
     var anyHourLanded = false;
 
+    // The read's slices and their retry halves. The unbounded
+    // read reproduces the original 12 clock-hour windows
+    // exactly (DateTime-constructed, so a DST day keeps its
+    // calendar shape); a bounded (delta) read slices its span
+    // into ≤2-hour windows from the span start, halves split
+    // at the slice midpoint.
+    final dayStartMs =
+        DateTime(day.year, day.month, day.day).millisecondsSinceEpoch;
+    final dayEndMs = DateTime(day.year, day.month, day.day + 1)
+        .millisecondsSinceEpoch;
+    final rangeStartMs =
+        math.max(dayStartMs, fromMs ?? dayStartMs);
+    final rangeEndMs = math.min(dayEndMs, untilMs ?? dayEndMs);
+    final slices = <(int, int)>[];
+    final sliceHalves = <List<(int, int)>>[];
+    if (fromMs == null && untilMs == null) {
+      for (var h = 0; h < 24; h += 2) {
+        slices.add((
+          DateTime(day.year, day.month, day.day, h)
+              .millisecondsSinceEpoch,
+          DateTime(day.year, day.month, day.day, h + 2)
+              .millisecondsSinceEpoch,
+        ));
+        sliceHalves.add([
+          (
+            DateTime(day.year, day.month, day.day, h)
+                .millisecondsSinceEpoch,
+            DateTime(day.year, day.month, day.day, h + 1)
+                .millisecondsSinceEpoch,
+          ),
+          (
+            DateTime(day.year, day.month, day.day, h + 1)
+                .millisecondsSinceEpoch,
+            DateTime(day.year, day.month, day.day, h + 2)
+                .millisecondsSinceEpoch,
+          ),
+        ]);
+      }
+    } else {
+      var s = rangeStartMs;
+      while (s < rangeEndMs) {
+        final e = math.min(s + 2 * 3600 * 1000, rangeEndMs);
+        slices.add((s, e));
+        final mid = s + (e - s) ~/ 2;
+        sliceHalves.add([(s, mid), (mid, e)]);
+        s = e;
+      }
+    }
+
+    if (slices.isEmpty) {
+      // A delta whose span is already covered: nothing to
+      // read, clean by construction.
+      return HcReadOutcome<List<HrSample>>(
+        value: const [],
+        windowsTotal: 0,
+        windowsLanded: 0,
+        windowsMissing: 0,
+        elapsedMs: elapsedMs(),
+        coveredThroughMs: rangeStartMs,
+      );
+    }
+
     HrWindowLedger ledger() => HrWindowLedger(
-          total: 12,
+          total: slices.length,
           landed: landedWindows,
           missing: missingWindows,
           elapsedMs: elapsedMs(),
@@ -2260,36 +2337,39 @@ class HealthConnectService {
       }
     }
 
-    for (var h = 0; h < 24; h += 2) {
+    // The clean-prefix coverage bound: advances across a
+    // slice only while every slice so far landed fully clean
+    // (directly or via both halves). The first miss closes the
+    // prefix for good — a later clean slice does not extend
+    // coverage past a hole.
+    var coveredThrough = rangeStartMs;
+    var prefixOpen = true;
+
+    for (var i = 0; i < slices.length; i++) {
       if (budgetSpent()) {
-        // Budget end: every unread window is missing; the read
+        // Budget end: every unread slice is missing; the read
         // finalizes with what landed (partial, never a hang).
-        missingWindows += (24 - h) ~/ 2;
+        missingWindows += slices.length - i;
         break;
       }
-      final windowStart = DateTime(day.year, day.month, day.day, h);
-      final windowEnd = DateTime(day.year, day.month, day.day, h + 2);
-      final outcome = await readWindow(windowStart.millisecondsSinceEpoch,
-          windowEnd.millisecondsSinceEpoch);
+      final (windowStartMs, windowEndMs) = slices[i];
+      final outcome = await readWindow(windowStartMs, windowEndMs);
+      var sliceLanded = false;
       if (clean(outcome)) {
         landedWindows++;
+        sliceLanded = true;
         accumulated.addAll(outcome.value);
       } else {
         noteSignals(outcome);
-        // Retry once as two 1-hour half-windows.
+        // Retry once as two half-windows.
         var windowMissing = false;
-        for (var half = 0; half < 2; half++) {
+        for (final (halfStartMs, halfEndMs) in sliceHalves[i]) {
           if (budgetSpent()) {
             windowMissing = true;
             break;
           }
-          final halfStart =
-              DateTime(day.year, day.month, day.day, h + half);
-          final halfEnd =
-              DateTime(day.year, day.month, day.day, h + half + 1);
-          final halfOutcome = await readWindow(
-              halfStart.millisecondsSinceEpoch,
-              halfEnd.millisecondsSinceEpoch);
+          final halfOutcome =
+              await readWindow(halfStartMs, halfEndMs);
           if (clean(halfOutcome)) {
             anyHourLanded = true;
             accumulated.addAll(halfOutcome.value);
@@ -2302,7 +2382,13 @@ class HealthConnectService {
           missingWindows++;
         } else {
           landedWindows++;
+          sliceLanded = true;
         }
+      }
+      if (sliceLanded && prefixOpen) {
+        coveredThrough = windowEndMs;
+      } else if (!sliceLanded) {
+        prefixOpen = false;
       }
       accumulated.sort((a, b) => a.timeMs.compareTo(b.timeMs));
       onProgress?.call(List.unmodifiable(accumulated), ledger());
@@ -2320,10 +2406,11 @@ class HealthConnectService {
           errorCode: errorCode,
           partialCode: partialCode,
           errorDetails: errorDetails,
-          windowsTotal: 12,
+          windowsTotal: slices.length,
           windowsLanded: landedWindows,
           windowsMissing: missingWindows,
           elapsedMs: elapsed,
+          coveredThroughMs: coveredThrough,
         );
     if (missingWindows == 0) {
       // Clean — including a clean zero-sample (honestly-empty) day.
@@ -2347,6 +2434,69 @@ class HealthConnectService {
     // No window ever answered and no signal was recorded: the
     // budget alone stopped the read.
     return terminal(errorCode: 'READ_TIMEOUT');
+  }
+
+  /// Heart Instant Load (Dec 6, 2026) — the query-layer
+  /// aggregate read: one channel call returns Health Connect's
+  /// own 1-minute BPM_AVG / BPM_MIN / BPM_MAX buckets for
+  /// [startMs, endMs) via the bridge's
+  /// `readHrMinuteAggregates` (aggregateGroupByDuration), in
+  /// place of ~37k raw samples for a day. CHART-ONLY (see
+  /// [HrMinuteBucket]): the Heart screen paints the pattern
+  /// chart from these buckets while a day has no local raw
+  /// series; no card value or spike figure is ever derived
+  /// from them. Failures ride the outcome exactly like the
+  /// range core's.
+  ///
+  /// NO Dart-side timeout on this call, deliberately: its only
+  /// caller fires it as a background enhancement, so a wedged
+  /// bridge strands a future and nothing else — the buckets
+  /// simply never paint and the raw read governs (the
+  /// dailyScoreWorkState precedent). A .timeout would strand
+  /// a 30 s timer behind every call whose channel never
+  /// answers. The native side is a single aggregate query —
+  /// it answers or throws; it does not paginate.
+  Future<HcReadOutcome<List<HrMinuteBucket>>> readHrMinuteAggregates({
+    required int startMs,
+    required int endMs,
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<dynamic>(
+          'readHrMinuteAggregates', {'startMs': startMs, 'endMs': endMs});
+      final out = <HrMinuteBucket>[];
+      if (raw is List) {
+        for (final item in raw) {
+          if (item is Map) {
+            final t = item['t'];
+            final avg = item['avg'];
+            final min = item['min'];
+            final max = item['max'];
+            if (t is num && avg is num && min is num && max is num) {
+              // A bucket whose stats are not positive is a
+              // failed-read artifact, never charted (the
+              // biometric zero rule, applied at the boundary).
+              if (avg > 0 && min > 0 && max > 0) {
+                out.add(HrMinuteBucket(
+                  timeMs: t.toInt(),
+                  avgBpm: avg.toDouble(),
+                  minBpm: min.toInt(),
+                  maxBpm: max.toInt(),
+                ));
+              }
+            }
+          }
+        }
+      }
+      out.sort((a, b) => a.timeMs.compareTo(b.timeMs));
+      return HcReadOutcome(value: out);
+    } on PlatformException catch (e) {
+      _notePlatformError(e);
+      return HcReadOutcome(
+          value: const [], errorCode: e.code, errorDetails: _detailsOf(e));
+    } on MissingPluginException {
+      _noteReadError('NO_CHANNEL');
+      return HcReadOutcome(value: const [], errorCode: 'NO_CHANNEL');
+    }
   }
 
   /// Round 48 — CSV export hand-off (native `exportMetricsCsvAsync`):
@@ -2784,6 +2934,15 @@ class HcReadOutcome<T> {
   final int? windowsMissing;
   final int? elapsedMs;
 
+  /// Chunked day-reader (Heart Instant Load, Dec 6, 2026) —
+  /// the end of the longest CLEAN prefix of the read's range,
+  /// as epoch ms: every sample with a timestamp in
+  /// [range start, coveredThroughMs) was read and landed. The
+  /// day-series store advances a day's watermark to exactly
+  /// this bound after a delta read — never past a window that
+  /// did not land clean. Null on non-chunked reads.
+  final int? coveredThroughMs;
+
   const HcReadOutcome({
     required this.value,
     this.errorCode,
@@ -2793,6 +2952,7 @@ class HcReadOutcome<T> {
     this.windowsLanded,
     this.windowsMissing,
     this.elapsedMs,
+    this.coveredThroughMs,
   });
 
   bool get failed => errorCode != null;

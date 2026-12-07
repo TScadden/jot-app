@@ -421,6 +421,11 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 call.argument<Number>("endMs")?.toLong(),
                 result
             )
+            "readHrMinuteAggregates" -> readHrMinuteAggregates(
+                call.argument<Number>("startMs")?.toLong(),
+                call.argument<Number>("endMs")?.toLong(),
+                result
+            )
             "exportCsvFile" -> exportCsvFile(
                 call.argument<String>("fileName"),
                 call.argument<String>("content"),
@@ -2679,6 +2684,65 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 )
             } catch (e: Exception) {
                 result.error("HR_SAMPLES_READ_FAILED", "Could not read heart rate samples.", hcErrorDetails(e))
+            }
+        }
+    }
+
+    /// Heart Instant Load (Dec 6, 2026) — the query-layer
+    /// aggregate sibling of [readHrSamplesRange]: Health
+    /// Connect's own 1-minute BPM_AVG / BPM_MIN / BPM_MAX
+    /// buckets for [startMs, endMs) via aggregateGroupByDuration
+    /// (the readRestingHrHistory pattern), instead of every raw
+    /// sample in the span. Dart shape: [{t, avg, min, max}] —
+    /// buckets with no data are omitted. CHART-ONLY on the Dart
+    /// side: no card value or spike figure is ever derived from
+    /// these buckets. Aggregates span all data origins (the API
+    /// offers no origin filter); the raw path's mock-record
+    /// exclusion does not apply here, which is one more reason
+    /// the buckets never feed a number the user reads as a
+    /// measurement.
+    private fun readHrMinuteAggregates(startMs: Long?, endMs: Long?, result: MethodChannel.Result) {
+        val client = hcClientOrError(result) ?: return
+        if (startMs == null || endMs == null || endMs <= startMs) {
+            result.error("HR_AGGREGATES_READ_FAILED", "Could not read heart rate aggregates.", "invalid range")
+            return
+        }
+        engineScope.launch {
+            try {
+                val start = Instant.ofEpochMilli(startMs)
+                val end = Instant.ofEpochMilli(endMs)
+                val agg = client.aggregateGroupByDuration(
+                    AggregateGroupByDurationRequest(
+                        metrics = setOf(
+                            HeartRateRecord.BPM_AVG,
+                            HeartRateRecord.BPM_MIN,
+                            HeartRateRecord.BPM_MAX
+                        ),
+                        timeRangeFilter = TimeRangeFilter.between(start, end),
+                        timeRangeSlicer = Duration.ofMinutes(1)
+                    )
+                )
+                val buckets = mutableListOf<Map<String, Any>>()
+                agg.forEach { bucket ->
+                    val avg = bucket.result[HeartRateRecord.BPM_AVG]
+                    val min = bucket.result[HeartRateRecord.BPM_MIN]
+                    val max = bucket.result[HeartRateRecord.BPM_MAX]
+                    if (avg != null && min != null && max != null &&
+                        avg > 0 && min > 0 && max > 0
+                    ) {
+                        buckets.add(
+                            mapOf(
+                                "t" to bucket.startTime.toEpochMilli(),
+                                "avg" to avg,
+                                "min" to min,
+                                "max" to max
+                            )
+                        )
+                    }
+                }
+                result.success(buckets.sortedBy { it["t"] as Long })
+            } catch (e: Exception) {
+                result.error("HR_AGGREGATES_READ_FAILED", "Could not read heart rate aggregates.", hcErrorDetails(e))
             }
         }
     }

@@ -15,6 +15,7 @@ import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart'
     show HistoryMetric;
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/workout_sync.dart';
 import 'package:tabs_lab/src/data/progress_report.dart'
     show DataSourceStatus, deriveMetricStatus;
@@ -247,6 +248,7 @@ class HealthHistorySync {
         _biometricsSync = DailyBiometricsSync.instance,
         _workoutSync = WorkoutSyncService.instance,
         _coverage = HcCoverageStore.instance,
+        _seriesStore = HeartDaySeriesStore.instance,
         _readTimeout = HealthConnectService.readTimeout;
 
   /// Injectable for tests / WS2 wiring. [readTimeoutOverride]
@@ -273,6 +275,7 @@ class HealthHistorySync {
     DailyBiometricsSync? biometricsSync,
     WorkoutSyncService? workoutSync,
     HcCoverageStore? coverageStore,
+    HeartDaySeriesStore? seriesStore,
   }) =>
       HealthHistorySync._(
           hc ?? HealthConnectService(),
@@ -282,7 +285,8 @@ class HealthHistorySync {
           scoreSync,
           biometricsSync,
           workoutSync,
-          coverageStore ?? HcCoverageStore.instance);
+          coverageStore ?? HcCoverageStore.instance,
+          seriesStore ?? HeartDaySeriesStore.instance);
 
   HealthHistorySync._(
       this._hc,
@@ -292,7 +296,8 @@ class HealthHistorySync {
       this._scoreSync,
       this._biometricsSync,
       this._workoutSync,
-      this._coverage);
+      this._coverage,
+      this._seriesStore);
 
   HealthConnectService _hc;
   HealthHistoryStore _store;
@@ -303,6 +308,13 @@ class HealthHistorySync {
   /// deps; the shared instance and production wiring use
   /// [HcCoverageStore.instance].
   HcCoverageStore _coverage;
+
+  /// The per-day raw-series store (Heart Instant Load,
+  /// Dec 6, 2026): the spike walk persists every CLEAN day's
+  /// series here as it lands, so the Heart screen's common
+  /// open is a pure local read. Injectable like the other
+  /// deps; production uses [HeartDaySeriesStore.instance].
+  HeartDaySeriesStore _seriesStore;
 
   /// The Daily Score server-sync hook handed to the post-capture
   /// engine run (see the factory doc). Null = sync off.
@@ -896,6 +908,19 @@ class HealthHistorySync {
         } catch (_) {}
       }
       unawaited(_coverage.warmFromDisk(currentEmail: historyOwner));
+      // Heart Instant Load (Dec 6, 2026): the day-series store
+      // warms and owner-guards alongside the coverage store —
+      // the walk below persists clean days' series into it.
+      final seriesOwner = _seriesStore.ownerEmail;
+      if (seriesOwner != null &&
+          historyOwner != null &&
+          seriesOwner != historyOwner) {
+        try {
+          await _seriesStore.clearIfOwnerMismatch(historyOwner);
+        } catch (_) {}
+      }
+      unawaited(
+          _seriesStore.warmFromDisk(currentEmail: historyOwner));
       final coverageMarks = _coverage.marks;
       int sweepFor(String type) => hcCoverageSweepDays(
             type,
@@ -1635,6 +1660,32 @@ class HealthHistorySync {
               type: 'spikeCounts',
               readAtMs: nowMs,
               now: now,
+            );
+          } catch (_) {}
+          // Heart Instant Load (Dec 6, 2026): the walk just
+          // paid a full clean read of this day — KEEP the
+          // series. Before this, the samples were discarded
+          // here and every later Heart-screen open re-read the
+          // day from zero (EVIDENCE.md §2). Coverage: a past
+          // day is complete at its day end; today's coverage
+          // caps at the read's own moment (samples cannot
+          // exist in the future; later same-day backfill is
+          // re-read by the next pass, as before). A persist
+          // failure loses only the speed-up, never the day.
+          try {
+            final dayEndMs = DateTime(day.year, day.month, day.day + 1)
+                .millisecondsSinceEpoch;
+            final isToday = dateStr == todayStr;
+            final readCoverage =
+                dayOutcome.coveredThroughMs ?? dayEndMs;
+            await _seriesStore.writeDay(
+              dateStr: dateStr,
+              samples: dayOutcome.value,
+              coveredThroughMs: isToday
+                  ? (readCoverage < nowMs ? readCoverage : nowMs)
+                  : dayEndMs,
+              complete: !isToday,
+              ownerEmail: _store.ownerEmail,
             );
           } catch (_) {}
         }
