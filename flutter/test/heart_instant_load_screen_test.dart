@@ -282,11 +282,22 @@ void main() {
         'C2: today with a stale watermark reads ONLY the delta '
         'span and advances the watermark', (tester) async {
       final nowReal = DateTime.now();
-      final today = DateTime(nowReal.year, nowReal.month, nowReal.day);
-      final tStr = _ds(today);
-      final samples = _daySamples(today);
       final coveredBefore =
           nowReal.millisecondsSinceEpoch - 2 * 3600 * 1000; // 2h ago
+      // The fixture day is the calendar day containing the stale
+      // watermark. Early in a local day (and in UTC CI runners)
+      // "2h ago" falls on the previous calendar day; the scenario
+      // is about the watermark's own day either way, so the
+      // screen's injected "today" is that day. (Gate delta,
+      // VC 100248: this test and the C-1 test below failed the
+      // TEMP CI Test step under TZ=UTC while passing under
+      // TZ=America/Denver.)
+      final coveredDay =
+          DateTime.fromMillisecondsSinceEpoch(coveredBefore);
+      final today =
+          DateTime(coveredDay.year, coveredDay.month, coveredDay.day);
+      final tStr = _ds(today);
+      final samples = _daySamples(today);
       final fs = _MemSeriesFs();
       final seriesStore = fs.newStore();
       await seriesStore.writeDay(
@@ -334,11 +345,29 @@ void main() {
         'keeps the series paint — partial line, never the §1 '
         'stale state, never summary-only', (tester) async {
       final nowReal = DateTime.now();
-      final today = DateTime(nowReal.year, nowReal.month, nowReal.day);
+      final rawCoveredBefore =
+          nowReal.millisecondsSinceEpoch - 2 * 3600 * 1000; // 2h ago
+      // Fixture day = the watermark's calendar day (see the C2
+      // test above for why; TZ-hermetic gate delta, VC 100248).
+      final coveredDay =
+          DateTime.fromMillisecondsSinceEpoch(rawCoveredBefore);
+      final today =
+          DateTime(coveredDay.year, coveredDay.month, coveredDay.day);
+      // The reader clamps a day's delta read at the day end, so
+      // the partial shape (one slice lands, the next fails) needs
+      // the in-day span to hold two slices: cap the watermark at
+      // day end − 2h30m. Only binds when "2h ago" lands in the
+      // day's last 2.5 hours (e.g. a UTC runner just after
+      // midnight); the Denver-afternoon shape is untouched.
+      final dayEndMs =
+          DateTime(today.year, today.month, today.day + 1)
+              .millisecondsSinceEpoch;
+      final latestCovered = dayEndMs - (2 * 3600 + 30 * 60) * 1000;
+      final coveredBefore = rawCoveredBefore < latestCovered
+          ? rawCoveredBefore
+          : latestCovered;
       final tStr = _ds(today);
       final allSamples = _daySamples(today);
-      final coveredBefore =
-          nowReal.millisecondsSinceEpoch - 2 * 3600 * 1000; // 2h ago
       // The base series ends 30 min before the watermark (the
       // watch was off at the seam), so the delta span holds NO
       // fixture samples at all: its landed slice is honestly
