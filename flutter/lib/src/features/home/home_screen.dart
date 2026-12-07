@@ -35,6 +35,7 @@ import 'package:tabs_lab/src/data/streak_store.dart';
 import 'package:tabs_lab/src/data/summary_completeness.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
+import 'package:tabs_lab/src/data/water_store.dart';
 import 'package:tabs_lab/src/features/home/friend_streak_goes_up_presenter.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_entry_screen.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_models.dart';
@@ -1579,13 +1580,17 @@ class _HomeScreenState extends State<HomeScreen>
       _deriveIntakeState(entries);
       if (presets.seedLabelPending &&
           _intakeCategoryId != null &&
-          _intakeTotals != null) {
+          _intakeTotals != null &&
+          WaterStore.instance.featureEnabled) {
         // Vera C3 — R4: the seed label renders at the seed's FIRST
         // PRESENTATION, which is only proven now: the pull landed,
-        // Hydration resolved, and the derivation succeeded, so the
-        // card below actually presents the seeds. The stored flag
-        // flips only here, so it never renders again — and a first
-        // load that missed above leaves it pending, unconsumed.
+        // Hydration resolved, the derivation succeeded, AND a water
+        // goal is in effect (the Dec 6, 2026 Home gate — without a
+        // goal the card does not present, so the label must not be
+        // consumed), so the card below actually presents the seeds.
+        // The stored flag flips only here, so it never renders
+        // again — and a first load that missed above leaves it
+        // pending, unconsumed.
         _intakeSeedLabelVisible = true;
         unawaited(_intakeSettings.markSeedLabelShown());
       }
@@ -4564,25 +4569,41 @@ class _HomeScreenState extends State<HomeScreen>
             // until a goal is set or a drink is logged (D7).
             const WaterSummaryRow(),
             // Salt & water card (stagger 3): rendered only once the
-            // Hydration category resolves BY NAME, as before.
-            if (_intakeCategoryId != null && _intakeTotals != null)
-              StaggeredEntrance(
-                index: 3,
-                child: IntakeCard(
-                  todayEntries: _intakeTodayEntries,
-                  totals: _intakeTotals!,
-                  targets: _intakeTargetsToday,
-                  presets: _intakePresets,
-                  showSeedLabel: _intakeSeedLabelVisible,
-                  lastLoggedEntryId: _intakeLastEntryId,
-                  onQuickAdd: (kind) => unawaited(_onIntakeQuickAdd(kind)),
-                  onOpenEditor: () => unawaited(_openIntakeEditor()),
-                  onEditEntry: (entry) =>
-                      unawaited(_openIntakeEditor(entry: entry)),
-                  onUndo: () => unawaited(_undoLastIntake()),
-                  onOpenTargets: () => unawaited(_openIntakeTargets()),
-                ),
-              ),
+            // Hydration category resolves BY NAME, as before, AND
+            // only while a water goal is in effect — the goal is
+            // the switch for every Home water surface (founder,
+            // Dec 6, 2026). The gate reads the same predicate the
+            // summary row uses, [WaterStore.featureEnabled], off
+            // the same listenable, so set/clear transitions land
+            // live on a mounted Home.
+            ListenableBuilder(
+              listenable: WaterStore.instance,
+              builder: (context, _) {
+                if (_intakeCategoryId == null ||
+                    _intakeTotals == null ||
+                    !WaterStore.instance.featureEnabled) {
+                  return const SizedBox.shrink();
+                }
+                return StaggeredEntrance(
+                  index: 3,
+                  child: IntakeCard(
+                    todayEntries: _intakeTodayEntries,
+                    totals: _intakeTotals!,
+                    targets: _intakeTargetsToday,
+                    presets: _intakePresets,
+                    showSeedLabel: _intakeSeedLabelVisible,
+                    lastLoggedEntryId: _intakeLastEntryId,
+                    onQuickAdd: (kind) =>
+                        unawaited(_onIntakeQuickAdd(kind)),
+                    onOpenEditor: () => unawaited(_openIntakeEditor()),
+                    onEditEntry: (entry) =>
+                        unawaited(_openIntakeEditor(entry: entry)),
+                    onUndo: () => unawaited(_undoLastIntake()),
+                    onOpenTargets: () => unawaited(_openIntakeTargets()),
+                  ),
+                );
+              },
+            ),
             StaggeredEntrance(
               index: 4,
               child: WeeklySnapshotCard(
