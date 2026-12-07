@@ -6,6 +6,7 @@ import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 import 'report_share_flow.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// The navigator the root presenter presents through: wired as
 /// `MaterialApp.navigatorKey` by the app root, so the presenter's
@@ -168,7 +169,7 @@ class _ReportGenerationPresenterState
     // user's current screen, then marked seen so the held
     // outcome is not re-surfaced.
     ScaffoldMessenger.of(navContext).showSnackBar(
-      SnackBar(content: Text(failed.message)),
+      SnackBar(duration: kAppSnackBarDuration, content: Text(failed.message)),
     );
     widget.service.markFailureSeen();
   }

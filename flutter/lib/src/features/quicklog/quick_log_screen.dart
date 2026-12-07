@@ -21,6 +21,7 @@ import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// Round 19 — the Quick Log screen (the log tab — pencil icon in the
 /// bottom dock). A faithful Flutter port of native `QuickLogScreen.kt`
@@ -698,7 +699,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         _manualController.clear();
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Entry logged · $_todayCount today')),
+        SnackBar(duration: kAppSnackBarDuration, content: Text('Entry logged · $_todayCount today')),
       );
     } catch (_) {
       if (!mounted) return;
@@ -728,7 +729,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Couldn't log that entry — try again.")),
+        const SnackBar(duration: kAppSnackBarDuration, content: Text("Couldn't log that entry — try again.")),
       );
       return;
     }
@@ -755,11 +756,11 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         'method': AnalyticsQuickLogMethod.template.wireName,
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Entry logged · $_todayCount today')),
+        SnackBar(duration: kAppSnackBarDuration, content: Text('Entry logged · $_todayCount today')),
       );
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Couldn't log that entry — try again.")),
+        const SnackBar(duration: kAppSnackBarDuration, content: Text("Couldn't log that entry — try again.")),
       );
     }
   }
@@ -782,7 +783,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     } on VoiceInputException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.message)));
+          .showSnackBar(SnackBar(duration: kAppSnackBarDuration, content: Text(e.message)));
     }
   }
 
@@ -889,10 +890,10 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       await _refresh();
       if (!mounted) return;
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Added "$name"')));
+          .showSnackBar(SnackBar(duration: kAppSnackBarDuration, content: Text('Added "$name"')));
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Couldn't add that category.")),
+        const SnackBar(duration: kAppSnackBarDuration, content: Text("Couldn't add that category.")),
       );
     }
   }
@@ -948,10 +949,10 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       await _refresh();
       if (!mounted) return;
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Deleted "${cat.name}"')));
+          .showSnackBar(SnackBar(duration: kAppSnackBarDuration, content: Text('Deleted "${cat.name}"')));
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Couldn't delete that category.")),
+        const SnackBar(duration: kAppSnackBarDuration, content: Text("Couldn't delete that category.")),
       );
     }
   }

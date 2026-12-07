@@ -7,6 +7,7 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/home/vitals_strip.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// Key Metrics — Flutter port of the native `KeyMetricsScreen.kt`.
 ///
@@ -460,6 +461,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
+            duration: kAppSnackBarDuration,
             content: Text(
                 'Export failed. Your history could not be read, so nothing was exported. Please try again.'),
           ),
@@ -524,6 +526,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       if (!ok) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
+            duration: kAppSnackBarDuration,
             content: Text(
                 'Export failed. The CSV could not be shared. Please try again.'),
           ),
@@ -534,6 +537,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
         // user is told some history may be missing.
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
+            duration: kAppSnackBarDuration,
             content: Text(
                 'Exported with a warning: some history could not be read and may be missing from the CSV.'),
           ),

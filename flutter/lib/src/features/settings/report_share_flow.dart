@@ -6,6 +6,7 @@ import 'package:printing/printing.dart';
 import 'package:tabs_lab/src/data/report_generation_service.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// The report share confirmation flow, extracted verbatim from
 /// the Progress Reports page (PR #55's `_showShareConfirmation`)
@@ -128,6 +129,7 @@ Future<void> presentReportShareConfirmation({
       // share right now, and in Downloads too when that copy
       // landed.
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          duration: kAppSnackBarDuration,
           content: Text(ready.downloadsSaved == true
               ? 'Report saved in Downloads and in the app. Export again any time to share it.'
               : 'Report saved in the app. It could not be saved to Downloads. Export again any time to share it.')));
@@ -147,6 +149,7 @@ Future<void> presentReportShareConfirmation({
       if (context.mounted) {
         // Juno Ruling 2: name Downloads only when that copy landed.
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            duration: kAppSnackBarDuration,
             content: Text(ready.downloadsSaved == true
                 ? 'Could not open the share sheet. The report is saved in Downloads and in the app.'
                 : 'Could not open the share sheet. The report is saved in the app.')));

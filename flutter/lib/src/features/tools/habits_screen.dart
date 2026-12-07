@@ -9,6 +9,7 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/home/streak_flame.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// Round 18 — Habits tool screen (display).
 /// Round 47 — WRITE actions, porting native `HabitsScreen.kt`:
@@ -444,7 +445,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
   void _showError(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+        .showSnackBar(SnackBar(duration: kAppSnackBarDuration, content: Text(message)));
   }
 
   /// Native add: title (blank rejected, trimmed) → `POST /api/habits`

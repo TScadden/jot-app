@@ -7,6 +7,7 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/voice_input.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// Flow3 (Nov 19, 2026) — the Profile step. The old
 /// consultation-intro interstitial is CUT; its heading "Let's get
@@ -232,7 +233,7 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
     } on VoiceInputException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.message)));
+          .showSnackBar(SnackBar(duration: kAppSnackBarDuration, content: Text(e.message)));
     } finally {
       if (mounted) setState(() => _listening = false);
     }

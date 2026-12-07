@@ -8,6 +8,7 @@ import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/heart_data.dart';
 import 'package:tabs_lab/src/data/spike_report_pdf.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// Round 25 — Spike Review, port of native `HeartSpikeReviewScreen.kt`.
 ///
@@ -149,7 +150,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
     if (events.isEmpty) {
       // Native Toast text, verbatim.
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No spike events to export')),
+        const SnackBar(duration: kAppSnackBarDuration, content: Text('No spike events to export')),
       );
       return;
     }
@@ -167,6 +168,8 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
+          duration: kAppSnackBarDuration,
+          persist: false,
           content: const Text('Spike report saved'),
           action: SnackBarAction(
             label: 'Share',
@@ -183,6 +186,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
+            duration: kAppSnackBarDuration,
             content: Text('Export failed unexpectedly. Try again.')),
       );
     } finally {
