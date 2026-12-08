@@ -24,12 +24,17 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 /// Server int fields can arrive as JSON strings — every parser below
 /// is tolerant (num | String | bool | null), mirroring the existing
 /// helpers in `tabs_backend.dart`.
-/// The Membership screen's tier (founder taxonomy, Dec 6, 2026):
-/// the tier names how the account got its access. There is no
-/// "admin account" tier — the accounts the app used to label
-/// Admin are the Early access tier. Derivation of record:
+/// The Membership screen's tier (founder taxonomy, corrected
+/// Dec 7, 2026 —
+/// decisions/2026-12-07-membership-tiers-corrected.md): three
+/// tiers. Dev (dev_access) is the top tier; Premium is premium
+/// standing, including admin-granted unlimited — the accounts
+/// the Dec 6 taxonomy called "Early access" are Premium
+/// accounts ("The early access is just a premium account.");
+/// there is no "admin account" tier and the admin listing
+/// produces no label of its own. Derivation of record:
 /// [SettingsProfileData.membershipTier].
-enum MembershipTier { premium, earlyAccess, dev, free }
+enum MembershipTier { premium, dev, free }
 
 class SettingsProfileData {
   final bool isUnlimited;
@@ -155,19 +160,20 @@ class SettingsProfileData {
   });
 
   /// The Membership screen's tier for this account (founder
-  /// taxonomy, Dec 6, 2026 — the approved v2 mock; Juno ruling
-  /// JUNO-RULING.md §0 line 4). Precedence names the tier that
-  /// describes how the account got its access: on the server
-  /// admin list → [MembershipTier.earlyAccess]; else unlimited
-  /// → [MembershipTier.premium]; else `dev_access` →
-  /// [MembershipTier.dev]; else [MembershipTier.free].
-  /// [effectiveUnlimited] is the screen's resolved unlimited
-  /// verdict (the pull's [isUnlimited], OR'd with RevenueCat's
-  /// iOS verdict where the screen has one).
+  /// correction, Dec 7, 2026 —
+  /// decisions/2026-12-07-membership-tiers-corrected.md,
+  /// superseding the Dec 6 precedence). Precedence: `dev_access`
+  /// → [MembershipTier.dev] (the top tier — an account holding
+  /// dev_access is named Dev regardless of any other flag it
+  /// holds); else premium standing → [MembershipTier.premium];
+  /// else [MembershipTier.free]. [effectiveUnlimited] is the
+  /// screen's resolved unlimited verdict (the pull's
+  /// [isUnlimited] — which already folds in the admin grant,
+  /// see [fromPull] — OR'd with RevenueCat's iOS verdict where
+  /// the screen has one).
   MembershipTier membershipTier({required bool effectiveUnlimited}) {
-    if (isAdmin) return MembershipTier.earlyAccess;
-    if (effectiveUnlimited) return MembershipTier.premium;
     if (devAccess) return MembershipTier.dev;
+    if (effectiveUnlimited) return MembershipTier.premium;
     return MembershipTier.free;
   }
 

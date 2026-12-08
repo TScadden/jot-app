@@ -279,8 +279,9 @@ SettingsScreen screen({
 
 void main() {
   group('SettingsProfileData.fromPull', () {
-    test('membership tier matrix (founder taxonomy, Dec 6, 2026)',
-        () {
+    test(
+        'membership tier matrix (founder correction, Dec 7, 2026: '
+        'Dev on top, early access is just premium)', () {
       final free = SettingsProfileData.fromPull(pull());
       expect(free.membershipTier(effectiveUnlimited: free.isUnlimited),
           MembershipTier.free);
@@ -291,12 +292,14 @@ void main() {
           premium.membershipTier(effectiveUnlimited: premium.isUnlimited),
           MembershipTier.premium);
 
+      // Admin-granted unlimited without dev_access: the tier the
+      // Dec 6 taxonomy called "Early access" is Premium — the
+      // admin listing produces no label of its own (founder:
+      // "The early access is just a premium account.").
       final admin = SettingsProfileData.fromPull(pull(isAdmin: true));
       expect(admin.isUnlimited, isTrue); // server: isAdmin implies unlimited
-      // Admin-list accounts are the Early access tier, and the
-      // admin listing wins over unlimited when both flags hold.
       expect(admin.membershipTier(effectiveUnlimited: admin.isUnlimited),
-          MembershipTier.earlyAccess);
+          MembershipTier.premium);
 
       final dev = SettingsProfileData.fromPull(
           pull(profile: {'dev_access': true}));
@@ -304,11 +307,27 @@ void main() {
       expect(dev.membershipTier(effectiveUnlimited: dev.isUnlimited),
           MembershipTier.dev);
 
+      // The founder's own shape: admin + dev_access (+ unlimited
+      // via the admin grant) resolves Dev — dev_access is the TOP
+      // tier and names the account regardless of the other flags
+      // (founder: "It goes dev premium or early access then
+      // free.."). Under the Dec 6 precedence this read Early
+      // access — the defect this package corrects.
+      final founderShape = SettingsProfileData.fromPull(pull(
+        isAdmin: true,
+        profile: {'dev_access': true},
+      ));
+      expect(founderShape.isUnlimited, isTrue);
+      expect(
+          founderShape.membershipTier(
+              effectiveUnlimited: founderShape.isUnlimited),
+          MembershipTier.dev);
+
       // The screen's iOS RevenueCat verdict ORs into
-      // effectiveUnlimited: a dev account with a live RC verdict
-      // resolves Premium, never Dev.
+      // effectiveUnlimited, but dev_access outranks it too: a dev
+      // account with a live RC verdict still resolves Dev.
       expect(dev.membershipTier(effectiveUnlimited: true),
-          MembershipTier.premium);
+          MembershipTier.dev);
     });
 
     test('tolerant parsing: int8-style string fields', () {
