@@ -362,18 +362,19 @@ class ShareCopy {
       'Sharing $categories with you since $date';
 
   // Recipient-side Remove on an accepted incoming share
-  // (sharing-audit-fixes (a), Dec 7, 2026). PROPOSED — lane-written,
-  // awaiting crew Juno's binding ruling; NOT signed copy. Cancel
-  // reuses revokeCancelButton and failures reuse shareActionError.
-  static const String removeIncomingLabel = 'Remove'; // PROPOSED
+  // (sharing-audit-fixes (a), Dec 7, 2026). Ruled as written by
+  // crew Juno (sharing-audit-fixes VERA-REVIEW section 2, Dec 8,
+  // 2026) — signed copy, byte-exact. Cancel reuses
+  // revokeCancelButton and failures reuse shareActionError.
+  static const String removeIncomingLabel = 'Remove';
   static String removeIncomingConfirmTitle(String sharer) =>
-      "Remove $sharer's share?"; // PROPOSED
+      "Remove $sharer's share?";
   static String removeIncomingConfirmBody(String sharer) =>
       "Your AI will stop being able to read $sharer's data right "
       'away. Anything it already read stays with that company, '
       "under its own privacy policy — removing can't take that "
-      'back. $sharer can send you a new request later.'; // PROPOSED
-  static const String removeIncomingConfirmButton = 'Remove'; // PROPOSED
+      'back. $sharer can send you a new request later.';
+  static const String removeIncomingConfirmButton = 'Remove';
 
   // §b4 — paused lines.
   static String pausedSharerLapsed(String sharer) =>

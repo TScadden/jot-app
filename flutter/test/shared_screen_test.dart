@@ -365,8 +365,9 @@ void main() {
   });
 
   // sharing-audit-fixes (a): recipient-side Remove on an accepted
-  // incoming share. Copy literals are the PROPOSED strings (awaiting
-  // crew Juno), asserted as independent literals.
+  // incoming share. Copy literals are the strings ruled as written
+  // by crew Juno (VERA-REVIEW section 2), asserted as independent
+  // literals.
   group('Recipient-side Remove (sharing-audit-fixes a)', () {
     DataShareDto acceptedFromMom() => share(
           id: 'in1',

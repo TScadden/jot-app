@@ -646,8 +646,9 @@ void main() {
       );
       // sharing-audit-fixes (a) supersedes the Juno flag 8
       // absence: the recipient now has exactly ONE end action, the
-      // PROPOSED 'Remove' (pending crew Juno) — never the sharer's
-      // 'Stop sharing' copy and no other end-share wording.
+      // 'Remove' ruled as written by crew Juno (VERA-REVIEW
+      // section 2) — never the sharer's 'Stop sharing' copy and
+      // no other end-share wording.
       expect(find.text('Stop sharing'), findsNothing);
       expect(find.text('Remove'), findsOneWidget);
       expect(find.textContaining('End share'), findsNothing);
