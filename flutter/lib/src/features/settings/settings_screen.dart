@@ -2171,11 +2171,15 @@ class _SettingsScreenState extends State<SettingsScreen>
               ),
             ),
           ),
-          // Labs (DRAFT, ACCEPTANCE C2): the LabCorp PDF import mirrored
+          // Labs (ACCEPTANCE C2): the LabCorp PDF import mirrored
           // beside the CSV import, running the SAME three-step flow as
-          // the Labs screen. Founder-gated (A1): pulled dev_access only.
+          // the Labs screen. Labs is for every account (Dec 7, 2026):
+          // the pulled labs_access flag decides, dev_access fallback;
+          // the saved verdict paints instantly while it revalidates.
           if (_labsCachedVerdictOn ||
-              LabsGate.enabledForDevAccess(_data.devAccess)) ...[
+              LabsGate.enabledForProfile(
+                  labsAccess: _data.labsAccess,
+                  devAccess: _data.devAccess)) ...[
             Divider(color: NotelColors.divider, height: 1),
             InkWell(
               key: const ValueKey('import_lab_results'),

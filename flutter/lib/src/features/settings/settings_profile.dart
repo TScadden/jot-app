@@ -49,6 +49,15 @@ class SettingsProfileData {
   /// `purchased_freezes`); the top level is also accepted so either
   /// serialization parses. Absent/false → no dev area, ever.
   final bool devAccess;
+
+  /// Labs availability (founder ruling, Dec 7, 2026 — Labs is for
+  /// every account): the pulled `labs_access` flag, split from
+  /// [devAccess]. Tri-state exactly like [googleConnected]: absent
+  /// (an older server) = unknown, and the Labs gate then falls back
+  /// to [devAccess]; present true/false decides on its own. The
+  /// server default is TRUE for every account; only an explicit
+  /// stored FALSE reads false here.
+  final bool? labsAccess;
   final String nickname;
   final String tag;
 
@@ -127,6 +136,7 @@ class SettingsProfileData {
     this.isUnlimited = false,
     this.isAdmin = false,
     this.devAccess = false,
+    this.labsAccess,
     this.googleConnected,
     this.appleConnected,
     this.nickname = '',
@@ -231,6 +241,7 @@ class SettingsProfileData {
       googleConnected: googleConnected ?? this.googleConnected,
       appleConnected: appleConnected ?? this.appleConnected,
       devAccess: devAccess,
+      labsAccess: labsAccess,
       nickname: nickname ?? this.nickname,
       tag: tag ?? this.tag,
       avatarId: avatarId ?? this.avatarId,
@@ -291,6 +302,7 @@ class SettingsProfileData {
     return SettingsProfileData(
       isAdmin: isAdmin,
       devAccess: body['dev_access'] == true || p['dev_access'] == true,
+      labsAccess: _asNullableBool(body['labs_access'] ?? p['labs_access']),
       googleConnected: _asNullableBool(
           body['googleConnected'] ?? p['googleConnected']),
       appleConnected:
