@@ -151,6 +151,12 @@ class SessionStore {
     try {
       await _storage.delete(key: _tokenKey);
     } catch (_) {}
+    // Sign-out race (Dec 8, 2026): a sync pull that started after
+    // the clear above captured the NEW generation but could still
+    // read the old token until this delete landed, recording the
+    // previous account's age. Clear again now that the token is
+    // gone; the first clear stays so nothing below can skip it.
+    clearSleepPriorProfileAge();
     try {
       await _storage.delete(key: _refreshTokenKey);
     } catch (_) {}
