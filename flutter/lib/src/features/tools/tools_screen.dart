@@ -18,6 +18,8 @@ import 'package:tabs_lab/src/features/tools/labs_strings.dart';
 import 'package:tabs_lab/src/features/tools/lists_screen.dart';
 import 'package:tabs_lab/src/features/tools/notes_screen.dart';
 import 'package:tabs_lab/src/features/tools/project_focus_screen.dart';
+import 'package:tabs_lab/src/features/tools/push_up_view_screen.dart';
+import 'package:tabs_lab/src/features/tools/push_up_view_strings.dart';
 import 'package:tabs_lab/src/features/tools/reminders_screen.dart';
 import 'package:tabs_lab/src/features/tools/research_screen.dart';
 import 'package:tabs_lab/src/features/tools/runs_tool_screen.dart';
@@ -114,6 +116,10 @@ const List<ToolTile> defaultToolTiles = [
   // lives in water_strings.dart for the Juno pass (inventory 1–2).
   ToolTile('water', WaterStrings.tileTitle, Icons.water_drop,
       WaterStrings.tileDescription),
+  // Push-Up View (Dec 7, 2026) — all users, no gate; description
+  // is Juno-ruled (JUNO-STRING-PASS §1) in push_up_view_strings.
+  ToolTile('push_up_view', 'Push-Up View', Icons.fitness_center,
+      PushUpViewStrings.tileDescription),
 ];
 
 /// Labs (DRAFT, Dec 2026) — the Labs tile (ACCEPTANCE C1: same tile
@@ -346,6 +352,7 @@ class _ToolsScreenState extends State<ToolsScreen>
       'runs' => const RunsToolScreen(),
       'labs' => const LabsScreen(),
       'water' => const WaterScreen(),
+      'push_up_view' => const PushUpViewScreen(),
       _ => ToolPlaceholderScreen(tile: tile),
     };
     Navigator.of(context).push(
