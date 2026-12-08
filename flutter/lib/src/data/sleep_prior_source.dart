@@ -37,6 +37,15 @@ const String sleepPriorUnifiedMarker = 'sleep_prior_unified_v1';
 /// Absent = unknown age.
 final Map<String, int> _recordedAge = {};
 
+int _generation = 0;
+
+/// Bumped by every [clearSleepPriorProfileAge] (sign-out). A
+/// caller that starts an async profile fetch captures it first and
+/// passes it to [recordSleepPriorProfile]; a clear that lands while
+/// the fetch is in flight makes the record a no-op — a synchronous
+/// check-and-write, so no await can reopen the window.
+int get sleepPriorGeneration => _generation;
+
 /// Parses a profile's `age` the same way for every surface: a
 /// positive number → its integer years; anything else → null
 /// (unknown).
@@ -56,9 +65,12 @@ int sleepPriorMinutesForAge(int? ageYears) => ageYears == null
 /// profile with no usable age clears the recorded age (the user
 /// may have removed it), so the score path falls back to 480.
 /// A null [profile] (failed pull) leaves the record untouched — a
-/// network failure is not evidence the age changed.
-void recordSleepPriorProfile(Map<String, dynamic>? profile) {
+/// network failure is not evidence the age changed. When
+/// [generation] is given and a clear has happened since it was
+/// captured, nothing is recorded.
+void recordSleepPriorProfile(Map<String, dynamic>? profile, {int? generation}) {
   if (profile == null) return;
+  if (generation != null && generation != _generation) return;
   final age = sleepPriorAgeFromProfile(profile);
   if (age == null) {
     _recordedAge.remove(sleepPriorUnifiedMarker);
@@ -69,6 +81,7 @@ void recordSleepPriorProfile(Map<String, dynamic>? profile) {
 
 /// Forgets the recorded age (sign-out; test isolation).
 void clearSleepPriorProfileAge() {
+  _generation++;
   _recordedAge.remove(sleepPriorUnifiedMarker);
 }
 

@@ -230,6 +230,34 @@ void main() {
     expect(currentSleepPriorMinutes(), sleepNeedPriorUnknownAge);
   });
 
+  test('sign-out that clears the age before its token delete lands '
+      'still voids an in-flight record', () async {
+    final gate = Completer<void>();
+    final session = FakeSessionStore()..token = 'account-a';
+    final backend = TabsBackend(
+      client: MockClient((http.Request req) async {
+        await gate.future;
+        return http.Response(
+          jsonEncode({
+            'profile': {'age': 22},
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      }),
+      sessionStore: session,
+    );
+    final pending = backend.fetchProfile();
+    await Future<void>.delayed(Duration.zero);
+    // SessionStore.clear forgets the age FIRST; the token is still
+    // readable (its secure-storage delete has not landed yet).
+    clearSleepPriorProfileAge();
+    gate.complete();
+    await pending;
+    expect(session.token, 'account-a');
+    expect(currentSleepPriorMinutes(), sleepNeedPriorUnknownAge);
+  });
+
   test('ship marker string', () {
     expect(sleepPriorUnifiedMarker, 'sleep_prior_unified_v1');
   });
