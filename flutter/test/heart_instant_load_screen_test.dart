@@ -351,8 +351,28 @@ void main() {
       // test above for why; TZ-hermetic gate delta, VC 100248).
       final coveredDay =
           DateTime.fromMillisecondsSinceEpoch(rawCoveredBefore);
-      final today =
+      var today =
           DateTime(coveredDay.year, coveredDay.month, coveredDay.day);
+      var rawCovered = rawCoveredBefore;
+      // Early-day mirror of the cap below (gate delta,
+      // VC 100253): when "2h ago" lands in the day's FIRST
+      // 2h30m, no watermark on that day can be both ≥ 2h30m
+      // into the day and behind the real clock, so the delta
+      // span never forms and the screen issues no read at
+      // all. TEMP CI run 47970689751 (TZ=UTC, 02:26 UTC) and
+      // a local 02:41 UTC run failed on exactly this while
+      // Denver/Auckland/Tokyo passed at the same instant.
+      // Use the previous day with its capped watermark — the
+      // identical shape a late-evening local run already
+      // passes with (rawCovered in the day's last 2.5 hours,
+      // capped below).
+      final dayStartMs = today.millisecondsSinceEpoch;
+      if (rawCovered < dayStartMs + (2 * 3600 + 30 * 60) * 1000) {
+        today = DateTime(today.year, today.month, today.day - 1);
+        rawCovered = DateTime(today.year, today.month, today.day + 1)
+                .millisecondsSinceEpoch -
+            (2 * 3600 + 30 * 60) * 1000;
+      }
       // The reader clamps a day's delta read at the day end, so
       // the partial shape (one slice lands, the next fails) needs
       // the in-day span to hold two slices: cap the watermark at
@@ -363,8 +383,8 @@ void main() {
           DateTime(today.year, today.month, today.day + 1)
               .millisecondsSinceEpoch;
       final latestCovered = dayEndMs - (2 * 3600 + 30 * 60) * 1000;
-      final coveredBefore = rawCoveredBefore < latestCovered
-          ? rawCoveredBefore
+      final coveredBefore = rawCovered < latestCovered
+          ? rawCovered
           : latestCovered;
       final tStr = _ds(today);
       final allSamples = _daySamples(today);
