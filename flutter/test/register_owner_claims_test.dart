@@ -112,11 +112,17 @@ String _methodBody(String src, String signature) {
   fail('unbalanced braces after $signature');
 }
 
-Set<String> _instanceClaims(String body) =>
-    RegExp(r'([A-Z][A-Za-z0-9]*)\.instance\s*\.\s*clearIfOwnerMismatch\(')
-        .allMatches(body)
-        .map((m) => m.group(1)!)
-        .toSet();
+/// Receivers of every owner-mismatch claim in [body]: `X.instance`,
+/// `X()` and field receivers (`_onboardingStore`), for both
+/// `clearIfOwnerMismatch` and `clearIdentityIfOwnerMismatch`. Line
+/// comments are stripped first so a commented-out claim never counts.
+Set<String> _ownerClaims(String body) {
+  final code = body.replaceAll(RegExp(r'//[^\n]*'), '');
+  return RegExp(
+    r'([A-Za-z_][A-Za-z0-9_]*(?:\.instance|\(\))?)\s*'
+    r'\.\s*clear(?:Identity)?IfOwnerMismatch\(',
+  ).allMatches(code).map((m) => m.group(1)!).toSet();
+}
 
 void main() {
   late _Disk runDisk;
@@ -238,15 +244,18 @@ void main() {
     ], reason: "the new account's run must survive its own restart");
   });
 
-  test('register claims every instance store login claims (parity pin)', () {
+  test('register claims every owner-bound store login claims (parity pin)', () {
     final src = File('lib/main.dart').readAsStringSync();
-    final login = _instanceClaims(_methodBody(src, 'void _onLoginSuccess('));
-    final register = _instanceClaims(
-      _methodBody(src, 'void _onRegisterSuccess('),
-    );
+    final login = _ownerClaims(_methodBody(src, 'void _onLoginSuccess('));
+    final register = _ownerClaims(_methodBody(src, 'void _onRegisterSuccess('));
     expect(
       login,
-      containsAll(<String>['RunStore', 'WorkoutSyncStore']),
+      containsAll(<String>[
+        'RunStore.instance',
+        'WorkoutSyncStore.instance',
+        'SettingsStore()',
+        '_onboardingStore',
+      ]),
       reason: 'sanity: the scan must see the login claims',
     );
     expect(
