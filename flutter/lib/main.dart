@@ -2068,6 +2068,15 @@ class _AppFlowState extends State<AppFlow>
     unawaited(CosmeticsService.instance.clearIfOwnerMismatch(email));
       unawaited(BadgeService.instance.clearIfOwnerMismatch(email));
     unawaited(LogEntryOutbox.instance.clearIfOwnerMismatch(email));
+    // Register-path wipe coverage (Dec 7, 2026): same enforcement
+    // as login for the workout link/tombstone store and the
+    // local-only runs store. Neither re-checks its owner on write,
+    // so without these claims a previous account's links/runs stayed
+    // live here and this account's first run persisted under the
+    // previous owner — then the next cold start's owner-checked warm
+    // deleted it (test/register_owner_claims_test.dart).
+    unawaited(WorkoutSyncStore.instance.clearIfOwnerMismatch(email));
+    unawaited(RunStore.instance.clearIfOwnerMismatch(email));
     // R70 fix pass (Vera F1 / Juno C1) — same owner-mismatch
     // enforcement for the historical health store.
     unawaited(HealthHistoryStore.instance.clearIfOwnerMismatch(email));
