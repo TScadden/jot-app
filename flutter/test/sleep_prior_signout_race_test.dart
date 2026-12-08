@@ -102,6 +102,13 @@ void main() {
       'account-a',
       reason: 'the token delete has not landed yet',
     );
+    // The race is real: the in-window pull DID record account A's
+    // age (the first clear's generation guard did not stop it).
+    expect(
+      currentSleepPriorMinutes(),
+      sleepNeedPriorForAge(22),
+      reason: 'the window must be reached, or the test proves nothing',
+    );
 
     // The token delete lands; clear finishes.
     tokenDeleteGate.complete();
