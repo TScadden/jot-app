@@ -11,13 +11,17 @@ import 'test_helpers.dart';
 /// Membership screen rebuild (Dec 6, 2026) — the approved v2
 /// mock as the locked spec (package:
 /// ~/workspace/build-membership-screen/). Pins the tier matrix
-/// (founder taxonomy: Premium / Early access / Dev / Free), the
-/// card composition, the entitlement truth of the access grid
-/// (unlocked only where the account truly holds the six
-/// verified Premium gates), the manage-row destinations, and
+/// (founder taxonomy, corrected Dec 7, 2026 by
+/// ~/workspace/build-membership-tier-correction/: Dev /
+/// Premium / Free — "The early access is just a premium
+/// account."), the card composition, the entitlement truth of
+/// the access grid (unlocked only where the account truly
+/// holds the six verified Premium gates, keyed on the
+/// effectiveUnlimited flag), the manage-row destinations, and
 /// the Refresh status repaint against the live reload path.
 /// Copy of record: the founder-approved mock + JUNO-RULING.md
-/// (M-01..M-07, kills K-MEM-1..5).
+/// (M-01..M-07, kills K-MEM-1..5) as amended by the tier
+/// correction's JUNO-RULING.md (M-08..M-14, kill K-MEM-6).
 
 class _FakeBackend extends TabsBackend {
   Map<String, dynamic>? pullBody;
@@ -127,16 +131,24 @@ void main() {
     });
 
     testWidgets(
-        'Early access: admin-list account, account row, no '
-        'subscription management', (tester) async {
+        'Premium (admin-granted): the tier the Dec 6 taxonomy '
+        'called Early access is a premium account (founder '
+        'correction, Dec 7, 2026; Juno M-08/M-13)', (tester) async {
       final backend = _FakeBackend()..pullBody = _pull(isAdmin: true);
       await _pumpMembership(tester, backend: backend);
 
-      expect(find.text('Early access'), findsOneWidget);
+      expect(find.text('Premium'), findsOneWidget);
       expect(find.text('ACTIVE'), findsOneWidget);
       expect(find.text('All features unlocked, including every AI tool.'),
           findsOneWidget);
-      expect(find.text('Early access account'), findsOneWidget);
+      // M-13: the granted shape's row names the tier in the
+      // parallel construction of "Dev account".
+      expect(find.text('Premium account'), findsOneWidget);
+      // K-MEM-6: no "Early access" wording survives anywhere on
+      // this screen, in any slot.
+      expect(find.text('Early access'), findsNothing);
+      expect(find.text('Early access account'), findsNothing);
+      expect(find.textContaining('Early access'), findsNothing);
       // The tier is renamed everywhere this screen speaks: no
       // Admin copy survives.
       expect(find.text('Admin Account'), findsNothing);
@@ -146,9 +158,51 @@ void main() {
       expect(find.text('Manage subscription'), findsNothing);
       expect(find.byKey(const ValueKey('manage_subscription_play')),
           findsNothing);
-      // Early access is unlimited: the grid is truly unlocked.
+      // Admin-granted unlimited: the grid is truly unlocked.
       expect(find.text('WHAT YOU HAVE ACCESS TO'), findsOneWidget);
       expect(find.byIcon(Icons.lock), findsNothing);
+    });
+
+    testWidgets(
+        'Dev + Premium (the founder shape): Dev on top, M-09 '
+        'combined line, Dev account row, grid unlocked on the '
+        'flag', (tester) async {
+      final backend = _FakeBackend()
+        ..pullBody = _pull(isAdmin: true, devAccess: true);
+      await _pumpMembership(tester, backend: backend);
+
+      // Founder check for the shipping batch: his card reads Dev.
+      expect(find.text('Dev'), findsOneWidget);
+      expect(find.text('Premium'), findsNothing);
+      expect(find.text('ACTIVE'), findsOneWidget);
+      // M-09: the combined line names the six AND Labs and the
+      // developer area; neither candidate line renders here.
+      expect(
+          find.text('All features unlocked, including every AI '
+              'tool, Labs, and the developer area.'),
+          findsOneWidget);
+      expect(find.text('All features unlocked, including every AI tool.'),
+          findsNothing);
+      expect(
+          find.text(
+              'Labs and the developer area are unlocked on this account.'),
+          findsNothing);
+      // M-12: the row is "Dev account" — this shape holds no
+      // subscription of its own to manage.
+      expect(find.text('Dev account'), findsOneWidget);
+      expect(find.text('Manage subscription'), findsNothing);
+      expect(find.byKey(const ValueKey('manage_subscription_play')),
+          findsNothing);
+      // M-10: the grid is unlocked on the effectiveUnlimited
+      // flag, under the unlocked header — never M-04's.
+      expect(find.text('WHAT YOU HAVE ACCESS TO'), findsOneWidget);
+      expect(find.text('WHAT PREMIUM UNLOCKS'), findsNothing);
+      for (final label in _tileLabels) {
+        expect(find.text(label), findsOneWidget, reason: label);
+      }
+      expect(find.byIcon(Icons.lock), findsNothing);
+      // K-MEM-6 holds on this card too.
+      expect(find.textContaining('Early access'), findsNothing);
     });
 
     testWidgets(

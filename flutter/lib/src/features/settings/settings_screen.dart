@@ -2404,23 +2404,29 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
-  // ── MEMBERSHIP (rebuilt to the approved v2 mock, Dec 6, 2026) ────
+  // ── MEMBERSHIP (rebuilt to the approved v2 mock, Dec 6, 2026;
+  // tier correction Dec 7, 2026) ────
   //
-  // Package: ~/workspace/build-membership-screen/ (ACCEPTANCE.md;
-  // JUNO-RULING.md). The mock is the locked spec: one NotelGlass
+  // Packages: ~/workspace/build-membership-screen/ (ACCEPTANCE.md;
+  // JUNO-RULING.md) and
+  // ~/workspace/build-membership-tier-correction/ (JUNO-RULING.md,
+  // M-08..M-14). The mock is the locked spec: one NotelGlass
   // card (tier name + status pill + ONE includes line + the
   // account row + a quiet Refresh status action), the six-tile
   // access grid under it, the disclaimer closing the page. The
   // old header block, MEMBERSHIP LEVEL caption, thank-you
   // paragraph, and outlined refresh button are gone.
   //
-  // Tier + copy of record (founder taxonomy, Dec 6, 2026; Juno
-  // ruling M-01..M-07): Premium / Early access / Dev / Free via
+  // Tier + copy of record (founder correction, Dec 7, 2026:
+  // "The early access is just a premium account." — Juno ruling
+  // M-08..M-14): Dev / Premium / Free via
   // [SettingsProfileData.membershipTier]. The grid renders
-  // UNLOCKED only where the account truly holds the six verified
-  // Premium gates (Premium and Early access); Free and Dev-only
-  // render it LOCKED under "WHAT PREMIUM UNLOCKS" (M-04) — a
-  // tile never claims access the account cannot open.
+  // UNLOCKED wherever the account truly holds the six verified
+  // Premium gates — keyed on the effectiveUnlimited flag, never
+  // the tier name, so a Dev + Premium account's grid is unlocked
+  // too; Free and Dev-only render it LOCKED under
+  // "WHAT PREMIUM UNLOCKS" (M-04) — a tile never claims access
+  // the account cannot open.
 
   Widget _membershipPage() {
     final d = _data;
@@ -2430,12 +2436,15 @@ class _SettingsScreenState extends State<SettingsScreen>
     final effectiveUnlimited =
         d.isUnlimited || (_isIos && (_rcPremium ?? false));
     final tier = d.membershipTier(effectiveUnlimited: effectiveUnlimited);
-    final gridUnlocked = tier == MembershipTier.premium ||
-        tier == MembershipTier.earlyAccess;
+    // Flag-keyed, never label-keyed (Juno M-10): the grid is
+    // unlocked exactly where the account holds the six Premium
+    // gates — including a Dev-tier account with premium standing.
+    final gridUnlocked = effectiveUnlimited;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _membershipCard(tier),
+        _membershipCard(tier,
+            effectiveUnlimited: effectiveUnlimited, isAdmin: d.isAdmin),
         const SizedBox(height: 24),
         Padding(
           padding: const EdgeInsets.only(left: 4),
@@ -2477,21 +2486,24 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// line, the tier's account row, and the quiet Refresh status
   /// action (the same [_refreshMembership] the old outlined
   /// button called).
-  Widget _membershipCard(MembershipTier tier) {
+  Widget _membershipCard(MembershipTier tier,
+      {required bool effectiveUnlimited, required bool isAdmin}) {
     final tierName = switch (tier) {
       MembershipTier.premium => 'Premium',
-      MembershipTier.earlyAccess => 'Early access',
       MembershipTier.dev => 'Dev',
       MembershipTier.free => 'Free',
     };
-    // Includes lines verbatim: Premium / Early access from the
-    // founder-approved mock; Dev from Juno M-05; Free from M-03.
+    // Includes lines verbatim (Juno): Premium from the
+    // founder-approved mock; Dev + Premium from M-09; Dev-only
+    // from M-05; Free from M-03. Within the Dev tier the line
+    // keys on the premium-standing flag, never the tier name
+    // alone (Juno ruling §0 line 4).
     final includesLine = switch (tier) {
-      MembershipTier.premium ||
-      MembershipTier.earlyAccess =>
+      MembershipTier.premium =>
         'All features unlocked, including every AI tool.',
-      MembershipTier.dev =>
-        'Labs and the developer area are unlocked on this account.',
+      MembershipTier.dev => effectiveUnlimited
+          ? 'All features unlocked, including every AI tool, Labs, and the developer area.'
+          : 'Labs and the developer area are unlocked on this account.',
       MembershipTier.free =>
         'Premium unlocks every AI tool, Patterns, Medication timeline, and Clinician report.',
     };
@@ -2525,11 +2537,10 @@ class _SettingsScreenState extends State<SettingsScreen>
                         tierName,
                         style: TextStyle(
                           color: NotelColors.primary,
-                          // The mock sets Early access one step
-                          // smaller so the two words fit beside
-                          // the pill at phone widths.
-                          fontSize:
-                              tier == MembershipTier.earlyAccess ? 30 : 34,
+                          // One large step for every tier name
+                          // (Juno M-14): all three names are one
+                          // word under the corrected taxonomy.
+                          fontSize: 34,
                           fontWeight: FontWeight.w800,
                           letterSpacing: -0.5,
                           height: 1.1,
@@ -2549,11 +2560,18 @@ class _SettingsScreenState extends State<SettingsScreen>
                       fontSize: 14.5,
                       height: 1.4),
                 ),
-                if (tier == MembershipTier.premium)
+                // Rows key on the flags, never the label alone:
+                // a premium account holding its own subscription
+                // gets the manage row; an admin-granted premium
+                // account holds no subscription to manage and
+                // gets the static "Premium account" row (Juno
+                // M-13); every Dev account gets "Dev account"
+                // (M-12 for Dev + Premium; Dec 6 for Dev-only).
+                if (tier == MembershipTier.premium && !isAdmin)
                   _membershipManageRow(),
-                if (tier == MembershipTier.earlyAccess)
+                if (tier == MembershipTier.premium && isAdmin)
                   _membershipAccountRow(
-                      Icons.science_outlined, 'Early access account'),
+                      Icons.workspace_premium, 'Premium account'),
                 if (tier == MembershipTier.dev)
                   _membershipAccountRow(Icons.code, 'Dev account'),
                 const SizedBox(height: 12),
@@ -2591,7 +2609,7 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   /// The mock's inset row construction (dark inset fill, hairline
   /// border, 11dp radius, 48dp tall) shared by the Premium manage
-  /// row and the Early access / Dev account rows.
+  /// row and the Premium / Dev account rows.
   BoxDecoration _membershipInsetDecoration() {
     return BoxDecoration(
       color: NotelColors.isLight
@@ -2652,10 +2670,10 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
-  /// The Early access / Dev account row: the same inset
-  /// construction, naming the account's tier. Not a button —
-  /// these tiers hold no subscription to manage (founder
-  /// taxonomy, Dec 6, 2026).
+  /// The Premium (admin-granted) / Dev account row: the same
+  /// inset construction, naming the account's tier. Not a
+  /// button — these accounts hold no subscription of their own
+  /// to manage (founder correction, Dec 7, 2026; Juno M-12/M-13).
   Widget _membershipAccountRow(IconData icon, String label) {
     return Padding(
       padding: const EdgeInsets.only(top: 18),
@@ -2710,8 +2728,9 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   /// The six verified Premium tiles (verified-access-note.md).
   /// Display only, as mocked. [unlocked] is the account's REAL
-  /// entitlement to all six (Premium / Early access); locked
-  /// tiles render dimmed with a lock mark and never claim access.
+  /// entitlement to all six (its effectiveUnlimited flag, on any
+  /// tier); locked tiles render dimmed with a lock mark and
+  /// never claim access.
   Widget _membershipAccessGrid({required bool unlocked}) {
     const tiles = <(IconData, String)>[
       (Icons.chat_bubble_outline, 'AI Coach'),
