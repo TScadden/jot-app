@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.CalendarContract
 import android.os.Bundle
+import android.view.WindowManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -776,6 +777,30 @@ class MainActivity : FlutterFragmentActivity() {
                             result.success(packageName)
                         } catch (e: Exception) {
                             result.error("PACKAGE_NAME_FAILED", e.message, null)
+                        }
+                    }
+                    // Push-Up View (Dec 7, 2026): keep the screen
+                    // on during a counting session (ACCEPTANCE D6).
+                    //   method:  setKeepScreenOn  ({on: Boolean})
+                    //   returns: Boolean true on success
+                    // Failure returns a visible code — the Dart
+                    // side shows Juno's ruled degradation line,
+                    // never a silent no-op (team lesson).
+                    "setKeepScreenOn" -> {
+                        try {
+                            val on = call.argument<Boolean>("on") ?: false
+                            if (on) {
+                                window.addFlags(
+                                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                                )
+                            } else {
+                                window.clearFlags(
+                                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                                )
+                            }
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("KEEP_SCREEN_ON_FAILED", e.message, null)
                         }
                     }
                     else -> result.notImplemented()
