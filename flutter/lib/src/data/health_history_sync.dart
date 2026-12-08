@@ -1981,20 +1981,32 @@ class HealthHistorySync {
               clean: true, windowDays: WorkoutSyncService.readWindowDays);
         }
       }
-      // Heart History Cache backfill (Dec 6, 2026) — a
-      // fire-and-forget tail leg on the same terms as the
-      // workout leg above: the capture's own result never
-      // waits on it and its failure never fails the capture.
-      // It walks past days lacking a finalized detail verdict
-      // (oldest gap first, bounded per run) and stores what
-      // Health Connect returns, so a past day the user has
-      // never opened still paints instantly the first time
-      // they do. It inherits every capture door unchanged —
+      // Heart History Cache backfill (Dec 6, 2026) — a tail leg
+      // on the same terms as the workout leg above: its failure
+      // never fails the capture. It walks past days lacking a
+      // finalized detail verdict (oldest gap first, bounded per
+      // run) and stores what Health Connect returns, so a past
+      // day the user has never opened still paints instantly the
+      // first time they do. It inherits every capture door —
       // app-open, background, manual — and adds no scheduler,
       // no permission, and no always-on machinery.
+      //
+      // Door difference (Periodic Background Sync, Dec 8, 2026,
+      // FIX B): on the FOREGROUND doors the tail stays
+      // fire-and-forget — the capture's own result never waits
+      // on it, and the process lives on so the fills land. On
+      // the BACKGROUND door the isolate's lifetime IS this
+      // pass: a fire-and-forget tail could be cut when the
+      // WorkManager wake completes, so the pass awaits the
+      // fills before returning — the workout leg's background
+      // treatment (first + awaited) applied to the tail. The
+      // fills keep every bound (≤7/run, oldest first, per-day
+      // verdict writes, a hard-failed read stops the run), so
+      // an interrupted wake loses nothing: written verdicts
+      // persist and unwritten days stay gaps for the next wake.
       final detailStore = _detailStore;
       if (detailStore != null) {
-        unawaited(() async {
+        final fillTail = () async {
           try {
             await detailStore.warmFromDisk(
                 currentEmail: _store.ownerEmail);
@@ -2010,7 +2022,12 @@ class HealthHistorySync {
             // never throws): a failed fill leaves the gaps
             // for the next capture.
           }
-        }());
+        }();
+        if (backgroundDoor) {
+          await fillTail;
+        } else {
+          unawaited(fillTail);
+        }
       }
       await recordPassDiagnostics();
       return true;

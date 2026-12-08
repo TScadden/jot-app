@@ -365,7 +365,10 @@ class DailyScoreBackgroundOutcome {
   /// Why the run stopped early, when it did: 'grant-absent',
   /// 'owner-unverified' (H1-04: no session email could be
   /// resolved and the store's owner state is unverified — the
-  /// run wrote nothing), or 'error'. Null for a full run.
+  /// run wrote nothing), 'no-session' (Periodic Background Sync
+  /// FIX L: no session email and no recorded owner anywhere —
+  /// the post-logout shape; the run wrote nothing), or 'error'.
+  /// Null for a full run.
   final String? skippedReason;
 
   const DailyScoreBackgroundOutcome({
@@ -712,6 +715,26 @@ class DailyScoreBackgroundRunner {
         // other warm/persist caller untouched.
         return const DailyScoreBackgroundOutcome(
           skippedReason: 'owner-unverified',
+        );
+      }
+      // Periodic Background Sync (Dec 8, 2026, FIX L): no session
+      // email resolved AND the store carries no recorded owner —
+      // the post-logout / post-deletion shape (AccountActions
+      // clears BOTH the session and this store), or a device that
+      // has never signed in. There is no account to sync for, and
+      // the app-level HC background grant survives logout, so
+      // without this gate the wake would probe, capture, score,
+      // and possibly post a score notification under no account
+      // at all. Abort before any of it. The H1-04 (d2) shape is
+      // untouched: a blob carrying a recorded owner (ownerEmail
+      // != null) still proceeds under that owner when the session
+      // read comes back null, and the owner-unverified abort above
+      // keeps precedence for populated-unowned state. A transient
+      // session-read failure against an EMPTY store costs one
+      // skipped wake; the next wake retries.
+      if (sessionEmail == null && _store.ownerEmail == null) {
+        return const DailyScoreBackgroundOutcome(
+          skippedReason: 'no-session',
         );
       }
       // Workout sync (Nov 27, 2026): warm the workout link store
