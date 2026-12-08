@@ -1,5 +1,9 @@
+import 'dart:async';
+
 import 'package:tabs_lab/src/data/labs_document_classifier.dart';
+import 'package:tabs_lab/src/data/labs_gate_verdict_store.dart';
 import 'package:tabs_lab/src/data/labs_models.dart';
+import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 
 /// Labs (DRAFT) — client for jot-server `/api/labs` (src/routes/labs.js).
@@ -257,9 +261,28 @@ class LabsGateDecision {
 /// the Lab build flavor, which would have hidden Labs in the
 /// prod-flavor internal build it ships in (com.notel.notel). No
 /// flavor condition remains anywhere in this gate.
+/// The outcome of a pull-based gate revalidation (Dec 7, 2026,
+/// the instant-paint fix). [on] / [off] are DEFINITIVE — a pull
+/// body actually answered. [unknown] means no server answer
+/// arrived (offline, failed pull): NOT a verdict, and paint
+/// surfaces must leave whatever they already show standing.
+enum LabsGateResolution { on, off, unknown }
+
 abstract final class LabsGate {
   /// Test seam: when set, replaces the pulled-flag evaluation.
   static bool Function()? debugOverride;
+
+  /// Test seam: when set, replaces [resolve]'s pull entirely.
+  static Future<LabsGateResolution> Function()? debugResolveOverride;
+
+  /// Test seam: when set, replaces the session-derived account
+  /// identity used for the persisted verdict.
+  static Future<String?> Function()? debugIdentityReader;
+
+  /// The persisted-verdict store (display cache only — see
+  /// [LabsGateVerdictStore]). Replaceable in tests.
+  static LabsGateVerdictStore verdictStore =
+      LabsGateVerdictStore.shared;
 
   /// The most recent gate decision, recorded on every [_decide]
   /// call (the [debugOverride] seam replaces the evaluation, so it
@@ -269,7 +292,7 @@ abstract final class LabsGate {
   /// shipped gate code, instead of const-folded away.
   static LabsGateDecision? lastDecision;
 
-  static bool _decide(bool devAccess) {
+  static bool _decide(bool devAccess, {bool definitive = false}) {
     // Route the decision through a runtime LabsGateDecision: its
     // marker getter + on getter + toString() carry the ship
     // marker through non-const-foldable runtime code (see
@@ -278,21 +301,95 @@ abstract final class LabsGate {
     lastDecision = decision;
     final on = decision.on;
     LabsAiGuard.accountGateOn = on;
+    if (definitive) {
+      // Instant-paint fix (Dec 7, 2026): remember this verdict
+      // for the display cache. Fire-and-forget and failure-
+      // isolated — persistence must never break the gate.
+      unawaited(_persistVerdict(on));
+    }
     return on;
   }
 
+  /// The account identity the persisted verdict is keyed by: the
+  /// session's server user ID when the session carries one, else
+  /// its email. Null when neither is readable (a pre-sign-in or
+  /// storage-failure moment) — no identity, no persistence and
+  /// no seeding: the gate behaves exactly as it did before the
+  /// display cache existed.
+  static Future<String?> _currentAccountIdentity() async {
+    final reader = debugIdentityReader;
+    if (reader != null) return reader();
+    try {
+      final session = SessionStore();
+      final userId = await session.readUserId();
+      if (userId != null && userId.isNotEmpty) return 'uid:$userId';
+      final email = await session.readEmail();
+      if (email != null && email.trim().isNotEmpty) {
+        return 'email:${email.trim().toLowerCase()}';
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static Future<void> _persistVerdict(bool on) async {
+    try {
+      final account = await _currentAccountIdentity();
+      if (account == null) return;
+      await verdictStore.record(account: account, on: on);
+    } catch (_) {
+      // Display cache only; the gate itself already decided.
+    }
+  }
+
+  /// The persisted verdict for the signed-in account, or null
+  /// when there is nothing usable (no record, a record belonging
+  /// to a different account, or no readable identity). Paint
+  /// surfaces seed from this; it is never an authorization and
+  /// never an input to the gate's own decisions.
+  static Future<bool?> cachedVerdict() async {
+    try {
+      final account = await _currentAccountIdentity();
+      if (account == null) return null;
+      return await verdictStore.readForAccount(account);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Deletes the persisted verdict (logout / session expiry —
+  /// the app flow also clears it beside the sync-pull cache
+  /// invalidation, and SessionStore.clear() deletes the key).
+  static Future<void> clearCachedVerdict() async {
+    try {
+      await verdictStore.clear();
+    } catch (_) {}
+  }
+
   /// For callers that already hold the pulled `dev_access` flag
-  /// (Settings' SettingsProfileData.devAccess).
+  /// (Settings' SettingsProfileData.devAccess). A build-time
+  /// evaluation of a flag the caller holds — NOT a recording
+  /// decision: the same flag re-evaluates on every build, and a
+  /// default-false `_data` before the first successful load is
+  /// not a server verdict. (Settings records the definitive
+  /// decision from the pull body itself, in its `_load`.)
   static bool enabledForDevAccess(bool devAccess) =>
       debugOverride?.call() ?? _decide(devAccess);
 
-  /// [pullBody] is a GET /api/sync/pull body (or null).
+  /// [pullBody] is a GET /api/sync/pull body (or null). A non-null
+  /// body is a DEFINITIVE decision — the server answered — and is
+  /// persisted for the display cache. A null body is no answer at
+  /// all: the gate still fails closed for THIS call, but nothing
+  /// is persisted, so a transient failure can never overwrite a
+  /// known verdict.
   static bool enabledForPull(Map<String, dynamic>? pullBody) {
     if (debugOverride != null) return debugOverride!.call();
     if (pullBody == null) return _decide(false);
     final profile = pullBody['profile'];
-    return _decide(pullBody['dev_access'] == true ||
-        (profile is Map && profile['dev_access'] == true));
+    return _decide(
+      pullBody['dev_access'] == true ||
+          (profile is Map && profile['dev_access'] == true),
+      definitive: true,
+    );
   }
 
   /// Convenience: reads the (TTL-cached) sync pull. False on any
@@ -304,6 +401,36 @@ abstract final class LabsGate {
       return enabledForPull(body);
     } catch (_) {
       return _decide(false);
+    }
+  }
+
+  /// The revalidation the instant-paint surfaces run after
+  /// seeding from [cachedVerdict]: the same pull [isEnabled]
+  /// reads, but tri-state — a definitive [LabsGateResolution.off]
+  /// is distinguished from [LabsGateResolution.unknown] (no
+  /// server answer), because only a definitive off may remove a
+  /// tile the cache painted.
+  static Future<LabsGateResolution> resolve(
+      {TabsBackend? backend}) async {
+    final resolveOverride = debugResolveOverride;
+    if (resolveOverride != null) return resolveOverride();
+    if (debugOverride != null) {
+      return debugOverride!.call()
+          ? LabsGateResolution.on
+          : LabsGateResolution.off;
+    }
+    try {
+      final body = await (backend ?? TabsBackend()).fetchSyncPull();
+      if (body == null) {
+        _decide(false);
+        return LabsGateResolution.unknown;
+      }
+      return enabledForPull(body)
+          ? LabsGateResolution.on
+          : LabsGateResolution.off;
+    } catch (_) {
+      _decide(false);
+      return LabsGateResolution.unknown;
     }
   }
 }

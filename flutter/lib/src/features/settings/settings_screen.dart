@@ -308,6 +308,23 @@ class _SettingsScreenState extends State<SettingsScreen>
   SettingsProfileData _data = const SettingsProfileData();
   bool _loaded = false;
 
+  /// Labs tile instant-paint (Dec 7, 2026): the persisted Labs
+  /// DISPLAY verdict for this account, seeded at mount so the
+  /// Labs entry below paints on the first frame instead of
+  /// waiting for this screen's pull (the same fix as the Tools
+  /// tile — see LabsGateVerdictStore; display cache only, the
+  /// entry's own flow stays server-gated). A completed load with
+  /// a real pull body supersedes the seed: [_data] then carries
+  /// the fresh verdict and this flag drops.
+  bool _labsCachedVerdictOn = false;
+
+  /// Set when a load in this mount produced a fresh definitive
+  /// verdict from a real pull body. The seed read and the load
+  /// race by construction (initState fires both): whichever
+  /// lands second must not override the fresh verdict, so the
+  /// seed applies only while this is still false.
+  bool _labsGateResolvedFresh = false;
+
   /// Counter-mutation durability (Oct 2026): true once a real sync
   /// pull (or a counter save built on one) has populated [_data].
   /// A later load whose pull FAILS (null body) must keep the
@@ -557,6 +574,17 @@ class _SettingsScreenState extends State<SettingsScreen>
       });
     }
     _load();
+    _seedLabsVerdict();
+  }
+
+  /// Instant-paint seed for the Labs entry (see
+  /// [_labsCachedVerdictOn]): reads the persisted verdict for
+  /// this account and shows the entry immediately when it says
+  /// on. Only "on" needs seeding — hidden is the default.
+  Future<void> _seedLabsVerdict() async {
+    final cached = await LabsGate.cachedVerdict();
+    if (!mounted || cached != true || _labsGateResolvedFresh) return;
+    setState(() => _labsCachedVerdictOn = true);
   }
 
   @override
@@ -686,12 +714,26 @@ class _SettingsScreenState extends State<SettingsScreen>
     } else {
       data = SettingsProfileData.fromPull(body);
       _hasRealData = true;
+      // Labs instant-paint (Dec 7, 2026): a real pull body is a
+      // DEFINITIVE gate decision — record it for the display
+      // cache (the same evaluation the build below runs through
+      // enabledForDevAccess, from the body itself).
+      LabsGate.enabledForPull(body);
     }
     // Juno C1: the Synced chip follows the load outcome — a kept-
     // data or first-ever failed load is NOT a synced state.
     _syncConfirmed = body != null;
     setState(() {
       _data = data;
+      // A load that carried a real pull body supersedes the
+      // instant-paint seed: [_data] now holds the fresh verdict,
+      // so the seed flag drops and the gate below reads [_data]
+      // alone. A failed load (null body) keeps the seed — it is
+      // still the best display answer available.
+      if (body != null) {
+        _labsCachedVerdictOn = false;
+        _labsGateResolvedFresh = true;
+      }
       _showNavLabels = results[1] as bool;
       _contextHidden = results[2] as bool;
       _checkInEnabled = results[3] as bool;
@@ -2132,7 +2174,8 @@ class _SettingsScreenState extends State<SettingsScreen>
           // Labs (DRAFT, ACCEPTANCE C2): the LabCorp PDF import mirrored
           // beside the CSV import, running the SAME three-step flow as
           // the Labs screen. Founder-gated (A1): pulled dev_access only.
-          if (LabsGate.enabledForDevAccess(_data.devAccess)) ...[
+          if (_labsCachedVerdictOn ||
+              LabsGate.enabledForDevAccess(_data.devAccess)) ...[
             Divider(color: NotelColors.divider, height: 1),
             InkWell(
               key: const ValueKey('import_lab_results'),
