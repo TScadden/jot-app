@@ -1241,11 +1241,16 @@ class TabsBackend {
 
   /// Sharer revokes a pending or accepted share via
   /// `POST /api/data-shares/:id/revoke`. True on HTTP 200.
-  /// NOTE: the server also exposes a recipient-side remove
-  /// endpoint, but it has NO signed UI copy (Juno flag 8) — it is
-  /// deliberately NOT wrapped here and must not be surfaced.
   Future<bool> revokeDataShare(String id) =>
       _postJson('/api/data-shares/${Uri.encodeComponent(id)}/revoke',
+          const {});
+
+  /// Recipient ends an ACCEPTED incoming share from their side via
+  /// `POST /api/data-shares/:id/remove` (sharing-audit-fixes (a)).
+  /// The server stores 'revoked' and the sharer can re-request
+  /// later. True on HTTP 200.
+  Future<bool> removeIncomingDataShare(String id) =>
+      _postJson('/api/data-shares/${Uri.encodeComponent(id)}/remove',
           const {});
 
   /// Sharer edits an accepted share's categories via

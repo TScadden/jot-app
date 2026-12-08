@@ -378,6 +378,71 @@ class _SharedScreenState extends State<SharedScreen> {
     if (!ok) _shareErrorSnack();
   }
 
+  /// Recipient-side Remove (sharing-audit-fixes (a)): confirm,
+  /// then end the accepted incoming share. On success the row
+  /// flips to 'revoked' locally and leaves the active list.
+  Future<void> _confirmRemoveIncoming(DataShareDto share) async {
+    final name = share.otherNickname;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: NotelColors.surface,
+        title: Text(
+          ShareCopy.removeIncomingConfirmTitle(name),
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        content: Text(
+          ShareCopy.removeIncomingConfirmBody(name),
+          style: TextStyle(color: NotelColors.textPrimary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text(
+              ShareCopy.revokeCancelButton,
+              style: TextStyle(color: NotelColors.textSecondary),
+            ),
+          ),
+          TextButton(
+            key: const ValueKey('confirm_remove_incoming'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(
+              ShareCopy.removeIncomingConfirmButton,
+              style: TextStyle(color: NotelColors.error),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _removeIncoming(share);
+  }
+
+  Future<void> _removeIncoming(DataShareDto share) async {
+    if (_shareBusy.contains(share.id)) return;
+    setState(() => _shareBusy.add(share.id));
+    var ok = false;
+    try {
+      ok = await _backend.removeIncomingDataShare(share.id);
+    } catch (_) {
+      ok = false;
+    }
+    if (!mounted) return;
+    setState(() {
+      _shareBusy.remove(share.id);
+      if (ok) {
+        _incoming = _incoming
+            ?.map((s) =>
+                s.id == share.id ? s.copyWith(status: 'revoked') : s)
+            .toList();
+      }
+    });
+    if (!ok) _shareErrorSnack();
+  }
+
   static List<String> _orderedKeys(Set<String> keys) {
     final list = keys.toList();
     list.sort((a, b) => dataShareCategoryKeys
@@ -1080,9 +1145,20 @@ class _SharedScreenState extends State<SharedScreen> {
               height: 16 / 12,
             ),
           ),
-          // NOTE: no recipient-side remove/end-share action is
-          // surfaced — it has no signed copy (Juno flag 8).
-          // Parity with the Connect an AI surface.
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              key: ValueKey('remove_incoming_${share.id}'),
+              onPressed: _shareBusy.contains(share.id)
+                  ? null
+                  : () => _confirmRemoveIncoming(share),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(48, 48),
+                foregroundColor: NotelColors.error,
+              ),
+              child: const Text(ShareCopy.removeIncomingLabel),
+            ),
+          ),
         ],
       ),
     );

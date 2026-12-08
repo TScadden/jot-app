@@ -39,6 +39,8 @@ class FakeSharedBackend extends TabsBackend {
   final List<String> acceptedIds = [];
   final List<String> declinedIds = [];
   final List<String> revokedIds = [];
+  final List<String> removedIncomingIds = [];
+  bool removeIncomingOk = true;
   final List<String> createdFor = [];
 
   @override
@@ -104,6 +106,17 @@ class FakeSharedBackend extends TabsBackend {
   Future<bool> revokeDataShare(String shareId) async {
     revokedIds.add(shareId);
     outgoing = [for (final s in outgoing) if (s.id != shareId) s];
+    return true;
+  }
+
+  @override
+  Future<bool> removeIncomingDataShare(String shareId) async {
+    removedIncomingIds.add(shareId);
+    if (!removeIncomingOk) return false;
+    incoming = [
+      for (final s in incoming)
+        if (s.id == shareId) s.copyWith(status: 'revoked') else s,
+    ];
     return true;
   }
 
@@ -348,6 +361,114 @@ void main() {
             'any of their data.'),
         findsOneWidget,
       );
+    });
+  });
+
+  // sharing-audit-fixes (a): recipient-side Remove on an accepted
+  // incoming share. Copy literals are the PROPOSED strings (awaiting
+  // crew Juno), asserted as independent literals.
+  group('Recipient-side Remove (sharing-audit-fixes a)', () {
+    DataShareDto acceptedFromMom() => share(
+          id: 'in1',
+          otherId: 'u-mom',
+          nickname: 'Mom',
+          status: 'accepted',
+          categories: ['sleep'],
+        );
+    const activeLine = 'Sharing Sleep with you since';
+
+    Future<void> openConfirm(WidgetTester tester) async {
+      await tester.tap(find.byKey(const ValueKey('remove_incoming_in1')));
+      await tester.pumpAndSettle();
+      expect(find.text("Remove Mom's share?"), findsOneWidget);
+      expect(
+        find.text("Your AI will stop being able to read Mom's data right "
+            'away. Anything it already read stays with that company, '
+            "under its own privacy policy — removing can't take that "
+            'back. Mom can send you a new request later.'),
+        findsOneWidget,
+      );
+    }
+
+    testWidgets('confirm removes through the RECIPIENT endpoint and '
+        'the active row leaves', (tester) async {
+      final backend = FakeSharedBackend()..incoming = [acceptedFromMom()];
+      await pumpShared(tester, backend);
+      await tester.pumpAndSettle();
+      expect(find.textContaining(activeLine), findsOneWidget);
+      await openConfirm(tester);
+      await tester
+          .tap(find.byKey(const ValueKey('confirm_remove_incoming')));
+      await tester.pumpAndSettle();
+      expect(backend.removedIncomingIds, ['in1']);
+      // Never the sharer's revoke path.
+      expect(backend.revokedIds, isEmpty);
+      expect(find.textContaining(activeLine), findsNothing);
+    });
+
+    testWidgets('cancel leaves the share untouched', (tester) async {
+      final backend = FakeSharedBackend()..incoming = [acceptedFromMom()];
+      await pumpShared(tester, backend);
+      await tester.pumpAndSettle();
+      await openConfirm(tester);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(backend.removedIncomingIds, isEmpty);
+      expect(find.textContaining(activeLine), findsOneWidget);
+    });
+
+    testWidgets('a failed remove shows the action error and keeps the '
+        'row', (tester) async {
+      final backend = FakeSharedBackend()
+        ..incoming = [acceptedFromMom()]
+        ..removeIncomingOk = false;
+      await pumpShared(tester, backend);
+      await tester.pumpAndSettle();
+      await openConfirm(tester);
+      await tester
+          .tap(find.byKey(const ValueKey('confirm_remove_incoming')));
+      await tester.pumpAndSettle();
+      expect(backend.removedIncomingIds, ['in1']);
+      expect(find.text("Couldn't do that right now — try again."),
+          findsOneWidget);
+      expect(find.textContaining(activeLine), findsOneWidget);
+    });
+
+    testWidgets('a pending offer carries no Remove (Decline covers it)',
+        (tester) async {
+      final backend = FakeSharedBackend()
+        ..incoming = [
+          share(
+            id: 'in1',
+            otherId: 'u-mom',
+            nickname: 'Mom',
+            status: 'pending',
+            categories: ['sleep'],
+          ),
+        ];
+      await pumpShared(tester, backend);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('remove_incoming_in1')), findsNothing);
+    });
+
+    testWidgets('Connect an AI parity: the same Remove ends the share',
+        (tester) async {
+      final backend = FakeSharedBackend()..incoming = [acceptedFromMom()];
+      tester.view.physicalSize = const Size(1080, 3400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(
+        home: ConnectAiScreen(backend: backend),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(activeLine), findsOneWidget);
+      await openConfirm(tester);
+      await tester
+          .tap(find.byKey(const ValueKey('confirm_remove_incoming')));
+      await tester.pumpAndSettle();
+      expect(backend.removedIncomingIds, ['in1']);
+      expect(backend.revokedIds, isEmpty);
+      expect(find.textContaining(activeLine), findsNothing);
     });
   });
 
