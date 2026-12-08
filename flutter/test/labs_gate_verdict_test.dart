@@ -300,6 +300,16 @@ void main() {
 
   group('Tools tile — instant paint from the persisted verdict', () {
     Future<void> pumpTools(WidgetTester tester) async {
+      // Ship gate delta (VC 100256, test-only): the tall viewport
+      // keeps the whole tile grid inside the GridView cache window.
+      // With the 17th tile (Push-Up View) appended, the default
+      // 800x600 viewport + scroll-to-end pushed the mid-grid Labs
+      // tile (placed after Blood Pressure) out of the cache window,
+      // so the presence assertions found nothing. Same pattern as
+      // the Settings group below.
+      tester.view.physicalSize = const Size(1080, 3400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
       await tester.pumpWidget(
         MaterialApp(home: ToolsScreen(orderStore: _memoryOrderStore())),
       );
