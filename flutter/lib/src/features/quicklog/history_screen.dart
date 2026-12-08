@@ -7,7 +7,9 @@ import 'package:flutter/services.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/text_caps.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+import 'package:tabs_lab/src/data/push_up_session.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
+import 'package:tabs_lab/src/data/workout_merge.dart';
 import 'package:tabs_lab/src/data/workout_sync_store.dart';
 import 'package:tabs_lab/src/features/tools/body_workout.dart';
 import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
@@ -66,15 +68,37 @@ List<String> parseEntryChips(String chipsJson) {
 ///
 /// Water log mirror (Dec 5, 2026): a mirrored entry's manualText is
 /// the same kind of structured payload — BODY ONLY, same guard.
+///
+/// Push-Up View (Dec 8, 2026): a Push-Up session entry's manualText
+/// is the same kind of structured payload (the strict session
+/// JSON) — BODY ONLY, same guard. Display only; the stored entry
+/// is never rewritten here.
 String entryCombinedText(QuickLogEntry entry) {
   if (isIntakeEntry(entry)) return entry.body;
   if (hasWaterMirrorTag(entry)) return entry.body;
+  if (isPushUpSessionEntry(entry)) return entry.body;
   final manual = entry.manualText;
   if (!manual.isNotBlank) return entry.body;
   if (entry.body == manual || entry.body.endsWith(manual)) {
     return entry.body;
   }
   return '${entry.body}\n\n$manual';
+}
+
+/// The combined display body for a merged Push-Up entry (workout
+/// dedup, Dec 8, 2026): the user's reps/sets line with the Health
+/// Connect session's duration, composed at display time from the
+/// workout-sync store's adoption facts — see workout_merge.dart.
+/// Null when the entry is not a merged Push-Up entry (or the store
+/// is not warmed), in which case callers render the stored body
+/// exactly as before. [store] is injectable for widget tests.
+String? mergedPushUpDisplayBody(
+  QuickLogEntry entry, {
+  WorkoutSyncStore? store,
+}) {
+  final s = store ?? WorkoutSyncStore.instance;
+  if (!s.isWarmed) return null;
+  return mergedPushUpBody(entry, s.linksForEntry(entry.id));
 }
 
 /// Native `updateText(body, "")`: the edited combined text becomes the
@@ -1603,7 +1627,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  entry.body,
+                  // Workout dedup (Dec 8, 2026): a merged Push-Up
+                  // entry's card composes the combined line (reps
+                  // from Tabs, duration from Health Connect) at
+                  // display time; every other entry renders its
+                  // stored body exactly as before.
+                  mergedPushUpDisplayBody(entry) ?? entry.body,
                   style: TextStyle(
                     color: NotelColors.textPrimary,
                     fontSize: 15,
@@ -1748,6 +1777,14 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
   /// its link. The category picker below keeps showing/using
   /// the REAL category (a functional control, not a label).
   bool get _isSyncedWorkout => isSyncedWorkoutForDisplay(_entry);
+
+  /// Workout dedup (Dec 8, 2026): this Push-Up entry has been
+  /// merged with a Health Connect session — the detail body
+  /// composes the combined line and the provenance banner
+  /// below renders (the session genuinely contributed data).
+  /// The title row keeps the entry's real category: the entry
+  /// is the user's own Push-Up record, not a synced import.
+  bool get _isMergedPushUp => mergedPushUpDisplayBody(_entry) != null;
 
   /// Phase 1 item 4: an Intake-tagged entry's text edit routes to
   /// the intake editor sheet — never the free-text editor, which
@@ -1988,7 +2025,7 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
               // Provenance ONLY — the entry stays editable and
               // deletable like any log entry, so the picker and
               // Edit affordance below render unchanged.
-              if (_isSyncedWorkout) ...[
+              if (_isSyncedWorkout || _isMergedPushUp) ...[
                 const Text(
                   kSyncedWorkoutDetailBanner,
                   style: TextStyle(
@@ -2148,7 +2185,10 @@ class _EntryDetailDialogState extends State<_EntryDetailDialog> {
             ),
             const SizedBox(height: 20),
             Text(
-              entryCombinedText(_entry),
+              // Workout dedup (Dec 8, 2026): a merged Push-Up
+              // entry's detail body is the combined line; the
+              // edit field below keeps the stored text only.
+              mergedPushUpDisplayBody(_entry) ?? entryCombinedText(_entry),
               style: TextStyle(
                 color: NotelColors.textPrimary,
                 fontSize: 21,

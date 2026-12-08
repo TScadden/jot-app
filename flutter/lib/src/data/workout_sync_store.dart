@@ -47,11 +47,28 @@ class WorkoutLink {
   /// the tombstone strip.
   final String? hcId;
 
+  /// Workout dedup (Dec 8, 2026): the adopted session's facts,
+  /// recorded at adoption so History can compose the combined
+  /// display line (the HC duration) after the sync run ends —
+  /// HC sessions are persisted nowhere else. Present only on
+  /// links the Push-Up merge wrote; every other link leaves
+  /// them null. Dropped by the tombstone strip like everything
+  /// else on a tombstoned record.
+  final int? sessionStartMs;
+  final int? sessionEndMs;
+
+  /// Raw Health Connect `EXERCISE_TYPE_*` int of the adopted
+  /// session (the stored truth; labels are presentation).
+  final int? exerciseType;
+
   const WorkoutLink({
     required this.state,
     this.entryId,
     this.origin,
     this.hcId,
+    this.sessionStartMs,
+    this.sessionEndMs,
+    this.exerciseType,
   });
 
   bool get isTombstoned => state == WorkoutLinkState.tombstoned;
@@ -66,6 +83,9 @@ class WorkoutLink {
       if (entryId != null) 'entryId': entryId,
       if (origin != null) 'origin': origin!.name,
       if (hcId != null && hcId!.isNotEmpty) 'hcId': hcId,
+      if (sessionStartMs != null) 'sessionStartMs': sessionStartMs,
+      if (sessionEndMs != null) 'sessionEndMs': sessionEndMs,
+      if (exerciseType != null) 'exerciseType': exerciseType,
     };
   }
 
@@ -84,6 +104,7 @@ class WorkoutLink {
     final entryIdRaw = raw['entryId'];
     final originName = '${raw['origin'] ?? ''}';
     final hcIdRaw = raw['hcId'];
+    int? asIntOrNull(dynamic v) => v is num ? v.toInt() : null;
     return WorkoutLink(
       state: state,
       // GAP-18: entry ids are Strings end to end. Blobs written
@@ -99,6 +120,11 @@ class WorkoutLink {
           .where((o) => o.name == originName)
           .firstOrNull,
       hcId: hcIdRaw is String && hcIdRaw.isNotEmpty ? hcIdRaw : null,
+      // Workout dedup facts: absent on every pre-dedup blob —
+      // lenient null, never a parse failure.
+      sessionStartMs: asIntOrNull(raw['sessionStartMs']),
+      sessionEndMs: asIntOrNull(raw['sessionEndMs']),
+      exerciseType: asIntOrNull(raw['exerciseType']),
     );
   }
 }
@@ -133,6 +159,14 @@ class WorkoutSyncRunRecord {
   /// Additive + lenient-parsed: records written before ROUND 4
   /// carry no such key and read back as 0.
   final int entriesRepaired;
+
+  /// Synced entries a workout-dedup FLIP merge deleted in favor
+  /// of the user's own Push-Up entry for the same workout
+  /// (Dec 8, 2026). Additive + lenient-parsed like
+  /// [entriesRepaired]: older records read back as 0. A flip
+  /// also counts in [entriesAdopted] (the Push-Up entry was
+  /// adopted); this counter names the deletion half.
+  final int entriesMerged;
   final int sessionsSkipped;
 
   /// The read succeeded but enrichment was partial.
@@ -152,6 +186,7 @@ class WorkoutSyncRunRecord {
     required this.entriesCreated,
     required this.entriesAdopted,
     this.entriesRepaired = 0,
+    this.entriesMerged = 0,
     required this.sessionsSkipped,
     required this.readPartial,
     required this.abortCode,
@@ -166,6 +201,7 @@ class WorkoutSyncRunRecord {
         'entriesCreated': entriesCreated,
         'entriesAdopted': entriesAdopted,
         'entriesRepaired': entriesRepaired,
+        'entriesMerged': entriesMerged,
         'sessionsSkipped': sessionsSkipped,
         'readPartial': readPartial,
         if (abortCode != null) 'abortCode': abortCode,
@@ -201,6 +237,7 @@ class WorkoutSyncRunRecord {
       entriesCreated: count('entriesCreated'),
       entriesAdopted: count('entriesAdopted'),
       entriesRepaired: count('entriesRepaired'),
+      entriesMerged: count('entriesMerged'),
       sessionsSkipped: count('sessionsSkipped'),
       readPartial: raw['readPartial'] == true,
       abortCode: abortRaw is String && abortRaw.isNotEmpty ? abortRaw : null,
@@ -493,6 +530,9 @@ class WorkoutSyncStore {
     required WorkoutLinkState state,
     required WorkoutLinkOrigin origin,
     String? hcId,
+    int? sessionStartMs,
+    int? sessionEndMs,
+    int? exerciseType,
   }) async {
     await _ensureWarmed();
     final prior = _links[key];
@@ -504,9 +544,27 @@ class WorkoutSyncStore {
       entryId: entryId,
       origin: origin,
       hcId: hcId,
+      sessionStartMs: sessionStartMs,
+      sessionEndMs: sessionEndMs,
+      exerciseType: exerciseType,
     );
     _reverse[entryId] = key;
     await persist();
+  }
+
+  /// Every LIVE link pointing at [entryId] (workout dedup,
+  /// Dec 8, 2026). The reverse index names only one key per
+  /// entry, but a split Health Connect session can adopt the
+  /// same Push-Up entry under two keys — display composition
+  /// and the tombstone sweep need them all. Empty when the
+  /// store is unwarmed (an unwarmed store knows no links, the
+  /// same discipline as [isSyncedWorkoutEntryId]).
+  List<WorkoutLink> linksForEntry(String entryId) {
+    if (!_warmed) return const [];
+    return [
+      for (final link in _links.values)
+        if (!link.isTombstoned && link.entryId == entryId) link,
+    ];
   }
 
   /// Tombstones the link for [entryId] (the History delete
@@ -525,6 +583,19 @@ class WorkoutSyncStore {
     if (!prior.isTombstoned) {
       _links[key] = const WorkoutLink(state: WorkoutLinkState.tombstoned);
       _reverse.remove(entryId);
+      // Workout dedup (Dec 8, 2026): a split session can hold a
+      // SECOND live link to this same entry under another key
+      // (the reverse index names only one). Deleting the entry
+      // retires every link to it, or the orphaned session would
+      // present as unlinked forever. Single-link entries — every
+      // entry before this package — sweep zero extra records.
+      for (final otherKey in _links.keys.toList()) {
+        final other = _links[otherKey]!;
+        if (!other.isTombstoned && other.entryId == entryId) {
+          _links[otherKey] =
+              const WorkoutLink(state: WorkoutLinkState.tombstoned);
+        }
+      }
       await persist();
     }
     return (key: key, link: prior);
