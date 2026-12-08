@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -135,7 +136,6 @@ void main() {
         screenRow(d).tonightNeedMinutes!.round(),
         reason: '$d TonightNeed: score path vs screen',
       );
-      expect(lastSleepPriorSource, '$sleepPriorUnifiedMarker:age');
       final b480 = at480.nights
           .firstWhere((r) => r.date == d)
           .baselineMinutes!
@@ -157,7 +157,6 @@ void main() {
     final at480 = replaySleepNeedV2(_screenNights(days), priorMinutes: 480);
     for (final d in _probeNights) {
       final c = computeDailyScore(days, d)!;
-      expect(lastSleepPriorSource, '$sleepPriorUnifiedMarker:unknown');
       final explicit480 = computeDailyScore(
         days,
         d,
@@ -195,5 +194,43 @@ void main() {
     // the test binding; the prior clear runs first regardless.
     await SessionStore().clear();
     expect(currentSleepPriorMinutes(), sleepNeedPriorUnknownAge);
+  });
+
+  test('every served sync pull records the age — direct body readers '
+      'too, not only fetchProfile', () async {
+    final body = await _backendWithProfile({'age': 22}).fetchSyncPull();
+    expect(body, isNotNull);
+    expect(currentSleepPriorMinutes(), 495);
+  });
+
+  test('a pull in flight across sign-out does not record the previous '
+      "account's age", () async {
+    final gate = Completer<void>();
+    final session = FakeSessionStore()..token = 'account-a';
+    final backend = TabsBackend(
+      client: MockClient((http.Request req) async {
+        await gate.future;
+        return http.Response(
+          jsonEncode({
+            'profile': {'age': 22},
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      }),
+      sessionStore: session,
+    );
+    final pending = backend.fetchProfile();
+    await Future<void>.delayed(Duration.zero);
+    // Sign-out lands while the pull is in flight.
+    session.token = null;
+    clearSleepPriorProfileAge();
+    gate.complete();
+    await pending;
+    expect(currentSleepPriorMinutes(), sleepNeedPriorUnknownAge);
+  });
+
+  test('ship marker string', () {
+    expect(sleepPriorUnifiedMarker, 'sleep_prior_unified_v1');
   });
 }

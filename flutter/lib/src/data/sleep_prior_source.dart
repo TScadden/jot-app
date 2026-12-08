@@ -11,9 +11,9 @@ import 'package:tabs_lab/src/data/sleep_need_v2.dart';
 /// the screen's detail baseline could differ for the same night.
 ///
 /// The profile age is only reachable through the sync-pull
-/// profile (`TabsBackend.fetchProfile`), which is network-backed;
-/// the score path is synchronous and store-only. So the age is
-/// RECORDED here whenever a profile pull lands (in-memory,
+/// profile (network-backed); the score path is synchronous and
+/// store-only. So the age is RECORDED here whenever TabsBackend
+/// serves a sync pull for a signed-in session (in-memory,
 /// process-scoped, never persisted, never logged) and READ by
 /// [currentSleepPriorMinutes] on the score path. When no profile
 /// has landed in this process — cold start before the first pull,
@@ -26,18 +26,16 @@ import 'package:tabs_lab/src/data/sleep_need_v2.dart';
 /// runs, so one account's age never priors another account's
 /// scores.
 
-/// Ship marker for the unified prior path. Referenced by
-/// [currentSleepPriorMinutes] (executed on every score
-/// computation), so the compiler cannot strip it.
+/// Ship marker for the unified prior path. It is the KEY of the
+/// recorded-age slot below: written by [recordSleepPriorProfile]
+/// (every served sync pull) and read by [currentSleepPriorMinutes]
+/// (every score computation), so it lives on executed production
+/// code and cannot be tree-shaken.
 const String sleepPriorUnifiedMarker = 'sleep_prior_unified_v1';
 
-int? _profileAgeYears;
-
-/// The last source tag [currentSleepPriorMinutes] resolved from:
-/// `'$sleepPriorUnifiedMarker:age'` when a profile age was in
-/// force, `'$sleepPriorUnifiedMarker:unknown'` otherwise. Read by
-/// tests; carries no personal data (never the age itself).
-String lastSleepPriorSource = '';
+/// The recorded profile age, keyed by [sleepPriorUnifiedMarker].
+/// Absent = unknown age.
+final Map<String, int> _recordedAge = {};
 
 /// Parses a profile's `age` the same way for every surface: a
 /// positive number → its integer years; anything else → null
@@ -61,20 +59,21 @@ int sleepPriorMinutesForAge(int? ageYears) => ageYears == null
 /// network failure is not evidence the age changed.
 void recordSleepPriorProfile(Map<String, dynamic>? profile) {
   if (profile == null) return;
-  _profileAgeYears = sleepPriorAgeFromProfile(profile);
+  final age = sleepPriorAgeFromProfile(profile);
+  if (age == null) {
+    _recordedAge.remove(sleepPriorUnifiedMarker);
+  } else {
+    _recordedAge[sleepPriorUnifiedMarker] = age;
+  }
 }
 
 /// Forgets the recorded age (sign-out; test isolation).
 void clearSleepPriorProfileAge() {
-  _profileAgeYears = null;
+  _recordedAge.remove(sleepPriorUnifiedMarker);
 }
 
 /// The prior the Daily Score path uses right now: the recorded
 /// profile age's band prior when known, else the unknown-age
 /// fallback (480).
-int currentSleepPriorMinutes() {
-  final age = _profileAgeYears;
-  lastSleepPriorSource =
-      '$sleepPriorUnifiedMarker:${age == null ? 'unknown' : 'age'}';
-  return sleepPriorMinutesForAge(age);
-}
+int currentSleepPriorMinutes() =>
+    sleepPriorMinutesForAge(_recordedAge[sleepPriorUnifiedMarker]);

@@ -840,6 +840,7 @@ class TabsBackend {
       if (entry != null &&
           entry.epoch == _pullMutationEpoch &&
           DateTime.now().difference(entry.at) < syncPullTtl) {
+        _recordSleepPrior(entry.body, key);
         return entry;
       }
     }
@@ -850,22 +851,32 @@ class TabsBackend {
         body: body, at: DateTime.now(), epoch: result.fetchEpoch);
     if (key != null) {
       _syncPullCacheBySession[key] = entry;
+      // Re-read the session AFTER the await: a pull that was in
+      // flight across a sign-out (or account switch) must not
+      // record the previous account's age.
+      if (await _sessionKey() == key) _recordSleepPrior(body, key);
     }
     return entry;
   }
 
+  /// Score-prior reconciliation (Dec 7, 2026): every served sync
+  /// pull records the profile's age for the Daily Score's Sleep
+  /// Need v2 prior (sleep_prior_source.dart). This is the one
+  /// choke point every profile reader passes — fetchProfile, the
+  /// Settings parse, and the direct body readers alike. Only for
+  /// a signed-in session ([key] carries a token).
+  static void _recordSleepPrior(
+      Map<String, dynamic> body, (String, String?) key) {
+    if (key.$2 == null) return;
+    final profile = body['profile'];
+    if (profile is Map<String, dynamic>) recordSleepPriorProfile(profile);
+  }
+
   /// Round 18 — `profile` object from the sync pull. Null on any failure.
-  ///
-  /// Score-prior reconciliation (Dec 7, 2026): every landed profile
-  /// also records its age for the Daily Score's Sleep Need v2
-  /// prior (see sleep_prior_source.dart) — the one choke point
-  /// both the Sleep screen and every other profile reader pass.
   Future<Map<String, dynamic>?> fetchProfile() async {
     final body = await fetchSyncPull();
     final profile = body?['profile'];
-    final result = profile is Map<String, dynamic> ? profile : null;
-    recordSleepPriorProfile(result);
-    return result;
+    return profile is Map<String, dynamic> ? profile : null;
   }
 
   /// Round 18 — membership flag from the sync pull (gates Health Coach
