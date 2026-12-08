@@ -38,15 +38,28 @@
 /// Summary completion governs, and log-entry counts are not an
 /// input to it (DESIGN §6). No copy in this feature may imply
 /// otherwise.
+///
+/// WORKOUT DEDUP AMENDMENT (Dec 8, 2026): a Push-Up View
+/// session entry is adoptable by this sync under the
+/// type + window-overlap gates in workout_merge.dart — the
+/// session adopts the user's own entry (facts recorded on the
+/// link) and creates nothing, so the same workout never
+/// appears twice. When the session synced FIRST, the flip
+/// branch in the link-exists path merges the pair (the synced
+/// entry is deleted only when byte-identical to sync's own
+/// write, in favor of the Push-Up entry). Design of record:
+/// build-workout-dedup/ACCEPTANCE.md §§2.1–2.4.
 library;
 
 import 'dart:async';
 
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+import 'package:tabs_lab/src/data/push_up_session.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/workout_merge.dart';
 import 'package:tabs_lab/src/data/workout_sync_store.dart';
 import 'package:tabs_lab/src/features/tools/body_workout.dart';
 
@@ -170,6 +183,28 @@ class WorkoutSyncService {
       flushOutbox: () async {
         await outbox.flush(backend);
       },
+      // Workout dedup flip (Dec 8, 2026): the service-level
+      // delete, mirroring History's two funnels exactly — a
+      // pending outbox record is cancelled first (a local-only
+      // record's cancel IS the delete), a server-known row then
+      // takes the backend DELETE, and a failed DELETE restores
+      // the cancelled record. Used ONLY by the flip branch,
+      // only on entries this sync itself created.
+      deleteEntry: (entry) async {
+        final record = outbox.recordFor(entry.id);
+        LogEntryOutboxRecord? cancelled;
+        if (record != null) {
+          cancelled =
+              await outbox.cancelForBackend(entry.id, backend: backend);
+          if (cancelled == null) return false;
+          if (!record.serverKnown) return true;
+        }
+        final ok = await backend.deleteLogEntry(entry.id);
+        if (!ok && cancelled != null) {
+          await outbox.restoreForBackend(cancelled, backend: backend);
+        }
+        return ok;
+      },
       // Runs tool tombstone consult (SPEC decision 3): windows
       // of imported runs whose History entry was deleted. The
       // store is warmed at bootstrap beside this one; an
@@ -195,9 +230,11 @@ class WorkoutSyncService {
     required this._allocateId,
     required this._stageEntry,
     required this._flushOutbox,
+    Future<bool> Function(QuickLogEntry entry)? deleteEntry,
     List<({int startMs, int endMs})> Function()? runTombstoneWindows,
     int Function()? nowMs,
-  })  : _runTombstoneWindows = runTombstoneWindows ?? (() => const []),
+  })  : _deleteEntry = deleteEntry ?? ((_) async => false),
+        _runTombstoneWindows = runTombstoneWindows ?? (() => const []),
         _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
   final WorkoutSyncStore store;
@@ -211,6 +248,11 @@ class WorkoutSyncService {
   final Future<String> Function() _allocateId;
   final Future<bool> Function(QuickLogEntry entry) _stageEntry;
   final Future<void> Function() _flushOutbox;
+
+  /// The service-level entry delete (workout dedup flip only).
+  /// Defaults to a refusal: an unwired service can adopt but
+  /// can never flip-delete — fail-closed by construction.
+  final Future<bool> Function(QuickLogEntry entry) _deleteEntry;
 
   /// Tombstoned imported-run windows (Runs tool, SPEC decision
   /// 3): a session whose window matches one was already imported
@@ -256,6 +298,7 @@ class WorkoutSyncService {
     var entriesCreated = 0;
     var entriesAdopted = 0;
     var entriesRepaired = 0;
+    var entriesMerged = 0;
     var sessionsSkipped = 0;
     var readPartial = false;
     String? abortCode;
@@ -273,6 +316,7 @@ class WorkoutSyncService {
           entriesCreated: entriesCreated,
           entriesAdopted: entriesAdopted,
           entriesRepaired: entriesRepaired,
+          entriesMerged: entriesMerged,
           sessionsSkipped: sessionsSkipped,
           readPartial: readPartial,
           abortCode: abortCode,
@@ -413,6 +457,22 @@ class WorkoutSyncService {
             if (existingLink.state == WorkoutLinkState.linked &&
                 existingLink.origin == WorkoutLinkOrigin.synced &&
                 existingLink.entryId != null) {
+              // Workout dedup FLIP (Dec 8, 2026, ACCEPTANCE
+              // §2.4): this session synced into its own entry
+              // BEFORE the user saved the same workout in
+              // Push-Up View. When an unlinked Push-Up entry
+              // matches and the synced entry is byte-identical
+              // to sync's own write (unedited), the pair merges
+              // onto the Push-Up entry and the synced entry is
+              // deleted. Runs BEFORE the repair below — a
+              // flipped entry needs no repair. A refused delete
+              // throws into this session's catch (counted skip,
+              // link unchanged, next run retries).
+              if (await _tryFlipMerge(session, merged, existingLink)) {
+                entriesAdopted++;
+                entriesMerged++;
+                continue;
+              }
               final linkedEntry = merged
                   .where((e) => e.id == existingLink.entryId)
                   .firstOrNull;
@@ -447,6 +507,33 @@ class WorkoutSyncService {
           //    skip creation exactly like a tombstoned link
           //    above: not a failure, never counted as skipped.
           if (_matchesRunTombstone(session)) continue;
+
+          // 1c. Workout dedup (Dec 8, 2026, ACCEPTANCE §2.1):
+          //     a Push-Up View entry for this same workout is
+          //     adopted — link with the session's facts, create
+          //     nothing. Runs before the generic overlap match:
+          //     the Push-Up entry is the tool's own record of
+          //     this event (the generic rule cannot see it — it
+          //     carries neither the Workout chip nor the synced
+          //     marker), and when both it and a generic manual
+          //     entry overlap the session, the Push-Up entry is
+          //     the one that merges; the manual entry remains
+          //     the user's separate record, untouched.
+          final pushUp = _pushUpMatch(session, merged);
+          if (pushUp != null) {
+            await store.recordLink(
+              key: key,
+              entryId: pushUp.id,
+              state: WorkoutLinkState.adopted,
+              origin: WorkoutLinkOrigin.manual,
+              hcId: session.hcId.isEmpty ? null : session.hcId,
+              sessionStartMs: session.startMs,
+              sessionEndMs: session.endMs,
+              exerciseType: session.exerciseType,
+            );
+            entriesAdopted++;
+            continue;
+          }
 
           // 2. Manual-overlap match → link, don't create.
           final match = _overlapMatch(session, merged);
@@ -553,6 +640,119 @@ class WorkoutSyncService {
       return true;
     }
     return false;
+  }
+
+  /// The workout-dedup candidate for [session] among [merged]
+  /// entries, or null (ACCEPTANCE §2.1): an entry that
+  /// (a) IS a Push-Up View session entry (reserved chip tag +
+  /// strict payload — the identity the Push-Up feature itself
+  /// uses), (b) belongs to a type-compatible session (see
+  /// [pushUpMergeTypeCompatible] — a walk never merges), and
+  /// (c) whose own session window (timestamp + payload
+  /// seconds) strictly overlaps the HC window. Unlinked
+  /// entries win; an entry already adopted by a sibling
+  /// session of the same workout (the split case, §2.3) is
+  /// the fallback class unless [unlinkedOnly] is set (the
+  /// flip takes only unlinked entries). Within a class the
+  /// nearest entry timestamp to the session start wins (the
+  /// §4 pattern).
+  QuickLogEntry? _pushUpMatch(
+    WorkoutSession session,
+    List<QuickLogEntry> merged, {
+    bool unlinkedOnly = false,
+  }) {
+    if (!pushUpMergeTypeCompatible(session.exerciseType)) return null;
+    QuickLogEntry? bestFree;
+    QuickLogEntry? bestAdopted;
+    var bestFreeDist = 1 << 62;
+    var bestAdoptedDist = 1 << 62;
+    for (final entry in merged) {
+      if (!isPushUpSessionEntry(entry)) continue;
+      final window = pushUpEntryWindow(entry);
+      if (window == null) continue;
+      if (!pushUpWindowsOverlap(window.startMs, window.endMs,
+          session.startMs, session.endMs)) {
+        continue;
+      }
+      final dist = (entry.timestamp - session.startMs).abs();
+      final link = store.linkForEntry(entry.id);
+      if (link == null) {
+        if (dist < bestFreeDist) {
+          bestFree = entry;
+          bestFreeDist = dist;
+        }
+      } else if (!unlinkedOnly &&
+          link.state == WorkoutLinkState.adopted &&
+          link.origin == WorkoutLinkOrigin.manual) {
+        if (dist < bestAdoptedDist) {
+          bestAdopted = entry;
+          bestAdoptedDist = dist;
+        }
+      }
+    }
+    return bestFree ?? bestAdopted;
+  }
+
+  /// The arrival flip (ACCEPTANCE §2.4): this session already
+  /// synced into its own entry ([link] is linked/synced) and
+  /// the user has since saved the same workout in Push-Up
+  /// View. Merges the pair onto the Push-Up entry and returns
+  /// true, or returns false when any guard fails:
+  ///
+  /// - the linked entry must be present in the pull (absent =
+  ///   nothing verifiable, nothing touched);
+  /// - the linked entry must be UNEDITED — body byte-identical
+  ///   to the entry sync builds for this session now, and
+  ///   manualText one of the two shapes sync itself writes
+  ///   (the current metrics line, or the metrics-free line of
+  ///   the ROUND 4 repair pair). Any human touch fails the
+  ///   guard and both entries stand;
+  /// - an UNLINKED Push-Up entry must match (§2.1 gates).
+  ///
+  /// The delete runs FIRST and the re-point second: a delete
+  /// that returns false throws (the session's catch counts the
+  /// skip; the link is unchanged and the next run retries);
+  /// a re-point failure after a successful delete leaves the
+  /// Push-Up entry standing alone — the session's live link
+  /// still prevents any recreation, so the worst case is an
+  /// unmerged entry, never a duplicate and never a loss.
+  Future<bool> _tryFlipMerge(
+    WorkoutSession session,
+    List<QuickLogEntry> merged,
+    WorkoutLink link,
+  ) async {
+    final linkedEntry =
+        merged.where((e) => e.id == link.entryId).firstOrNull;
+    if (linkedEntry == null) return false;
+    final builtBody = buildSyncedWorkoutEntry(
+      session: session,
+      id: linkedEntry.id,
+      categoryId: linkedEntry.categoryId,
+    ).body;
+    if (linkedEntry.body != builtBody) return false;
+    final targetLine = workoutMetricsLine(session);
+    final metricsFreeLine = workoutMetricsLine(metricsFreeSession(session));
+    if (linkedEntry.manualText != targetLine &&
+        linkedEntry.manualText != metricsFreeLine) {
+      return false;
+    }
+    final candidate = _pushUpMatch(session, merged, unlinkedOnly: true);
+    if (candidate == null) return false;
+    final deleted = await _deleteEntry(linkedEntry);
+    if (!deleted) {
+      throw StateError('workout dedup flip: delete refused');
+    }
+    await store.recordLink(
+      key: session.dedupKey,
+      entryId: candidate.id,
+      state: WorkoutLinkState.adopted,
+      origin: WorkoutLinkOrigin.manual,
+      hcId: session.hcId.isEmpty ? null : session.hcId,
+      sessionStartMs: session.startMs,
+      sessionEndMs: session.endMs,
+      exerciseType: session.exerciseType,
+    );
+    return true;
   }
 
   /// The §4 overlap candidate for [session] among [merged]
