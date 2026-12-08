@@ -361,6 +361,20 @@ class ShareCopy {
   static String activeRowLine(String categories, String date) =>
       'Sharing $categories with you since $date';
 
+  // Recipient-side Remove on an accepted incoming share
+  // (sharing-audit-fixes (a), Dec 7, 2026). PROPOSED — lane-written,
+  // awaiting crew Juno's binding ruling; NOT signed copy. Cancel
+  // reuses revokeCancelButton and failures reuse shareActionError.
+  static const String removeIncomingLabel = 'Remove'; // PROPOSED
+  static String removeIncomingConfirmTitle(String sharer) =>
+      "Remove $sharer's share?"; // PROPOSED
+  static String removeIncomingConfirmBody(String sharer) =>
+      "Your AI will stop being able to read $sharer's data right "
+      'away. Anything it already read stays with that company, '
+      "under its own privacy policy — removing can't take that "
+      'back. $sharer can send you a new request later.'; // PROPOSED
+  static const String removeIncomingConfirmButton = 'Remove'; // PROPOSED
+
   // §b4 — paused lines.
   static String pausedSharerLapsed(String sharer) =>
       "Paused — $sharer's Premium isn't active right now, so "
@@ -832,6 +846,71 @@ class _ConnectAiScreenState extends State<ConnectAiScreen> {
                 : s)
             .toList();
         if (!accept) _declinedThisSession.add(share.id);
+      }
+    });
+    if (!ok) _shareErrorSnack();
+  }
+
+  /// Recipient-side Remove (sharing-audit-fixes (a)): confirm,
+  /// then end the accepted incoming share. On success the row
+  /// flips to 'revoked' locally and leaves the active list.
+  Future<void> _confirmRemoveIncoming(DataShareDto share) async {
+    final name = share.otherNickname;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: NotelColors.surface,
+        title: Text(
+          ShareCopy.removeIncomingConfirmTitle(name),
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        content: Text(
+          ShareCopy.removeIncomingConfirmBody(name),
+          style: TextStyle(color: NotelColors.textPrimary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text(
+              ShareCopy.revokeCancelButton,
+              style: TextStyle(color: NotelColors.textSecondary),
+            ),
+          ),
+          TextButton(
+            key: const ValueKey('confirm_remove_incoming'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(
+              ShareCopy.removeIncomingConfirmButton,
+              style: TextStyle(color: NotelColors.error),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _removeIncoming(share);
+  }
+
+  Future<void> _removeIncoming(DataShareDto share) async {
+    if (_shareBusy.contains(share.id)) return;
+    setState(() => _shareBusy.add(share.id));
+    var ok = false;
+    try {
+      ok = await _backend.removeIncomingDataShare(share.id);
+    } catch (_) {
+      ok = false;
+    }
+    if (!mounted) return;
+    setState(() {
+      _shareBusy.remove(share.id);
+      if (ok) {
+        _incoming = _incoming
+            ?.map((s) =>
+                s.id == share.id ? s.copyWith(status: 'revoked') : s)
+            .toList();
       }
     });
     if (!ok) _shareErrorSnack();
@@ -1782,8 +1861,20 @@ class _ConnectAiScreenState extends State<ConnectAiScreen> {
               height: 16 / 12,
             ),
           ),
-          // NOTE: no recipient-side remove/end-share action is
-          // surfaced — it has no signed copy (Juno flag 8).
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              key: ValueKey('remove_incoming_${share.id}'),
+              onPressed: _shareBusy.contains(share.id)
+                  ? null
+                  : () => _confirmRemoveIncoming(share),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(48, 48),
+                foregroundColor: NotelColors.error,
+              ),
+              child: const Text(ShareCopy.removeIncomingLabel),
+            ),
+          ),
         ],
       ),
     );
