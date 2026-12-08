@@ -133,6 +133,7 @@ library;
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/sleep_need_v2.dart';
+import 'package:tabs_lab/src/data/sleep_prior_source.dart';
 
 /// Component weights (renormalized over the available set).
 const int weightSleep = 40;
@@ -403,16 +404,20 @@ class DailyScoreComputation {
 /// full date → row map). Null when NO component is available —
 /// the honest cold-start state, never a fabricated number.
 ///
-/// Pure and deterministic given [days]; the engine below supplies
-/// the store's current contents. [priorMinutes] is the Sleep
-/// Need v2 age prior: the score path runs from store data alone
-/// (no profile in scope), so it defaults to the unknown-age
-/// prior; a caller holding the user's age may pass
-/// [sleepNeedPriorForAge] instead.
+/// Deterministic given [days] and the Sleep Need v2 age prior;
+/// the engine below supplies the store's current contents.
+/// [priorMinutes] is that prior. When omitted (every production
+/// caller), it resolves through [currentSleepPriorMinutes]
+/// (sleep_prior_source.dart): the user's profile age band prior
+/// whenever a profile pull has landed in this process — the SAME
+/// age → prior mapping the Sleep screen replays with — and the
+/// unknown-age prior (480) only when the age is genuinely unknown
+/// here (no pull yet, background isolate, failed pull, no age on
+/// the profile). Score-prior reconciliation, Dec 7, 2026.
 DailyScoreComputation? computeDailyScore(
   Map<String, DailyBiometrics> days,
   String date, {
-  int priorMinutes = sleepNeedPriorUnknownAge,
+  int? priorMinutes,
 }) {
   final row = days[date];
   if (row == null) return null;
@@ -442,7 +447,8 @@ DailyScoreComputation? computeDailyScore(
           caloriesKcal: e.value.caloriesKcal,
         ),
   ]..sort((a, b) => a.date.compareTo(b.date));
-  final night = evaluateSleepNightV2(v2Nights, date, priorMinutes: priorMinutes);
+  final night = evaluateSleepNightV2(v2Nights, date,
+      priorMinutes: priorMinutes ?? currentSleepPriorMinutes());
   if (night != null && night.needMinutes != null && row.sleepMinutes != null) {
     final ratio = row.sleepMinutes! / night.needMinutes!;
     sleepScore = scoreSleepComponent(ratio);

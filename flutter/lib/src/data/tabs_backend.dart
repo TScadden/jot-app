@@ -13,6 +13,7 @@ import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/medication_change_events.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
+import 'package:tabs_lab/src/data/sleep_prior_source.dart';
 import 'package:tabs_lab/src/data/streak_engine.dart';
 
 /// Round 13 — authenticated reads against the Tabs backend.
@@ -854,10 +855,17 @@ class TabsBackend {
   }
 
   /// Round 18 — `profile` object from the sync pull. Null on any failure.
+  ///
+  /// Score-prior reconciliation (Dec 7, 2026): every landed profile
+  /// also records its age for the Daily Score's Sleep Need v2
+  /// prior (see sleep_prior_source.dart) — the one choke point
+  /// both the Sleep screen and every other profile reader pass.
   Future<Map<String, dynamic>?> fetchProfile() async {
     final body = await fetchSyncPull();
     final profile = body?['profile'];
-    return profile is Map<String, dynamic> ? profile : null;
+    final result = profile is Map<String, dynamic> ? profile : null;
+    recordSleepPriorProfile(result);
+    return result;
   }
 
   /// Round 18 — membership flag from the sync pull (gates Health Coach
