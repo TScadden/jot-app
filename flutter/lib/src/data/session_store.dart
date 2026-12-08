@@ -1,4 +1,5 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:tabs_lab/src/data/sleep_prior_source.dart';
 
 import 'package:tabs_lab/src/data/labs_gate_verdict_store.dart';
 
@@ -138,6 +139,11 @@ class SessionStore {
   Future<String?> readUserId() => _storage.read(key: _userIdKey);
 
   Future<void> clear() async {
+    // Score-prior reconciliation (Dec 7, 2026): the in-memory
+    // profile age behind the Daily Score's sleep prior is
+    // account-bound — every sign-out path runs this method, so it
+    // is forgotten here before anything else can fail.
+    clearSleepPriorProfileAge();
     // Each delete isolated (R29b): one failing storage delete must
     // not leave the other session values behind, and must not throw
     // into the logout/delete wipe and skip the cache clears that

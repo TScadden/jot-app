@@ -13,6 +13,7 @@ import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/medication_change_events.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
+import 'package:tabs_lab/src/data/sleep_prior_source.dart';
 import 'package:tabs_lab/src/data/streak_engine.dart';
 
 /// Round 13 — authenticated reads against the Tabs backend.
@@ -833,12 +834,16 @@ class TabsBackend {
   /// uncached as before, wrapped in a throwaway entry whose memo
   /// dies with the call.
   Future<_SyncPullCacheEntry?> _fetchSyncPullEntry() async {
+    // Captured BEFORE any await: a sign-out (SessionStore.clear)
+    // anywhere in this fetch bumps it and voids the age record.
+    final priorGeneration = sleepPriorGeneration;
     final key = await _sessionKey();
     if (key != null) {
       final entry = _syncPullCacheBySession[key];
       if (entry != null &&
           entry.epoch == _pullMutationEpoch &&
           DateTime.now().difference(entry.at) < syncPullTtl) {
+        _recordSleepPrior(entry.body, key, priorGeneration);
         return entry;
       }
     }
@@ -849,8 +854,27 @@ class TabsBackend {
         body: body, at: DateTime.now(), epoch: result.fetchEpoch);
     if (key != null) {
       _syncPullCacheBySession[key] = entry;
+      // A pull in flight across a sign-out (or account switch)
+      // must not record the previous account's age: the generation
+      // captured above no longer matches, so the record no-ops.
+      _recordSleepPrior(body, key, priorGeneration);
     }
     return entry;
+  }
+
+  /// Score-prior reconciliation (Dec 7, 2026): every served sync
+  /// pull records the profile's age for the Daily Score's Sleep
+  /// Need v2 prior (sleep_prior_source.dart). This is the one
+  /// choke point every profile reader passes — fetchProfile, the
+  /// Settings parse, and the direct body readers alike. Only for
+  /// a signed-in session ([key] carries a token).
+  static void _recordSleepPrior(
+      Map<String, dynamic> body, (String, String?) key, int generation) {
+    if (key.$2 == null) return;
+    final profile = body['profile'];
+    if (profile is Map<String, dynamic>) {
+      recordSleepPriorProfile(profile, generation: generation);
+    }
   }
 
   /// Round 18 — `profile` object from the sync pull. Null on any failure.
