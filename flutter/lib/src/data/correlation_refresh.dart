@@ -1,8 +1,11 @@
 import 'correlation_engine.dart';
 import 'correlation_insight_store.dart';
+import 'health_data.dart' show HabitDto;
 import 'health_history_store.dart';
 import 'medication_change_events.dart';
 import 'medications.dart';
+import 'pattern_surface.dart';
+import 'pattern_surface_store.dart';
 import 'quick_log_models.dart';
 import 'settings_store.dart';
 import 'tabs_backend.dart';
@@ -245,6 +248,13 @@ class CorrelationRefresher {
   final Future<String?> Function() _readEmail;
   final DateTime Function() _now;
 
+  /// Patterns surface (patterns-surface package): where the
+  /// outcome-tab snapshot is written, and the habits read it needs.
+  /// Both null (the default) = the surface compute does not run, so
+  /// every pre-existing caller behaves exactly as before.
+  final PatternSurfaceStore? _surfaceStore;
+  final Future<List<HabitDto>?> Function()? _habitsLoader;
+
   CorrelationRefresher({
     required TabsBackend backend,
     required this._historyStore,
@@ -254,6 +264,8 @@ class CorrelationRefresher {
     this._medListProvider = const EmptyMedicationListProvider(),
     Future<String?> Function()? readEmail,
     DateTime Function()? now,
+    this._surfaceStore,
+    this._habitsLoader,
   }) : _backend = backend,
        _readEmail = readEmail ?? backend.readEmail,
        _now = now ?? DateTime.now;
@@ -271,7 +283,38 @@ class CorrelationRefresher {
       targetProvider: SettingsIntakeTargetHistoryProvider(),
       medEventProvider: BackendMedChangeEventProvider(backend: backend),
       medListProvider: BackendMedicationListProvider(backend: backend),
+      surfaceStore: PatternSurfaceStore.instance,
+      habitsLoader: backend.fetchHabitsOrNull,
     );
+  }
+
+  /// Computes and writes the Patterns surface snapshot. Runs in its
+  /// own guard so it can never disturb the insight-record path. The
+  /// H1-01 rule applies whole: if ANY input the surface reads failed
+  /// to load (null), the run is skipped and the stored snapshot
+  /// stays — a failed pull never overwrites real patterns.
+  Future<void> _refreshSurface({
+    required CorrelationInputs inputs,
+    required String? email,
+    required bool inputsComplete,
+  }) async {
+    final store = _surfaceStore;
+    final loadHabits = _habitsLoader;
+    if (store == null || loadHabits == null || !inputsComplete) return;
+    try {
+      final habits = await loadHabits();
+      if (habits == null) return;
+      await store.warmFromDisk(currentEmail: email);
+      await store.write(
+        computePatternSurface(
+          inputs,
+          habits: habits,
+          computedAtMs: _now().millisecondsSinceEpoch,
+        ),
+      );
+    } catch (_) {
+      // Background work fails silently; the stored snapshot stays.
+    }
   }
 
   /// Assembles inputs, recomputes only the splits whose
@@ -349,6 +392,13 @@ class CorrelationRefresher {
         medEvents: medEvents ?? const [],
         medications: medications ?? const [],
         nowDayKey: _dayKeyOf(_now()),
+      );
+
+      await _refreshSurface(
+        inputs: inputs,
+        email: email,
+        inputsComplete:
+            entries != null && categories != null && medications != null,
       );
 
       final fresh = computeCorrelationFingerprints(inputs);

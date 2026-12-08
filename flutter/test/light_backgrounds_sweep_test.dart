@@ -198,7 +198,7 @@ void main() {
       // Injected loaders: the defaults reach for the backend /
       // cache and leave a pending retry timer at teardown.
       'Patterns': () => PatternsScreen(
-          records: const [], isUnlimited: true, recordsLoader: () async => const []),
+          records: const [], isUnlimited: true, recordsLoader: () async => const [], initialTab: PatternsScreenTab.dailyScore),
       'Badges': () => const BadgesScreen(),
     };
 

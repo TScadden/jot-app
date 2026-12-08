@@ -85,6 +85,7 @@ Future<void> pumpPatterns(
       isUnlimited: isUnlimited as bool?,
       membershipLoader: membershipLoader,
       computeCallback: computeCallback,
+      initialTab: PatternsScreenTab.dailyScore,
     ),
   ));
   await tester.pump();

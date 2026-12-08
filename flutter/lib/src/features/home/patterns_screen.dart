@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/correlation_copy.dart';
 import 'package:tabs_lab/src/data/correlation_engine.dart';
 import 'package:tabs_lab/src/data/correlation_insight_store.dart';
+import 'package:tabs_lab/src/data/pattern_surface.dart';
+import 'package:tabs_lab/src/data/pattern_surface_copy.dart';
+import 'package:tabs_lab/src/data/pattern_surface_store.dart';
 import 'package:tabs_lab/src/data/quick_log_cache.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
@@ -46,6 +49,16 @@ import 'package:tabs_lab/src/theme/skeleton.dart';
 ///   progress cards carry their ruled split header — Juno's
 ///   composition sign-off of Nov 8, 2026. Renderer only: the
 ///   engine's per-split records are never altered here.
+///
+/// PATTERNS SURFACE (patterns-surface package, Dec 2026): this screen
+/// is the ONE Patterns destination. Outcome tabs — Feeling (default,
+/// with the hard-days lead card), Sleep, Spikes, Symptoms — render
+/// the cached [PatternSurfaceSnapshot] (cache read only, same
+/// never-compute-on-open rule); the fifth tab, Daily Score, is the
+/// F1–F5 card list above, unchanged. The Premium gate, the pending
+/// state and the Slot 1 error state carry to the outcome tabs.
+enum PatternsScreenTab { feeling, sleep, spikes, symptoms, dailyScore }
+
 class PatternsScreen extends StatefulWidget {
   /// Records rendered directly (tests, previews). When null, the
   /// screen loads the cached records through [recordsLoader] or
@@ -85,6 +98,18 @@ class PatternsScreen extends StatefulWidget {
   /// test can inject a counter and assert zero calls.
   final VoidCallback? computeCallback;
 
+  /// Outcome-tab snapshot rendered directly (tests, previews). When
+  /// null, the screen reads it through [surfaceLoader] (default: the
+  /// [PatternSurfaceStore] cache's failure-distinguishing read).
+  final PatternSurfaceSnapshot? surfaceSnapshot;
+
+  /// Injectable snapshot cache reader. Null result = no snapshot yet
+  /// (the legitimate new-user state); a throw = load failed.
+  final Future<PatternSurfaceSnapshot?> Function()? surfaceLoader;
+
+  /// The tab the screen opens on (default: Feeling).
+  final PatternsScreenTab initialTab;
+
   const PatternsScreen({
     super.key,
     this.records,
@@ -93,6 +118,9 @@ class PatternsScreen extends StatefulWidget {
     this.isUnlimited,
     this.membershipLoader,
     this.computeCallback,
+    this.surfaceSnapshot,
+    this.surfaceLoader,
+    this.initialTab = PatternsScreenTab.feeling,
   });
 
   @override
@@ -116,6 +144,12 @@ class _PatternsScreenState extends State<PatternsScreen> {
   bool _membershipResolveFailed = false;
 
   bool get _loadFailed => _recordsLoadFailed || _membershipResolveFailed;
+
+  /// Outcome-tab snapshot state — independent of the F1–F5 records,
+  /// so a failed snapshot read never blanks the Daily Score tab.
+  PatternSurfaceSnapshot? _surface;
+  bool _surfaceLoaded = false;
+  bool _surfaceLoadFailed = false;
 
   /// Tri-state gate (H1-05P): null means membership is genuinely
   /// unknown — the numbers decision is held, never guessed.
@@ -149,8 +183,35 @@ class _PatternsScreenState extends State<PatternsScreen> {
     } else {
       unawaited(_loadCached());
     }
+    if (widget.surfaceSnapshot != null) {
+      _surface = widget.surfaceSnapshot;
+      _surfaceLoaded = true;
+    } else {
+      unawaited(_loadSurface());
+    }
     if (_isUnlimitedResolved == null) {
       unawaited(_resolveMembership());
+    }
+  }
+
+  /// Snapshot cache read only — never a compute.
+  Future<void> _loadSurface() async {
+    try {
+      final loaded = widget.surfaceLoader != null
+          ? await widget.surfaceLoader!()
+          : await PatternSurfaceStore.instance.readOrThrow();
+      if (!mounted) return;
+      setState(() {
+        _surface = loaded;
+        _surfaceLoaded = true;
+        _surfaceLoadFailed = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _surfaceLoaded = true;
+        _surfaceLoadFailed = true;
+      });
     }
   }
 
@@ -297,8 +358,11 @@ class _PatternsScreenState extends State<PatternsScreen> {
       _recordsLoadFailed = false;
       _membershipResolveFailed = false;
       if (widget.records == null) _loaded = false;
+      _surfaceLoadFailed = false;
+      if (widget.surfaceSnapshot == null) _surfaceLoaded = false;
     });
     if (widget.records == null) unawaited(_loadCached());
+    if (widget.surfaceSnapshot == null) unawaited(_loadSurface());
     if (_isUnlimitedResolved == null) unawaited(_resolveMembership());
   }
 
@@ -318,7 +382,10 @@ class _PatternsScreenState extends State<PatternsScreen> {
             record.state != InsightState.numbers)
           record,
     ]);
-    return Scaffold(
+    return DefaultTabController(
+      length: PatternsScreenTab.values.length,
+      initialIndex: widget.initialTab.index,
+      child: Scaffold(
       backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
         backgroundColor: NotelColors.palette.background,
@@ -331,8 +398,28 @@ class _PatternsScreenState extends State<PatternsScreen> {
             color: NotelColors.textPrimary,
           ),
         ),
+        bottom: TabBar(
+          isScrollable: true,
+          tabAlignment: TabAlignment.start,
+          indicatorColor: NotelColors.primary,
+          labelColor: NotelColors.textPrimary,
+          unselectedLabelColor: NotelColors.textSecondary,
+          dividerColor: NotelColors.legacyDarkDivider,
+          labelStyle: const TextStyle(fontWeight: FontWeight.w700),
+          tabs: [
+            for (final o in PatternOutcome.values)
+              Tab(text: patternTabLabel(o)),
+            const Tab(text: patternTabDailyScore),
+          ],
+        ),
       ),
-      body: ListView(
+      // Ship marker `patterns_surface_v1`: keys the tab host built on
+      // every open (ACCEPTANCE — anchored to executed code).
+      body: TabBarView(
+        key: const ValueKey(patternSurfaceSchema),
+        children: [
+          for (final o in PatternOutcome.values) _outcomeTab(o),
+          ListView(
         padding: const EdgeInsets.all(16),
         children: [
           Text(
@@ -419,8 +506,210 @@ class _PatternsScreenState extends State<PatternsScreen> {
           const SizedBox(height: 94),
         ],
       ),
+        ],
+      ),
+    ),
     );
   }
+
+  // ── Outcome tabs (patterns-surface package) ─────────────────────
+
+  Widget _outcomeTab(PatternOutcome outcome) {
+    final surface = _surface;
+    return ListView(
+      key: ValueKey('patterns_tab_${outcome.name}'),
+      padding: const EdgeInsets.all(16),
+      children: [
+        Text(
+          '$patternOutcomeIntro $correlationCaption',
+          style: TextStyle(fontSize: 13, color: NotelColors.textSecondary),
+        ),
+        const SizedBox(height: 12),
+        Text(
+          correlationSurfaceDisclaimer,
+          style: TextStyle(fontSize: 11, color: NotelColors.textSecondary),
+        ),
+        const SizedBox(height: 16),
+        if (_surfaceLoadFailed || _membershipResolveFailed) ...[
+          // Slot 1: one state at a time — the error replaces the tab.
+          Text(
+            correlationLoadError,
+            style: TextStyle(fontSize: 14, color: NotelColors.textPrimary),
+          ),
+          const SizedBox(height: 12),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: _retry,
+              child: const Text(correlationLoadRetryLabel),
+            ),
+          ),
+        ] else if (_membershipPending) ...[
+          const SkeletonGroup(child: SkeletonBox(height: 96, radius: 18)),
+          const SizedBox(height: 12),
+          Text(
+            correlationMembershipPendingLabel,
+            style: TextStyle(fontSize: 12, color: NotelColors.textSecondary),
+          ),
+        ] else if (_isUnlimitedResolved != true) ...[
+          // Premium gate (the membership tile's posture): no numbers,
+          // and never an empty state that would claim "no data".
+          _PatternNoteCard(
+            key: const ValueKey('patterns_premium_locked'),
+            text: patternPremiumLocked,
+          ),
+        ] else if (!_surfaceLoaded) ...[
+          const SkeletonGroup(child: SkeletonBox(height: 96, radius: 18)),
+        ] else if (surface == null) ...[
+          _PatternNoteCard(
+            key: const ValueKey('patterns_no_snapshot'),
+            text: patternNoSnapshotYet,
+          ),
+        ] else ...[
+          if (outcome == PatternOutcome.feeling) ...[
+            _HardDaysCard(card: surface.hardDays),
+            const SizedBox(height: 16),
+          ],
+          if (surface.rowsFor(outcome).isEmpty)
+            _PatternNoteCard(
+              key: ValueKey('patterns_tab_empty_${outcome.name}'),
+              text: patternTabEmpty,
+            )
+          else
+            for (final row in surface.rowsFor(outcome)) ...[
+              _PatternRowCard(outcome: outcome, row: row),
+              const SizedBox(height: 12),
+            ],
+          const SizedBox(height: 4),
+          Text(
+            correlationWindowLine(surface.throughDate),
+            style: TextStyle(fontSize: 11, color: NotelColors.textSecondary),
+          ),
+        ],
+        const SizedBox(height: 94),
+      ],
+    );
+  }
+}
+
+BoxDecoration _patternCardDecoration() => BoxDecoration(
+  color: NotelColors.surface,
+  borderRadius: BorderRadius.circular(18),
+  border: Border.all(color: NotelColors.legacyDarkDivider),
+);
+
+class _PatternNoteCard extends StatelessWidget {
+  final String text;
+
+  const _PatternNoteCard({super.key, required this.text});
+
+  @override
+  Widget build(BuildContext context) => Container(
+    decoration: _patternCardDecoration(),
+    padding: const EdgeInsets.all(16),
+    child: Text(
+      text,
+      style: TextStyle(fontSize: 14, color: NotelColors.textPrimary),
+    ),
+  );
+}
+
+/// One factor row: the comparison sentence plus its day counts —
+/// both always render together (honesty furniture).
+class _PatternRowCard extends StatelessWidget {
+  final PatternOutcome outcome;
+  final PatternRow row;
+
+  const _PatternRowCard({required this.outcome, required this.row});
+
+  @override
+  Widget build(BuildContext context) => Container(
+    key: ValueKey('patterns_row_${outcome.name}_${row.factorId}'),
+    decoration: _patternCardDecoration(),
+    padding: const EdgeInsets.all(16),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          patternRowSentence(outcome, row),
+          style: TextStyle(fontSize: 14, color: NotelColors.textPrimary),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          patternRowDaysLine(row),
+          style: TextStyle(fontSize: 12, color: NotelColors.textSecondary),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Lead card: "What your hard days have in common".
+class _HardDaysCard extends StatelessWidget {
+  final HardDaysCard card;
+
+  const _HardDaysCard({required this.card});
+
+  @override
+  Widget build(BuildContext context) => Container(
+    key: const ValueKey('patterns_hard_days_card'),
+    decoration: _patternCardDecoration(),
+    padding: const EdgeInsets.all(16),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          patternHardDaysTitle,
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
+            color: NotelColors.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 8),
+        if (!card.meetsFloor)
+          Text(
+            patternHardDaysBelowFloor,
+            style: TextStyle(fontSize: 14, color: NotelColors.textPrimary),
+          )
+        else ...[
+          Text(
+            patternHardDaysSubtitle(
+              card.hardDays,
+              card.hardDays + card.otherDays,
+            ),
+            style: TextStyle(fontSize: 12, color: NotelColors.textSecondary),
+          ),
+          const SizedBox(height: 12),
+          if (card.factors.isEmpty)
+            Text(
+              patternHardDaysNoneShared,
+              style: TextStyle(fontSize: 14, color: NotelColors.textPrimary),
+            )
+          else
+            for (final f in card.factors) ...[
+              Text(
+                patternHardDayFactorLine(f),
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: NotelColors.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                patternHardDayOtherLine(f),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: NotelColors.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+        ],
+      ],
+    ),
+  );
 }
 
 /// Compact sleep-duration format (founder's standing house rule:

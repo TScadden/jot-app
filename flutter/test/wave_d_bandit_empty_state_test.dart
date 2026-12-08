@@ -37,7 +37,7 @@ void main() {
   testWidgets('no-data-yet state: Bandit is present and the '
       'existing copy is unchanged', (tester) async {
     await tester.pumpWidget(MaterialApp(
-      home: PatternsScreen(records: const [], isUnlimited: true),
+      home: PatternsScreen(records: const [], isUnlimited: true, initialTab: PatternsScreenTab.dailyScore),
     ));
     await tester.pump();
 
@@ -50,9 +50,15 @@ void main() {
 
     // He sits below the placeholder cards in the lazy list —
     // scroll him into the built range.
+    // patterns-surface: the tab host adds the TabBar/TabBarView
+    // scrollables, so name the Daily Score list's own Scrollable.
     await tester.scrollUntilVisible(
       find.byKey(const ValueKey('patterns_empty_bandit')),
       200,
+      scrollable: find.descendant(
+        of: find.byType(ListView),
+        matching: find.byType(Scrollable),
+      ).first,
     );
     await tester.pump();
     expect(
@@ -65,7 +71,7 @@ void main() {
   testWidgets('with any record present, Bandit does not appear',
       (tester) async {
     await tester.pumpWidget(MaterialApp(
-      home: PatternsScreen(records: [_numbersRecord()], isUnlimited: true),
+      home: PatternsScreen(records: [_numbersRecord()], isUnlimited: true, initialTab: PatternsScreenTab.dailyScore),
     ));
     await tester.pump();
 
@@ -82,6 +88,7 @@ void main() {
       home: PatternsScreen(
         recordsLoader: () async => throw StateError('read failed'),
         isUnlimited: true,
+        initialTab: PatternsScreenTab.dailyScore,
       ),
     ));
     await tester.pump();

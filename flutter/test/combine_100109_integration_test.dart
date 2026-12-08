@@ -360,7 +360,7 @@ void main() {
         inputFingerprint: 'test',
       );
       await tester.pumpWidget(MaterialApp(
-        home: PatternsScreen(records: [record], isUnlimited: true),
+        home: PatternsScreen(records: [record], isUnlimited: true, initialTab: PatternsScreenTab.dailyScore),
       ));
       await tester.pump();
       expect(
