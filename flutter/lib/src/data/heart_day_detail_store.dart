@@ -311,18 +311,27 @@ class HeartDayDetailStore {
 
   /// Memory, then disk. Returns null when the day has no
   /// persisted verdict anywhere.
-  Future<HeartDayDetail?> readDay(String dateStr) async {
+  /// With [forOwner], serve only that account's data without changing the
+  /// shared cache. The Wear bridge uses this before Heart has bound the store.
+  Future<HeartDayDetail?> readDay(String dateStr, {String? forOwner}) async {
+    final expectedOwner = _normEmail(forOwner);
+    if (forOwner != null && expectedOwner == null) return null;
     final mem = _days[dateStr];
-    if (mem != null) return mem;
+    if (mem != null && (forOwner == null || _ownerEmail == expectedOwner)) {
+      return mem;
+    }
     try {
       final raw = await _readDayFile(dateStr);
       if (raw == null) return null;
       final parsed = _parseDay(raw, dateStr);
       if (parsed == null) return null;
+      final fileOwner = _fileOwner(raw);
+      if (forOwner != null) {
+        return fileOwner == expectedOwner ? parsed : null;
+      }
       // The day file carries its own owner stamp: even with
       // the index lost, another account's bundle is never
       // served — it is deleted on sight.
-      final fileOwner = _fileOwner(raw);
       if (fileOwner != null &&
           _ownerEmail != null &&
           fileOwner != _ownerEmail) {

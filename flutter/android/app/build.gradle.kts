@@ -244,6 +244,7 @@ tasks.configureEach {
 dependencies {
     // Round 30: desugaring runtime for flutter_local_notifications.
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    implementation("com.google.android.gms:play-services-wearable:18.2.0")
 }
 
 kotlin {
