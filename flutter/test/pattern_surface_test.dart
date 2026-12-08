@@ -495,6 +495,7 @@ void main() {
     Future<(PatternSurfaceStore, Map<String, String>)> run({
       required bool habitsFail,
       required bool pullFails,
+      bool historyFails = false,
       PatternSurfaceSnapshot? seeded,
     }) async {
       final disk = <String, String>{};
@@ -505,7 +506,13 @@ void main() {
         ..debugSetStore(read: read, write: write, delete: delete);
       if (seeded != null) await surface.write(seeded);
       final history = HealthHistoryStore.testInstance()
-        ..debugSetStore(read: read, write: write, delete: delete);
+        ..debugSetStore(
+          read: historyFails
+              ? (_) async => throw StateError('transient read failure')
+              : read,
+          write: write,
+          delete: delete,
+        );
       final insights = CorrelationInsightStore.testInstance()
         ..debugSetStore(read: read, write: write, delete: delete);
       final entries = [for (var i = 1; i <= 14; i++) _feeling(_day(i), 3)];
@@ -575,6 +582,17 @@ void main() {
       final (surface, _) = await run(
         habitsFail: true,
         pullFails: false,
+        seeded: seeded,
+      );
+      expect((await surface.read())!.computedAtMs, 7);
+    });
+
+    test('failed biometrics read never overwrites the stored snapshot '
+        '(pre-check finding 1)', () async {
+      final (surface, _) = await run(
+        habitsFail: false,
+        pullFails: false,
+        historyFails: true,
         seeded: seeded,
       );
       expect((await surface.read())!.computedAtMs, 7);

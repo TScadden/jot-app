@@ -21,6 +21,7 @@ import 'package:tabs_lab/src/features/tools/reminders_screen.dart'
 import 'package:tabs_lab/src/data/knowledge_documents.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/pattern_surface_store.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
@@ -1170,6 +1171,9 @@ class _AppFlowState extends State<AppFlow>
       // Water intake (Dec 5, 2026): same restore-claim enforcement
       // for the local water store.
       unawaited(WaterStore.instance.clearIfOwnerMismatch(email));
+      // Patterns surface (Dec 2026): the outcome-tab snapshot holds
+      // named health aggregates — account-bound like its siblings.
+      unawaited(PatternSurfaceStore.instance.clearIfOwnerMismatch(email));
       // VC 100134 — verification gate, AFTER the owner claims and
       // BEFORE the onboarding gate is consulted for routing: an
       // explicitly-unverified stored session restores INTO the
@@ -1394,6 +1398,9 @@ class _AppFlowState extends State<AppFlow>
     unawaited(LocalMigraineNotifier.cancelPostedAttack());
     // Round 65: cached extracted document text is account-bound too.
     unawaited(KnowledgeExtractionStore.instance.clear());
+    // Patterns surface (Dec 2026): the outcome-tab snapshot is
+    // account-bound too.
+    unawaited(PatternSurfaceStore.instance.clear());
     // Correction round (Juno C2): the SettingsStore counter-delete
     // TOMBSTONES are account-bound too, and this path previously
     // never touched SettingsStore — a forced expiry left the
@@ -1452,6 +1459,7 @@ class _AppFlowState extends State<AppFlow>
     unawaited(_bindRevenueCatToStoredAccount());
     unawaited(QuickLogCache.instance.clearIfOwnerMismatch(email));
     unawaited(HomeDataCache.instance.clearIfOwnerMismatch(email));
+    unawaited(PatternSurfaceStore.instance.clearIfOwnerMismatch(email));
     // Lab (streak screen package, Nov 4, 2026): same enforcement
     // for the local streak record.
     unawaited(StreakStore.instance.clearIfOwnerMismatch(email));

@@ -544,7 +544,10 @@ class _PatternsScreenState extends State<PatternsScreen> {
               child: const Text(correlationLoadRetryLabel),
             ),
           ),
-        ] else if (_membershipPending) ...[
+        ] else if (_isUnlimitedResolved == null) ...[
+          // Unknown membership is ALWAYS pending here — never the lock
+          // note — even when the F1–F5 records read failed (that
+          // failure belongs to the Daily Score tab, not this one).
           const SkeletonGroup(child: SkeletonBox(height: 96, radius: 18)),
           const SizedBox(height: 12),
           Text(

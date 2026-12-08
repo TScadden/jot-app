@@ -300,11 +300,14 @@ class CorrelationRefresher {
   }) async {
     final store = _surfaceStore;
     final loadHabits = _habitsLoader;
-    if (store == null || loadHabits == null || !inputsComplete) return;
+    if (store == null || loadHabits == null) return;
     try {
+      // Owner rebind runs on EVERY refresh (as the insight store's
+      // does), before any input gate can skip the run.
+      await store.warmFromDisk(currentEmail: email);
+      if (!inputsComplete) return;
       final habits = await loadHabits();
       if (habits == null) return;
-      await store.warmFromDisk(currentEmail: email);
       await store.write(
         computePatternSurface(
           inputs,
@@ -397,8 +400,15 @@ class CorrelationRefresher {
       await _refreshSurface(
         inputs: inputs,
         email: email,
-        inputsComplete:
-            entries != null && categories != null && medications != null,
+        // Biometrics: HealthHistoryStore.readAll() returns {} on a
+        // transient read failure and leaves the store UNWARMED (H1-04
+        // part B) — that unwarmed state is its failure signal, so an
+        // empty-by-failure biometrics map never overwrites the
+        // snapshot's Sleep/Spikes rows (pre-check finding 1).
+        inputsComplete: entries != null &&
+            categories != null &&
+            medications != null &&
+            _historyStore.isWarmed,
       );
 
       final fresh = computeCorrelationFingerprints(inputs);

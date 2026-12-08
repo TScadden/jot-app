@@ -222,6 +222,26 @@ void main() {
     expect(find.text(patternHardDaysTitle), findsOneWidget);
   });
 
+  testWidgets('unknown membership + failed records read: pending, never '
+      'the lock note (pre-check finding 3)', (tester) async {
+    final membership = Completer<bool?>();
+    await tester.pumpWidget(
+      _app(
+        PatternsScreen(
+          recordsLoader: () async => throw StateError('records failed'),
+          surfaceSnapshot: _snapshot(),
+          membershipLoader: () => membership.future,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(find.text(patternPremiumLocked), findsNothing);
+    expect(find.text(correlationMembershipPendingLabel), findsOneWidget);
+    membership.complete(true);
+    await tester.pump();
+  });
+
   testWidgets('failed snapshot read: Slot 1 error, Try again recovers', (
     tester,
   ) async {
