@@ -278,14 +278,39 @@ class _ToolsScreenState extends State<ToolsScreen>
         applyTileOrder([...defaultToolTiles, labsToolTile], saved), saved);
   }
 
-  Future<void> _loadLabsGate() async {
-    final enabled = await LabsGate.isEnabled();
-    if (!mounted || !enabled) return;
+  /// Applies a Labs gate verdict to the tile list (the seed and
+  /// the revalidation share this one path).
+  void _applyLabsEnabled(bool enabled) {
+    if (!mounted) return;
     setState(() {
-      _labsEnabled = true;
-      _tiles = _ordered(
-          _savedOrder.isNotEmpty ? _savedOrder : _tiles.map((t) => t.id).toList());
+      _labsEnabled = enabled;
+      _tiles = _ordered(_savedOrder.isNotEmpty
+          ? _savedOrder
+          : _tiles.map((t) => t.id).toList());
     });
+  }
+
+  Future<void> _loadLabsGate() async {
+    // Instant paint (Dec 7, 2026; DIAGNOSIS.md in
+    // build-labs-tile-delay): seed from the persisted verdict for
+    // THIS account so the tile is simply there on the first frame
+    // — the verdict is a DISPLAY cache only (see
+    // LabsGateVerdictStore); the Labs screen's own data loads and
+    // every Labs API call stay server-gated exactly as before.
+    final cached = await LabsGate.cachedVerdict();
+    if (!mounted) return;
+    if (cached != null && cached != _labsEnabled) {
+      _applyLabsEnabled(cached);
+    }
+    // Revalidate with the existing pull, exactly as before. Only
+    // a DEFINITIVE verdict replaces the seed: an unknown outcome
+    // (offline / failed pull) leaves the painted state standing,
+    // and a fresh definitive off removes a tile the cache painted.
+    final resolution = await LabsGate.resolve();
+    if (!mounted) return;
+    if (resolution == LabsGateResolution.unknown) return;
+    final enabled = resolution == LabsGateResolution.on;
+    if (enabled != _labsEnabled) _applyLabsEnabled(enabled);
   }
 
   @override

@@ -58,6 +58,7 @@ import 'package:tabs_lab/src/data/push_token_service.dart';
 import 'package:tabs_lab/src/data/report_generation_service.dart';
 import 'package:tabs_lab/src/data/onboarding_store.dart';
 import 'package:tabs_lab/src/data/onboarding_sync_outbox.dart';
+import 'package:tabs_lab/src/data/labs_gate_verdict_store.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
@@ -910,6 +911,13 @@ class _AppFlowState extends State<AppFlow>
     // silently undo it). The resolver also invalidates before
     // reading; this is the defense-in-depth half.
     _tabsBackend.invalidateSyncPull();
+    // Labs tile instant-paint (Dec 7, 2026): the persisted Labs
+    // DISPLAY verdict is account-bound like the pull cache above —
+    // it dies with the session so the next account never inherits
+    // this account's tile. (SessionStore.clear() deletes the key
+    // too; this is the same defense-in-depth pairing as the pull
+    // cache. Display only: clearing it can never lock anyone out.)
+    unawaited(LabsGateVerdictStore.shared.clear());
     setState(() {
       _loggedInEmail = null;
       _verifyOrigin = null;

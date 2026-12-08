@@ -1,5 +1,7 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'package:tabs_lab/src/data/labs_gate_verdict_store.dart';
+
 /// Round 5 — secure session persistence.
 ///
 /// The native app encrypts the access/refresh tokens with `NotelCrypto`
@@ -154,6 +156,15 @@ class SessionStore {
     } catch (_) {}
     try {
       await _storage.delete(key: _userIdKey);
+    } catch (_) {}
+    // Labs tile instant-paint (Dec 7, 2026): the persisted Labs
+    // DISPLAY verdict is account-bound, so it dies with the
+    // session on every destruction path that reaches this clear
+    // (logout, definitive session expiry, the pre-home escapes).
+    // Display cache only — deleting it can never lock anyone out;
+    // the gate simply re-derives from the next pull.
+    try {
+      await _storage.delete(key: LabsGateVerdictStore.storageKey);
     } catch (_) {}
   }
 }
