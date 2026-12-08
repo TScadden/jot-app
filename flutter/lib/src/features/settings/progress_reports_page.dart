@@ -1749,9 +1749,12 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
       ],
       // Labs §3b: the per-generation labs include toggle (Juno
       // I-05 label, I-06 subline directly under it), shown ONLY
-      // for Labs-access accounts — the profile's dev_access
-      // through LabsGate, the existing Labs UI pattern.
-      if (LabsGate.enabledForDevAccess(widget.profileData.devAccess)) ...[
+      // for Labs-available accounts — since Dec 7, 2026 that is
+      // every account: the profile's labs_access through LabsGate,
+      // with the dev_access fallback for older servers.
+      if (LabsGate.enabledForProfile(
+          labsAccess: widget.profileData.labsAccess,
+          devAccess: widget.profileData.devAccess)) ...[
         const SizedBox(height: 12),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
