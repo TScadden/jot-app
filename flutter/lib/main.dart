@@ -8,6 +8,7 @@ import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/auth_api.dart';
+import 'package:tabs_lab/src/data/bootstrap_batch.dart';
 import 'package:tabs_lab/src/data/billing_play_store.dart';
 import 'package:tabs_lab/src/data/revenuecat_purchases_store.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
@@ -119,22 +120,6 @@ Future<void> _bootstrap() async {
   // binding its integrations expect, and with no DSN it behaves as
   // the plain WidgetsFlutterBinding.
   SentryWidgetsFlutterBinding.ensureInitialized();
-  // Push infrastructure (Dec 3, 2026) — guarded Firebase init,
-  // before runApp: any Firebase failure degrades the app to the
-  // pre-push poll-only behavior and can never wedge startup (the
-  // notification bootstrap's failure posture). The AppFlow push
-  // wiring checks PushBootstrap.isAvailable before touching
-  // FirebaseMessaging.
-  await PushBootstrap.initialize();
-  // App Check (Dec 3, 2026) — activation inside the Push
-  // package's Firebase init sequence above: prod flavor attests
-  // via Play Integrity, Lab flavor via the debug provider. Only
-  // when a Firebase app is live; any activation failure degrades
-  // silently to today's behavior (no tokens), never a startup
-  // wedge (AC-D7). See app_check_service.dart.
-  if (PushBootstrap.isAvailable) {
-    await AppCheckService.activate();
-  }
   // Round 19c fix (Vera BLOCKING 1) — account-bound warm: read the
   // stored session account first, and warm each cache against it.
   // A blob owned by a different account (or by no recorded account)
@@ -142,142 +127,155 @@ Future<void> _bootstrap() async {
   // start can never seed one account's rows into another's session.
   // The login-success hook enforces the same check again. Never
   // throws; an unreadable session just warms unbound.
-  String? sessionEmail;
+  ({String? email})? bootstrapSession;
   try {
-    sessionEmail = await SessionStore().readEmail();
+    bootstrapSession = (email: await SessionStore().readEmail());
   } catch (e, st) {
     // C7 allowlisted call site (CRASH_REPORTING_CALLSITES.md #1):
     // type + static message only — the store error can embed the
     // stored value, which is account data.
     CrashReporting.captureError(e,
         stackTrace: st, staticMessage: 'bootstrap session read failed');
-    sessionEmail = null;
+    // Let restore retry a failed read. A successful null read is final.
   }
-  // Round 60 — the two cache warms are independent disk reads (each
-  // bound to the same already-read session email), so they run in
-  // PARALLEL: pre-frame warm time is the max of the two reads, not
-  // their sum. The warm itself stays pre-frame on purpose — it is
-  // the snapshot-first paint mechanism (Round 16/19c): Home's first
-  // frame renders these values, so they must be in memory before
-  // runApp. Both warms never throw.
-  await Future.wait([
-    HomeDataCache.instance.warmFromDisk(currentEmail: sessionEmail),
-    HeartDataCache.instance.warmFromDisk(currentEmail: sessionEmail),
-    // Round 19c — same warm for Quick Log: cold starts seed last-known
-    // categories / recents / count / membership instead of skeletons.
-    QuickLogCache.instance.warmFromDisk(currentEmail: sessionEmail),
-    // R70 fix pass (Vera F1 / Juno C1) — same account-bound warm for
-    // the historical health store: a blob owned by a different
-    // account is dropped here instead of seeding another account's
-    // all-time history + Daily Scores into this session.
-    HealthHistoryStore.instance.warmFromDisk(currentEmail: sessionEmail),
-    // Optimistic logging (Oct 27, 2026) — same account-bound warm
-    // for the log-entry outbox: entries staged locally but not yet
-    // pushed (including by a session the OS killed mid-push) are in
-    // memory before the first frame, ready to overlay the first
-    // pull and retry on the first sync trigger.
-    LogEntryOutbox.instance.warmFromDisk(currentEmail: sessionEmail),
-    // Workout sync (Nov 27, 2026) — same account-bound warm for
-    // the workout link/tombstone store: a previous account's
-    // links must never suppress or resurrect this account's
-    // workouts, and the tombstones must be in memory before the
-    // first capture can create entries.
-    WorkoutSyncStore.instance.warmFromDisk(currentEmail: sessionEmail),
-    // Background Health Sync (Dec 1, 2026) — same account-bound
-    // warm for the HC coverage store: the due-days pass reads
-    // its marks from memory, so they must be loaded (and
-    // owner-checked) before the first capture can run.
-    HcCoverageStore.instance.warmFromDisk(currentEmail: sessionEmail),
-    // Runs tool (Nov 29, 2026) — same account-bound warm for the
-    // local-only runs store: a previous account's imported runs
-    // must never surface in this session, and the tombstoned
-    // windows must be in memory before the first workout sync
-    // consults them.
-    RunStore.instance.warmFromDisk(currentEmail: sessionEmail),
-    // Water intake (Dec 5, 2026) — same account-bound warm for the
-    // local water store: a previous account's drinks and goal must
-    // never seed this session (Home's water row reads it on the
-    // first frame).
-    WaterStore.instance.warmFromDisk(currentEmail: sessionEmail),
-    // Home First-Paint package (Nov 24, 2026) — same account-bound
-    // warm for the Today Summary cache: its card seed reads memory
-    // only, so without this the disk blob could never paint on a
-    // cold start (PROFILE.md §1). The warm enforces the blob's
-    // ownerEmail stamp against the session account inside
-    // TodaySummaryCache.load — a foreign blob is wiped, never
-    // seeded.
-    TodaySummaryCache.instance.warmFromDisk(currentEmail: sessionEmail),
-    // Bandit cosmetics cold-start fix (Nov 29, 2026) — same
-    // account-bound warm for the cosmetics hydration blob: the
-    // equipped Bandit/chair/book look from the last adopted
-    // profile payload is seeded into CosmeticsService BEFORE the
-    // first frame, so a cold start paints the real look instead
-    // of the defaults while the profile pull is still in flight.
-    // Local read only, zero network; never throws.
-    CosmeticsService.instance.hydrateFromDisk(currentEmail: sessionEmail),
-  ]);
-  LaunchTrace.instance.mark(LaunchTrace.cachesWarmed);
-  // Dev-only app background override (Nov 19, 2026): load the
-  // persisted device-local hex into the background token BEFORE
-  // the first frame, so a device a dev re-skinned starts on the
-  // chosen color with no flash of the default. Local prefs only
-  // (SettingsStore) — never synced. Never throws: an unreadable
-  // store resolves to the shipped default.
-  try {
-    await AppBackgroundController.instance.load();
-  } catch (_) {
-    // Keep the default already in the token; the app must start
-    // identically without the override.
-  }
-  // Theme-mode package (Nov 27, 2026): load the persisted theme
-  // mode BEFORE the first frame, next to the background load
-  // above — a LIGHT/SYSTEM value stored before the Oct 2026
-  // disabling takes effect on this first launch, with the
-  // matching NotelColors palette already selected, so there is
-  // no dark flash. Never throws (the controller's load resolves
-  // unreadable stores to DARK, the shipped default).
-  try {
-    await ThemeModeController.instance.load();
-    // Analytics `theme` global (Juno enum ruling, Nov 28, 2026,
-    // §5): wire the provider only AFTER the stored preference has
-    // been read, so the key is omitted — never defaulted — before
-    // that read. The provider reads the controller's live mode,
-    // which the Settings Appearance picker keeps current through
-    // applyMode, so captures always carry the actual selection.
-    Analytics.themeProvider = () => ThemeModeController.instance.mode;
-  } catch (_) {
-    // Keep the dark default already in the tokens.
-  }
-  // Boundary migration (Nov 19, 2026 founder decision): load the
-  // persisted Tabs-day cutover BEFORE the first frame, next to
-  // the background load above and in the same pattern — every
-  // Tabs-day derivation in the app reads this singleton, so it
-  // must be settled before any of them runs. On first load under
-  // the new build it stamps the first midnight strictly after
-  // now (the seam: instants before it keep the legacy 04:00 rule,
-  // from it on the Tabs day is the calendar day). Never throws;
-  // a failure leaves the legacy derivation, exactly the pre-
-  // migration behavior.
-  try {
-    await TabsDayBoundary.instance.load();
-  } catch (_) {
-    // Keep the uninitialized (legacy) derivation; the app must
-    // start identically without the cutover.
-  }
-  // PostHog analytics bootstrap (Nov 28, 2026; Juno ruling §5):
-  // read the stored Settings → Privacy "Usage analytics"
-  // preference (default ON) and hand it to the wrapper BEFORE the
-  // first frame. The SDK inside starts opted-out and opts in only
-  // from this read; in default builds (no POSTHOG_ENABLED /
-  // POSTHOG_API_KEY dart-defines) the bootstrap is a no-op and the
-  // SDK never initialises. Never throws: analytics must never
-  // block or break app start.
-  try {
-    final usageEnabled = await SettingsStore().getUsageAnalyticsEnabled();
-    await Analytics.bootstrap(usageEnabled: usageEnabled);
-  } catch (_) {
-    // App start continues identically without analytics.
-  }
+  final sessionEmail = bootstrapSession?.email;
+  // Account-bound caches warm before the first frame. Independent
+  // local settings and bounded Firebase startup share that wait.
+  await runBootstrapBatch(
+    initializeFirebase: PushBootstrap.initialize,
+    firebaseAvailable: () => PushBootstrap.isAvailable,
+    activateAppCheck: AppCheckService.activate,
+    warm: () async {
+      await Future.wait([
+        HomeDataCache.instance.warmFromDisk(currentEmail: sessionEmail),
+        HeartDataCache.instance.warmFromDisk(currentEmail: sessionEmail),
+        // Round 19c — same warm for Quick Log: cold starts seed last-known
+        // categories / recents / count / membership instead of skeletons.
+        QuickLogCache.instance.warmFromDisk(currentEmail: sessionEmail),
+        // R70 fix pass (Vera F1 / Juno C1) — same account-bound warm for
+        // the historical health store: a blob owned by a different
+        // account is dropped here instead of seeding another account's
+        // all-time history + Daily Scores into this session.
+        HealthHistoryStore.instance.warmFromDisk(currentEmail: sessionEmail),
+        // Optimistic logging (Oct 27, 2026) — same account-bound warm
+        // for the log-entry outbox: entries staged locally but not yet
+        // pushed (including by a session the OS killed mid-push) are in
+        // memory before the first frame, ready to overlay the first
+        // pull and retry on the first sync trigger.
+        LogEntryOutbox.instance.warmFromDisk(currentEmail: sessionEmail),
+        // Workout sync (Nov 27, 2026) — same account-bound warm for
+        // the workout link/tombstone store: a previous account's
+        // links must never suppress or resurrect this account's
+        // workouts, and the tombstones must be in memory before the
+        // first capture can create entries.
+        WorkoutSyncStore.instance.warmFromDisk(currentEmail: sessionEmail),
+        // Background Health Sync (Dec 1, 2026) — same account-bound
+        // warm for the HC coverage store: the due-days pass reads
+        // its marks from memory, so they must be loaded (and
+        // owner-checked) before the first capture can run.
+        HcCoverageStore.instance.warmFromDisk(currentEmail: sessionEmail),
+        // Runs tool (Nov 29, 2026) — same account-bound warm for the
+        // local-only runs store: a previous account's imported runs
+        // must never surface in this session, and the tombstoned
+        // windows must be in memory before the first workout sync
+        // consults them.
+        RunStore.instance.warmFromDisk(currentEmail: sessionEmail),
+        // Water intake (Dec 5, 2026) — same account-bound warm for the
+        // local water store: a previous account's drinks and goal must
+        // never seed this session (Home's water row reads it on the
+        // first frame).
+        WaterStore.instance.warmFromDisk(currentEmail: sessionEmail),
+        // Home First-Paint package (Nov 24, 2026) — same account-bound
+        // warm for the Today Summary cache: its card seed reads memory
+        // only, so without this the disk blob could never paint on a
+        // cold start (PROFILE.md §1). The warm enforces the blob's
+        // ownerEmail stamp against the session account inside
+        // TodaySummaryCache.load — a foreign blob is wiped, never
+        // seeded.
+        TodaySummaryCache.instance.warmFromDisk(currentEmail: sessionEmail),
+        // Bandit cosmetics cold-start fix (Nov 29, 2026) — same
+        // account-bound warm for the cosmetics hydration blob: the
+        // equipped Bandit/chair/book look from the last adopted
+        // profile payload is seeded into CosmeticsService BEFORE the
+        // first frame, so a cold start paints the real look instead
+        // of the defaults while the profile pull is still in flight.
+        // Local read only, zero network; never throws.
+        CosmeticsService.instance.hydrateFromDisk(currentEmail: sessionEmail),
+      ]);
+      LaunchTrace.instance.mark(LaunchTrace.cachesWarmed);
+    },
+    load: [
+      () async {
+        // Dev-only app background override (Nov 19, 2026): load the
+        // persisted device-local hex into the background token BEFORE
+        // the first frame, so a device a dev re-skinned starts on the
+        // chosen color with no flash of the default. Local prefs only
+        // (SettingsStore) — never synced. Never throws: an unreadable
+        // store resolves to the shipped default.
+        try {
+          await AppBackgroundController.instance.load();
+        } catch (_) {
+          // Keep the default already in the token; the app must start
+          // identically without the override.
+        }
+      },
+      () async {
+        // Theme-mode package (Nov 27, 2026): load the persisted theme
+        // mode BEFORE the first frame, next to the background load
+        // above — a LIGHT/SYSTEM value stored before the Oct 2026
+        // disabling takes effect on this first launch, with the
+        // matching NotelColors palette already selected, so there is
+        // no dark flash. Never throws (the controller's load resolves
+        // unreadable stores to DARK, the shipped default).
+        try {
+          await ThemeModeController.instance.load();
+          // Analytics `theme` global (Juno enum ruling, Nov 28, 2026,
+          // §5): wire the provider only AFTER the stored preference has
+          // been read, so the key is omitted — never defaulted — before
+          // that read. The provider reads the controller's live mode,
+          // which the Settings Appearance picker keeps current through
+          // applyMode, so captures always carry the actual selection.
+          Analytics.themeProvider = () => ThemeModeController.instance.mode;
+        } catch (_) {
+          // Keep the dark default already in the tokens.
+        }
+      },
+      () async {
+        // Boundary migration (Nov 19, 2026 founder decision): load the
+        // persisted Tabs-day cutover BEFORE the first frame, next to
+        // the background load above and in the same pattern — every
+        // Tabs-day derivation in the app reads this singleton, so it
+        // must be settled before any of them runs. On first load under
+        // the new build it stamps the first midnight strictly after
+        // now (the seam: instants before it keep the legacy 04:00 rule,
+        // from it on the Tabs day is the calendar day). Never throws;
+        // a failure leaves the legacy derivation, exactly the pre-
+        // migration behavior.
+        try {
+          await TabsDayBoundary.instance.load();
+        } catch (_) {
+          // Keep the uninitialized (legacy) derivation; the app must
+          // start identically without the cutover.
+        }
+      },
+      () async {
+        // PostHog analytics bootstrap (Nov 28, 2026; Juno ruling §5):
+        // read the stored Settings → Privacy "Usage analytics"
+        // preference (default ON) and hand it to the wrapper BEFORE the
+        // first frame. The SDK inside starts opted-out and opts in only
+        // from this read; in default builds (no POSTHOG_ENABLED /
+        // POSTHOG_API_KEY dart-defines) the bootstrap is a no-op and the
+        // SDK never initialises. Never throws: analytics must never
+        // block or break app start.
+        try {
+          final usageEnabled = await SettingsStore().getUsageAnalyticsEnabled();
+          await Analytics.bootstrap(usageEnabled: usageEnabled);
+        } catch (_) {
+          // App start continues identically without analytics.
+        }
+      },
+    ],
+  );
   // V-1 correction — the ONE app-level notification bootstrap:
   // plugin.initialize for the foreground isolate happens here,
   // once, with the dispatching response callback (score payloads
@@ -316,7 +314,7 @@ Future<void> _bootstrap() async {
   DailyScoreRefreshOwner.instance.onRefreshed = () {
     unawaited(WearCompanionSync.instance.pushToday());
   };
-  runApp(TabsLabApp(bootstrapSession: (email: sessionEmail)));
+  runApp(TabsLabApp(bootstrapSession: bootstrapSession));
   LaunchTrace.instance.mark(LaunchTrace.runAppCalled);
   unawaited(WearCompanionSync.instance.pushToday());
   WidgetsBinding.instance.addPostFrameCallback((_) {
