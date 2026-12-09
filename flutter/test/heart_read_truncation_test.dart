@@ -569,9 +569,11 @@ void main() {
       now: DateTime.now,
     );
 
-    test('a refillable (reader-truncated) day is re-filled '
-        'to the complete bundle and becomes final; a FINAL '
-        'partial day is never re-read', () async {
+    test('refillable days are re-filled to the complete '
+        'bundle and become final — including a partial day '
+        'whose fetch attempted the whole day (VERA-HEART '
+        'revision, Dec 9, 2026: a partial fetch is never '
+        'final, so it refills like a truncated one)', () async {
       final detailStore = _detailStore(_MemFs());
       final seriesStore = _seriesStore(_MemFs());
       final d2 = _daysAgo(2);
@@ -588,8 +590,11 @@ void main() {
           ownerEmail: 'a@b.c',
         );
       }
-      // Day 2: a GENUINE partial — its fetch attempted the
-      // whole day (readComplete) — final forever.
+      // Day 2: a partial whose fetch attempted the whole
+      // day (readComplete) but landed with windows missing.
+      // The pre-revision rule called this final forever;
+      // Vera's correction makes it refillable — its missing
+      // windows may hold the day's real peak.
       await detailStore.writeDetail(
         HeartDayDetail.fromSamples(
           dateStr: _ds(d2),
@@ -621,9 +626,9 @@ void main() {
         seriesStore: seriesStore,
         historyStore: await _historyStore(const []),
       ).fillMissing();
-      expect(filled, 1);
-      // Only the refillable day was read.
-      expect(hc.readDays, [_ds(d3)]);
+      expect(filled, 2);
+      // Both refillable days were read.
+      expect(hc.readDays, containsAll([_ds(d2), _ds(d3)]));
       // Its verdict is now the COMPLETE day, and final.
       final repaired = await detailStore.readDay(_ds(d3));
       expect(repaired!.verdict, HeartDayVerdict.detail);
@@ -635,11 +640,12 @@ void main() {
       expect(repaired.awakeAvg, expected.awakeAvg);
       expect(repaired.awakeAvg, isNotNull);
       expect(repaired.asleepAvg, expected.asleepAvg);
-      // Day 2's genuine partial stands untouched.
+      // Day 2 repaired whole as well.
       final standing = await detailStore.readDay(_ds(d2));
-      expect(standing!.peakBpm, 117);
-      expect(standing.partial, isTrue);
+      expect(standing!.peakBpm, 169);
+      expect(standing.partial, isFalse);
       expect(standing.readComplete, isTrue);
+      expect(standing.isFinal, isTrue);
     });
 
     test('a writer handed a budgetExhausted outcome records '
