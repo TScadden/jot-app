@@ -1,0 +1,111 @@
+package com.notel.notel.playground.flutter.wear_bridge
+
+import android.content.Context
+import com.google.android.gms.wearable.PutDataMapRequest
+import com.google.android.gms.wearable.Wearable
+import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import org.json.JSONObject
+
+/// Wear OS companion bridge as a proper FlutterPlugin (extracted from
+/// MainActivity, where it previously lived as a hand-wired
+/// MethodChannel — see the former app-module `WearBridge.kt`).
+///
+/// Why a plugin: GeneratedPluginRegistrant registers this plugin on
+/// EVERY FlutterEngine created in the app process — the main engine
+/// AND the WorkManager background engine (the same mechanism that
+/// registers HealthConnectBridgePlugin). The Wear V2 background push
+/// calls `putToday` from the background isolate; before the
+/// extraction that call hit MissingPluginException because the
+/// handler existed only in MainActivity's engine. The channel name,
+/// method names, argument shapes, result shapes and error codes are
+/// unchanged — this is a transplant, not a rewrite. No Dart change
+/// was needed.
+///
+/// Wear V2 schema addition: `putToday` also carries the payload's
+/// optional `dayState` string ("pending" | "finalData" |
+/// "finalNoData") into the DataMap when the key is present in the
+/// JSON. V1 payloads omit the key and map exactly as before (absent
+/// key in the DataMap, matching the existing null-key convention).
+///
+/// Context: the DataClient and the note inbox use the application
+/// context from the plugin binding — the same context MainActivity
+/// passed (`applicationContext`).
+class WearBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
+    companion object {
+        const val CHANNEL = "com.notel.notel.playground.flutter/wear"
+        private const val TODAY_PATH = "/tabs/today"
+        private const val PUT_FAILED = "wear_put_today_failed"
+    }
+
+    private lateinit var applicationContext: Context
+    private var channel: MethodChannel? = null
+
+    override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        applicationContext = binding.applicationContext
+        channel = MethodChannel(binding.binaryMessenger, CHANNEL)
+        channel?.setMethodCallHandler(this)
+    }
+
+    override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        channel?.setMethodCallHandler(null)
+        channel = null
+    }
+
+    override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            "pendingWatchNotes" -> {
+                result.success(WatchNoteInbox(applicationContext).pending())
+                return
+            }
+            "completeWatchNote" -> {
+                val id = call.arguments as? String
+                result.success(id != null && WatchNoteInbox(applicationContext).complete(id))
+                return
+            }
+        }
+        if (call.method != "putToday") {
+            result.notImplemented()
+            return
+        }
+
+        val payloadJson = call.arguments as? String
+        if (payloadJson == null) {
+            result.error(PUT_FAILED, null, null)
+            return
+        }
+
+        try {
+            val payload = JSONObject(payloadJson)
+            val request = PutDataMapRequest.create(TODAY_PATH)
+            with(request.dataMap) {
+                putInt("v", payload.getInt("v"))
+                putString("date", payload.getString("date"))
+                // The DataMap uses absent keys for null numbers. Each put replaces
+                // the whole item, so a pending value clears any previous number.
+                if (!payload.isNull("score")) putInt("score", payload.getInt("score"))
+                if (!payload.isNull("scoreComputedAtMs")) {
+                    putLong("scoreComputedAtMs", payload.getLong("scoreComputedAtMs"))
+                }
+                if (!payload.isNull("spikes")) putInt("spikes", payload.getInt("spikes"))
+                putLong("generatedAtMs", payload.getLong("generatedAtMs"))
+                if (!payload.isNull("generatedUtcOffsetMinutes")) {
+                    putInt("generatedUtcOffsetMinutes", payload.getInt("generatedUtcOffsetMinutes"))
+                }
+                // Wear V2: dayState is a string key, present only in v2
+                // payloads; absent in v1 payloads → key absent here too.
+                if (!payload.isNull("dayState")) {
+                    putString("dayState", payload.getString("dayState"))
+                }
+            }
+            Wearable.getDataClient(applicationContext).putDataItem(request.setUrgent().asPutDataRequest())
+                .addOnCompleteListener { task ->
+                    if (task.isSuccessful) result.success(null)
+                    else result.error(PUT_FAILED, null, null)
+                }
+        } catch (_: Exception) {
+            result.error(PUT_FAILED, null, null)
+        }
+    }
+}

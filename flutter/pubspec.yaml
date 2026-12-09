@@ -81,6 +81,16 @@ dependencies:
   # from it.
   healthkit_bridge:
     path: plugins/healthkit_bridge
+  # Wear OS companion bridge as a local plugin package (Wear V2):
+  # the generated plugin registrant registers WearBridgePlugin on
+  # EVERY FlutterEngine (main + WorkManager background), so the
+  # wear channel's putToday handler answers in the background
+  # isolate too. The handler used to live only in MainActivity,
+  # where background-engine calls failed with
+  # MissingPluginException. No Dart API is consumed from it —
+  # WearCompanionSync keeps using the same fixed channel name.
+  wear_bridge:
+    path: plugins/wear_bridge
   flutter_timezone: ^4.1.1
   timezone: ^0.10.1
   flutter_secure_storage: ^11.2.0
