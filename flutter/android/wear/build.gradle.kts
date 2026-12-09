@@ -91,6 +91,7 @@ kotlin {
 
 dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.fragment:fragment-ktx:1.8.9")
     // Wear Compose 1.7 requires compileSdk 37.
     implementation("androidx.wear.compose:compose-material:1.6.2")
     implementation("androidx.wear.compose:compose-foundation:1.6.2")
