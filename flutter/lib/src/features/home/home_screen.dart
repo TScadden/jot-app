@@ -590,42 +590,52 @@ class _HomeScreenState extends State<HomeScreen>
     await startChain();
   }
 
-  /// The background half of [_loadDailyScore]: the snapshot →
-  /// compute → re-read chain exactly as this load always ran it,
-  /// repainting through [paintFrom] when it lands.
+  /// Repaints once the scalar phase lands. The full-capture continuation
+  /// retains the snapshot-first ordering for write-once score computation.
   Future<void> _refreshDailyScoreChain({
     required HealthHistoryStore store,
     required String today,
     required void Function(Map<String, DailyBiometrics>) paintFrom,
   }) async {
-    try {
-      // SNAPSHOT-FIRST (founder amendment, Oct 20, 2026; TODAY
-      // RULE in daily_score.dart): before computing anything,
-      // await a Health Connect capture — the snapshot — so a new
-      // score is never computed from stale store state when
-      // fresher data is obtainable. The capture stays under its
-      // normal rules (NON-forced, 6h throttle; only the score
-      // refresh button forces one): when it is throttled or
-      // skipped, this load scores from the store exactly as the
-      // last completed capture left it. The capture's own
-      // post-capture engine run is the only automatic run that
-      // may score today, and only when today is complete.
-      final snapshot = widget.dailyScoreSnapshotCapture ??
-          HealthHistorySync.withDeps(store: store, scoreSync: _scoreSync)
-              .capture;
-      await snapshot(force: false);
-      // Home's OWN compute run is still cut off BEFORE today — it
-      // backfills past days (day-boundary fallback) but never
-      // scores today itself.
-      await DailyScoreEngine(store: store, scoreSync: _scoreSync)
-          .computeMissingScores(beforeDate: today);
+    Future<void> repaint() async {
       final all = await store.readAll();
-      if (!mounted) return;
-      paintFrom(all);
-    } catch (_) {
-      // The circle keeps whatever is painted (the stored score,
-      // or its building state) — never a fake number.
+      if (mounted) paintFrom(all);
     }
+
+    Future<void> finish(Future<bool> snapshot,
+        {Future<void>? scalarPaint}) async {
+      try {
+        await snapshot;
+        // Home backfills past days only. The capture's post-walk
+        // engine run is the only automatic path that can score today.
+        await DailyScoreEngine(store: store, scoreSync: _scoreSync)
+            .computeMissingScores(beforeDate: today);
+        await scalarPaint;
+        await repaint();
+      } catch (_) {
+        // The circle keeps its last painted state.
+      }
+    }
+
+    final injectedCapture = widget.dailyScoreSnapshotCapture;
+    if (injectedCapture != null) {
+      await finish(Future.sync(() => injectedCapture(force: false)));
+      return;
+    }
+
+    final capture =
+        HealthHistorySync.withDeps(store: store, scoreSync: _scoreSync)
+            .captureForScoreRepaint();
+    final scalarPaint = capture.scalarLegs.then((landed) async {
+      if (!landed) return;
+      try {
+        await repaint();
+      } catch (_) {
+        // The full-capture continuation can still repaint.
+      }
+    });
+    unawaited(finish(capture.complete, scalarPaint: scalarPaint));
+    await scalarPaint;
   }
 
   Future<void> _openDailyScore() async {
