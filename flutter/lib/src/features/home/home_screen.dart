@@ -4608,6 +4608,9 @@ class _HomeScreenState extends State<HomeScreen>
               index: 4,
               child: WeeklySnapshotCard(
                 loadData: (metric) => _healthRepo.loadSnapshot(metric),
+                // WSNAP: store-first paint (no HC wait on cold open).
+                localData: (metric) =>
+                    _healthRepo.peekLocalSnapshot(metric),
               ),
             ),
             // Clearance so the last content never hides behind the

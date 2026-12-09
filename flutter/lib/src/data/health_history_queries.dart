@@ -240,6 +240,15 @@ class HealthHistoryQueries {
   ///   union states.
   /// - [maxFetchDays]: caps the fresh-HC scan depth for THIS call
   ///   only (default: [maxHealthConnectFetchDays]).
+  ///
+  /// PACKAGE WSNAP (Dec 9, 2026): [awaitStoreRefresh] false lets a
+  /// paint-critical caller (the Weekly Snapshot) return as soon as
+  /// the fresh rows are unioned, WITHOUT waiting on the store's
+  /// `mergeRefresh` → whole-blob disk persist. The merge is still
+  /// started before returning (every read still deepens the
+  /// well); it is simply not awaited, and its memory update lands
+  /// as soon as the (already warm) store's warm gate yields.
+  /// Default true keeps every existing caller's contract.
   Future<HistoryUnion> loadRange({
     required String startDate,
     required String endDate,
@@ -253,6 +262,7 @@ class HealthHistoryQueries {
     Duration? readTimeout,
     Duration? unionBudget,
     int? maxFetchDays,
+    bool awaitStoreRefresh = true,
   }) async {
     // The union soft budget is tracked from loadRange entry.
     final unionWatch = Stopwatch()..start();
@@ -630,9 +640,15 @@ class HealthHistoryQueries {
     //    re-applies the zero rule; a failed store write never
     //    breaks a reader (the store keeps memory regardless).
     if (fresh.isNotEmpty) {
-      try {
-        await store.mergeRefresh(fresh.values);
-      } catch (_) {}
+      if (awaitStoreRefresh) {
+        try {
+          await store.mergeRefresh(fresh.values);
+        } catch (_) {}
+      } else {
+        // WSNAP: started, never awaited, never thrown past here.
+        unawaited(Future.sync(() => store.mergeRefresh(fresh.values))
+            .then<void>((_) {}, onError: (Object _) {}));
+      }
     }
 
     // 4. Per-field union: fresh HC wins for the days/fields it
