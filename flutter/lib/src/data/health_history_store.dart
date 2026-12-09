@@ -997,6 +997,24 @@ class HealthHistoryStore {
   String? _ownerEmail;
   String? get ownerEmail => _ownerEmail;
 
+  /// VERA-COLDOPEN2 / VERA-VITALS2 revision (Dec 9, 2026):
+  /// the REQUIRED owner. Set synchronously by
+  /// [bindToAccount] and by [clearIfOwnerMismatch] before
+  /// any await, and consulted by EVERY warm at decision
+  /// time (after its read) — so once an account is known,
+  /// no warm, bound or unbound, in flight or retried after
+  /// a failed read, can adopt a different account's blob
+  /// or rebind the store away from the required owner.
+  /// Cleared only by [clear] (logout ends the session's
+  /// requirement; the next bind sets the new one).
+  String? _requiredOwner;
+
+  /// Shared warm barrier: concurrent warm calls join the
+  /// one in-flight read instead of racing separate reads
+  /// (a claim's warm and a Home read could otherwise
+  /// interleave adoption and enforcement).
+  Future<void>? _warmInFlight;
+
   static String? _normalizeEmail(String? email) {
     final e = email?.trim().toLowerCase();
     return (e == null || e.isEmpty) ? null : e;
@@ -1004,7 +1022,10 @@ class HealthHistoryStore {
 
   void bindToAccount(String? email) {
     final normalized = _normalizeEmail(email);
-    if (normalized != null) _ownerEmail = normalized;
+    if (normalized != null) {
+      _ownerEmail = normalized;
+      _requiredOwner = normalized;
+    }
   }
 
   /// Ownership enforcement — same contract as HomeDataCache /
@@ -1015,6 +1036,9 @@ class HealthHistoryStore {
   Future<bool> clearIfOwnerMismatch(String? email) async {
     final expected = _normalizeEmail(email);
     if (expected == null) return false;
+    // The requirement lands synchronously, before the
+    // warm below (and any concurrent warm) can adopt.
+    _requiredOwner = expected;
     await _ensureWarmed();
     final hasData = _days.isNotEmpty;
     if (_ownerEmail == expected) return false;
@@ -1031,6 +1055,7 @@ class HealthHistoryStore {
   /// throws.
   Future<void> clear() async {
     _resetMemory();
+    _requiredOwner = null;
     _warmed = true; // memory is authoritative-empty until next write
     try {
       await _delete(storageKey);
@@ -1052,8 +1077,19 @@ class HealthHistoryStore {
   /// unwarmed, binds nothing, and [persist] stays gated off — so a
   /// transient failure can never be mistaken for an empty blob and
   /// overwritten. The next [_ensureWarmed] retries the read.
-  Future<void> warmFromDisk({String? currentEmail}) async {
-    final expected = _normalizeEmail(currentEmail);
+  Future<void> warmFromDisk({String? currentEmail}) {
+    final inFlight = _warmInFlight;
+    if (inFlight != null) return inFlight;
+    late final Future<void> future;
+    future = _warmFromDiskImpl(currentEmail: currentEmail)
+        .whenComplete(() {
+      if (identical(_warmInFlight, future)) _warmInFlight = null;
+    });
+    _warmInFlight = future;
+    return future;
+  }
+
+  Future<void> _warmFromDiskImpl({String? currentEmail}) async {
     if (_warmed) {
       if (currentEmail != null) await clearIfOwnerMismatch(currentEmail);
       return;
@@ -1069,6 +1105,10 @@ class HealthHistoryStore {
       // older history. Leave everything untouched and unwarmed.
       return;
     }
+    // The effective expected owner is resolved NOW, at
+    // decision time: a requirement set while this warm was
+    // in flight (a restore claim, a bind) governs adoption.
+    final expected = _normalizeEmail(currentEmail) ?? _requiredOwner;
     if (raw == null || raw.isEmpty) {
       // R70 fix D — no blob exists to adopt, so there is no
       // foreign-owned data to guard against: bind to the known

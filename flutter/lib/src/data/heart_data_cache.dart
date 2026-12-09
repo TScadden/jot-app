@@ -102,6 +102,14 @@ class HeartDataCache {
   String? _ownerEmail;
   String? get ownerEmail => _ownerEmail;
 
+  /// VERA-COLDOPEN2 revision (Dec 9, 2026): the REQUIRED
+  /// owner, mirroring HealthHistoryStore — set by
+  /// [bindToAccount] and [clearIfOwnerMismatch], consulted
+  /// by every warm, so an unbound warm can never adopt a
+  /// different account's cached day once an account is
+  /// known. Cleared by [clear].
+  String? _requiredOwner;
+
   static String? _normalizeEmail(String? email) {
     final e = email?.trim().toLowerCase();
     return (e == null || e.isEmpty) ? null : e;
@@ -109,7 +117,10 @@ class HeartDataCache {
 
   void bindToAccount(String? email) {
     final normalized = _normalizeEmail(email);
-    if (normalized != null) _ownerEmail = normalized;
+    if (normalized != null) {
+      _ownerEmail = normalized;
+      _requiredOwner = normalized;
+    }
   }
 
   /// Ownership enforcement — same contract as HomeDataCache: a cache
@@ -118,6 +129,7 @@ class HeartDataCache {
   Future<bool> clearIfOwnerMismatch(String? email) async {
     final expected = _normalizeEmail(email);
     if (expected == null) return false;
+    _requiredOwner = expected;
     final hasData = _byDate.isNotEmpty;
     if (_ownerEmail == expected) return false;
     if (_ownerEmail == null && !hasData) {
@@ -259,7 +271,7 @@ class HeartDataCache {
     } catch (_) {
       return;
     }
-    final expected = _normalizeEmail(currentEmail);
+    final expected = _normalizeEmail(currentEmail) ?? _requiredOwner;
     if (expected != null) {
       final rawOwner = map['ownerEmail'];
       final blobOwner = rawOwner is String ? _normalizeEmail(rawOwner) : null;
@@ -305,6 +317,7 @@ class HeartDataCache {
   /// Wipes memory + disk (logout / account-deletion hook). Never throws.
   Future<void> clear() async {
     _resetMemory();
+    _requiredOwner = null;
     try {
       await _delete(storageKey);
     } catch (_) {}
