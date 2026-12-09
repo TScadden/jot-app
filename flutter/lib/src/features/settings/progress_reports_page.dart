@@ -389,7 +389,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
       profileLoader: () async => _profileInput,
       recordsLoader: () async => _weeklyRecords,
       savePdf: widget.savePdf ?? _defaultSave,
-      saveToDownloads: widget.saveToDownloads ?? _defaultSaveToDownloads,
+      saveToDownloads: widget.saveToDownloads ?? _platformSaveToDownloads,
       otherServiceGenerating: () => _service.isGenerating,
       fallbackCategories: (_) => _selected,
       pdfThemeLoader: () async => _pdfTheme,
@@ -565,7 +565,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
                 fonts: await loadClinicianPdfFonts()),
             savePdf: widget.savePdf ?? _defaultSave,
             saveToDownloads:
-                widget.saveToDownloads ?? _defaultSaveToDownloads,
+                widget.saveToDownloads ?? _platformSaveToDownloads,
           );
     }
     final pipeline = _standardPipeline();
@@ -592,7 +592,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
                   isRawFallback: isRawFallback,
                   pdfTheme: _pdfTheme),
           savePdf: widget.savePdf ?? _defaultSave,
-          saveToDownloads: widget.saveToDownloads ?? _defaultSaveToDownloads,
+          saveToDownloads: widget.saveToDownloads ?? _platformSaveToDownloads,
         );
   }
 
@@ -718,6 +718,12 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
           List<int> bytes, String fileName) =>
       ReportDownloadsSaver.instance.savePdf(bytes: bytes, fileName: fileName);
 
+  /// [_defaultSaveToDownloads] on Android; null (no Downloads step)
+  /// where the Downloads copy does not exist (iOS).
+  Future<bool> Function(List<int> bytes, String fileName)?
+      get _platformSaveToDownloads =>
+          reportDownloadsCopySupported ? _defaultSaveToDownloads : null;
+
   /// Unified generation over the selected range (Juno §3e:
   /// every entry point — New report, the appointment row, the
   /// drawer entry — lands in this same flow).
@@ -779,7 +785,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
                 isRawFallback: isRawFallback,
                 pdfTheme: _pdfTheme),
         savePdf: widget.savePdf ?? _defaultSave,
-        saveToDownloads: widget.saveToDownloads ?? _defaultSaveToDownloads,
+        saveToDownloads: widget.saveToDownloads ?? _platformSaveToDownloads,
       ),
       request: identity,
     );

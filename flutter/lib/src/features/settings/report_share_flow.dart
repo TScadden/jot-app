@@ -132,7 +132,10 @@ Future<void> presentReportShareConfirmation({
           duration: kAppSnackBarDuration,
           content: Text(ready.downloadsSaved == true
               ? 'Report saved in Downloads and in the app. Export again any time to share it.'
-              : 'Report saved in the app. It could not be saved to Downloads. Export again any time to share it.')));
+              : ready.downloadsSaved == null
+                  // No Downloads step on this platform (iOS).
+                  ? 'Report saved in the app. Export again any time to share it.'
+                  : 'Report saved in the app. It could not be saved to Downloads. Export again any time to share it.')));
       return;
     }
     // Native marks the export when the share sheet is launched.
