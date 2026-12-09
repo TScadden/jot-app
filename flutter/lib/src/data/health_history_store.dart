@@ -1068,15 +1068,17 @@ class HealthHistoryStore {
       _ownerEmail = expected;
       return false;
     }
-    await clear();
-    _ownerEmail = expected;
+    await _clearForOwner(expected);
     return true;
   }
 
   /// Wipes memory + disk (logout / account-deletion hook). Never
   /// throws.
-  Future<void> clear() async {
+  Future<void> clear() => _clearForOwner(null);
+
+  Future<void> _clearForOwner(String? owner) async {
     _resetMemory();
+    _ownerEmail = owner;
     _warmed = true; // memory is authoritative-empty until next write
     await _chainDisk(() => _delete(storageKey));
   }

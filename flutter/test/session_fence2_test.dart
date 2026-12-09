@@ -19,6 +19,7 @@
 //     writes and deletes share one disk chain; a reopened
 //     store stays empty.
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/hc_coverage.dart';
@@ -30,10 +31,25 @@ import 'package:tabs_lab/src/data/health_history_store.dart';
 class _MemStorage {
   final Map<String, String> values = {};
   Completer<void>? writeGate;
+  Completer<void>? heldWriteStarted;
+  Completer<void>? heldWriteFinished;
+
+  void holdNextWrite() {
+    writeGate = Completer<void>();
+    heldWriteStarted = Completer<void>();
+    heldWriteFinished = Completer<void>();
+  }
   Future<String?> read(String key) async => values[key];
   Future<void> write(String key, String value) async {
     final gate = writeGate;
-    if (gate != null) await gate.future;
+    if (gate != null) {
+      writeGate = null;
+      heldWriteStarted!.complete();
+      await gate.future;
+      values[key] = value;
+      heldWriteFinished!.complete();
+      return;
+    }
     values[key] = value;
   }
 
@@ -236,32 +252,156 @@ void main() {
     expect(union.restingHr[ago(3)], 61);
   });
 
-  test('S8: a persist submitted before a clear cannot '
+  for (final switchAccount in [false, true]) {
+    test('V2: session turnover during union persistence '
+        '(switchAccount=$switchAccount)', () async {
+      await store.mergeRefresh([
+        DailyBiometrics(date: ago(3), sleepMinutes: 420),
+      ]);
+      histDisk.holdNextWrite();
+      final releaseWrite = histDisk.writeGate!;
+      final pending = queriesFor(coverage).loadRange(
+        startDate: ago(5),
+        endDate: ago(0),
+        metrics: {HistoryMetric.sleep},
+        awaitStoreRefresh: true,
+      );
+      await histDisk.heldWriteStarted!.future;
+      final clearing = store.clear();
+      if (switchAccount) store.bindToAccount(_ownerB);
+      releaseWrite.complete();
+
+      final union = await pending;
+      await clearing;
+      expect(store.peekDay(ago(3)), isNull);
+      expect(histDisk.values[HealthHistoryStore.storageKey], isNull);
+      expect(union.sleepMinutes, isEmpty);
+      expect(union.deepSleepMinutes, isEmpty);
+      expect(union.failedMetrics, contains(HistoryMetric.sleep));
+    });
+  }
+
+  test('V4: a final mark can land between recheck and mutation', () async {
+    final storedValues = <int?>{};
+    final mismatchedHops = <int, (int?, int?)>{};
+    final date = ago(3);
+    for (var hop = 0; hop < 12; hop++) {
+      await coverage.clear();
+      await coverage.warmFromDisk(currentEmail: _ownerA);
+      await store.mergeRefresh([
+        DailyBiometrics(date: date, restingHrBpm: 61),
+      ]);
+      hc.hrCalls = 0;
+      hc.hrGate = Completer<HcReadOutcome<List<({String date, int bpm})>>>();
+      final pending = queriesFor(coverage).loadRange(
+        startDate: date,
+        endDate: date,
+        metrics: {HistoryMetric.restingHr},
+        awaitStoreRefresh: true,
+      );
+      for (var i = 0; i < 50 && hc.hrCalls == 0; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(hc.hrCalls, 1, reason: 'unmarked day is due at hop $hop');
+
+      final marked = Completer<void>();
+      void markAfter(int remaining) {
+        if (remaining > 0) {
+          scheduleMicrotask(() => markAfter(remaining - 1));
+          return;
+        }
+        marked.complete(coverage.markRead(
+          dates: [date],
+          type: 'restingHr',
+          readAtMs: now.millisecondsSinceEpoch,
+          now: now,
+        ));
+      }
+
+      markAfter(hop);
+      hc.hrGate!.complete(HcReadOutcome(value: [(date: date, bpm: 99)]));
+      final union = await pending;
+      await marked.future;
+      final stored = store.peekDay(date)?.restingHrBpm;
+      final returned = union.restingHr[date];
+      storedValues.add(stored);
+      if (stored != returned) mismatchedHops[hop] = (stored, returned);
+    }
+    expect(storedValues, {61, 99}, reason: 'sweep spans the mutation');
+    expect(mismatchedHops, isEmpty, reason: 'hop: (store, union)');
+  });
+
+  for (final writeDuringSwitch in [true, false]) {
+    final label = writeDuringSwitch ? 'V5' : 'V5b';
+    test('$label: B persists with its owner across a delayed A write',
+        () async {
+      await store.mergeRefresh([
+        DailyBiometrics(date: ago(2), sleepMinutes: 300),
+      ]);
+      histDisk.holdNextWrite();
+      final releaseWrite = histDisk.writeGate!;
+      final aMerge = store.mergeRefresh([
+        DailyBiometrics(date: ago(1), sleepMinutes: 555),
+      ]);
+      await histDisk.heldWriteStarted!.future;
+      final switching = store.clearIfOwnerMismatch(_ownerB);
+      Future<void> mergeB() => store.mergeRefresh([
+            DailyBiometrics(date: ago(1), sleepMinutes: 777),
+          ]);
+
+      Future<void>? bMerge;
+      if (writeDuringSwitch) {
+        // Let the switch reset memory and enqueue its delete behind A.
+        await Future<void>.delayed(Duration.zero);
+        bMerge = mergeB();
+        // B's mutation and payload encoding happen while A is held.
+        await Future<void>.delayed(Duration.zero);
+        expect(store.peekDay(ago(1))?.sleepMinutes, 777);
+      }
+      releaseWrite.complete();
+      await aMerge;
+      expect(await switching, isTrue);
+      await (bMerge ?? mergeB());
+
+      expect(store.peekDay(ago(2)), isNull);
+      final raw = histDisk.values[HealthHistoryStore.storageKey];
+      expect(raw, isNotNull);
+      final blob = jsonDecode(raw!) as Map<String, dynamic>;
+      expect(blob['ownerEmail'], _ownerB);
+      expect(blob['days'].keys, [ago(1)]);
+
+      final reopened = HealthHistoryStore.testInstance();
+      reopened.debugSetStore(
+          read: histDisk.read, write: histDisk.write, delete: histDisk.delete);
+      reopened.debugReset();
+      await reopened.warmFromDisk(currentEmail: _ownerB);
+      expect(reopened.peekDay(ago(1))?.sleepMinutes, 777);
+      expect(await reopened.dayCount(), 1);
+    });
+  }
+
+  test('S8 / V6: a persist submitted before a clear cannot '
       'resurrect the blob after the delete', () async {
-    histDisk.writeGate = Completer<void>();
+    histDisk.holdNextWrite();
+    final releaseWrite = histDisk.writeGate!;
     final pendingMerge = store.mergeRefresh([
       DailyBiometrics(date: ago(1), sleepMinutes: 555),
     ]);
-    // Let the merge apply and SUBMIT its persist (the write
-    // is now held inside the gated storage) before the
-    // clear submits its delete — chain order is submission
-    // order.
-    await Future<void>.delayed(Duration.zero);
-    await Future<void>.delayed(Duration.zero);
+    await histDisk.heldWriteStarted!.future;
     final clearing = store.clear();
-    histDisk.writeGate!.complete();
+    releaseWrite.complete();
     await clearing;
     await pendingMerge;
-    // Drain any chained disk work.
-    await store.persist();
+    await histDisk.heldWriteFinished!.future;
+    expect(store.peekDay(ago(1)), isNull);
+    expect(histDisk.values[HealthHistoryStore.storageKey], isNull,
+        reason: 'the queued delete must be the last disk operation');
+
     final reopened = HealthHistoryStore.testInstance();
     reopened.debugSetStore(
         read: histDisk.read, write: histDisk.write, delete: histDisk.delete);
     reopened.debugReset();
     await reopened.warmFromDisk();
-    expect(reopened.peekDay(ago(1)), isNull,
-        reason: 'the held write landed before the delete '
-            'in chain order — nothing resurrects on reopen');
     expect(await reopened.dayCount(), 0);
   });
 }

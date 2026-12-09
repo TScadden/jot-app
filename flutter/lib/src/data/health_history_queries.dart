@@ -744,7 +744,8 @@ class HealthHistoryQueries {
     ];
     final pending = [for (final step in plan) runLoader(step.$2)];
     final results = await Future.wait(pending);
-    for (var i = 0; i < plan.length; i++) {
+    final sessionLiveAfterReads = store.stampIsCurrent(sessionStamp);
+    for (var i = 0; sessionLiveAfterReads && i < plan.length; i++) {
       final metric = plan[i].$1;
       final result = results[i];
       if (result.failed) {
@@ -761,10 +762,9 @@ class HealthHistoryQueries {
     //    while this union was in flight keeps the capture's
     //    value; the in-flight read's older row for that
     //    day/field is stripped before it can merge or overlay.
-    // The finality helpers are computed for the recheck AND
-    // reused by the post-merge re-point below.
-    final marksNow = coverage.marks;
-    final checkNow = _clock();
+    final freshDates = fresh.keys.toList();
+    var marksNow = coverage.marks;
+    var checkNow = _clock();
     // Finality is claimed only from USABLE coverage (warmed,
     // same-account — see _coverageUsable): a foreign or
     // unowned mark must never protect a value in this
@@ -843,17 +843,6 @@ class HealthHistoryQueries {
       }
     }
 
-    // The session fence at the union's sinks: if the session
-    // ended mid-flight, the fresh rows neither merge into the
-    // (new session's) store nor overlay the returned maps —
-    // the requested metrics report failed, so consumers keep
-    // whatever the current session paints.
-    final sessionLive = store.stampIsCurrent(sessionStamp);
-    if (!sessionLive) {
-      failed.addAll(metrics);
-      fresh.clear();
-    }
-
     // VERA-FENCE round 2 — the finality guard: evaluated
     // INSIDE the store's apply, at the moment of mutation,
     // against the coverage marks and store rows as they are
@@ -915,6 +904,15 @@ class HealthHistoryQueries {
       }
     }
 
+    // Persistence can yield across a session turnover.
+    final sessionLive = store.stampIsCurrent(sessionStamp);
+    if (!sessionLive) {
+      failed.addAll(metrics);
+      partial.clear();
+      failureDetails.clear();
+      fresh.clear();
+    }
+
     // 4. Per-field union: fresh HC wins for the days/fields it
     //    covers; the store fills everything else in the range.
     for (final row in fresh.values) {
@@ -932,8 +930,10 @@ class HealthHistoryQueries {
     // guard refused at the mutation (final + published by
     // merge time) serves the store's published value in the
     // returned union, not the stale read the overlay applied.
-    if (fresh.isNotEmpty) {
-      for (final date in fresh.keys) {
+    if (sessionLive && freshDates.isNotEmpty) {
+      marksNow = coverage.marks;
+      checkNow = _clock();
+      for (final date in freshDates) {
         final storedNow = store.peekDay(date);
         if (storedNow == null) continue;
         if (finalNow(HistoryMetric.restingHr, date) &&
@@ -945,6 +945,8 @@ class HealthHistoryQueries {
           sleepMinutes[date] = storedNow.sleepMinutes!;
           if (storedNow.deepSleepMinutes != null) {
             deepSleepMinutes[date] = storedNow.deepSleepMinutes!;
+          } else {
+            deepSleepMinutes.remove(date);
           }
         }
         if (finalNow(HistoryMetric.calories, date) &&
@@ -961,8 +963,6 @@ class HealthHistoryQueries {
         }
       }
     }
-
-
     if (!sessionLive) {
       // VERA-FENCE round 2 — the entry slice belonged to the
       // dead session: rebuild the returned maps from the
@@ -975,10 +975,7 @@ class HealthHistoryQueries {
       calories.clear();
       spikes.clear();
       hrv.clear();
-      var day = DateTime.parse(startDate);
-      final lastDay = DateTime.parse(endDate);
-      while (!day.isAfter(lastDay)) {
-        final ds = hcDateStr(day);
+      for (final ds in _datesInRange(startDate, endDate)) {
         final row = store.peekDay(ds);
         if (row != null) {
           if (row.restingHrBpm != null) restingHr[ds] = row.restingHrBpm!;
@@ -990,7 +987,6 @@ class HealthHistoryQueries {
           if (row.spikeCount != null) spikes[ds] = row.spikeCount!;
           if (row.hrvRmssdMs != null) hrv[ds] = row.hrvRmssdMs!;
         }
-        day = day.add(const Duration(days: 1));
       }
     }
 
