@@ -1,4 +1,9 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart' show MockClient;
 import 'package:tabs_lab/src/data/daily_score_background.dart';
 import 'package:tabs_lab/src/data/hc_coverage.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
@@ -8,8 +13,10 @@ import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/data/workout_sync.dart';
 import 'package:tabs_lab/src/data/workout_sync_store.dart';
+import 'package:tabs_lab/src/features/home/home_screen.dart';
 
 import 'test_helpers.dart';
 
@@ -64,6 +71,8 @@ class _PassHc extends HealthConnectService {
   List<({String date, int count})> spikes = const [];
   List<({int t, double ms, int tier})> hrvSamples = const [];
   String? failMetric;
+  Future<void> Function()? beforeHrv;
+  Future<void> Function()? beforeSpikeDay;
 
   final Map<String, int> calls = {};
   final Map<String, List<int>> windowHistory = {};
@@ -110,13 +119,16 @@ class _PassHc extends HealthConnectService {
   Future<List<({int t, double ms, int tier})>> readHrvSamples(
       int days) async {
     _note('hrv', days);
+    await beforeHrv?.call();
     return _fail('hrv') ? const [] : hrvSamples;
   }
 
   @override
   Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome(
-          {required int startMs, required int endMs}) async =>
-      const HcReadOutcome(value: []);
+          {required int startMs, required int endMs}) async {
+    await beforeSpikeDay?.call();
+    return const HcReadOutcome(value: []);
+  }
 }
 
 const _owner = 'a@example.com';
@@ -225,6 +237,184 @@ void main() {
   tearDown(() {
     HealthHistorySync.debugResetFlight();
     HealthHistorySync.debugResetPassDiagnostics();
+  });
+
+  group('capture progress', () {
+    test(
+      'app-open persists sleep for today before HRV and the slow spike walk',
+      () async {
+        final now = DateTime(2026, 12, 9, 12);
+        const today = '2026-12-09';
+        final disk = _Disk();
+        final store = _historyOver(disk);
+        await store.warmFromDisk(currentEmail: _owner);
+        final hrvStarted = Completer<void>();
+        final releaseHrv = Completer<void>();
+        final spikeStarted = Completer<void>();
+        final releaseSpikes = Completer<void>();
+        final hc = _PassHc()
+          ..sleep = const [(date: today, mins: 420, deep: 60)]
+          ..beforeHrv = () {
+            hrvStarted.complete();
+            return releaseHrv.future;
+          }
+          ..beforeSpikeDay = () {
+            if (!spikeStarted.isCompleted) spikeStarted.complete();
+            return releaseSpikes.future;
+          };
+        final sync = HealthHistorySync.withDeps(
+          hc: hc,
+          store: store,
+          now: () => now,
+          coverageStore: _coverageOver(_Disk()),
+        );
+
+        final capture = sync.captureOnAppOpen();
+        try {
+          await hrvStarted.future.timeout(const Duration(seconds: 5));
+          final reopened = _historyOver(disk);
+          await reopened.warmFromDisk(currentEmail: _owner);
+          expect(
+            (await reopened.readDay(today))?.sleepMinutes,
+            420,
+            reason: 'Sleep must be durable by the start of the HRV leg',
+          );
+          expect(spikeStarted.isCompleted, isFalse);
+          releaseHrv.complete();
+          await spikeStarted.future.timeout(const Duration(seconds: 5));
+          expect(sync.captureInFlight, isTrue);
+          expect((await store.readDay(today))?.sleepMinutes, 420);
+        } finally {
+          if (!releaseHrv.isCompleted) releaseHrv.complete();
+          releaseSpikes.complete();
+          await capture;
+        }
+      },
+    );
+
+    testWidgets(
+      'Home repaints from the store while the spike walk is pending',
+      (tester) async {
+        final now = DateTime.now();
+        String day(DateTime d) =>
+            '${d.year}-${d.month.toString().padLeft(2, '0')}-'
+            '${d.day.toString().padLeft(2, '0')}';
+        final today = day(now);
+        final yesterday = day(DateTime(now.year, now.month, now.day - 1));
+        final store = _historyOver(_Disk());
+        await store.mergeRefresh([
+          for (var i = 2; i <= 29; i++)
+            DailyBiometrics(
+              date: day(DateTime(now.year, now.month, now.day - i)),
+              restingHrBpm: 60,
+            ),
+          DailyBiometrics(date: yesterday, restingHrBpm: 54),
+        ]);
+        final releaseHrv = Completer<void>();
+        final spikeStarted = Completer<void>();
+        final releaseSpikes = Completer<void>();
+        final hc = _PassHc()
+          ..beforeHrv = (() => releaseHrv.future)
+          ..beforeSpikeDay = () {
+            if (!spikeStarted.isCompleted) spikeStarted.complete();
+            return releaseSpikes.future;
+          };
+        final sync = HealthHistorySync.withDeps(
+          hc: hc,
+          store: store,
+          now: () => now,
+          coverageStore: _coverageOver(_Disk()),
+        );
+        final capture = sync.captureOnAppOpen();
+        try {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: HomeScreen(
+                healthHistoryStore: store,
+                weatherApi: WeatherApiClient(
+                  client: MockClient(
+                    (request) async => http.Response('{}', 200),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(find.text('72'), findsNothing);
+          // Simulate a score arriving from another store producer while Home
+          // is waiting. This isolates repaint timing from scalar writes.
+          await store.mergeRefresh([
+            DailyBiometrics(date: today, restingHrBpm: 54),
+          ]);
+          await store.replaceScore(today, dailyScore: 72, scoreRestingHr: 72);
+          releaseHrv.complete();
+          await tester.pump();
+          expect(spikeStarted.isCompleted, isTrue);
+          expect(sync.captureInFlight, isTrue);
+          expect((await store.readDay(yesterday))?.dailyScore, isNull);
+          await tester.pump();
+          expect(find.text('72'), findsOneWidget);
+        } finally {
+          if (!releaseHrv.isCompleted) releaseHrv.complete();
+          releaseSpikes.complete();
+          await tester.pump();
+          await capture;
+          await tester.pump(const Duration(milliseconds: 400));
+        }
+        expect((await store.readDay(yesterday))?.dailyScore, 100);
+      },
+    );
+
+    test(
+      'failed sleep preserves coverage and sibling writes before spikes',
+      () async {
+        final now = DateTime(2026, 12, 9, 12);
+        const today = '2026-12-09';
+        final store = _historyOver(_Disk());
+        final coverage = _coverageOver(_Disk());
+        await store.warmFromDisk(currentEmail: _owner);
+        await coverage.warmFromDisk(currentEmail: _owner);
+        final spikeStarted = Completer<void>();
+        final releaseSpikes = Completer<void>();
+        final hc = _PassHc()
+          ..failMetric = 'sleep'
+          ..hr = const [(date: today, bpm: 60)]
+          ..hrvSamples = [(t: now.millisecondsSinceEpoch, ms: 55, tier: 100)]
+          ..beforeSpikeDay = () {
+            if (!spikeStarted.isCompleted) spikeStarted.complete();
+            return releaseSpikes.future;
+          };
+        final sync = HealthHistorySync.withDeps(
+          hc: hc,
+          store: store,
+          now: () => now,
+          coverageStore: coverage,
+        );
+
+        final capture = sync.captureInBackground();
+        try {
+          await spikeStarted.future.timeout(const Duration(seconds: 5));
+          expect(coverage.markFor(today, 'sleep'), isNull);
+          for (final leg in ['restingHr', 'hrv', 'calories']) {
+            expect(coverage.markFor(today, leg), now.millisecondsSinceEpoch);
+          }
+          expect(coverage.markFor(today, 'spikeCounts'), isNull);
+          final row = await store.readDay(today);
+          expect(row?.restingHrBpm, 60);
+          expect(row?.hrvRmssdMs, 55);
+          expect(row?.sleepMinutes, isNull);
+        } finally {
+          releaseSpikes.complete();
+          expect(await capture, isTrue);
+        }
+        expect(coverage.markFor(today, 'sleep'), isNull);
+        expect(
+          coverage.markFor(today, 'spikeCounts'),
+          now.millisecondsSinceEpoch,
+        );
+        expect(sync.lastPassDiagnostics?.perType['sleep']?.failed, 90);
+      },
+    );
   });
 
   group('background door (DESIGN acceptance)', () {
