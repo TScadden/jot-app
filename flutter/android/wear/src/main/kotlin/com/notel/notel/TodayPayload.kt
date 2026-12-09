@@ -93,3 +93,20 @@ internal data class HeartRateState(val text: String, val permissionDenied: Boole
         }
     }
 }
+
+internal enum class HeartRatePermissionAction { LIVE, REQUEST_PROMPT, SHOW_SETTINGS_CAPTION }
+
+/**
+ * BODY_SENSORS flow: prompt unless the system has stopped offering the dialog. A prior request only
+ * becomes terminal (Settings caption) once the system reports no rationale, i.e. the user denied twice
+ * or chose "don't ask again".
+ */
+internal fun heartRatePermissionAction(
+    granted: Boolean,
+    requestedBefore: Boolean,
+    shouldShowRationale: Boolean,
+): HeartRatePermissionAction = when {
+    granted -> HeartRatePermissionAction.LIVE
+    !requestedBefore || shouldShowRationale -> HeartRatePermissionAction.REQUEST_PROMPT
+    else -> HeartRatePermissionAction.SHOW_SETTINGS_CAPTION
+}
