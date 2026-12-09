@@ -162,6 +162,7 @@ Future<void> _bootstrap() async {
   // runApp. Both warms never throw.
   await Future.wait([
     HomeDataCache.instance.warmFromDisk(currentEmail: sessionEmail),
+    HeartDataCache.instance.warmFromDisk(currentEmail: sessionEmail),
     // Round 19c — same warm for Quick Log: cold starts seed last-known
     // categories / recents / count / membership instead of skeletons.
     QuickLogCache.instance.warmFromDisk(currentEmail: sessionEmail),

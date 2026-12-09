@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
@@ -35,13 +37,23 @@ class _MemFs {
   String? indexJson;
 }
 
-HeartDayDetailStore _detailStore(_MemFs fs) {
+HeartDayDetailStore _detailStore(
+  _MemFs fs, {
+  Future<void>? indexGate,
+  Future<void>? dayGate,
+}) {
   final s = HeartDayDetailStore.testInstance();
   s.debugSetIO(
-    readDay: (d) async => fs.dayFiles[d],
+    readDay: (d) async {
+      if (dayGate != null) await dayGate;
+      return fs.dayFiles[d];
+    },
     writeDay: (d, j) async => fs.dayFiles[d] = j,
     deleteDay: (d) async => fs.dayFiles.remove(d),
-    readIndex: () async => fs.indexJson,
+    readIndex: () async {
+      if (indexGate != null) await indexGate;
+      return fs.indexJson;
+    },
     writeIndex: (j) async => fs.indexJson = j,
   );
   return s;
@@ -396,6 +408,103 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       expect(hc.rangeRequests, isEmpty);
       expect(hc.aggregateCalls, 0);
+    });
+
+    testWidgets('cold open waits for a delayed finalized past-day index',
+        (tester) async {
+      final day = _daysAgo(3);
+      final fs = _MemFs();
+      final persisted = _detailStore(fs);
+      final samples = _daySamples(day);
+      await persisted.writeDetail(
+        HeartDayDetail.fromSamples(
+          dateStr: _ds(day),
+          samples: samples,
+          partial: false,
+          readComplete: true,
+        ),
+        ownerEmail: 'a@b.c',
+      );
+      await persisted.pendingWrites;
+
+      final indexGate = Completer<void>();
+      final hc = _FakeHc(samplesFor: () => const []);
+      await pumpScreen(
+        tester,
+        hc: hc,
+        store: await _historyStore(const []),
+        seriesStore: _seriesStore(_MemFs()),
+        detailStore: _detailStore(fs, indexGate: indexGate.future),
+        initialDate: day,
+      );
+      final readsBeforeWarm = hc.rangeRequests.length;
+      indexGate.complete();
+      await tester.pump();
+
+      expect(readsBeforeWarm, 0);
+      expect(hc.rangeRequests, isEmpty);
+      expect(hc.aggregateCalls, 0);
+      expect(find.text('Peak ${HeartDayData.fromSamples(samples).peakBpm} bpm'),
+          findsOneWidget);
+    });
+
+    testWidgets('a wedged past-day index releases the live read at 250 ms',
+        (tester) async {
+      final day = _daysAgo(3);
+      final indexGate = Completer<void>();
+      final hc = _FakeHc(samplesFor: () => _daySamples(day));
+      await pumpScreen(
+        tester,
+        hc: hc,
+        store: await _historyStore(const []),
+        seriesStore: _seriesStore(_MemFs()),
+        detailStore: _detailStore(_MemFs(), indexGate: indexGate.future),
+        initialDate: day,
+      );
+      await tester.pump(const Duration(milliseconds: 149));
+      final readsBeforeBound = hc.rangeRequests.length;
+      await tester.pump(const Duration(milliseconds: 1));
+      final readsAtBound = hc.rangeRequests.length;
+      indexGate.complete();
+      await tester.pump();
+
+      expect(readsBeforeBound, 0);
+      expect(readsAtBound, greaterThan(0));
+    });
+
+    testWidgets('a wedged eager day read does not bypass the warm timeout',
+        (tester) async {
+      final day = _daysAgo(1);
+      final fs = _MemFs();
+      final samples = _daySamples(day);
+      final persisted = _detailStore(fs);
+      await persisted.writeDetail(
+        HeartDayDetail.fromSamples(
+          dateStr: _ds(day),
+          samples: samples,
+          partial: false,
+          readComplete: true,
+        ),
+        ownerEmail: 'a@b.c',
+      );
+      await persisted.pendingWrites;
+
+      final dayGate = Completer<void>();
+      final hc = _FakeHc(samplesFor: () => samples);
+      await pumpScreen(
+        tester,
+        hc: hc,
+        store: await _historyStore(const []),
+        seriesStore: _seriesStore(_MemFs()),
+        detailStore: _detailStore(fs, dayGate: dayGate.future),
+        initialDate: day,
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+      final liveReadStarted = hc.rangeRequests.isNotEmpty;
+      dayGate.complete();
+      await tester.pump();
+
+      expect(liveReadStarted, isTrue);
     });
 
     testWidgets('D4: a partial detail verdict paints the missing-data '
