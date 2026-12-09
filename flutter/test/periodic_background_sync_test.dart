@@ -151,6 +151,16 @@ class _Rig {
       },
       writeIndex: (j) async => detailIndex = j,
     );
+    // One clock for the whole fixture: the store prunes by
+    // its clock on every write, and the retention-boundary
+    // day this file asserts on (_oldestGapDay, exactly
+    // retentionDays before _now) survives only when the
+    // prune's "today" is the fixture's today. Left on the
+    // wall clock, the first real day past the fixture date
+    // prunes the boundary verdict inside its own write —
+    // the Dec 8, 2026 settle flake (green on Dec 8, red
+    // from Dec 9, TZ-dependent until Denver crossed too).
+    detail.debugSetClock(() => _now);
     series = HeartDaySeriesStore.testInstance();
     final seriesFiles = <String, String>{};
     String? seriesIndex;

@@ -269,6 +269,23 @@ class HeartDayDetailStore {
     _ownerEmail = null;
     _warmed = false;
     _writeChain = Future.value();
+    _clock = DateTime.now;
+  }
+
+  /// The store's clock for retention pruning (warm + write).
+  /// Production reads the wall clock; tests that anchor the
+  /// sync pipeline to a fixture date pin this to the same
+  /// fixture via [debugSetClock], so the prune and the
+  /// pipeline share one "today" — a wall clock running ahead
+  /// of the fixture would prune the retention-boundary day
+  /// in the same write that records it (the FIX B settle
+  /// flake, Dec 8, 2026: fixture Dec 8, wall Dec 9, the
+  /// Jun 11 verdict deleted by its own writeDetail).
+  DateTime Function() _clock = DateTime.now;
+
+  @visibleForTesting
+  void debugSetClock(DateTime Function() clock) {
+    _clock = clock;
   }
 
   final Map<String, HeartDayDetail> _days = {};
@@ -553,7 +570,7 @@ class HeartDayDetailStore {
         return;
       }
       _ownerEmail = email ?? storedOwner;
-      final today = DateTime.now();
+      final today = _clock();
       final keep = <String>[];
       for (final d in dayList) {
         if (_isPrunable(d, today)) {
@@ -654,7 +671,7 @@ class HeartDayDetailStore {
     _days[detail.dateStr] = detail;
     _knownDates.add(detail.dateStr);
     unawaited(_persistDay(detail));
-    _prune(DateTime.now());
+    _prune(_clock());
   }
 
   void _prune(DateTime today) {
