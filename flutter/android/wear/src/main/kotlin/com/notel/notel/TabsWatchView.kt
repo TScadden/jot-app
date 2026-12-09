@@ -3,6 +3,7 @@ package com.notel.notel
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PathMeasure
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.format.DateFormat
@@ -68,6 +69,13 @@ internal val GAUGE_GRADIENT_STOPS: List<Pair<Float, Color>> = listOf(
 private const val GAUGE_END_DEGREES = 30f
 private const val GAUGE_START_DEGREES = GAUGE_END_DEGREES + SCORE_ARC_DEGREES
 
+// Each accent segment hugs its gauge end and reaches this far along
+// the accent circle toward the label. Kept short so a clear gap of
+// air separates the segment's inner end from the nearest label glyph
+// on both sides, as on the ad face, where the thin lines float beside
+// the text instead of running up against it.
+private const val ACCENT_SWEEP_DEGREES = 14f
+
 // The curved label's baseline sits this fraction of the label text
 // size outside the accent-line circle. Text drawn on the path rises
 // from its baseline toward the circle's center by roughly half the
@@ -113,7 +121,7 @@ internal fun TabsWatchView(
         )
         Column(
             modifier = Modifier.fillMaxWidth(0.84f).align(Alignment.TopCenter)
-                .padding(top = maxHeight * 0.075f),
+                .padding(top = maxHeight * 0.062f),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(5.dp * scale),
         ) {
@@ -134,7 +142,10 @@ internal fun TabsWatchView(
             Text("Spikes ${state.spikesText}", color = Color.White, fontSize = 15.sp * scale)
 
             Column(
-                modifier = Modifier.padding(top = 9.dp * scale),
+                // The captions ride high in the bowl: a two-line caption
+                // kept lower would cross the accent segments where they
+                // rise toward the gauge ends.
+                modifier = Modifier.padding(top = 2.dp * scale),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 for (caption in captions) {
@@ -184,18 +195,19 @@ private fun ScoreGauge(sweep: Float?, label: String, labelTextSizePx: Float, mod
         val topLeft = Offset(gaugeCenter.x - radius, gaugeCenter.y - radius)
         val bounds = Size(radius * 2f, radius * 2f)
         val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-        // The ad face's thin inner accent line, in two segments inside
-        // the gauge near its ends.
+        // The ad face's thin inner accent line, in two short segments
+        // inside the gauge at its ends, ending well clear of the label.
         val accentRadius = radius - strokeWidth * 1.45f
         val accentTopLeft = Offset(gaugeCenter.x - accentRadius, gaugeCenter.y - accentRadius)
         val accentBounds = Size(accentRadius * 2f, accentRadius * 2f)
         val accent = Stroke(width = size.minDimension * 0.008f, cap = StrokeCap.Round)
         drawArc(
-            Violet.copy(alpha = 0.35f), GAUGE_END_DEGREES, 24f,
+            Violet.copy(alpha = 0.35f), GAUGE_END_DEGREES, ACCENT_SWEEP_DEGREES,
             false, accentTopLeft, accentBounds, style = accent,
         )
         drawArc(
-            Violet.copy(alpha = 0.35f), GAUGE_START_DEGREES - 24f, 24f,
+            Violet.copy(alpha = 0.35f), GAUGE_START_DEGREES - ACCENT_SWEEP_DEGREES,
+            ACCENT_SWEEP_DEGREES,
             false, accentTopLeft, accentBounds, style = accent,
         )
         // Track, then the gradient fill growing from the left end.
@@ -240,7 +252,15 @@ private fun DrawScope.drawGaugeLabel(
     )
     val path = Path().apply { addArc(rect, GAUGE_START_DEGREES, -SCORE_ARC_DEGREES) }
     val length = PathMeasure(path, false).length
-    val start = ((length - paint.measureText(text)) / 2f).coerceAtLeast(0f)
+    // Center the label's ink, not its advance box: the trailing
+    // dashes carry right side bearing, so centering on the measured
+    // advance leaves the glyphs sitting left of the gauge's bottom
+    // center. Centering on the text bounds puts the midpoint of the
+    // rendered text on the bottom-center angle, with equal arc (and
+    // equal accent gaps) on both sides.
+    val bounds = Rect()
+    paint.getTextBounds(text, 0, text.length, bounds)
+    val start = (length / 2f - (bounds.left + bounds.right) / 2f).coerceAtLeast(0f)
     drawContext.canvas.nativeCanvas.drawTextOnPath(text, path, start, 0f, paint)
 }
 
