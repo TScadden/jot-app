@@ -159,14 +159,18 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
   WeeklySnapshotMetricData? _paintableNow(SnapshotMetric m) {
     if (widget.loadData == null) return null;
     final cached = _cache.lookup(m);
-    if (cached != null) return cached;
+    if (cached != null && !cached.isEmpty) return cached;
     WeeklySnapshotMetricData? local;
     try {
       local = widget.localData?.call(m);
     } catch (_) {
       local = null;
     }
-    return (local == null || local.isEmpty) ? null : local;
+    if (local != null && !local.isEmpty) return local;
+    // An honest cached empty still paints instantly (no 30 s
+    // wait for a genuinely empty week) — it just never
+    // shadows local data (VERA-WSNAP revision).
+    return cached;
   }
 
   @override
@@ -197,6 +201,14 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     if (loader == null) return;
     final generation = ++_loadGeneration;
     _latestLoadFor[metric] = generation;
+    // VERA-WSNAP revision — the cache fences this load's
+    // eventual write: the session generation and the
+    // per-metric load token are captured NOW; if the session
+    // turns over or a newer load for this metric starts
+    // (including from a successor card State) before this
+    // load lands, the cache drops its result.
+    final cacheGeneration = _cache.generation;
+    final loadToken = _cache.beginLoad(metric);
     _emptyTimer?.cancel();
     _revalidateTimer?.cancel();
     if (!background) {
@@ -234,14 +246,27 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     // that lands after the card unmounted (tab switch) or after the
     // user moved to another metric is still this metric's freshest
     // result, so the next mount / switch-back paints it instantly.
-    // Only the metric's newest load writes (see [_latestLoadFor]).
-    if (_latestLoadFor[metric] == generation) {
-      _cache.store(metric, data);
+    // Only the metric's newest load writes (see [_latestLoadFor]),
+    // and the cache's own session/token fences (VERA-WSNAP
+    // revision) drop writes from dead sessions and superseded
+    // loads across card States.
+    //
+    // VERA-WSNAP revision — an empty result never replaces a
+    // painted week and is never cached over one: a refresh that
+    // found HC unavailable returns the honest empty, but the
+    // week already painted (backed by the local store) is the
+    // better truth until a non-empty result lands.
+    final painted = _loaded;
+    final keepPainted =
+        data.isEmpty && painted != null && !painted.isEmpty;
+    if (!keepPainted && _latestLoadFor[metric] == generation) {
+      _cache.store(metric, data,
+          generation: cacheGeneration, loadToken: loadToken);
     }
     if (!mounted || generation != _loadGeneration) return;
     _emptyTimer?.cancel();
     setState(() {
-      _loaded = data;
+      if (!keepPainted) _loaded = data;
       _loadInFlight = false;
     });
   }
