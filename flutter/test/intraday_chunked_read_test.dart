@@ -303,7 +303,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
     }
 
-    testWidgets('A1: progressive fill — after window 1 of 12 the '
+    testWidgets('A1: progressive fill — after window 1 of 24 the '
         'chart renders its samples while the load is still in '
         'flight, and the intermediate paint writes NO cache',
         (tester) async {
@@ -314,8 +314,10 @@ void main() {
         samples: [_s(today, 0, 30, 70), _s(today, 1, 0, 140)],
         handler: (startMs, endMs) {
           final start = DateTime.fromMillisecondsSinceEpoch(startMs);
+          // Today runs to completion (Dec 8, 2026), so the
+          // first window is the 00:00–01:00 hour slice.
           if (start.hour == 0 &&
-              endMs - startMs == const Duration(hours: 2).inMilliseconds) {
+              endMs - startMs == const Duration(hours: 1).inMilliseconds) {
             return Future.value(HcReadOutcome(value: [
               _s(today, 0, 30, 70),
               _s(today, 1, 0, 140),
@@ -343,7 +345,7 @@ void main() {
       // Land the rest (clean, empty): windows start sequentially,
       // so drain them one pump at a time. The terminal apply
       // writes the cache and clears the strip.
-      for (var i = 0; i < 20; i++) {
+      for (var i = 0; i < 40; i++) {
         for (final c in pending.values) {
           if (!c.isCompleted) {
             c.complete(const HcReadOutcome(value: <HrSample>[]));
@@ -387,13 +389,16 @@ void main() {
           findsOneWidget);
       // Stats from landed samples only (the 10:30 sample peaks).
       expect(find.text('Peak 130 bpm'), findsOneWidget);
-      // The diagnostic carries the ledger: 11 landed / 1 missing.
+      // The diagnostic carries the ledger: 22 landed / 2 missing
+      // (today's completion read slices at one hour since
+      // Dec 8, 2026 — the 04:00–06:00 failure region spans two
+      // hour windows, not one 2-hour window).
       final diag = store.lastCaptureDiagnostics['heartRead'];
       expect(diag, isNotNull);
       expect(diag!.partialCode, 'HR_SAMPLES_PARTIAL');
-      expect(diag.windowsTotal, 12);
-      expect(diag.windowsLanded, 11);
-      expect(diag.windowsMissing, 1);
+      expect(diag.windowsTotal, 24);
+      expect(diag.windowsLanded, 22);
+      expect(diag.windowsMissing, 2);
       expect(diag.errorCode, isNull);
     });
 
@@ -424,7 +429,7 @@ void main() {
       // Every window lands clean with zero samples: the §1b
       // honestly-empty state renders exactly as before. Windows
       // start sequentially — drain them one pump at a time.
-      for (var i = 0; i < 20; i++) {
+      for (var i = 0; i < 40; i++) {
         for (final c in pending) {
           if (!c.isCompleted) {
             c.complete(const HcReadOutcome(value: <HrSample>[]));
@@ -468,9 +473,9 @@ void main() {
       final diag = store.lastCaptureDiagnostics['heartRead'];
       expect(diag, isNotNull);
       expect(diag!.errorCode, 'HR_SAMPLES_READ_FAILED');
-      expect(diag.windowsTotal, 12);
+      expect(diag.windowsTotal, 24);
       expect(diag.windowsLanded, 0);
-      expect(diag.windowsMissing, 12);
+      expect(diag.windowsMissing, 24);
       expect(diag.elapsedMs, isNotNull);
     });
   });

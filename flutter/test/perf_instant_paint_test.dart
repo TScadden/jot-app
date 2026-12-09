@@ -293,11 +293,13 @@ void main() {
       await tester.pump();
       await tester.pump();
       // One revalidation pass — under the chunked day-reader
-      // (Dec 4, 2026) a pass is 12 window calls, no more: the
-      // freshness skip still gates whether a pass runs at all.
-      expect(hc.readCount, 12,
+      // a pass is 24 window calls, no more: today runs to
+      // completion at 1-hour slicing since the Dec 8, 2026
+      // today-truncation fix, and the freshness skip still
+      // gates whether a pass runs at all.
+      expect(hc.readCount, 24,
           reason: 'outside the fresh window exactly one load '
-              'pass runs (12 windows under the chunked reader)');
+              'pass runs (24 windows under the chunked reader)');
     });
   });
 

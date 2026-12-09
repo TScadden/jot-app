@@ -232,11 +232,13 @@ void main() {
       // Drain the load's per-window timeout timers so the test
       // does not end with a pending timer: the chunked reader
       // resolves a never-answering day through its windows x
-      // (12 s window + two 12 s halves) of fake time. This is
+      // (30 s window + two 30 s halves) of fake time. This is
       // a PAST day, so its read is a completion read —
-      // Diagnosis 2 (Dec 7, 2026) slices those at one hour:
-      // 24 windows x 36 s = 864 s of fake time.
-      await tester.pump(const Duration(seconds: 900));
+      // Diagnosis 2 (Dec 7, 2026) slices those at one hour,
+      // and the window timeout is aligned past the native
+      // deadline since Dec 8, 2026: 24 windows x 90 s =
+      // 2160 s of fake time.
+      await tester.pump(const Duration(seconds: 2200));
       await tester.pump();
     });
 
@@ -267,10 +269,12 @@ void main() {
 
       // Advance past the chunked reader's per-window timeouts:
       // every window call is the fake's 60 s delayed read, so each
-      // window times out at 12 s and its halves likewise — the
-      // day resolves as READ_TIMEOUT after 12 x 36 s of fake
-      // time, exactly the semantics asserted below.
-      await tester.pump(const Duration(seconds: 440));
+      // window times out at 30 s and its halves likewise — the
+      // day resolves as READ_TIMEOUT after 24 x 90 s of fake
+      // time (today runs to completion at 1-hour slicing with
+      // the aligned window timeout, Dec 8, 2026), exactly the
+      // semantics asserted below.
+      await tester.pump(const Duration(seconds: 2200));
       await tester.pump();
       await tester.pump();
 
@@ -307,7 +311,7 @@ void main() {
       // Advance past the chunked reader's per-window timeouts
       // (see 2a) — every window times out and the day resolves
       // failed with the original timeout's semantics.
-      await tester.pump(const Duration(seconds: 440));
+      await tester.pump(const Duration(seconds: 2200));
       await tester.pump();
       await tester.pump();
 
@@ -630,10 +634,10 @@ void main() {
       expect(find.text('Normal load'), findsNothing);
       expect(find.text(heartNoReadingsTitle), findsNothing);
 
-      // Drain the load's per-window timeout timers (12 windows
-      // x 36 s of fake time, as in test 1) so the test does not
+      // Drain the load's per-window timeout timers (24 windows
+      // x 90 s of fake time, as in test 1) so the test does not
       // end with a pending timer.
-      await tester.pump(const Duration(seconds: 500));
+      await tester.pump(const Duration(seconds: 2200));
       await tester.pump();
     });
 
@@ -740,7 +744,8 @@ void main() {
             // Today's bridge reads hang — the range core's
             // in-service bound (2 s override) turns each into a
             // READ_TIMEOUT outcome; the day resolves failed after
-            // its 12 windows x 3 bounded calls.
+            // its 24 windows x 3 bounded calls (today runs to
+            // completion since Dec 8, 2026).
             return Future<dynamic>.delayed(const Duration(seconds: 10));
           }
           if (ds == yStr) {
@@ -788,9 +793,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pump();
 
-      // Let both loads resolve: yesterday lands (~18 s of window
-      // calls), today cascades out at ~72 s.
-      await tester.pump(const Duration(seconds: 80));
+      // Let both loads resolve: yesterday lands (~36 s of window
+      // calls), today cascades out at ~144 s (24 windows x 3
+      // calls x 2 s bound).
+      await tester.pump(const Duration(seconds: 160));
       await tester.pump();
       await tester.pump();
 
@@ -868,7 +874,8 @@ void main() {
           hasLength(2));
 
       // Pick today; its reads hang and time out on their own
-      // bound (300 ms core bound x 3 calls x 12 windows).
+      // bound (300 ms core bound x 3 calls x 24 windows —
+      // today runs to completion since Dec 8, 2026).
       await tester.tap(find.byIcon(Icons.keyboard_arrow_down));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
@@ -879,7 +886,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pump();
-      await tester.pump(const Duration(seconds: 15));
+      await tester.pump(const Duration(seconds: 30));
       await tester.pump();
 
       // Today resolves to ITS OWN failed state (§2, no stored
