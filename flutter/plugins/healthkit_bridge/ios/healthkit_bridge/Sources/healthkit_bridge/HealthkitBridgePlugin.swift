@@ -1065,7 +1065,7 @@ public class HealthkitBridgePlugin: NSObject, FlutterPlugin {
     let start = Date(timeIntervalSince1970: Double(startMs) / 1000.0)
     let end = Date(timeIntervalSince1970: Double(endMs) / 1000.0)
     let unit = HKUnit.count().unitDivided(by: .minute())
-    let options: HKStatisticsOptions = [.discreteAverage, .discreteMinimum, .discreteMaximum]
+    let options: HKStatisticsOptions = [.discreteAverage, .discreteMin, .discreteMax]
     queryStatisticsCollection(
       type: type, options: options, start: start, end: end,
       interval: DateComponents(minute: 1)
@@ -1591,7 +1591,7 @@ public class HealthkitBridgePlugin: NSObject, FlutterPlugin {
       group.enter()
       let unit = HKUnit.count().unitDivided(by: .minute())
       queryStatisticsCollection(
-        type: hrType, options: [.discreteMaximum], start: windowStart, end: windowEnd,
+        type: hrType, options: [.discreteMax], start: windowStart, end: windowEnd,
         interval: DateComponents(hour: 1)
       ) { stats, error in
         defer { group.leave() }

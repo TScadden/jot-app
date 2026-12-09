@@ -148,8 +148,8 @@ void main() {
       expect(swift, contains('case "readHrMinuteAggregates"'));
       expect(swift, contains('HKStatisticsCollectionQuery'));
       expect(swift, contains('.discreteAverage'));
-      expect(swift, contains('.discreteMinimum'));
-      expect(swift, contains('.discreteMaximum'));
+      expect(swift, contains('.discreteMin'));
+      expect(swift, contains('.discreteMax'));
       expect(swift, contains('enumerateStatistics'));
       expect(swift, contains('HR_AGGREGATES_READ_FAILED'));
       // DST rule: Calendar-anchored minute interval, anchored at the
