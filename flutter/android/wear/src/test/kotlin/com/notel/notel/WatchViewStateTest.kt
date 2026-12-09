@@ -402,4 +402,45 @@ class WatchViewStateTest {
             ),
         )
     }
+
+    @Test
+    fun `W7 API 30 selects body sensors`() {
+        assertEquals("android.permission.BODY_SENSORS", heartRatePermissionForSdk(30))
+    }
+
+    @Test
+    fun `W7 API 34 selects body sensors`() {
+        assertEquals("android.permission.BODY_SENSORS", heartRatePermissionForSdk(34))
+    }
+
+    @Test
+    fun `W7 API 35 selects body sensors`() {
+        assertEquals("android.permission.BODY_SENSORS", heartRatePermissionForSdk(35))
+    }
+
+    @Test
+    fun `W7 API 36 selects read heart rate`() {
+        assertEquals("android.permission.health.READ_HEART_RATE", heartRatePermissionForSdk(36))
+    }
+
+    @Test
+    fun `W7 API 37 selects read heart rate`() {
+        assertEquals("android.permission.health.READ_HEART_RATE", heartRatePermissionForSdk(37))
+    }
+
+    @Test
+    fun `W7 requested flag is tracked per permission`() {
+        // The shipped build wrote the legacy flag while (silently) requesting BODY_SENSORS on
+        // API 36 watches where that dialog can never grant heart rate. That attempt must not
+        // count as having requested READ_HEART_RATE, or the fixed build would open on the
+        // Settings caption and never present the new permission's dialog.
+        assertEquals(
+            "requested_body_sensors",
+            heartRateRequestedKey("android.permission.BODY_SENSORS"),
+        )
+        assertEquals(
+            "requested_read_heart_rate",
+            heartRateRequestedKey("android.permission.health.READ_HEART_RATE"),
+        )
+    }
 }
