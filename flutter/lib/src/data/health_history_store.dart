@@ -1256,50 +1256,116 @@ class HealthHistoryStore {
   /// Never throws.
   Future<bool> refreshFromDiskIfChanged() async {
     if (!_warmed) return false;
+    // VERA-RESUME revision (Dec 9, 2026): the adoption is
+    // pinned to the session generation at entry — a read
+    // that lands after a clear / rebind (even to the SAME
+    // account) belongs to a dead generation and is dropped
+    // whole, so cleared rows can never resurrect.
+    final stampAtEntry = ownerStamp;
     final String? raw;
     try {
-      raw = await _read(storageKey);
+      // Bounded: a wedged secure-storage read must never
+      // stall the resume chain behind it.
+      raw = await _read(storageKey)
+          .timeout(const Duration(seconds: 2));
     } catch (_) {
       return false;
     }
     if (raw == null || raw.isEmpty) return false;
-    Map<String, dynamic> map;
+    // Decode and FULLY validate before any mutation: one
+    // invalid row, a non-map days body, a non-numeric
+    // capture stamp or invalid score metadata poisons the
+    // whole blob (all-or-nothing — a partial adoption can
+    // neither wipe nor half-replace history).
+    final freshDays = <String, DailyBiometrics>{};
+    final freshMeta = <String, DailyScoreMeta>{};
+    int? blobCaptureMs;
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! Map<String, dynamic>) return false;
-      map = decoded;
+      final blobOwner = _normalizeEmail(decoded['ownerEmail']?.toString());
+      if (blobOwner == null || blobOwner != stampAtEntry.email) {
+        return false;
+      }
+      final rawStamp = decoded['lastCaptureMs'];
+      if (rawStamp != null && rawStamp is! num) return false;
+      blobCaptureMs = (rawStamp as num?)?.toInt();
+      final daysRaw = decoded['days'];
+      if (daysRaw is! Map) return false;
+      for (final entry in daysRaw.entries) {
+        final row = DailyBiometrics.fromJson(entry.value);
+        if (row == null) return false;
+        if (row.hasAnyValue) freshDays[row.date] = row;
+      }
+      final metaRaw = decoded['scoreMeta'];
+      if (metaRaw != null) {
+        if (metaRaw is! Map) return false;
+        for (final entry in metaRaw.entries) {
+          final m = DailyScoreMeta.fromJson(entry.value);
+          if (m == null) return false;
+          freshMeta[entry.key.toString()] = m;
+        }
+      }
     } catch (_) {
       return false;
     }
-    final blobOwner = _normalizeEmail(map['ownerEmail']?.toString());
-    if (blobOwner == null || blobOwner != _ownerEmail) return false;
-    final blobCaptureMs = (map['lastCaptureMs'] as num?)?.toInt();
-    final daysRaw = map['days'];
-    final blobDayCount = daysRaw is Map ? daysRaw.length : 0;
-    if (blobCaptureMs == _lastCaptureMs && blobDayCount == _days.length) {
-      return false;
-    }
-    final freshDays = <String, DailyBiometrics>{};
-    if (daysRaw is Map) {
-      for (final entry in daysRaw.entries) {
-        final row = DailyBiometrics.fromJson(entry.value);
-        if (row != null && row.hasAnyValue) freshDays[row.date] = row;
+    if (!stampIsCurrent(stampAtEntry)) return false;
+    // Apply FILL-ONLY (the mergeFillGaps discipline): a
+    // held field always wins over the disk snapshot, so a
+    // stale snapshot can never roll back a newer foreground
+    // value; the snapshot only supplies days and fields the
+    // foreground lacks. Score metadata fills only where
+    // none is held. The capture stamp only moves forward.
+    // (No awaits from here to the end — the generation
+    // check above and the mutation are atomic.)
+    var changed = false;
+    for (final incoming in freshDays.values) {
+      final clean = incoming.sanitized();
+      if (!clean.hasAnyValue) continue;
+      final existing = _days[clean.date];
+      if (existing == null) {
+        _days[clean.date] = clean;
+        changed = true;
+        continue;
+      }
+      final merged = DailyBiometrics(
+        date: clean.date,
+        restingHrBpm: existing.restingHrBpm ?? clean.restingHrBpm,
+        sleepMinutes: existing.sleepMinutes ?? clean.sleepMinutes,
+        deepSleepMinutes:
+            existing.deepSleepMinutes ?? clean.deepSleepMinutes,
+        spikeCount: existing.spikeCount ?? clean.spikeCount,
+        caloriesKcal: existing.caloriesKcal ?? clean.caloriesKcal,
+        hrvRmssdMs: existing.hrvRmssdMs ?? clean.hrvRmssdMs,
+        hrvSdnnMs: existing.hrvSdnnMs ?? clean.hrvSdnnMs,
+        maxHrBpm: existing.maxHrBpm ?? clean.maxHrBpm,
+        maxHrAtMs: existing.maxHrAtMs ?? clean.maxHrAtMs,
+        minutesOver100:
+            existing.minutesOver100 ?? clean.minutesOver100,
+        minutesOver120:
+            existing.minutesOver120 ?? clean.minutesOver120,
+        spikeEvents: existing.spikeEvents ?? clean.spikeEvents,
+        dailyScore: existing.dailyScore,
+        scoreSleep: existing.scoreSleep,
+        scoreHrv: existing.scoreHrv,
+        scoreRestingHr: existing.scoreRestingHr,
+      );
+      if (_fieldCountChanged(existing, merged) > 0) {
+        _days[clean.date] = merged;
+        changed = true;
       }
     }
-    _days
-      ..clear()
-      ..addAll(freshDays);
-    _lastCaptureMs = blobCaptureMs;
-    _scoreMeta.clear();
-    final meta = map['scoreMeta'];
-    if (meta is Map) {
-      for (final entry in meta.entries) {
-        final m = DailyScoreMeta.fromJson(entry.value);
-        final date = entry.key.toString();
-        if (m != null && _days.containsKey(date)) _scoreMeta[date] = m;
+    for (final e in freshMeta.entries) {
+      if (_days.containsKey(e.key) && !_scoreMeta.containsKey(e.key)) {
+        _scoreMeta[e.key] = e.value;
+        changed = true;
       }
     }
-    return true;
+    if (blobCaptureMs != null && blobCaptureMs > (_lastCaptureMs ?? 0)) {
+      _lastCaptureMs = blobCaptureMs;
+      changed = true;
+    }
+    return changed;
   }
 
   Future<void> _ensureWarmed() async {

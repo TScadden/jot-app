@@ -211,6 +211,61 @@ class HcCoverageStore {
     _warmed = true;
   }
 
+  /// PACKAGE RESUME revision (Dec 9, 2026): merge the
+  /// disk blob's coverage marks into memory, per
+  /// (day, type) taking the LATER mark. The background
+  /// isolate's capture marks land in this blob while the
+  /// app is away; without this, the foreground's coverage
+  /// stays stale after a resume and an in-flight union can
+  /// overwrite a field the background already finalized
+  /// (VERA-RESUME finding 4 — with the mark adopted, the
+  /// union's mutation-time finality guard protects the
+  /// adopted field). Marks only ever move forward and the
+  /// merge is owner-checked, so adoption cannot roll
+  /// anything back. Bounded read; quiet no-op on any
+  /// failure. Returns true when any mark advanced.
+  Future<bool> refreshMarksFromDisk() async {
+    if (!_warmed || _ownerEmail == null) return false;
+    final String? raw;
+    try {
+      raw = await _read(storageKey)
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {
+      return false;
+    }
+    if (raw == null || raw.isEmpty) return false;
+    final Map<String, dynamic> map;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return false;
+      map = decoded;
+    } catch (_) {
+      return false;
+    }
+    final blobOwner = _normalizeEmail(map['ownerEmail']?.toString());
+    if (blobOwner == null || blobOwner != _ownerEmail) return false;
+    final marksRaw = map['marks'];
+    if (marksRaw is! Map) return false;
+    var changed = false;
+    for (final dayEntry in marksRaw.entries) {
+      final date = dayEntry.key.toString();
+      final perTypeRaw = dayEntry.value;
+      if (perTypeRaw is! Map) continue;
+      for (final typeEntry in perTypeRaw.entries) {
+        final type = typeEntry.key.toString();
+        if (!kHcCoverageTypes.contains(type)) continue;
+        final ms = typeEntry.value;
+        if (ms is! num) continue;
+        final current = _marks[date]?[type];
+        if (current == null || ms.toInt() > current) {
+          (_marks[date] ??= {})[type] = ms.toInt();
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+
   Future<void> _ensureWarmed() async {
     if (!_warmed) await warmFromDisk();
   }

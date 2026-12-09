@@ -2842,8 +2842,17 @@ class _AppFlowState extends State<AppFlow>
       // redundant foreground capture never starts.
       final capture = _stage == _FlowStage.home
           ? () async {
+              // VERA-RESUME revision: adopt the background's
+              // coverage marks alongside its history (the
+              // finality guard needs the marks to protect
+              // the adopted fields), then re-check the
+              // stage — a flow that left Home during the
+              // refresh does not trigger a capture.
               await HealthHistoryStore.instance
                   .refreshFromDiskIfChanged();
+              await HcCoverageStore.instance
+                  .refreshMarksFromDisk();
+              if (_stage != _FlowStage.home) return false;
               return _triggerAppOpenCapture();
             }()
           : null;
