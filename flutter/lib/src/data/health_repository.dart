@@ -265,7 +265,12 @@ class HealthRepository {
       // or timed out, the store value fills the pill instead of
       // blanking it; a live value always wins. The zero rule
       // applies to the store value too (0 = failed read).
-      if (sleepMinutes == null) {
+      // VITALS scope revision (VERA-VITALS): the fallback
+      // answers an ATTEMPTED read only — when the sleep gate
+      // was closed the slot was prefilled null without any
+      // read, and serving the retained value there would
+      // present retained sleep with the sleep grant closed.
+      if (sleepMinutes == null && sleepAttempt) {
         final stored =
             HealthHistoryStore.instance.peekDay(today)?.sleepMinutes;
         if (stored != null && stored > 0) sleepMinutes = stored;

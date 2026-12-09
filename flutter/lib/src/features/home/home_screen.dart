@@ -1370,11 +1370,23 @@ class _HomeScreenState extends State<HomeScreen>
     // lands. The zero rule applies (0 = failed read, never seed).
     if (_vitals?.sleepMinutes == null) {
       final store = widget.healthHistoryStore ?? HealthHistoryStore.instance;
+      // Owner gate (VERA-VITALS revision): the seed serves
+      // only the session's own rows — a store bound to a
+      // different account (or to any account, when this
+      // session's account is unknown) never seeds this
+      // screen. The restore claims the store for the session
+      // account before the shell mounts; this gate is the
+      // display-side half of that discipline.
+      final storeOwner = store.ownerEmail;
+      final sessionEmail = widget.email?.trim().toLowerCase();
+      final seedAllowed = storeOwner == null || storeOwner == sessionEmail;
       final now = DateTime.now();
       String two(int v) => v.toString().padLeft(2, '0');
-      final stored = store
-          .peekDay('${now.year}-${two(now.month)}-${two(now.day)}')
-          ?.sleepMinutes;
+      final stored = seedAllowed
+          ? store
+              .peekDay('${now.year}-${two(now.month)}-${two(now.day)}')
+              ?.sleepMinutes
+          : null;
       if (stored != null && stored > 0) {
         _vitals = TodayVitals(
           heartRate: _vitals?.heartRate,
