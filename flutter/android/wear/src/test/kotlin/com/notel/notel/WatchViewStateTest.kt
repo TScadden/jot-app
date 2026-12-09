@@ -129,4 +129,36 @@ class WatchViewStateTest {
     fun `W3 zero bpm is a failed reading and displays the placeholder`() {
         assertEquals("––", HeartRateState.from(0.0, permissionDenied = false).text)
     }
+
+    @Test
+    fun `W6 granted permission goes live`() {
+        assertEquals(
+            HeartRatePermissionAction.LIVE,
+            heartRatePermissionAction(granted = true, requestedBefore = true, shouldShowRationale = false),
+        )
+    }
+
+    @Test
+    fun `W6 never requested prompts with the system dialog`() {
+        assertEquals(
+            HeartRatePermissionAction.REQUEST_PROMPT,
+            heartRatePermissionAction(granted = false, requestedBefore = false, shouldShowRationale = false),
+        )
+    }
+
+    @Test
+    fun `W6 requested before with rationale prompts again`() {
+        assertEquals(
+            HeartRatePermissionAction.REQUEST_PROMPT,
+            heartRatePermissionAction(granted = false, requestedBefore = true, shouldShowRationale = true),
+        )
+    }
+
+    @Test
+    fun `W6 requested before without rationale shows the settings caption`() {
+        assertEquals(
+            HeartRatePermissionAction.SHOW_SETTINGS_CAPTION,
+            heartRatePermissionAction(granted = false, requestedBefore = true, shouldShowRationale = false),
+        )
+    }
 }
