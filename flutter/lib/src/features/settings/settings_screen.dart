@@ -41,6 +41,7 @@ import 'package:tabs_lab/src/data/text_caps.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/billing/billing_plans_panel.dart';
 import 'package:tabs_lab/src/features/billing/revenuecat_plans_panel.dart';
+import 'package:tabs_lab/src/features/billing/tier_compare_table.dart';
 import 'package:tabs_lab/src/features/connections/connections_screen.dart';
 import 'package:tabs_lab/src/features/connections/connect_ai_screen.dart';
 import 'package:tabs_lab/src/features/connections/shared_screen.dart';
@@ -2459,21 +2460,24 @@ class _SettingsScreenState extends State<SettingsScreen>
   // ~/workspace/build-membership-tier-correction/ (JUNO-RULING.md,
   // M-08..M-14). The mock is the locked spec: one NotelGlass
   // card (tier name + status pill + ONE includes line + the
-  // account row + a quiet Refresh status action), the six-tile
-  // access grid under it, the disclaimer closing the page. The
+  // account row + a quiet Refresh status action), the access
+  // section under it, the disclaimer closing the page. The
   // old header block, MEMBERSHIP LEVEL caption, thank-you
   // paragraph, and outlined refresh button are gone.
   //
   // Tier + copy of record (founder correction, Dec 7, 2026:
   // "The early access is just a premium account." — Juno ruling
   // M-08..M-14): Dev / Premium / Free via
-  // [SettingsProfileData.membershipTier]. The grid renders
-  // UNLOCKED wherever the account truly holds the six verified
-  // Premium gates — keyed on the effectiveUnlimited flag, never
-  // the tier name, so a Dev + Premium account's grid is unlocked
-  // too; Free and Dev-only render it LOCKED under
-  // "WHAT PREMIUM UNLOCKS" (M-04) — a tile never claims access
-  // the account cannot open.
+  // [SettingsProfileData.membershipTier]. The caption over the
+  // access section still keys on the effectiveUnlimited flag,
+  // never the tier name (M-04 / M-10).
+  //
+  // Dec 9, 2026 (founder direction): the six-tile access grid
+  // is replaced by the shared Free vs Premium checkmark table
+  // ([TierCompareTable]). The grid's per-account lock rendering
+  // goes with it — the table is a static tier comparison whose
+  // rows are the same six verified Premium gates, and it never
+  // claims the viewer holds either tier.
 
   Widget _membershipPage() {
     final d = _data;
@@ -2483,9 +2487,11 @@ class _SettingsScreenState extends State<SettingsScreen>
     final effectiveUnlimited =
         d.isUnlimited || (_isIos && (_rcPremium ?? false));
     final tier = d.membershipTier(effectiveUnlimited: effectiveUnlimited);
-    // Flag-keyed, never label-keyed (Juno M-10): the grid is
-    // unlocked exactly where the account holds the six Premium
-    // gates — including a Dev-tier account with premium standing.
+    // Flag-keyed, never label-keyed (Juno M-10): the caption
+    // reads as access exactly where the account holds the six
+    // Premium gates — including a Dev-tier account with premium
+    // standing. (The variable keeps its grid-era name; since
+    // Dec 9, 2026 it keys the caption only.)
     final gridUnlocked = effectiveUnlimited;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2507,7 +2513,12 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
         ),
         const SizedBox(height: 12),
-        _membershipAccessGrid(unlocked: gridUnlocked),
+        // Dec 9, 2026 (founder): the six-tile access grid that
+        // stood here is replaced by the shared Free vs Premium
+        // checkmark table — the same TierCompareTable the
+        // onboarding paywall carries. The caption above still
+        // keys on the flag exactly as before.
+        const TierCompareTable(),
         if (tier == MembershipTier.free) ...[
           const SizedBox(height: 24),
           ..._membershipSubscribeSection(),
@@ -2769,119 +2780,6 @@ class _SettingsScreenState extends State<SettingsScreen>
                     fontWeight: FontWeight.w600)),
           ],
         ),
-      ),
-    );
-  }
-
-  /// The six verified Premium tiles (verified-access-note.md).
-  /// Display only, as mocked. [unlocked] is the account's REAL
-  /// entitlement to all six (its effectiveUnlimited flag, on any
-  /// tier); locked tiles render dimmed with a lock mark and
-  /// never claim access.
-  Widget _membershipAccessGrid({required bool unlocked}) {
-    const tiles = <(IconData, String)>[
-      (Icons.chat_bubble_outline, 'AI Coach'),
-      (Icons.lightbulb_outline, 'AI suggestions'),
-      (Icons.link, 'AI connections'),
-      (Icons.trending_up, 'Patterns'),
-      (Icons.medication, 'Medication timeline'),
-      (Icons.description_outlined, 'Clinician report'),
-    ];
-    // Two rows of three, stretched to each row's tallest tile —
-    // the mock's grid geometry (a one-line-label row is ~85dp,
-    // the two-line row ~100dp), not a uniform cell height.
-    Widget row(int first) => Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (var i = first; i < first + 3; i++) ...[
-              if (i > first) const SizedBox(width: 10),
-              Expanded(
-                child: _membershipAccessTile(tiles[i].$1, tiles[i].$2,
-                    unlocked: unlocked),
-              ),
-            ],
-          ],
-        );
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        IntrinsicHeight(child: row(0)),
-        const SizedBox(height: 10),
-        IntrinsicHeight(child: row(3)),
-      ],
-    );
-  }
-
-  Widget _membershipAccessTile(IconData icon, String label,
-      {required bool unlocked}) {
-    final iconColor =
-        unlocked ? NotelColors.primaryText : NotelColors.textSecondary;
-    return Container(
-      decoration: NotelGlass.decoration(
-        radius: 14,
-        lightFallback: BoxDecoration(
-          color: NotelColors.surface,
-          borderRadius: BorderRadius.circular(14),
-        ),
-      ),
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: IgnorePointer(
-              child: CustomPaint(
-                painter: NotelGlass.rimPainter(14),
-              ),
-            ),
-          ),
-          // Full-width content: the column must span the tile
-          // or it sizes to its widest child and hugs the left
-          // edge (measured: short labels sat 26dp off-center).
-          // A SizedBox, not Positioned.fill — positioned
-          // children give the Stack no intrinsic height and
-          // the tiles collapse to slivers.
-          SizedBox(
-            width: double.infinity,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(6, 12, 6, 11),
-              child: Column(
-                children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: unlocked
-                          ? NotelColors.primary.withValues(alpha: 0.14)
-                          : NotelColors.textSecondary
-                              .withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Icon(icon, size: 21, color: iconColor),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    label,
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    style: TextStyle(
-                        color: unlocked
-                            ? NotelColors.textPrimary
-                            : NotelColors.textSecondary,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        height: 1.25),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (!unlocked)
-            Positioned(
-              top: 6,
-              right: 6,
-              child: Icon(Icons.lock,
-                  size: 11, color: NotelColors.textSecondary),
-            ),
-        ],
       ),
     );
   }
