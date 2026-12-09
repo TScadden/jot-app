@@ -1251,7 +1251,16 @@ class _HeartScreenState extends State<HeartScreen> {
       // in the same update that swaps its fresh data in; failure
       // marks the date so the honest state renders above the cards
       // (with the spinner now cleared).
-      if (failed) {
+      // VERA-HEART3 (D4b/D4c): when the terminal paint IS the
+      // stored bundle (terminalBundle), the date is NOT marked
+      // failed — the bundle's data has hasRenderableData false,
+      // so the failed mark would trip the §2 no-data state and
+      // suppress the very cards the fallback exists to paint.
+      // The day renders its bundle with the failure/partial
+      // sentence as the banner (the _error derivation in the
+      // selected-date block below), which is the §1 shape:
+      // stored data on screen, honest indication above it.
+      if (failed && terminalBundle == null) {
         _failedDateStr = dateStr;
         if (_noReadingsDateStr == dateStr) _noReadingsDateStr = null;
       } else if (_failedDateStr == dateStr) {

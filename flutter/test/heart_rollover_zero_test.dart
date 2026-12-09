@@ -383,6 +383,87 @@ void main() {
   });
 
   testWidgets(
+      'V1c: the load classification cannot split across a '
+      'midnight crossing between the load\'s own clock reads '
+      '(VERA-HEART3: the delta bound and startedAsToday used '
+      'to read the clock at different moments)',
+      (tester) async {
+    final dec8 = DateTime(2026, 12, 8);
+    final dec8Str = _ds(dec8);
+    // A sequence clock: every call lands one second later,
+    // starting just before midnight — the crossing falls
+    // BETWEEN the load's own clock reads, which is exactly
+    // the split the one-snapshot rule closes. Calibrated
+    // against both trees (Dec 9, 2026): the first Dec-9
+    // value is call 3, which lands between the pre-fix
+    // load's separate classification reads — that tree
+    // finalizes the day and this test is red there; on the
+    // revised production the single entry snapshot is
+    // call 1 (Dec 8) and no later call can reclassify the
+    // load.
+    var clockCalls = 0;
+    DateTime seqNow() {
+      clockCalls++;
+      return DateTime(2026, 12, 8, 23, 59, 57)
+          .add(Duration(seconds: clockCalls));
+    }
+
+    HeartDataCache.instance.apply(
+      dec8Str,
+      _fullDay(dec8),
+      now: DateTime.now().subtract(const Duration(minutes: 10)),
+      ownerEmail: 'a@b.c',
+    );
+    final detailFs = _MemFs();
+    final seriesFs = _MemFs();
+    final detailStore = _detailStore(detailFs);
+    final seriesStore = _seriesStore(seriesFs);
+    final cutoff = DateTime(2026, 12, 8, 20).millisecondsSinceEpoch;
+    await seriesStore.writeDay(
+      dateStr: dec8Str,
+      samples:
+          _fullDay(dec8).where((s) => s.timeMs < cutoff).toList(),
+      coveredThroughMs: cutoff,
+      complete: false,
+      ownerEmail: 'a@b.c',
+    );
+    await seriesStore.pendingWrites;
+    var callsAtRead = -1;
+    final hc = _CannedChunkedHc(
+      canned: (day) => HcReadOutcome(
+        value: _sliceZero(day),
+        windowsTotal: 12,
+        windowsLanded: 12,
+        windowsMissing: 0,
+      ),
+      onRead: () => callsAtRead = clockCalls,
+    );
+    await pumpScreen(
+      tester,
+      hc: hc,
+      seriesStore: seriesStore,
+      detailStore: detailStore,
+      initialDate: dec8,
+      now: seqNow,
+    );
+    expect(callsAtRead, greaterThan(0),
+        reason: 'the reader was actually invoked (the '
+            'calibration above keys off its call count)');
+    expect(hc.readCount, greaterThan(0));
+    final snap = HeartDataCache.instance.snapshot(dec8Str);
+    expect(snap!.peakBpm, 169,
+        reason: 'the union-merge still holds the cached day');
+    expect(await detailStore.readDay(dec8Str), isNull,
+        reason: 'a load that began as today never finalizes '
+            'its day in that load — its classification comes '
+            'from ONE load-start snapshot, so a midnight '
+            'crossing between the old code\'s separate reads '
+            'cannot reclassify it as a past-day load');
+    final seriesAfter = await seriesStore.readDay(dec8Str);
+    expect(seriesAfter == null || !seriesAfter!.complete, isTrue);
+  });
+
+  testWidgets(
       'V2: a partial past-day read leaves a refillable verdict',
       (tester) async {
     final dec7 = DateTime(2026, 12, 7);

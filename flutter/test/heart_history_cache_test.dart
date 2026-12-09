@@ -552,6 +552,84 @@ void main() {
       expect(verdict.partial, isTrue);
     });
 
+    testWidgets('D4b: a HARD-FAILED refill still paints the '
+        'stored bundle, with the failure sentence as its banner '
+        '(VERA-HEART3: the failed terminal state must not '
+        'suppress the bundle the fallback selected)',
+        (tester) async {
+      final day = _daysAgo(3);
+      final dStr = _ds(day);
+      final detailStore = _detailStore(_MemFs());
+      await detailStore.writeDetail(
+        HeartDayDetail.fromSamples(
+          dateStr: dStr,
+          samples: _daySamples(day),
+          partial: true,
+          readComplete: true,
+        ),
+        ownerEmail: 'a@b.c',
+      );
+      await detailStore.pendingWrites;
+      final hc = _FakeHc(samplesFor: () => _daySamples(day));
+      hc.failWhen = (s, e) => true;
+      await pumpScreen(
+        tester,
+        hc: hc,
+        store: await _historyStore(const []),
+        seriesStore: _seriesStore(_MemFs()),
+        detailStore: detailStore,
+        initialDate: day,
+      );
+      // The bundle paints WITH the failure indication — the
+      // day is in the stored-data-plus-banner state, not the
+      // no-data failure state that suppresses the cards.
+      expect(find.text('Peak 134 bpm'), findsOneWidget);
+      expect(find.text('Could not read heart rate data.'),
+          findsOneWidget);
+      final verdict = await detailStore.readDay(dStr);
+      expect(verdict, isNotNull);
+      expect(verdict!.isFinal, isFalse);
+    });
+
+    testWidgets('D4c: a PARTIAL-EMPTY refill still paints the '
+        'stored bundle with its partial banner (VERA-HEART3)',
+        (tester) async {
+      final day = _daysAgo(3);
+      final dStr = _ds(day);
+      final dayStartMs =
+          DateTime(day.year, day.month, day.day).millisecondsSinceEpoch;
+      final detailStore = _detailStore(_MemFs());
+      await detailStore.writeDetail(
+        HeartDayDetail.fromSamples(
+          dateStr: dStr,
+          samples: _daySamples(day),
+          partial: true,
+          readComplete: true,
+        ),
+        ownerEmail: 'a@b.c',
+      );
+      await detailStore.pendingWrites;
+      final hc = _FakeHc(samplesFor: () => const []);
+      // Two windows never answer; everything else lands empty:
+      // the refill is partial-empty.
+      hc.failWhen = (s, e) =>
+          s >= dayStartMs + 20 * 3600 * 1000 &&
+          e <= dayStartMs + 22 * 3600 * 1000;
+      await pumpScreen(
+        tester,
+        hc: hc,
+        store: await _historyStore(const []),
+        seriesStore: _seriesStore(_MemFs()),
+        detailStore: detailStore,
+        initialDate: day,
+      );
+      expect(find.text('Peak 134 bpm'), findsOneWidget);
+      expect(find.text(heartPartialMessage), findsOneWidget);
+      final verdict = await detailStore.readDay(dStr);
+      expect(verdict, isNotNull);
+      expect(verdict!.isFinal, isFalse);
+    });
+
     testWidgets('D3: a summaryOnly verdict paints the stored summary '
         'instantly with zero Health Connect calls', (tester) async {
       final day = _daysAgo(4);
