@@ -59,8 +59,12 @@ void main() {
     fg.debugReset();
     fg.bindToAccount(_a);
     await fg.warmFromDisk(currentEmail: _a);
+    // The foreground holds the day with a SIBLING field
+    // only — no sleep value yet (the field the background
+    // is about to fill is one the foreground lacks, which
+    // is exactly what fill-only adoption supplies).
     await fg.mergeRefresh([
-      DailyBiometrics(date: _day, sleepMinutes: 420),
+      DailyBiometrics(date: _day, restingHrBpm: 61),
     ]);
     await fg.markCaptured(1000);
     final cov = HcCoverageStore.testInstance();
