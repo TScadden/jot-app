@@ -129,4 +129,22 @@ class WatchViewStateTest {
     fun `W3 zero bpm is a failed reading and displays the placeholder`() {
         assertEquals("––", HeartRateState.from(0.0, permissionDenied = false).text)
     }
+
+    @Test
+    fun `W4 score label carries the value or the placeholder`() {
+        assertEquals("Daily Score 86", WatchViewState.from(payload, now).scoreLabel)
+        assertEquals("Daily Score ––", WatchViewState.from(null, now).scoreLabel)
+        assertEquals("Daily Score ––", WatchViewState(PayloadStatus.WRONG_DAY).scoreLabel)
+        assertEquals("Daily Score 0", WatchViewState(score = 0).scoreLabel)
+    }
+
+    @Test
+    fun `W4 gauge gradient runs deep at the right end through mid to light at the left end`() {
+        val stops = GAUGE_GRADIENT_STOPS
+
+        assertEquals(stops.sortedBy { it.first }, stops)
+        assertEquals(GaugeGradientDeep, stops.first { it.first == 30f / 360f }.second)
+        assertEquals(GaugeGradientMid, stops.first { it.first == 90f / 360f }.second)
+        assertEquals(GaugeGradientLight, stops.first { it.first == 150f / 360f }.second)
+    }
 }
