@@ -282,7 +282,7 @@ void main() {
         'C2: today with a stale watermark reads ONLY the delta '
         'span and advances the watermark', (tester) async {
       final nowReal = DateTime.now();
-      final coveredBefore =
+      var coveredBefore =
           nowReal.millisecondsSinceEpoch - 2 * 3600 * 1000; // 2h ago
       // The fixture day is the calendar day containing the stale
       // watermark. Early in a local day (and in UTC CI runners)
@@ -294,8 +294,31 @@ void main() {
       // TZ=America/Denver.)
       final coveredDay =
           DateTime.fromMillisecondsSinceEpoch(coveredBefore);
-      final today =
+      var today =
           DateTime(coveredDay.year, coveredDay.month, coveredDay.day);
+      // Early-day mirror guard (gate delta, VC 100259 — the
+      // C-1 VC 100253 guard's mirror image): when the stale
+      // watermark lands in the fixture day's first 30 minutes,
+      // the stored base series (fixture samples before the
+      // watermark) is EMPTY — the fixture's first sample is at
+      // 00:30 — so the screen's init seed finds no data, _init
+      // takes its cold path through the cache's disk warm, and
+      // that platform-channel read never answers inside a
+      // widget test's pump budget: the load never starts and
+      // the screen issues no read at all. TEMP CI run
+      // 48264088341 failed on exactly this twice (Test steps in
+      // the 02:00–02:30 local window; the green runs that night
+      // tallied outside it). Use the previous day with a 22:00
+      // watermark — the identical shape the post-midnight runs
+      // (watermark late in the previous day) already pass with.
+      if (coveredBefore <=
+          today.millisecondsSinceEpoch + 30 * 60 * 1000) {
+        today = DateTime(today.year, today.month, today.day - 1);
+        coveredBefore =
+            DateTime(today.year, today.month, today.day + 1)
+                    .millisecondsSinceEpoch -
+                2 * 3600 * 1000;
+      }
       final tStr = _ds(today);
       final samples = _daySamples(today);
       final fs = _MemSeriesFs();
