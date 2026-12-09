@@ -135,7 +135,7 @@ class WatchViewStateTest {
         assertEquals("Daily Score 86", WatchViewState.from(payload, now).scoreLabel)
         assertEquals("Daily Score ––", WatchViewState.from(null, now).scoreLabel)
         assertEquals("Daily Score ––", WatchViewState(PayloadStatus.WRONG_DAY).scoreLabel)
-        assertEquals("Daily Score 0", WatchViewState(score = 0).scoreLabel)
+        assertEquals("Daily Score 0", WatchViewState(PayloadStatus.LIVE, score = 0).scoreLabel)
     }
 
     @Test
