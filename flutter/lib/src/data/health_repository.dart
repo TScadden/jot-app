@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+
 import 'package:tabs_lab/src/data/correlation_engine.dart'
     show deriveFeelingByDay;
 import 'package:tabs_lab/src/data/hc_availability.dart';
@@ -10,6 +12,7 @@ import 'package:tabs_lab/src/data/health_history_queries.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot.dart';
+import 'package:tabs_lab/src/data/weekly_snapshot_day_store.dart';
 
 /// Round 13 — combines the Health Connect reads and the Tabs backend into
 /// the home screen's data: today's vitals, the 7-day snapshot metrics,
@@ -66,16 +69,22 @@ class HealthRepository {
   /// R70 WS2 — the local-first union reader (store ∪ fresh HC).
   final HealthHistoryQueries historyQueries;
 
+  /// Weekly Snapshot local rolling cache (Dec 8, 2026) — the
+  /// persisted per-day values the snapshot paints from.
+  final WeeklySnapshotDayStore weeklyStore;
+
   HealthRepository({
     HealthConnectService? hc,
     TabsBackend? backend,
     HealthHistorySync? historySync,
     HealthHistoryQueries? historyQueries,
+    WeeklySnapshotDayStore? weeklyStore,
   }) : this._internal(
           hc ?? HealthConnectService(),
           backend ?? TabsBackend(),
           historySync ?? HealthHistorySync.instance,
           historyQueries,
+          weeklyStore ?? WeeklySnapshotDayStore.instance,
         );
 
   HealthRepository._internal(
@@ -83,7 +92,25 @@ class HealthRepository {
     this.backend,
     this.historySync,
     HealthHistoryQueries? queries,
+    this.weeklyStore,
   ) : historyQueries = queries ?? HealthHistoryQueries(hc: hc);
+
+  /// Bound on today's live snapshot read (the pill-grade single-day
+  /// read). A read past it leaves today at its stored value.
+  static const Duration snapshotLiveReadTimeout = Duration(seconds: 10);
+
+  /// Per-read bound and whole-union budget for the background
+  /// backfill of missing past days.
+  static const Duration snapshotBackfillReadTimeout = Duration(seconds: 20);
+  static const Duration snapshotBackfillBudget = Duration(seconds: 45);
+
+  /// In-flight backfill per metric (single-flight).
+  final Map<SnapshotMetric, Future<void>> _snapshotBackfills = {};
+
+  /// The in-flight backfill for [metric], if any (tests await it).
+  @visibleForTesting
+  Future<void>? snapshotBackfillFor(SnapshotMetric metric) =>
+      _snapshotBackfills[metric];
 
   /// Fire-and-forget history capture after a successful connected
   /// load. Behind the sync's 6h throttle, unawaited, and never
@@ -350,6 +377,18 @@ class HealthRepository {
         metric != SnapshotMetric.bloodPressure &&
         metric != SnapshotMetric.morningScore;
     if (!hcAttempt && hcOnly) return emptyMetricData(metric);
+    // Weekly Snapshot local rolling cache (Dec 8, 2026): the four
+    // Health Connect metrics load store-first — see
+    // [_loadStoredSnapshot]. The capture trigger moves behind
+    // today's own small read there, so the snapshot's read is no
+    // longer queued behind the capture it fires.
+    if (WeeklySnapshotDayStore.covers(metric)) {
+      try {
+        return await _loadStoredSnapshot(metric, dateStrs, labels);
+      } catch (_) {
+        return emptyMetricData(metric);
+      }
+    }
     // R70 WS1b — a snapshot load that attempts an HC metric also
     // feeds the history store (throttled, fire-and-forget; the
     // load below is fail-soft and never throws past its honest
@@ -359,31 +398,12 @@ class HealthRepository {
     try {
       switch (metric) {
         case SnapshotMetric.sleepHours:
-          // R70 WS2 — local-first union (store ∪ fresh HC range
-          // read) instead of 7 per-day bridge reads; the builder
-          // and its zero rule are unchanged, so identical inputs
-          // render identical output.
-          final union = await historyQueries.loadDays(7,
-              metrics: {HistoryMetric.sleep});
-          return buildSleepMetric(dateStrs, labels, union.sleepMinutes);
         case SnapshotMetric.restingHeartRate:
-          final union = await historyQueries.loadDays(7,
-              metrics: {HistoryMetric.restingHr});
-          return buildRestingHrMetric(dateStrs, labels, union.restingHr);
         case SnapshotMetric.hrSpikes:
-          // R70 WS2 — spike counts come from the union (the store's
-          // counts are the readSpikeCounts bridge rule, the same
-          // computation WS1's capture stores). A day with no count
-          // in the map renders 0 via the builder, exactly as the
-          // old per-day sample computation rendered a sampled day
-          // with no spikes.
-          final union = await historyQueries.loadDays(7,
-              metrics: {HistoryMetric.spikes});
-          return buildSpikesMetric(dateStrs, labels, union.spikes);
         case SnapshotMetric.calories:
-          final union = await historyQueries.loadDays(7,
-              metrics: {HistoryMetric.calories});
-          return buildCaloriesMetric(dateStrs, labels, union.calories);
+          // Routed to [_loadStoredSnapshot] above (Weekly Snapshot
+          // local rolling cache, Dec 8, 2026); never reached.
+          return emptyMetricData(metric);
         case SnapshotMetric.logs:
           final entries =
               await _loggedIn() ? await backend.fetchLogEntries() : <int>[];
@@ -418,6 +438,185 @@ class HealthRepository {
       return emptyMetricData(metric);
     }
   }
+
+  /// Weekly Snapshot local rolling cache (founder bug package,
+  /// Dec 8, 2026) — the synchronous paint source: the week of
+  /// [metric] as held in [weeklyStore] memory, built by the same
+  /// builders the load uses. Null when the store holds nothing for
+  /// the window (or does not cover [metric]) — the card then runs
+  /// its normal loading flow. No Health Connect call, no disk.
+  WeeklySnapshotMetricData? peekSnapshot(SnapshotMetric metric) {
+    if (!WeeklySnapshotDayStore.covers(metric)) return null;
+    final window = sevenDayWindow();
+    final dateStrs = [for (final w in window) w.dateStr];
+    final labels = [for (final w in window) w.dayLabel];
+    final values = weeklyStore.valuesFor(metric, dateStrs);
+    if (values.isEmpty) return null;
+    return _buildSnapshot(metric, dateStrs, labels, values);
+  }
+
+  /// Store-first load for a [WeeklySnapshotDayStore.covers] metric
+  /// (diagnosis: STAGE-LOG.md, M1/M2):
+  /// 1. finalized past days come from the store — no Health Connect
+  ///    read for them, ever again;
+  /// 2. today is read LIVE through the bounded pill-grade read
+  ///    ([_readTodayLive]: for sleep and calories, the exact reads
+  ///    Home's pill uses) and recorded as today's provisional value;
+  /// 3. past days not yet final paint from the local history store
+  ///    (no Health Connect) and are backfilled in the BACKGROUND
+  ///    ([_startSnapshotBackfill]) — the load never waits on it.
+  /// A 0 or failed read is never stored (the store's write
+  /// boundary), so a failure can no longer become a no-data verdict
+  /// for a day the device holds.
+  Future<WeeklySnapshotMetricData> _loadStoredSnapshot(
+    SnapshotMetric metric,
+    List<String> dateStrs,
+    List<String> labels,
+  ) async {
+    await weeklyStore.ensureWarm();
+    final today = dateStrs.last;
+    weeklyStore.recordLive(metric, today, await _readTodayLive(metric, today));
+    // R70 WS1b capture trigger (unchanged semantics: an attempted
+    // HC snapshot load feeds the history store), now behind
+    // today's own read.
+    _triggerHistoryCapture();
+    final notFinal = [
+      for (final d in dateStrs)
+        if (!weeklyStore.isFinal(metric, d)) d,
+    ];
+    final values = <String, int>{};
+    if (notFinal.isNotEmpty) {
+      // Local-only paint fill for days the store has not finalized:
+      // the history store's rows (earlier clean HC reads), never a
+      // Health Connect call on this path.
+      try {
+        final local = await historyQueries.loadRange(
+          startDate: notFinal.first,
+          endDate: notFinal.last,
+          metrics: {_historyMetricFor(metric)},
+          fetchFromHealthConnect: false,
+        );
+        final map = _unionValues(metric, local);
+        for (final d in notFinal) {
+          final v = map[d];
+          if (WeeklySnapshotDayStore.isStorable(v)) values[d] = v!;
+        }
+      } catch (_) {}
+      final past = [
+        for (final d in notFinal)
+          if (d != today) d,
+      ];
+      if (past.isNotEmpty) _startSnapshotBackfill(metric, past);
+    }
+    // The store's own values win: final days are the truth, and a
+    // live value is the pill-grade read.
+    values.addAll(weeklyStore.valuesFor(metric, dateStrs));
+    return _buildSnapshot(metric, dateStrs, labels, values);
+  }
+
+  /// Today's live value for [metric], or null. Bounded by
+  /// [snapshotLiveReadTimeout]; never throws. Sleep and calories use
+  /// the SAME single-day reads as Home's pill ([loadTodayVitals]),
+  /// so the snapshot's today equals the pill's by construction;
+  /// resting HR and spikes read today's slice of the union (their
+  /// past days' source).
+  Future<int?> _readTodayLive(SnapshotMetric metric, String today) async {
+    try {
+      switch (metric) {
+        case SnapshotMetric.sleepHours:
+          return await hc
+              .readSleepMinutes(today)
+              .timeout(snapshotLiveReadTimeout);
+        case SnapshotMetric.calories:
+          return await hc
+              .readActiveCalories(today)
+              .timeout(snapshotLiveReadTimeout);
+        case SnapshotMetric.restingHeartRate:
+        case SnapshotMetric.hrSpikes:
+          final hm = _historyMetricFor(metric);
+          final union = await historyQueries.loadRange(
+            startDate: today,
+            endDate: today,
+            metrics: {hm},
+            readTimeout: snapshotLiveReadTimeout,
+            unionBudget: snapshotLiveReadTimeout,
+          );
+          if (union.failed(hm)) return null;
+          return _unionValues(metric, union)[today];
+        default:
+          return null;
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Background, single-flight backfill of [pastDays] (each before
+  /// today) for [metric]: ONE bounded union read over the span. A
+  /// day finalizes only when the read is clean — not failed, not
+  /// partial — and its value is storable; anything else stays
+  /// missing and is retried on a later load. Never awaited by the
+  /// load; the store notifies the card when days land.
+  void _startSnapshotBackfill(SnapshotMetric metric, List<String> pastDays) {
+    if (_snapshotBackfills.containsKey(metric)) return;
+    final run = _snapshotBackfill(metric, pastDays);
+    _snapshotBackfills[metric] = run;
+    unawaited(run.whenComplete(() => _snapshotBackfills.remove(metric)));
+  }
+
+  Future<void> _snapshotBackfill(
+      SnapshotMetric metric, List<String> pastDays) async {
+    try {
+      final hm = _historyMetricFor(metric);
+      final union = await historyQueries.loadRange(
+        startDate: pastDays.first,
+        endDate: pastDays.last,
+        metrics: {hm},
+        readTimeout: snapshotBackfillReadTimeout,
+        unionBudget: snapshotBackfillBudget,
+      );
+      if (union.failed(hm) || union.partial(hm)) return;
+      final map = _unionValues(metric, union);
+      for (final d in pastDays) {
+        weeklyStore.finalizeDay(metric, d, map[d]);
+      }
+    } catch (_) {
+      // Missing days stay missing; a later load retries.
+    }
+  }
+
+  static HistoryMetric _historyMetricFor(SnapshotMetric metric) =>
+      switch (metric) {
+        SnapshotMetric.sleepHours => HistoryMetric.sleep,
+        SnapshotMetric.restingHeartRate => HistoryMetric.restingHr,
+        SnapshotMetric.hrSpikes => HistoryMetric.spikes,
+        _ => HistoryMetric.calories,
+      };
+
+  static Map<String, int> _unionValues(
+          SnapshotMetric metric, HistoryUnion union) =>
+      switch (metric) {
+        SnapshotMetric.sleepHours => union.sleepMinutes,
+        SnapshotMetric.restingHeartRate => union.restingHr,
+        SnapshotMetric.hrSpikes => union.spikes,
+        _ => union.calories,
+      };
+
+  /// The existing native-port builders over per-day values, so
+  /// identical inputs render identical output.
+  static WeeklySnapshotMetricData _buildSnapshot(
+    SnapshotMetric metric,
+    List<String> dateStrs,
+    List<String> labels,
+    Map<String, int> values,
+  ) =>
+      switch (metric) {
+        SnapshotMetric.sleepHours => buildSleepMetric(dateStrs, labels, values),
+        SnapshotMetric.restingHeartRate =>
+          buildRestingHrMetric(dateStrs, labels, values),
+        SnapshotMetric.hrSpikes => buildSpikesMetric(dateStrs, labels, values),
+        _ => buildCaloriesMetric(dateStrs, labels, values),
+      };
 
   /// Streak pair from the backend; nulls when logged out or on any
   /// failure — the streak row renders "--".

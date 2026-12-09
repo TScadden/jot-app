@@ -4608,6 +4608,11 @@ class _HomeScreenState extends State<HomeScreen>
               index: 4,
               child: WeeklySnapshotCard(
                 loadData: (metric) => _healthRepo.loadSnapshot(metric),
+                // Local rolling cache (Dec 8, 2026): paint the
+                // persisted week instantly; repaint as backfilled
+                // days land.
+                peekData: _healthRepo.peekSnapshot,
+                storeChanges: _healthRepo.weeklyStore,
               ),
             ),
             // Clearance so the last content never hides behind the

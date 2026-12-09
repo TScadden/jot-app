@@ -55,7 +55,26 @@ class WeeklySnapshotCard extends StatefulWidget {
   /// tests inject a fresh instance so entries never leak across cases.
   final WeeklySnapshotCache? cache;
 
-  const WeeklySnapshotCard({super.key, this.loadData, this.cache});
+  /// Weekly Snapshot local rolling cache (Dec 8, 2026): the
+  /// synchronous local paint source — the metric's week as held in
+  /// the persisted per-day store, or null when nothing is stored.
+  /// When it returns data the card paints it at once, with no
+  /// loading state, and [loadData] runs as a background
+  /// revalidation; when null the normal loading flow runs.
+  final WeeklySnapshotMetricData? Function(SnapshotMetric)? peekData;
+
+  /// Fires when the per-day store changes (a background backfill
+  /// landed); the card repaints the selected metric from
+  /// [peekData].
+  final Listenable? storeChanges;
+
+  const WeeklySnapshotCard({
+    super.key,
+    this.loadData,
+    this.cache,
+    this.peekData,
+    this.storeChanges,
+  });
 
   @override
   State<WeeklySnapshotCard> createState() => _WeeklySnapshotCardState();
@@ -112,20 +131,64 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     // no loading state, and revalidate in the background. A miss —
     // including an entry stamped for a previous day/week — runs the
     // normal foreground flow, unchanged.
-    final cached = widget.loadData == null ? null : _cache.lookup(_selected);
+    //
+    // Local rolling cache (Dec 8, 2026): a session-cache miss —
+    // every cold open — now paints the persisted week from
+    // [WeeklySnapshotCard.peekData] when it holds data, exactly
+    // like a cache hit: no loading state, background revalidation.
+    final cached = _localWeek(_selected);
     if (cached == null) {
       _reload();
     } else {
       _loaded = cached;
       _scheduleRevalidation(_selected);
     }
+    widget.storeChanges?.addListener(_onStoreChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant WeeklySnapshotCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.storeChanges != widget.storeChanges) {
+      oldWidget.storeChanges?.removeListener(_onStoreChanged);
+      widget.storeChanges?.addListener(_onStoreChanged);
+    }
   }
 
   @override
   void dispose() {
+    widget.storeChanges?.removeListener(_onStoreChanged);
     _emptyTimer?.cancel();
     _revalidateTimer?.cancel();
     super.dispose();
+  }
+
+  /// The week to paint without waiting: the session cache's entry,
+  /// else the persisted store's (only when it carries data — an
+  /// all-empty peek never replaces the loading flow).
+  WeeklySnapshotMetricData? _localWeek(SnapshotMetric m) {
+    if (widget.loadData == null) return null;
+    final cached = _cache.lookup(m);
+    if (cached != null) return cached;
+    final stored = _peekStored(m);
+    return (stored == null || stored.isEmpty) ? null : stored;
+  }
+
+  WeeklySnapshotMetricData? _peekStored(SnapshotMetric m) {
+    try {
+      return widget.peekData?.call(m);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// A background backfill landed in the store: repaint the selected
+  /// metric from it. An empty peek never replaces painted data.
+  void _onStoreChanged() {
+    if (!mounted) return;
+    final stored = _peekStored(_selected);
+    if (stored == null || stored.isEmpty) return;
+    setState(() => _loaded = stored);
   }
 
   /// Foreground load for the current metric: first load per metric
@@ -199,7 +262,7 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
   }
 
   void _selectMetric(SnapshotMetric m) {
-    final cached = widget.loadData == null ? null : _cache.lookup(m);
+    final cached = _localWeek(m);
     setState(() {
       _selected = m;
       _selectedPoint = null; // native resets the tapped point on switch
