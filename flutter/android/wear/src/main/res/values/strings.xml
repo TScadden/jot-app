@@ -5,4 +5,7 @@
     <string name="no_payload">Open Tabs on your phone</string>
     <string name="note_queued">Saved on your watch. Sends when your phone connects.</string>
     <string name="heart_rate_permission_denied">Permission needed. Allow heart rate in watch Settings.</string>
+    <!-- PROPOSED complication label — pending Juno ruling (Dec 9, 2026). -->
+    <string name="complication_score_label">SCORE</string>
+    <string name="complication_score_description">SCORE</string>
 </resources>
