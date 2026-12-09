@@ -1860,6 +1860,7 @@ class _AppFlowState extends State<AppFlow>
   /// single-flight and its failures stay visible as Not synced in
   /// History rather than surfacing here.
   void _retryPendingLogEntries() {
+    unawaited(WearCompanionSync.instance.drainPendingWatchNotes(_tabsBackend));
     unawaited(LogEntryOutbox.instance.flush(_tabsBackend));
     // Phase 1 item 6: a lean-test result that was built but never
     // staged (app killed at close) retries here with its persisted

@@ -15,6 +15,17 @@ internal class WearBridge(private val context: Context) : MethodChannel.MethodCa
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            "pendingWatchNotes" -> {
+                result.success(WatchNoteInbox(context).pending())
+                return
+            }
+            "completeWatchNote" -> {
+                val id = call.arguments as? String
+                result.success(id != null && WatchNoteInbox(context).complete(id))
+                return
+            }
+        }
         if (call.method != "putToday") {
             result.notImplemented()
             return
@@ -40,6 +51,9 @@ internal class WearBridge(private val context: Context) : MethodChannel.MethodCa
                 }
                 if (!payload.isNull("spikes")) putInt("spikes", payload.getInt("spikes"))
                 putLong("generatedAtMs", payload.getLong("generatedAtMs"))
+                if (!payload.isNull("generatedUtcOffsetMinutes")) {
+                    putInt("generatedUtcOffsetMinutes", payload.getInt("generatedUtcOffsetMinutes"))
+                }
             }
             Wearable.getDataClient(context).putDataItem(request.setUrgent().asPutDataRequest())
                 .addOnCompleteListener { task ->

@@ -148,6 +148,7 @@ class LogEntryOutbox extends ChangeNotifier {
   void debugReset() {
     _records.clear();
     _serverConfirmedIds.clear();
+    _watchNoteReceipts.clear();
     _inFlightIds.clear();
     _deletingIds.clear();
     _ownerEmail = null;
@@ -163,6 +164,7 @@ class LogEntryOutbox extends ChangeNotifier {
   final Set<String> _inFlightIds = {};
   final Set<String> _deletingIds = {};
   final Set<String> _serverConfirmedIds = {};
+  final Set<String> _watchNoteReceipts = {};
   Future<void>? _deleteInFlight;
   String? _ownerEmail;
   int _epoch = 0;
@@ -520,11 +522,16 @@ class LogEntryOutbox extends ChangeNotifier {
           // them rather than leak.
           _records.clear();
           _serverConfirmedIds.clear();
+          _watchNoteReceipts.clear();
           _quarantinedRecords = const [];
           _ownerEmail = expected;
           needsDelete = true;
         }
       }
+    }
+    final receiptIds = map?['watchNoteReceipts'];
+    if (blobOwner != null && blobOwner == _ownerEmail && receiptIds is List) {
+      _watchNoteReceipts.addAll(receiptIds.whereType<String>());
     }
     _loaded = true;
     notifyListeners();
@@ -547,6 +554,7 @@ class LogEntryOutbox extends ChangeNotifier {
     var dropped = false;
     await _runLocked(() async {
       if (_ownerEmail == expected) return;
+      _watchNoteReceipts.clear();
       if (_ownerEmail == null && _records.isEmpty) {
         _ownerEmail = expected;
         return;
@@ -631,6 +639,8 @@ class LogEntryOutbox extends ChangeNotifier {
   Map<String, dynamic> _toJson() => {
         'ownerEmail': _ownerEmail,
         'nextIdHighWater': _idHighWater,
+        if (_watchNoteReceipts.isNotEmpty)
+          'watchNoteReceipts': _watchNoteReceipts.toList(),
         'records': records.map((r) => r.toJson()).toList(),
         // F3: quarantined raw records ride every persist, so a load
         // that quarantined them can never lose them on the next
@@ -701,6 +711,7 @@ class LogEntryOutbox extends ChangeNotifier {
     QuickLogEntry entry, {
     required bool serverKnown,
     String? ownerEmail,
+    bool fromWatch = false,
   }) async {
     await load(ownerEmail: ownerEmail);
     // C-01 — a stage that could not load the disk blob must not
@@ -709,6 +720,16 @@ class LogEntryOutbox extends ChangeNotifier {
     // fail here before mutating anything or notifying).
     if (!_loaded) return false;
     final ok = await _runLocked(() async {
+      if (fromWatch) {
+        if (normalizeEmail(ownerEmail) == null ||
+            normalizeEmail(ownerEmail) != _ownerEmail) {
+          return false;
+        }
+        // The receipt and entry commit together. A crash before clearing the
+        // native inbox must not recreate an entry that already synced.
+        if (_watchNoteReceipts.contains(entry.id)) return true;
+        _watchNoteReceipts.add(entry.id);
+      }
       final previous = Map<String, LogEntryOutboxRecord>.from(_records);
       // A staged LEGACY numeric id still joins the F1 high-water
       // mark (pre-GAP-18 blobs and rows keep their semantics);
@@ -732,6 +753,7 @@ class LogEntryOutbox extends ChangeNotifier {
         status: LogEntrySyncStatus.pending,
       );
       if (await _persistLocked()) return true;
+      if (fromWatch) _watchNoteReceipts.remove(entry.id);
       _records
         ..clear()
         ..addAll(previous);
@@ -1061,6 +1083,7 @@ class LogEntryOutbox extends ChangeNotifier {
     await _runLocked(() async {
       _records.clear();
       _serverConfirmedIds.clear();
+      _watchNoteReceipts.clear();
       _quarantinedRecords = const [];
       _idHighWater = 0;
       _ownerEmail = null;

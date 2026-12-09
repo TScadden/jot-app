@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -6,6 +7,10 @@ import 'package:flutter/services.dart';
 import 'health_history_store.dart';
 import 'heart_day_detail_store.dart';
 import 'session_store.dart';
+import 'log_entry_outbox.dart';
+import 'quick_log_cache.dart';
+import 'quick_log_models.dart';
+import 'tabs_backend.dart';
 import 'tabs_day.dart';
 
 @immutable
@@ -16,6 +21,7 @@ class WearTodayPayload {
   final int? scoreComputedAtMs;
   final int? spikes;
   final int generatedAtMs;
+  final int? generatedUtcOffsetMinutes;
 
   const WearTodayPayload({
     required this.date,
@@ -23,6 +29,7 @@ class WearTodayPayload {
     required this.scoreComputedAtMs,
     required this.spikes,
     required this.generatedAtMs,
+    this.generatedUtcOffsetMinutes,
   });
 
   Map<String, Object?> toJson() => {
@@ -32,6 +39,8 @@ class WearTodayPayload {
     'scoreComputedAtMs': scoreComputedAtMs,
     'spikes': spikes,
     'generatedAtMs': generatedAtMs,
+    if (generatedUtcOffsetMinutes != null)
+      'generatedUtcOffsetMinutes': generatedUtcOffsetMinutes,
   };
 }
 
@@ -49,6 +58,7 @@ WearTodayPayload buildWearTodayPayload({
     scoreComputedAtMs: score == null ? null : scoreMeta?.computedAt,
     spikes: dayDetail?.spikesCard.spikeCount,
     generatedAtMs: now.millisecondsSinceEpoch,
+    generatedUtcOffsetMinutes: now.toLocal().timeZoneOffset.inMinutes,
   );
 }
 
@@ -102,6 +112,68 @@ class WearCompanionSync {
     } catch (error) {
       if (kDebugMode) {
         debugPrint('Wear companion sync failed (${error.runtimeType})');
+      }
+    }
+  }
+
+  Future<void>? _noteDrain;
+
+  Future<void> drainPendingWatchNotes(TabsBackend backend) {
+    return _noteDrain ??= _drainWatchNotes(backend).whenComplete(() {
+      _noteDrain = null;
+    });
+  }
+
+  Future<void> _drainWatchNotes(TabsBackend backend) async {
+    try {
+      final pending = await _channel.invokeListMethod<String>(
+        'pendingWatchNotes',
+      );
+      if (pending == null || pending.isEmpty) return;
+      final owner = await backend.readEmail();
+      final normalizedOwner = LogEntryOutbox.normalizeEmail(owner);
+      if (normalizedOwner == null) return;
+      final cached = QuickLogCache.instance.snapshot;
+      final categories =
+          await backend.fetchLogCategoriesOrNull() ??
+          (cached.ownerEmail == normalizedOwner ? cached.categories : const []);
+      final category =
+          categories
+              .where((c) => c.name.trim().toLowerCase() == 'general')
+              .firstOrNull ??
+          categories.firstOrNull;
+      if (category == null) return;
+      final outbox = LogEntryOutbox.instance;
+      for (final raw in pending) {
+        final note = jsonDecode(raw) as Map<String, dynamic>;
+        if (await backend.readEmail() != owner) break;
+        final text = note['text'] as String;
+        final entry = QuickLogEntry(
+          id: note['id'] as String,
+          categoryId: category.id,
+          body: text,
+          chips: '',
+          manualText: text,
+          timestamp: note['spokenAtMs'] as int,
+        );
+        if (!await outbox.stage(
+          entry,
+          ownerEmail: owner,
+          serverKnown: false,
+          fromWatch: true,
+        )) {
+          break;
+        }
+        final completed = await _channel.invokeMethod<bool>(
+          'completeWatchNote',
+          entry.id,
+        );
+        if (completed != true) break;
+      }
+      unawaited(outbox.flush(backend));
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('Watch note drain failed (${error.runtimeType})');
       }
     }
   }

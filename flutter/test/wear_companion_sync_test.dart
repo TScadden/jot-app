@@ -79,7 +79,7 @@ void main() {
     expect(payload.scoreComputedAtMs, isNull);
   });
 
-  test('T2 schema v1 JSON has exactly six keys and round-trips', () {
+  test('T2 schema v1 JSON includes the phone UTC offset and round-trips', () {
     final payload = buildWearTodayPayload(
       scoreRow: null,
       dayDetail: null,
@@ -95,6 +95,7 @@ void main() {
       'scoreComputedAtMs': null,
       'spikes': null,
       'generatedAtMs': now.millisecondsSinceEpoch,
+      'generatedUtcOffsetMinutes': now.timeZoneOffset.inMinutes,
     });
     expect(jsonEncode(decoded), encoded);
   });
@@ -181,6 +182,7 @@ void main() {
         'scoreComputedAtMs': null,
         'spikes': null,
         'generatedAtMs': now.millisecondsSinceEpoch,
+        'generatedUtcOffsetMinutes': now.timeZoneOffset.inMinutes,
       });
     });
 
