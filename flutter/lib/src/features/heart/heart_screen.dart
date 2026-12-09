@@ -671,6 +671,15 @@ class _HeartScreenState extends State<HeartScreen> {
     // after a date switch applied the OLD date's result under the
     // NEW date's key.
     final dateStr = _dateStr;
+    // VERA-HEART2 (Dec 9, 2026): ONE clock snapshot drives the
+    // whole load — the freshness check, the delta bounds, and
+    // the startedAsToday classification all read loadNow /
+    // loadNowMs, never the clock again. Two reads taken
+    // moments apart across a midnight boundary could classify
+    // the same load two ways (a today-delta bounded by the
+    // pre-midnight clock, finalized by the post-midnight one).
+    final loadNow = _now();
+    final loadNowMs = DateTime.now().millisecondsSinceEpoch;
     // Per-date in-flight tracking: a load already running for THIS
     // date joins (returns); a load running for ANOTHER date no
     // longer drops this one — the picked date starts its own load.
@@ -708,7 +717,7 @@ class _HeartScreenState extends State<HeartScreen> {
     // with no read. Anything else with a series falls through
     // to the read below, which becomes a bounded DELTA read
     // off the series' watermark instead of a full-day read.
-    final todayStr = _fmtDate(_now());
+    final todayStr = _fmtDate(loadNow);
     var resolvedSeries = _seriesStore.peekDay(dateStr);
     var joinedInFlight = false;
     if (dateStr.compareTo(todayStr) < 0 &&
@@ -865,9 +874,8 @@ class _HeartScreenState extends State<HeartScreen> {
     }
     final seriesFresh = series != null &&
         series.samples.isNotEmpty &&
-        dateStr == _fmtDate(_now()) &&
-        DateTime.now().millisecondsSinceEpoch -
-                series.coveredThroughMs <
+        dateStr == _fmtDate(loadNow) &&
+        loadNowMs - series.coveredThroughMs <
             HeartDataCache.freshWindow.inMilliseconds;
     if (seriesFresh && !force) {
       if (mounted && dateStr == _dateStr) {
@@ -917,11 +925,24 @@ class _HeartScreenState extends State<HeartScreen> {
           series.coveredThroughMs - deltaOverlap.inMilliseconds;
       if (from < dayStartMs) from = dayStartMs;
       deltaFromMs = from;
-      deltaUntilMs = dateStr == _fmtDate(_now())
-          ? DateTime.now().millisecondsSinceEpoch
+      deltaUntilMs = dateStr == _fmtDate(loadNow)
+          ? loadNowMs
           : DateTime(loadDay.year, loadDay.month, loadDay.day + 1)
               .millisecondsSinceEpoch;
     }
+    // VERA-HEART revision (Dec 9, 2026) — the load's date
+    // classification is pinned HERE, at load start: whether
+    // this load began as TODAY decides the terminal apply's
+    // merge semantics, the series store's complete flag, and
+    // whether this load may finalize the day at all. A read
+    // that starts tonight and completes after midnight must
+    // not be reclassified by the completion-time clock: its
+    // coverage stops at its start moment, so the day stays
+    // refillable and a later open finishes it. VERA-HEART2:
+    // the classification reads the load's ONE clock snapshot
+    // (loadNow, taken at _load entry) — the same snapshot
+    // that bounded the delta above.
+    final startedAsToday = dateStr == _fmtDate(loadNow);
     // Chart aggregates (ACCEPTANCE D): a series-less day with
     // a stored summary — the founder's stuck state — paints
     // its chart from ONE aggregate call while the raw read
@@ -1100,7 +1121,13 @@ class _HeartScreenState extends State<HeartScreen> {
     // (Its error LINE stays the partial sentence — Juno J4: the
     // partial copy must not claim total failure — and its
     // heartRead diagnostic stays the partial's, not a failure's.)
-    final failed = hardFailed || partialEmpty;
+    // VERA-HEART revision (Dec 9, 2026) — the founder's zero
+    // rule applied at the verdict: a merged day with samples
+    // but NO valid sample (every bpm 0) is a failed read, not
+    // a sync. It stamps no freshness, persists nothing, and
+    // finalizes nothing — exactly the thrown-read path below.
+    final zeroOnly = raw.isNotEmpty && validHrSamples(raw).isEmpty;
+    final failed = hardFailed || partialEmpty || zeroOnly;
     final countsAsSync = !failed;
     HeartDayData data;
     if (threw) {
@@ -1126,7 +1153,7 @@ class _HeartScreenState extends State<HeartScreen> {
         // never replace a fuller cached today. A past day's
         // apply keeps replace semantics: its raw is already
         // the authoritative series merged over the store.
-        mergeOverCached: dateStr == _fmtDate(_now()),
+        mergeOverCached: startedAsToday,
       );
       if (countsAsSync) unawaited(_cache.persist());
       // Heart Instant Load (Dec 6, 2026) — persist what this
@@ -1134,8 +1161,9 @@ class _HeartScreenState extends State<HeartScreen> {
       // paints locally and reads only a delta. Runs on every
       // landed outcome (clean, partial-with-samples, honest
       // empty); a thrown read read nothing and persists
-      // nothing.
-      if (loadDayStart != null) {
+      // nothing. A zero-only read (VERA-HEART revision) read
+      // nothing valid and persists nothing either.
+      if (loadDayStart != null && !zeroOnly) {
         unawaited(_persistSeriesAfterLoad(
           dateStr: dateStr,
           dayStart: loadDayStart,
@@ -1145,6 +1173,7 @@ class _HeartScreenState extends State<HeartScreen> {
               partialCode == null &&
               (windowsMissing ?? 0) == 0,
           wasDelta: series != null,
+          isToday: startedAsToday,
         ));
         // Heart History Cache (Dec 6, 2026) — a PAST day's
         // terminal outcome is also its finalization verdict
@@ -1153,7 +1182,7 @@ class _HeartScreenState extends State<HeartScreen> {
         // the merged series this load applied (delta reads
         // merge over the local series first), so the bundle
         // is computed from exactly what the read path painted.
-        if (dateStr != _fmtDate(_now())) {
+        if (!startedAsToday) {
           unawaited(_finalizePastDayAfterLoad(
             dateStr: dateStr,
             mergedSamples: raw,
@@ -1175,6 +1204,24 @@ class _HeartScreenState extends State<HeartScreen> {
       if (!data.hasRenderableData) {
         final seed = _storeSeedFor(dateStr, _store.peekDay(dateStr));
         if (seed != null) data = seed;
+      }
+    }
+    // VERA-HEART2 (D4): whatever this load did — landed
+    // empty, failed, or threw — the day never paints below
+    // its stored detail bundle: a refillable verdict on disk
+    // is the day's standing truth until a refill actually
+    // replaces it with data. At the old finality rule the
+    // bundle painted directly and never refilled; under the
+    // corrected rule the day refills, and an empty refill
+    // used to downgrade the paint to "no readings" while the
+    // bundle sat on disk.
+    HeartDayDetail? terminalBundle;
+    if (!data.hasRenderableData) {
+      final bundle = _detailStore.peekDay(dateStr);
+      if (bundle != null && bundle.isDetail) {
+        terminalBundle = bundle;
+        data = bundle.toDayData();
+        _chartBucketsByDate[dateStr] = bundle.buckets;
       }
     }
     // The Heart read's own outcome lands in the capture
@@ -1204,7 +1251,16 @@ class _HeartScreenState extends State<HeartScreen> {
       // in the same update that swaps its fresh data in; failure
       // marks the date so the honest state renders above the cards
       // (with the spinner now cleared).
-      if (failed) {
+      // VERA-HEART3 (D4b/D4c): when the terminal paint IS the
+      // stored bundle (terminalBundle), the date is NOT marked
+      // failed — the bundle's data has hasRenderableData false,
+      // so the failed mark would trip the §2 no-data state and
+      // suppress the very cards the fallback exists to paint.
+      // The day renders its bundle with the failure/partial
+      // sentence as the banner (the _error derivation in the
+      // selected-date block below), which is the §1 shape:
+      // stored data on screen, honest indication above it.
+      if (failed && terminalBundle == null) {
         _failedDateStr = dateStr;
         if (_noReadingsDateStr == dateStr) _noReadingsDateStr = null;
       } else if (_failedDateStr == dateStr) {
@@ -1236,13 +1292,18 @@ class _HeartScreenState extends State<HeartScreen> {
         _hrReadBlocked =
             hardFailed && (errDetails?.contains('SecurityException') ?? false);
         if (!_hrWedged) _repairSecondStep = false;
-        if (hardFailed) {
+        if (hardFailed || zeroOnly) {
           _error = 'Could not read heart rate data.';
         } else if (partialCode != null) {
           // Juno J4 / Ruling 2 (Dec 4, 2026): partial copy must
           // not claim total failure — a partial-empty read takes
           // the §1/§2 failure path for its STATE (Condition 1c)
           // but keeps the ruled partial sentence.
+          _error = heartPartialMessage;
+        } else if (terminalBundle != null && terminalBundle.partial) {
+          // VERA-HEART2 (D4): the day is painting from its
+          // stored bundle (the refill landed empty) — the
+          // bundle's honest banner rides with its data.
           _error = heartPartialMessage;
         } else {
           _error = null;
@@ -1266,12 +1327,17 @@ class _HeartScreenState extends State<HeartScreen> {
     required int? coveredThroughMs,
     required bool clean,
     required bool wasDelta,
+    // VERA-HEART revision (Dec 9, 2026): the caller's
+    // load-start classification, never a completion-time
+    // re-derivation — a read that started as today caps its
+    // coverage at its own moment and never marks the day
+    // complete, even when it lands after midnight.
+    required bool isToday,
   }) async {
     try {
       final dayEndMs =
           DateTime(dayStart.year, dayStart.month, dayStart.day + 1)
               .millisecondsSinceEpoch;
-      final isToday = dateStr == _fmtDate(_now());
       final nowMs = DateTime.now().millisecondsSinceEpoch;
       if (!wasDelta && clean) {
         await _seriesStore.writeDay(
@@ -1353,7 +1419,8 @@ class _HeartScreenState extends State<HeartScreen> {
           ownerEmail: widget.email,
         );
       } else if (clean ||
-          _storeSeedFor(dateStr, _store.peekDay(dateStr)) != null) {
+          (_storeSeedFor(dateStr, _store.peekDay(dateStr)) != null &&
+              !partial)) {
         await _detailStore.writeDetail(
           HeartDayDetail.summaryOnly(
             dateStr: dateStr,

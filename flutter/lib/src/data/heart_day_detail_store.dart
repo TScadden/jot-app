@@ -153,14 +153,21 @@ class HeartDayDetail {
   /// serves it with zero Health Connect calls and no writer
   /// replaces it. summaryOnly verdicts are final by the
   /// cache package's rule; a detail verdict is final only
-  /// when its fetch attempted the whole day.
+  /// when its fetch attempted the whole day AND landed it
+  /// whole — a partial fetch (windows missing) leaves the
+  /// day refillable even when the whole range was attempted
+  /// (VERA-HEART revision, Dec 9, 2026: attemptedWholeRange
+  /// is true for an answered-but-missing slice, so finality
+  /// must also require the landed-whole evidence).
   bool get isFinal =>
-      verdict == HeartDayVerdict.summaryOnly || readComplete;
+      verdict == HeartDayVerdict.summaryOnly ||
+      (readComplete && !partial);
 
   /// A detail verdict a later completed fetch may replace:
-  /// its source read was stopped early, so the bundle is a
-  /// subset standing in for the day, not the day's truth.
-  bool get needsRefill => isDetail && !readComplete;
+  /// its source read was stopped early or landed partial,
+  /// so the bundle is a subset standing in for the day, not
+  /// the day's truth.
+  bool get needsRefill => isDetail && !isFinal;
 
   /// The renderable day for a detail verdict: the stored
   /// values carried on an empty sample list (the chart paints
