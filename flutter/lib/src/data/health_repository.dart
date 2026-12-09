@@ -457,6 +457,19 @@ class HealthRepository {
         _ => null,
       };
 
+  /// Whether a store row carries [metric]'s own field (the
+  /// union's per-field due rule, shared with snapshotFetchDays).
+  static bool _storeRowHasMetric(DailyBiometrics? row, HistoryMetric metric) {
+    if (row == null) return false;
+    return switch (metric) {
+      HistoryMetric.restingHr => row.restingHrBpm != null,
+      HistoryMetric.sleep => row.sleepMinutes != null,
+      HistoryMetric.calories => row.caloriesKcal != null,
+      HistoryMetric.spikes => row.spikeCount != null,
+      HistoryMetric.hrv => row.hrvRmssdMs != null,
+    };
+  }
+
   /// PACKAGE WSNAP — the HC fetch window (days ending today) the
   /// snapshot refresh needs for [metric] over the 7-day [dateStrs]:
   /// the span to the oldest DUE day, where a day is due when the
@@ -477,8 +490,13 @@ class HealthRepository {
         now: at,
         sweepDays: dateStrs.length,
       ),
+      // VERA-WSNAP revision (Dec 9, 2026): the missing test is
+      // per-FIELD, matching the union's due rule — a day whose
+      // store row lacks this metric's field is due for this
+      // metric (a sibling-only row cannot satisfy it), so the
+      // fetch window never undershoots the union's due span.
       for (final d in dateStrs)
-        if (historyQueries.store.peekDay(d) == null) d,
+        if (!_storeRowHasMetric(historyQueries.store.peekDay(d), metric)) d,
     }.toList()
       ..sort();
     final span = hcDueSpanDays(dueDays: due, now: at);

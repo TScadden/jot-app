@@ -712,6 +712,15 @@ class HealthHistoryMergeResult {
       HealthHistoryMergeResult(daysAdded: 0, cellsFilled: 0, daysTouched: 0);
 }
 
+/// A pinned ownership snapshot of [HealthHistoryStore]
+/// (VERA-WSNAP / VERA-UNION revision, Dec 9, 2026): an async
+/// reader captures one when it starts and presents it when it
+/// writes. If the store's ownership has moved on since (logout,
+/// account switch, wipe), the write is dropped — a previous
+/// session's late completion can never mutate or persist into
+/// the current session's store.
+typedef HealthHistoryStoreStamp = ({String? email, int generation});
+
 class HealthHistoryStore {
   static const String storageKey = 'health_history_store_v1';
 
@@ -787,6 +796,7 @@ class HealthHistoryStore {
   void debugReset() => _resetMemory();
 
   void _resetMemory() {
+    _ownerGeneration++;
     _days.clear();
     _scoreMeta.clear();
     _ownerEmail = null;
@@ -997,6 +1007,21 @@ class HealthHistoryStore {
   String? _ownerEmail;
   String? get ownerEmail => _ownerEmail;
 
+  /// Ownership generation for the session fence: bumped on
+  /// every ownership transition (memory reset / wipe, and a
+  /// bind that changes the account). See
+  /// [HealthHistoryStoreStamp].
+  int _ownerGeneration = 0;
+
+  /// The store's current ownership stamp.
+  HealthHistoryStoreStamp get ownerStamp =>
+      (email: _ownerEmail, generation: _ownerGeneration);
+
+  /// Whether [stamp] still names the store's current ownership.
+  bool stampIsCurrent(HealthHistoryStoreStamp stamp) =>
+      stamp.email == _ownerEmail &&
+      stamp.generation == _ownerGeneration;
+
   static String? _normalizeEmail(String? email) {
     final e = email?.trim().toLowerCase();
     return (e == null || e.isEmpty) ? null : e;
@@ -1004,7 +1029,10 @@ class HealthHistoryStore {
 
   void bindToAccount(String? email) {
     final normalized = _normalizeEmail(email);
-    if (normalized != null) _ownerEmail = normalized;
+    if (normalized != null && normalized != _ownerEmail) {
+      _ownerEmail = normalized;
+      _ownerGeneration++;
+    }
   }
 
   /// Ownership enforcement — same contract as HomeDataCache /
@@ -1433,8 +1461,14 @@ class HealthHistoryStore {
   /// NEVER erases a stored value; the stored date set NEVER
   /// shrinks. The zero rule is applied to incoming rows first.
   Future<HealthHistoryMergeResult> mergeRefresh(
-      Iterable<DailyBiometrics> rows) async {
+      Iterable<DailyBiometrics> rows,
+      {HealthHistoryStoreStamp? stamp}) async {
     await _ensureWarmed();
+    // Session fence: a write pinned to a dead session is
+    // dropped whole — no mutation, no persist.
+    if (stamp != null && !stampIsCurrent(stamp)) {
+      return HealthHistoryMergeResult.empty;
+    }
     final result = _applyRefreshMerge(rows);
     if (result.daysTouched > 0) await persist();
     return result;
@@ -1449,8 +1483,13 @@ class HealthHistoryStore {
   /// rows in memory before they return. Returns false when
   /// the store is not warm (nothing applied); the caller
   /// then falls back to the async [mergeRefresh].
-  bool applyRefreshMergeNow(Iterable<DailyBiometrics> rows) {
+  bool applyRefreshMergeNow(Iterable<DailyBiometrics> rows,
+      {HealthHistoryStoreStamp? stamp}) {
     if (!_warmed) return false;
+    // Session fence: a write pinned to a dead session is
+    // dropped whole. Returns true (handled) — the caller must
+    // NOT fall back to an async merge for a fenced write.
+    if (stamp != null && !stampIsCurrent(stamp)) return true;
     final result = _applyRefreshMerge(rows);
     if (result.daysTouched > 0) {
       persist().then<void>((_) {}, onError: (Object e, StackTrace st) {});
