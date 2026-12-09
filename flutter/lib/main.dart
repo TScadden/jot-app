@@ -315,7 +315,7 @@ Future<void> _bootstrap() async {
   DailyScoreRefreshOwner.instance.onRefreshed = () {
     unawaited(WearCompanionSync.instance.pushToday());
   };
-  runApp(const TabsLabApp());
+  runApp(TabsLabApp(bootstrapSession: (email: sessionEmail)));
   LaunchTrace.instance.mark(LaunchTrace.runAppCalled);
   unawaited(WearCompanionSync.instance.pushToday());
   WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -346,7 +346,14 @@ class TabsLabApp extends StatefulWidget {
   /// bootstrap loads before the first frame.
   final ThemeModeController? themeModeController;
 
-  const TabsLabApp({super.key, this.weatherApi, this.themeModeController});
+  final ({String? email})? bootstrapSession;
+
+  const TabsLabApp({
+    super.key,
+    this.weatherApi,
+    this.themeModeController,
+    this.bootstrapSession,
+  });
 
   @override
   State<TabsLabApp> createState() => _TabsLabAppState();
@@ -627,7 +634,10 @@ class _TabsLabAppState extends State<TabsLabApp>
             ),
         ],
       ),
-      home: AppFlow(weatherApi: widget.weatherApi ?? sharedWeatherApiClient),
+      home: AppFlow(
+        weatherApi: widget.weatherApi ?? sharedWeatherApiClient,
+        bootstrapSession: widget.bootstrapSession,
+      ),
     );
   }
 }
@@ -686,10 +696,14 @@ class AppFlow extends StatefulWidget {
   /// iOS only; on Android nothing is ever created.
   final RevenueCatService? revenueCatService;
 
+  /// An already-resolved bootstrap read, including a missing email.
+  final ({String? email})? bootstrapSession;
+
   const AppFlow(
       {super.key,
       this.authApi,
       this.sessionStore,
+      this.bootstrapSession,
       this.weatherApi,
       this.locationService,
       this.healthConnectService,
@@ -1029,9 +1043,9 @@ class _AppFlowState extends State<AppFlow>
   // independent of each other, so they run in parallel inside
   // the gate (sequential sum → parallel max).
   Future<({bool hasState, OnboardingStep? resumeStep})>
-      _readOnboardingGate() async {
+      _readOnboardingGate({bool? knownState}) async {
     try {
-      final hasState = await _onboardingStore.hasAnyState();
+      final hasState = knownState ?? await _onboardingStore.hasAnyState();
       if (!hasState) return (hasState: false, resumeStep: null);
       final flags = await Future.wait([
         _onboardingStore.getHasConsented(),
@@ -1121,7 +1135,10 @@ class _AppFlowState extends State<AppFlow>
       // onboarding gate. Session validation remains exactly what
       // Round 31 made it: stored-session PRESENCE only, no network
       // round-trip at launch, ever.
-      final email = await _readEmailOrNull();
+      final bootstrapSession = widget.bootstrapSession;
+      final email = bootstrapSession == null
+          ? await _readEmailOrNull()
+          : bootstrapSession.email;
       // Phase 1 item 6 (F2): bind the lean-test store's owner from
       // the restored session BEFORE any home landing can load,
       // retry, or serve a lean session. The binding is
@@ -1149,8 +1166,8 @@ class _AppFlowState extends State<AppFlow>
       // otherwise masquerade as Round 32 state and drop a legacy
       // session into onboarding. A null email makes the claim a
       // no-op (the house fail-open pattern).
-      final hadStateBeforeClaim = await _onboardingStore.hasAnyState();
-      await _onboardingStore.clearIfOwnerMismatch(email);
+      final claim = await _onboardingStore.claimForRestore(email);
+      final hadStateBeforeClaim = claim.hadState;
       // Lab (streak screen package, Nov 4, 2026): same restore-claim
       // enforcement for the local streak record. UNAWAITED, like
       // every other cache claim: the claim stamp and any in-memory
@@ -1191,9 +1208,10 @@ class _AppFlowState extends State<AppFlow>
       // verify stage. Absent/null (every legacy session) and a
       // throwing read both pass through as verified.
       final storedVerified = await _readEmailVerifiedOrNull();
-      final gate = await _readOnboardingGate();
       final hasState = hadStateBeforeClaim;
-      final resumeStep = hadStateBeforeClaim ? gate.resumeStep : null;
+      final resumeStep = hasState
+          ? (await _readOnboardingGate(knownState: claim.hasState)).resumeStep
+          : null;
       // If the user already moved past welcome (or the widget is
       // gone), the restore has nothing to do.
       if (!mounted || _stage != _FlowStage.welcome) return;
