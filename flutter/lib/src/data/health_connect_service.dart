@@ -2749,7 +2749,17 @@ class HealthConnectService {
 
   Future<int?> _readInt(String method, Map<String, Object> args) async {
     try {
-      return await _channel.invokeMethod<int>(method, args);
+      // PACKAGE VITALS (Dec 9, 2026) — scalar reads carry the
+      // service-wide [readTimeout] like every other read path: an
+      // unbounded scalar read could hang its caller forever (the
+      // Home vitals load waited on it). A timeout degrades to the
+      // same honest null as a failed read; the native one-shot
+      // query settles on its own.
+      return await _channel
+          .invokeMethod<int>(method, args)
+          .timeout(readTimeout);
+    } on TimeoutException {
+      return null;
     } on PlatformException catch (e) {
       _notePlatformError(e);
       return null;

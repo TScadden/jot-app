@@ -1361,6 +1361,30 @@ class _HomeScreenState extends State<HomeScreen>
     // and swaps in silently when it differs.
     final cached = HomeDataCache.instance.snapshot;
     if (cached.vitalsLoaded) _vitals = cached.vitals;
+    // PACKAGE VITALS (Dec 9, 2026) — first-open-of-the-day seed:
+    // HomeDataCache vitals are date-bound, so the day's first open
+    // painted "--" for sleep until the live read landed. Last
+    // night's sleep is settled data the history store already
+    // holds; seed the pill from it (memory-only peek, no disk, no
+    // Health Connect). The live load replaces the seed when it
+    // lands. The zero rule applies (0 = failed read, never seed).
+    if (_vitals?.sleepMinutes == null) {
+      final store = widget.healthHistoryStore ?? HealthHistoryStore.instance;
+      final now = DateTime.now();
+      String two(int v) => v.toString().padLeft(2, '0');
+      final stored = store
+          .peekDay('${now.year}-${two(now.month)}-${two(now.day)}')
+          ?.sleepMinutes;
+      if (stored != null && stored > 0) {
+        _vitals = TodayVitals(
+          heartRate: _vitals?.heartRate,
+          activeCalories: _vitals?.activeCalories,
+          sleepMinutes: stored,
+          logCountToday: _vitals?.logCountToday ?? 0,
+          coreReadWedged: _vitals?.coreReadWedged ?? false,
+        );
+      }
+    }
     if (cached.streakLoaded) {
       _currentStreak = cached.currentStreak;
       _bestStreak = cached.bestStreak;
