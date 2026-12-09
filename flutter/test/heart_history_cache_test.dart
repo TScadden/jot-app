@@ -135,6 +135,26 @@ class _FakeHc extends HealthConnectService {
   }
 }
 
+/// A _FakeHc whose range reads block on [rangeGate] until the
+/// test releases them (VERA-HEART2 D4 rework: the refill stays
+/// in flight while the first paint is asserted).
+class _GatedHc extends _FakeHc {
+  _GatedHc({required super.samplesFor});
+
+  Completer<void>? rangeGate;
+
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome({
+    required int startMs,
+    required int endMs,
+  }) async {
+    final gate = rangeGate;
+    if (gate != null) await gate.future;
+    return super.readHrSamplesRangeWithOutcome(
+        startMs: startMs, endMs: endMs);
+  }
+}
+
 /// A fixture day: half-hourly samples, 58 bpm in the asleep
 /// window, 74 awake, plus a three-reading spike cluster at
 /// 14:00 (128 / 134 / 121) so the day has real spike events.
@@ -508,7 +528,12 @@ void main() {
     });
 
     testWidgets('D4: a partial detail verdict paints the missing-data '
-        'banner in the same paint as the bundle', (tester) async {
+        'banner in the same paint as the bundle — and the bundle '
+        'stands when the refill lands empty (VERA-HEART2 rework: '
+        'under the corrected finality the day is refillable, so '
+        'the open DOES re-read; the first-paint property is '
+        'asserted while the refill is still in flight)',
+        (tester) async {
       final day = _daysAgo(3);
       final dStr = _ds(day);
       final detailStore = _detailStore(_MemFs());
@@ -521,7 +546,9 @@ void main() {
         ),
         ownerEmail: 'a@b.c',
       );
-      final hc = _FakeHc(samplesFor: () => const []);
+      await detailStore.pendingWrites;
+      final hc = _GatedHc(samplesFor: () => const []);
+      hc.rangeGate = Completer<void>();
       await pumpScreen(
         tester,
         hc: hc,
@@ -530,8 +557,23 @@ void main() {
         detailStore: detailStore,
         initialDate: day,
       );
-      expect(hc.rangeRequests, isEmpty);
+      // First paint, refill still in flight: the stored bundle
+      // and its honest banner are already on screen.
+      expect(find.text('Peak 134 bpm'), findsOneWidget);
       expect(find.text(heartPartialMessage), findsOneWidget);
+      // The refill lands EMPTY: the bundle and banner stand,
+      // and the stored verdict stays refillable — an empty
+      // refill never closes the day.
+      hc.rangeGate!.complete();
+      for (var i = 0; i < 40; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.text('Peak 134 bpm'), findsOneWidget);
+      expect(find.text(heartPartialMessage), findsOneWidget);
+      final verdict = await detailStore.readDay(dStr);
+      expect(verdict, isNotNull);
+      expect(verdict!.isFinal, isFalse);
+      expect(verdict.partial, isTrue);
     });
 
     testWidgets('D3: a summaryOnly verdict paints the stored summary '
@@ -844,9 +886,10 @@ void main() {
       expect(verdict.peakBpm, 150);
     });
 
-    test('Vera C2/B1 discharge: a partial-empty fill WITH a '
-        'stored summary behind the day finalizes summary-only '
-        'carrying the partial flag', () async {
+    test('VERA-HEART2 rework (was Vera C2/B1 discharge): a '
+        'partial-empty fill records NOTHING even with a stored '
+        'summary behind the day; a later clean-empty fill '
+        'finalizes summary-only', () async {
       final day = _daysAgo(180);
       final dayStartMs =
           DateTime(day.year, day.month, day.day).millisecondsSinceEpoch;
@@ -857,7 +900,7 @@ void main() {
       hc.failWhen = (s, e) =>
           s >= dayStartMs + 20 * 3600 * 1000 &&
           e <= dayStartMs + 22 * 3600 * 1000;
-      final filled = await backfill(
+      final bf = backfill(
         hc: hc,
         detailStore: detailStore,
         seriesStore: _seriesStore(_MemFs()),
@@ -871,11 +914,43 @@ void main() {
             minutesOver120: 13,
           ),
         ]),
-      ).fillMissing(maxDays: 1);
-      expect(filled, 1);
+      );
+      // The partial-empty fill must not freeze the day as a
+      // final summary-only: its unread windows may hold the
+      // day's data, so the day stays a gap.
+      expect(await bf.fillMissing(maxDays: 1), 0);
+      expect(detailStore.hasVerdict(_ds(day)), isFalse);
+      // A later CLEAN-empty fill (the bridge now answers every
+      // window; the day is genuinely empty) is an examined-
+      // empty day: the summary-only verdict finalizes.
+      hc.failWhen = null;
+      expect(await bf.fillMissing(maxDays: 1), 1);
       final verdict = await detailStore.readDay(_ds(day));
       expect(verdict!.verdict, HeartDayVerdict.summaryOnly);
-      expect(verdict.partial, isTrue);
+      expect(verdict.partial, isFalse);
+      expect(verdict.isFinal, isTrue);
+    });
+
+    test('VERA-HEART2: a zero-only fill records no verdict '
+        '(a bpm of 0 is a failed read, never a final day)',
+        () async {
+      final day = _daysAgo(180);
+      final detailStore = _detailStore(_MemFs());
+      final hc = _FakeHc(
+        samplesFor: () => [
+          for (final s in _daySamples(day))
+            HrSample(timeMs: s.timeMs, bpm: 0),
+        ],
+      );
+      final filled = await backfill(
+        hc: hc,
+        detailStore: detailStore,
+        seriesStore: _seriesStore(_MemFs()),
+        historyStore: await _historyStore(const []),
+      ).fillMissing(maxDays: 1);
+      expect(filled, 0);
+      expect(detailStore.hasVerdict(_ds(day)), isFalse,
+          reason: 'the day stays a gap for a later honest fill');
     });
 
     test('a hard failure stops the run and finalizes nothing', () async {

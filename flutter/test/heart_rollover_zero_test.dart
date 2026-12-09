@@ -281,6 +281,90 @@ void main() {
   });
 
   testWidgets(
+      'V1b: a today DELTA load crossing midnight keeps the '
+      'tail and finalizes nothing; the next open reads the '
+      'remaining tail and only then finalizes whole',
+      (tester) async {
+    final dec8 = DateTime(2026, 12, 8);
+    final dec8Str = _ds(dec8);
+    var fakeNow = DateTime(2026, 12, 8, 23, 59, 30);
+    HeartDataCache.instance.apply(
+      dec8Str,
+      _fullDay(dec8),
+      now: DateTime.now().subtract(const Duration(minutes: 10)),
+      ownerEmail: 'a@b.c',
+    );
+    final detailFs = _MemFs();
+    final seriesFs = _MemFs();
+    final detailStore = _detailStore(detailFs);
+    final seriesStore = _seriesStore(seriesFs);
+    // An incomplete persisted series (watermark 20:00) makes
+    // the load a bounded delta, not a full read.
+    final cutoff =
+        DateTime(2026, 12, 8, 20).millisecondsSinceEpoch;
+    await seriesStore.writeDay(
+      dateStr: dec8Str,
+      samples: _fullDay(dec8)
+          .where((s) => s.timeMs < cutoff)
+          .toList(),
+      coveredThroughMs: cutoff,
+      complete: false,
+      ownerEmail: 'a@b.c',
+    );
+    await seriesStore.pendingWrites;
+    final hc = _CannedChunkedHc(
+      canned: (day) => HcReadOutcome(
+        value: _sliceZero(day),
+        windowsTotal: 12,
+        windowsLanded: 12,
+        windowsMissing: 0,
+      ),
+      onRead: () => fakeNow = DateTime(2026, 12, 9, 0, 1),
+    );
+    await pumpScreen(
+      tester,
+      hc: hc,
+      seriesStore: seriesStore,
+      detailStore: detailStore,
+      initialDate: dec8,
+      now: () => fakeNow,
+    );
+    expect(hc.readCount, greaterThan(0));
+    final snap = HeartDataCache.instance.snapshot(dec8Str);
+    expect(snap!.peakBpm, 169,
+        reason: 'the delta\'s post-midnight apply still '
+            'union-merges over the cached day');
+    expect(await detailStore.readDay(dec8Str), isNull,
+        reason: 'no finalization from a started-as-today '
+            'delta, capped at its start moment');
+    final seriesAfter = await seriesStore.readDay(dec8Str);
+    expect(seriesAfter == null || !seriesAfter!.complete, isTrue);
+    // The next open (Dec 9) reads the remaining tail; only
+    // that whole read finalizes the day.
+    fakeNow = DateTime(2026, 12, 9, 10);
+    await pumpScreen(
+      tester,
+      hc: _CannedChunkedHc(
+        canned: (day) => HcReadOutcome(
+          value: _fullDay(day),
+          windowsTotal: 12,
+          windowsLanded: 12,
+          windowsMissing: 0,
+        ),
+      ),
+      seriesStore: seriesStore,
+      detailStore: detailStore,
+      initialDate: dec8,
+      now: () => fakeNow,
+    );
+    final verdict = await detailStore.readDay(dec8Str);
+    expect(verdict, isNotNull);
+    expect(verdict!.isFinal, isTrue,
+        reason: 'the whole past-day read finalizes');
+    expect(verdict.peakBpm, 169);
+  });
+
+  testWidgets(
       'V2: a partial past-day read leaves a refillable verdict',
       (tester) async {
     final dec7 = DateTime(2026, 12, 7);
