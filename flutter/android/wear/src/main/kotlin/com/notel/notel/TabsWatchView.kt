@@ -86,6 +86,7 @@ internal fun TabsWatchView(
             Text("Spikes ${state.spikesText}", color = Color.White, fontSize = 15.sp * scale)
             ScoreArc(
                 sweep = ringSweepDegrees(state.score),
+                settled = state.scoreArcMode == ScoreArcMode.SETTLED_TRACK,
                 modifier = Modifier.fillMaxWidth().height(30.dp * scale),
                 strokeWidth = 3.dp * scale,
             )
@@ -114,16 +115,27 @@ internal fun TabsWatchView(
 }
 
 @Composable
-private fun ScoreArc(sweep: Float?, modifier: Modifier, strokeWidth: Dp) {
+private fun ScoreArc(sweep: Float?, settled: Boolean, modifier: Modifier, strokeWidth: Dp) {
     Canvas(modifier) {
         val stroke = Stroke(width = strokeWidth.toPx(), cap = StrokeCap.Round)
         // A 120-degree arc occupies half the radius vertically and sqrt(3) radii across.
         val radius = minOf(2 * (size.height - stroke.width), (size.width - stroke.width) / sqrt(3f))
         val topLeft = Offset((size.width / 2) - radius, size.height - (stroke.width / 2) - (2 * radius))
         val bounds = Size(2 * radius, 2 * radius)
-        drawArc(Violet.copy(alpha = 0.22f), 30f, SCORE_ARC_DEGREES, false, topLeft, bounds, style = stroke)
+        // Pending waits on the faint violet track. A settled-empty day
+        // (finalNoData) renders a solid pale track with a resting dot at
+        // the arc's top — visually closed, no number, no new words.
+        val trackColor = if (settled) Color.White.copy(alpha = 0.45f) else Violet.copy(alpha = 0.22f)
+        drawArc(trackColor, 30f, SCORE_ARC_DEGREES, false, topLeft, bounds, style = stroke)
         if (sweep != null && sweep > 0f) {
             drawArc(Violet, 150f - sweep, sweep, false, topLeft, bounds, style = stroke)
+        }
+        if (settled) {
+            drawCircle(
+                Color.White.copy(alpha = 0.45f),
+                radius = stroke.width,
+                center = Offset(size.width / 2, topLeft.y),
+            )
         }
     }
 }
