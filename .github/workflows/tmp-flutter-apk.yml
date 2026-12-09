@@ -196,6 +196,9 @@ jobs:
 
       - name: Test
         working-directory: flutter
+        env:
+          TZ: America/Denver
+          TMPDIR: ${{ github.workspace }}/.tmp-suite
         run: |
           # Permanent fail-closed baseline gate (build-baseline-gate
           # package, Dec 2026; Vera-reviewed): the plain `flutter test`
@@ -217,6 +220,7 @@ jobs:
           # the TEMP-only variant workflow the VC 100217 / VC 100218
           # ships each paid a full extra CI run for.
           set -u
+          mkdir -p "$TMPDIR"
           rm -f test-machine.json test-stderr.log test-exit.txt
           set +e
           flutter test --machine > test-machine.json 2> test-stderr.log
@@ -225,6 +229,39 @@ jobs:
           echo "----- flutter test stderr (tail) -----"
           tail -n 30 test-stderr.log || true
           TEST_EXIT_CODE="$(cat test-exit.txt)" python3 ../.github/scripts/baseline_gate.py test-machine.json
+
+      - name: DST awake evidence (stage-3 gate, informational)
+        working-directory: flutter
+        run: |
+          echo "----- DST awake evidence -----"
+          echo "zone check: TZ=$TZ"
+          echo "skip-reason occurrences in test-machine.json:"
+          grep -c "local zone has no 2026 US DST transitions" test-machine.json || true
+          python3 - <<'PYEOF' || true
+          import json
+          suites={}; tests={}; done={}
+          for line in open('test-machine.json'):
+              line=line.strip()
+              if not line.startswith('{'): continue
+              try: e=json.loads(line)
+              except Exception: continue
+              t=e.get('type')
+              if t=='suite': suites[e['suite']['id']]=e['suite']['path']
+              elif t=='testStart': tests[e['test']['id']]=(e['test'].get('name',''), e['test'].get('suiteID'))
+              elif t=='testDone': done[e['testID']]=(e.get('result'), e.get('skipped'))
+          total_skip=sum(1 for r,s in done.values() if s)
+          print(f'machine totals: testDone={len(done)} skipped={total_skip}')
+          count=0; bad=0
+          for tid,(name,sid) in sorted(tests.items()):
+              path=suites.get(sid,'')
+              if 'a1_dst_regression_test.dart' in path or 'tabs_day_dst_anchor_test.dart' in path:
+                  if not name or name.startswith('loading '): continue
+                  count+=1
+                  res,sk=done.get(tid,(None,None))
+                  print(f'DST | {path.rsplit("/",1)[-1]} | {name} | result={res} skipped={sk}')
+                  if res!='success' or sk: bad+=1
+          print(f'DST cases={count} not_awake_or_failed={bad}')
+          PYEOF
 
       - name: Build Lab APK (identity regression line)
         working-directory: flutter
