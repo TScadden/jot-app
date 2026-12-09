@@ -11,6 +11,8 @@ import androidx.core.content.ContextCompat
 import android.provider.MediaStore
 import androidx.activity.result.ActivityResultLauncher
 import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.aggregate.AggregateMetric
+import androidx.health.connect.client.aggregate.AggregationResult
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.BasalMetabolicRateRecord
@@ -1155,6 +1157,46 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         return start to end
     }
 
+    /// Per-local-date aggregate over the trailing [days] calendar days
+    /// ending [today], DST-safe (HistoryDaySegments): ordinary 24 h
+    /// runs use one fixed-24h aggregateGroupByDuration anchored at the
+    /// run's first local midnight (buckets labeled by index from the
+    /// run start); each offset-transition day is its own aggregate
+    /// over [local midnight, next local midnight) labeled with that
+    /// day's date. Ascending by date; a date appears at most once.
+    private suspend fun aggregateByLocalDay(
+        client: HealthConnectClient,
+        metrics: Set<AggregateMetric<*>>,
+        today: LocalDate,
+        days: Int,
+        zone: ZoneId
+    ): List<Pair<LocalDate, AggregationResult>> {
+        val out = mutableListOf<Pair<LocalDate, AggregationResult>>()
+        for (segment in HistoryDaySegments.segments(zone, today, days)) {
+            if (segment.isTransitionDay) {
+                val agg = client.aggregate(
+                    AggregateRequest(
+                        metrics = metrics,
+                        timeRangeFilter = TimeRangeFilter.between(segment.start, segment.end)
+                    )
+                )
+                out += segment.firstDate to agg
+            } else {
+                val buckets = client.aggregateGroupByDuration(
+                    AggregateGroupByDurationRequest(
+                        metrics = metrics,
+                        timeRangeFilter = TimeRangeFilter.between(segment.start, segment.end),
+                        timeRangeSlicer = Duration.ofDays(1)
+                    )
+                )
+                buckets.forEach { bucket ->
+                    segment.dateForBucketStart(bucket.startTime)?.let { out += it to bucket.result }
+                }
+            }
+        }
+        return out.sortedBy { it.first }.distinctBy { it.first }
+    }
+
     /// Per-day resting HR over the trailing local calendar days: per-day
     /// priority-filtered, distinct by date. Days with no record fall back
     /// to the aggregate BPM_AVG slice when avg > 0 (native rule).
@@ -1199,18 +1241,14 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
 
                 // Per-day BPM_AVG fallback for days with no record.
                 if (bpmByDate.size < n) {
-                    val agg = client.aggregateGroupByDuration(
-                        AggregateGroupByDurationRequest(
-                            metrics = setOf(HeartRateRecord.BPM_AVG),
-                            timeRangeFilter = TimeRangeFilter.between(start, end),
-                            timeRangeSlicer = Duration.ofDays(1)
-                        )
+                    val agg = aggregateByLocalDay(
+                        client, setOf(HeartRateRecord.BPM_AVG), today, n, zone
                     )
                     val avgByDate = mutableMapOf<String, Double>()
-                    agg.forEach { bucket ->
-                        val avg = bucket.result[HeartRateRecord.BPM_AVG]
+                    agg.forEach { (date, aggResult) ->
+                        val avg = aggResult[HeartRateRecord.BPM_AVG]
                         if (avg != null && avg > 0) {
-                            avgByDate[dateOf(bucket.startTime)] = avg.toDouble()
+                            avgByDate[date.toString()] = avg.toDouble()
                         }
                     }
                     val windowDates = (0 until n).map { i ->
@@ -1243,22 +1281,19 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         engineScope.launch {
             try {
                 val zone = ZoneId.systemDefault()
-                val (start, end) = trailingCalendarWindow(LocalDate.now(zone), n, zone)
-                val agg = client.aggregateGroupByDuration(
-                    AggregateGroupByDurationRequest(
-                        metrics = setOf(
-                            ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
-                            TotalCaloriesBurnedRecord.ENERGY_TOTAL
-                        ),
-                        timeRangeFilter = TimeRangeFilter.between(start, end),
-                        timeRangeSlicer = Duration.ofDays(1)
-                    )
+                val agg = aggregateByLocalDay(
+                    client,
+                    setOf(
+                        ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
+                        TotalCaloriesBurnedRecord.ENERGY_TOTAL
+                    ),
+                    LocalDate.now(zone), n, zone
                 )
                 result.success(
-                    agg.map { bucket ->
-                        val date = ZonedDateTime.ofInstant(bucket.startTime, zone).toLocalDate().toString()
-                        val active = bucket.result[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories?.toInt()
-                        val total = bucket.result[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories?.toInt()
+                    agg.map { (localDate, aggResult) ->
+                        val date = localDate.toString()
+                        val active = aggResult[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories?.toInt()
+                        val total = aggResult[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories?.toInt()
                         mapOf("date" to date, "kcal" to (active ?: total ?: 0))
                     }
                 )
@@ -1279,18 +1314,13 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         engineScope.launch {
             try {
                 val zone = ZoneId.systemDefault()
-                val (start, end) = trailingCalendarWindow(LocalDate.now(zone), n, zone)
-                val agg = client.aggregateGroupByDuration(
-                    AggregateGroupByDurationRequest(
-                        metrics = setOf(StepsRecord.COUNT_TOTAL),
-                        timeRangeFilter = TimeRangeFilter.between(start, end),
-                        timeRangeSlicer = Duration.ofDays(1)
-                    )
+                val agg = aggregateByLocalDay(
+                    client, setOf(StepsRecord.COUNT_TOTAL), LocalDate.now(zone), n, zone
                 )
                 result.success(
-                    agg.map { bucket ->
-                        val date = ZonedDateTime.ofInstant(bucket.startTime, zone).toLocalDate().toString()
-                        val count = bucket.result[StepsRecord.COUNT_TOTAL] ?: 0L
+                    agg.map { (localDate, aggResult) ->
+                        val date = localDate.toString()
+                        val count = aggResult[StepsRecord.COUNT_TOTAL] ?: 0L
                         mapOf("date" to date, "count" to count)
                     }.sortedBy { it["date"] as String }
                 )
@@ -1312,18 +1342,13 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         engineScope.launch {
             try {
                 val zone = ZoneId.systemDefault()
-                val (start, end) = trailingCalendarWindow(LocalDate.now(zone), n, zone)
-                val agg = client.aggregateGroupByDuration(
-                    AggregateGroupByDurationRequest(
-                        metrics = setOf(TotalCaloriesBurnedRecord.ENERGY_TOTAL),
-                        timeRangeFilter = TimeRangeFilter.between(start, end),
-                        timeRangeSlicer = Duration.ofDays(1)
-                    )
+                val agg = aggregateByLocalDay(
+                    client, setOf(TotalCaloriesBurnedRecord.ENERGY_TOTAL), LocalDate.now(zone), n, zone
                 )
                 result.success(
-                    agg.map { bucket ->
-                        val date = ZonedDateTime.ofInstant(bucket.startTime, zone).toLocalDate().toString()
-                        val total = bucket.result[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories?.toInt() ?: 0
+                    agg.map { (localDate, aggResult) ->
+                        val date = localDate.toString()
+                        val total = aggResult[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories?.toInt() ?: 0
                         mapOf("date" to date, "kcal" to total)
                     }.sortedBy { it["date"] as String }
                 )
