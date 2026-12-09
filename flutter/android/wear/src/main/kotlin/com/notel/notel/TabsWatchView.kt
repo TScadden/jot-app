@@ -45,7 +45,7 @@ private val Navy = Color(0xFF080E1A)
 private val Violet = Color(0xFF7C6EFF)
 private val MutedWhite = Color.White.copy(alpha = 0.7f)
 private val ClockWhite = Color.White.copy(alpha = 0.85f)
-private val GlowViolet = Color(0xFF2B1A63)
+private val GlowViolet = Color(0xFF231354)
 private val GaugeLabelColor = Color(0xFFC9BFFF)
 private val Clock12Hour = DateTimeFormatter.ofPattern("h:mm")
 private val Clock24Hour = DateTimeFormatter.ofPattern("HH:mm")
@@ -100,7 +100,7 @@ internal fun TabsWatchView(
         )
         Column(
             modifier = Modifier.fillMaxWidth(0.84f).align(Alignment.TopCenter)
-                .padding(top = maxHeight * 0.115f),
+                .padding(top = maxHeight * 0.10f),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp * scale),
         ) {
@@ -112,7 +112,7 @@ internal fun TabsWatchView(
                 Text(
                     heartRate.text,
                     color = Color.White,
-                    fontSize = 54.sp * scale,
+                    fontSize = 52.sp * scale,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                 )
@@ -155,25 +155,26 @@ private fun ScoreGauge(sweep: Float?, label: String, labelTextSizePx: Float, mod
         val center = Offset(size.width / 2f, size.height / 2f)
         // Soft violet glow behind the numbers, over the navy face.
         val glowCenter = Offset(center.x, size.height * 0.40f)
-        val glowRadius = size.minDimension * 0.62f
+        val glowRadius = size.minDimension * 0.58f
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(GlowViolet.copy(alpha = 0.8f), GlowViolet.copy(alpha = 0f)),
+                colors = listOf(GlowViolet.copy(alpha = 0.55f), GlowViolet.copy(alpha = 0f)),
                 center = glowCenter,
                 radius = glowRadius,
             ),
             radius = glowRadius,
             center = glowCenter,
         )
+        val gaugeCenter = Offset(center.x, size.height * 0.53f)
         val strokeWidth = size.minDimension * 0.052f
-        val radius = size.minDimension * 0.415f
-        val topLeft = Offset(center.x - radius, center.y - radius)
+        val radius = size.minDimension * 0.40f
+        val topLeft = Offset(gaugeCenter.x - radius, gaugeCenter.y - radius)
         val bounds = Size(radius * 2f, radius * 2f)
         val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round)
         // The ad face's thin inner accent line, in two segments inside
         // the gauge near its ends.
         val accentRadius = radius - strokeWidth * 1.45f
-        val accentTopLeft = Offset(center.x - accentRadius, center.y - accentRadius)
+        val accentTopLeft = Offset(gaugeCenter.x - accentRadius, gaugeCenter.y - accentRadius)
         val accentBounds = Size(accentRadius * 2f, accentRadius * 2f)
         val accent = Stroke(width = size.minDimension * 0.008f, cap = StrokeCap.Round)
         drawArc(
@@ -186,12 +187,12 @@ private fun ScoreGauge(sweep: Float?, label: String, labelTextSizePx: Float, mod
         )
         // Track, then the gradient fill growing from the left end.
         drawArc(
-            Violet.copy(alpha = 0.22f), GAUGE_END_DEGREES, SCORE_ARC_DEGREES,
+            Violet.copy(alpha = 0.20f), GAUGE_END_DEGREES, SCORE_ARC_DEGREES,
             false, topLeft, bounds, style = stroke,
         )
         if (sweep != null && sweep > 0f) {
             drawArc(
-                brush = Brush.sweepGradient(*GAUGE_GRADIENT_STOPS.toTypedArray(), center = center),
+                brush = Brush.sweepGradient(*GAUGE_GRADIENT_STOPS.toTypedArray(), center = gaugeCenter),
                 startAngle = GAUGE_START_DEGREES - sweep,
                 sweepAngle = sweep,
                 useCenter = false,
@@ -201,8 +202,8 @@ private fun ScoreGauge(sweep: Float?, label: String, labelTextSizePx: Float, mod
             )
         }
         drawGaugeLabel(
-            label, center,
-            pathRadius = radius - strokeWidth / 2f - labelTextSizePx * 1.3f,
+            label, gaugeCenter,
+            pathRadius = radius - strokeWidth / 2f - labelTextSizePx * 1.45f,
             textSizePx = labelTextSizePx,
             paint = labelPaint,
         )
@@ -236,7 +237,7 @@ private fun Caption(text: String, scale: Float) {
         text,
         color = MutedWhite,
         fontSize = 10.sp * scale,
-        lineHeight = 12.sp * scale,
+        lineHeight = 11.5.sp * scale,
         textAlign = TextAlign.Center,
     )
 }
