@@ -277,6 +277,13 @@ SettingsScreen screen({
       },
     );
 
+/// The tier card's name (34sp) — scoped because the checkmark
+/// table's column headers also read "Free" / "Premium" (Dec 9,
+/// 2026); the tier assertions were always about the card.
+Finder _tierName(String name) => find.byWidgetPredicate(
+      (w) => w is Text && w.data == name && w.style?.fontSize == 34,
+    );
+
 void main() {
   group('SettingsProfileData.fromPull', () {
     test(
@@ -432,8 +439,9 @@ void main() {
       await tester.pumpAndSettle();
       // Membership rebuild (Dec 6, 2026): the Free card — tier
       // name with NO status pill (Juno M-02), the M-03 includes
-      // line, and the locked access grid under its M-04 header.
-      expect(find.text('Free'), findsOneWidget);
+      // line, and the access section under its M-04 header (the
+      // checkmark table since Dec 9, 2026).
+      expect(_tierName('Free'), findsOneWidget);
       expect(find.text('ACTIVE'), findsNothing);
       expect(
           find.text('Premium unlocks every AI tool, Patterns, '
@@ -523,9 +531,10 @@ void main() {
       await tester.pumpAndSettle();
       // Membership rebuild (Dec 6, 2026): the Premium card —
       // tier name, ACTIVE pill, the mock's includes line, the
-      // unlocked grid, and the in-card Manage subscription row.
-      // The old level word and thank-you paragraph are gone.
-      expect(find.text('Premium'), findsOneWidget);
+      // access section (the checkmark table since Dec 9, 2026),
+      // and the in-card Manage subscription row. The old level
+      // word and thank-you paragraph are gone.
+      expect(_tierName('Premium'), findsOneWidget);
       expect(find.text('ACTIVE'), findsOneWidget);
       expect(find.text('All features unlocked, including every AI tool.'),
           findsOneWidget);
