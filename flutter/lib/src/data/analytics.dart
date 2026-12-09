@@ -450,6 +450,12 @@ class Analytics {
     // omitted — never a hand-maintained literal.
     _appVersion = null;
     _buildNumber = null;
+    if (sink == null && (!buildEnabled || _apiKey.isEmpty)) {
+      // Production gate closed: SDK never initialises, wrapper
+      // stays a no-op. (Tests inject a sink to exercise the logic.)
+      _bootstrapped = true;
+      return;
+    }
     final resolveVersion =
         versionProvider ?? (sink == null ? _readPackageVersion : null);
     if (resolveVersion != null) {
@@ -461,12 +467,6 @@ class Analytics {
         // Version context is an enhancement: app start and the
         // gate proceed identically without it.
       }
-    }
-    if (sink == null && (!buildEnabled || _apiKey.isEmpty)) {
-      // Production gate closed: SDK never initialises, wrapper
-      // stays a no-op. (Tests inject a sink to exercise the logic.)
-      _bootstrapped = true;
-      return;
     }
     if (sink == null) {
       final config = buildPostHogConfig(_apiKey);

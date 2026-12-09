@@ -565,7 +565,8 @@ void main() {
         if (entity.path.endsWith('crash_reporting.dart')) continue;
         final content = entity.readAsStringSync();
         if (content.contains('CrashReporting.captureError')) {
-          expect(allowedFiles.contains(entity.path), isTrue,
+          final path = entity.path.replaceAll(r'\', '/');
+          expect(allowedFiles.contains(path), isTrue,
               reason: 'unlisted captureError call site: ${entity.path}');
         }
       }

@@ -8,6 +8,7 @@ import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/auth_api.dart';
+import 'package:tabs_lab/src/data/bootstrap_batch.dart';
 import 'package:tabs_lab/src/data/billing_play_store.dart';
 import 'package:tabs_lab/src/data/revenuecat_purchases_store.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
@@ -119,22 +120,6 @@ Future<void> _bootstrap() async {
   // binding its integrations expect, and with no DSN it behaves as
   // the plain WidgetsFlutterBinding.
   SentryWidgetsFlutterBinding.ensureInitialized();
-  // Push infrastructure (Dec 3, 2026) — guarded Firebase init,
-  // before runApp: any Firebase failure degrades the app to the
-  // pre-push poll-only behavior and can never wedge startup (the
-  // notification bootstrap's failure posture). The AppFlow push
-  // wiring checks PushBootstrap.isAvailable before touching
-  // FirebaseMessaging.
-  await PushBootstrap.initialize();
-  // App Check (Dec 3, 2026) — activation inside the Push
-  // package's Firebase init sequence above: prod flavor attests
-  // via Play Integrity, Lab flavor via the debug provider. Only
-  // when a Firebase app is live; any activation failure degrades
-  // silently to today's behavior (no tokens), never a startup
-  // wedge (AC-D7). See app_check_service.dart.
-  if (PushBootstrap.isAvailable) {
-    await AppCheckService.activate();
-  }
   // Round 19c fix (Vera BLOCKING 1) — account-bound warm: read the
   // stored session account first, and warm each cache against it.
   // A blob owned by a different account (or by no recorded account)
@@ -142,141 +127,155 @@ Future<void> _bootstrap() async {
   // start can never seed one account's rows into another's session.
   // The login-success hook enforces the same check again. Never
   // throws; an unreadable session just warms unbound.
-  String? sessionEmail;
+  ({String? email})? bootstrapSession;
   try {
-    sessionEmail = await SessionStore().readEmail();
+    bootstrapSession = (email: await SessionStore().readEmail());
   } catch (e, st) {
     // C7 allowlisted call site (CRASH_REPORTING_CALLSITES.md #1):
     // type + static message only — the store error can embed the
     // stored value, which is account data.
     CrashReporting.captureError(e,
         stackTrace: st, staticMessage: 'bootstrap session read failed');
-    sessionEmail = null;
+    // Let restore retry a failed read. A successful null read is final.
   }
-  // Round 60 — the two cache warms are independent disk reads (each
-  // bound to the same already-read session email), so they run in
-  // PARALLEL: pre-frame warm time is the max of the two reads, not
-  // their sum. The warm itself stays pre-frame on purpose — it is
-  // the snapshot-first paint mechanism (Round 16/19c): Home's first
-  // frame renders these values, so they must be in memory before
-  // runApp. Both warms never throw.
-  await Future.wait([
-    HomeDataCache.instance.warmFromDisk(currentEmail: sessionEmail),
-    // Round 19c — same warm for Quick Log: cold starts seed last-known
-    // categories / recents / count / membership instead of skeletons.
-    QuickLogCache.instance.warmFromDisk(currentEmail: sessionEmail),
-    // R70 fix pass (Vera F1 / Juno C1) — same account-bound warm for
-    // the historical health store: a blob owned by a different
-    // account is dropped here instead of seeding another account's
-    // all-time history + Daily Scores into this session.
-    HealthHistoryStore.instance.warmFromDisk(currentEmail: sessionEmail),
-    // Optimistic logging (Oct 27, 2026) — same account-bound warm
-    // for the log-entry outbox: entries staged locally but not yet
-    // pushed (including by a session the OS killed mid-push) are in
-    // memory before the first frame, ready to overlay the first
-    // pull and retry on the first sync trigger.
-    LogEntryOutbox.instance.warmFromDisk(currentEmail: sessionEmail),
-    // Workout sync (Nov 27, 2026) — same account-bound warm for
-    // the workout link/tombstone store: a previous account's
-    // links must never suppress or resurrect this account's
-    // workouts, and the tombstones must be in memory before the
-    // first capture can create entries.
-    WorkoutSyncStore.instance.warmFromDisk(currentEmail: sessionEmail),
-    // Background Health Sync (Dec 1, 2026) — same account-bound
-    // warm for the HC coverage store: the due-days pass reads
-    // its marks from memory, so they must be loaded (and
-    // owner-checked) before the first capture can run.
-    HcCoverageStore.instance.warmFromDisk(currentEmail: sessionEmail),
-    // Runs tool (Nov 29, 2026) — same account-bound warm for the
-    // local-only runs store: a previous account's imported runs
-    // must never surface in this session, and the tombstoned
-    // windows must be in memory before the first workout sync
-    // consults them.
-    RunStore.instance.warmFromDisk(currentEmail: sessionEmail),
-    // Water intake (Dec 5, 2026) — same account-bound warm for the
-    // local water store: a previous account's drinks and goal must
-    // never seed this session (Home's water row reads it on the
-    // first frame).
-    WaterStore.instance.warmFromDisk(currentEmail: sessionEmail),
-    // Home First-Paint package (Nov 24, 2026) — same account-bound
-    // warm for the Today Summary cache: its card seed reads memory
-    // only, so without this the disk blob could never paint on a
-    // cold start (PROFILE.md §1). The warm enforces the blob's
-    // ownerEmail stamp against the session account inside
-    // TodaySummaryCache.load — a foreign blob is wiped, never
-    // seeded.
-    TodaySummaryCache.instance.warmFromDisk(currentEmail: sessionEmail),
-    // Bandit cosmetics cold-start fix (Nov 29, 2026) — same
-    // account-bound warm for the cosmetics hydration blob: the
-    // equipped Bandit/chair/book look from the last adopted
-    // profile payload is seeded into CosmeticsService BEFORE the
-    // first frame, so a cold start paints the real look instead
-    // of the defaults while the profile pull is still in flight.
-    // Local read only, zero network; never throws.
-    CosmeticsService.instance.hydrateFromDisk(currentEmail: sessionEmail),
-  ]);
-  LaunchTrace.instance.mark(LaunchTrace.cachesWarmed);
-  // Dev-only app background override (Nov 19, 2026): load the
-  // persisted device-local hex into the background token BEFORE
-  // the first frame, so a device a dev re-skinned starts on the
-  // chosen color with no flash of the default. Local prefs only
-  // (SettingsStore) — never synced. Never throws: an unreadable
-  // store resolves to the shipped default.
-  try {
-    await AppBackgroundController.instance.load();
-  } catch (_) {
-    // Keep the default already in the token; the app must start
-    // identically without the override.
-  }
-  // Theme-mode package (Nov 27, 2026): load the persisted theme
-  // mode BEFORE the first frame, next to the background load
-  // above — a LIGHT/SYSTEM value stored before the Oct 2026
-  // disabling takes effect on this first launch, with the
-  // matching NotelColors palette already selected, so there is
-  // no dark flash. Never throws (the controller's load resolves
-  // unreadable stores to DARK, the shipped default).
-  try {
-    await ThemeModeController.instance.load();
-    // Analytics `theme` global (Juno enum ruling, Nov 28, 2026,
-    // §5): wire the provider only AFTER the stored preference has
-    // been read, so the key is omitted — never defaulted — before
-    // that read. The provider reads the controller's live mode,
-    // which the Settings Appearance picker keeps current through
-    // applyMode, so captures always carry the actual selection.
-    Analytics.themeProvider = () => ThemeModeController.instance.mode;
-  } catch (_) {
-    // Keep the dark default already in the tokens.
-  }
-  // Boundary migration (Nov 19, 2026 founder decision): load the
-  // persisted Tabs-day cutover BEFORE the first frame, next to
-  // the background load above and in the same pattern — every
-  // Tabs-day derivation in the app reads this singleton, so it
-  // must be settled before any of them runs. On first load under
-  // the new build it stamps the first midnight strictly after
-  // now (the seam: instants before it keep the legacy 04:00 rule,
-  // from it on the Tabs day is the calendar day). Never throws;
-  // a failure leaves the legacy derivation, exactly the pre-
-  // migration behavior.
-  try {
-    await TabsDayBoundary.instance.load();
-  } catch (_) {
-    // Keep the uninitialized (legacy) derivation; the app must
-    // start identically without the cutover.
-  }
-  // PostHog analytics bootstrap (Nov 28, 2026; Juno ruling §5):
-  // read the stored Settings → Privacy "Usage analytics"
-  // preference (default ON) and hand it to the wrapper BEFORE the
-  // first frame. The SDK inside starts opted-out and opts in only
-  // from this read; in default builds (no POSTHOG_ENABLED /
-  // POSTHOG_API_KEY dart-defines) the bootstrap is a no-op and the
-  // SDK never initialises. Never throws: analytics must never
-  // block or break app start.
-  try {
-    final usageEnabled = await SettingsStore().getUsageAnalyticsEnabled();
-    await Analytics.bootstrap(usageEnabled: usageEnabled);
-  } catch (_) {
-    // App start continues identically without analytics.
-  }
+  final sessionEmail = bootstrapSession?.email;
+  // Account-bound caches warm before the first frame. Independent
+  // local settings and bounded Firebase startup share that wait.
+  await runBootstrapBatch(
+    initializeFirebase: PushBootstrap.initialize,
+    firebaseAvailable: () => PushBootstrap.isAvailable,
+    activateAppCheck: AppCheckService.activate,
+    warm: () async {
+      await Future.wait([
+        HomeDataCache.instance.warmFromDisk(currentEmail: sessionEmail),
+        HeartDataCache.instance.warmFromDisk(currentEmail: sessionEmail),
+        // Round 19c — same warm for Quick Log: cold starts seed last-known
+        // categories / recents / count / membership instead of skeletons.
+        QuickLogCache.instance.warmFromDisk(currentEmail: sessionEmail),
+        // R70 fix pass (Vera F1 / Juno C1) — same account-bound warm for
+        // the historical health store: a blob owned by a different
+        // account is dropped here instead of seeding another account's
+        // all-time history + Daily Scores into this session.
+        HealthHistoryStore.instance.warmFromDisk(currentEmail: sessionEmail),
+        // Optimistic logging (Oct 27, 2026) — same account-bound warm
+        // for the log-entry outbox: entries staged locally but not yet
+        // pushed (including by a session the OS killed mid-push) are in
+        // memory before the first frame, ready to overlay the first
+        // pull and retry on the first sync trigger.
+        LogEntryOutbox.instance.warmFromDisk(currentEmail: sessionEmail),
+        // Workout sync (Nov 27, 2026) — same account-bound warm for
+        // the workout link/tombstone store: a previous account's
+        // links must never suppress or resurrect this account's
+        // workouts, and the tombstones must be in memory before the
+        // first capture can create entries.
+        WorkoutSyncStore.instance.warmFromDisk(currentEmail: sessionEmail),
+        // Background Health Sync (Dec 1, 2026) — same account-bound
+        // warm for the HC coverage store: the due-days pass reads
+        // its marks from memory, so they must be loaded (and
+        // owner-checked) before the first capture can run.
+        HcCoverageStore.instance.warmFromDisk(currentEmail: sessionEmail),
+        // Runs tool (Nov 29, 2026) — same account-bound warm for the
+        // local-only runs store: a previous account's imported runs
+        // must never surface in this session, and the tombstoned
+        // windows must be in memory before the first workout sync
+        // consults them.
+        RunStore.instance.warmFromDisk(currentEmail: sessionEmail),
+        // Water intake (Dec 5, 2026) — same account-bound warm for the
+        // local water store: a previous account's drinks and goal must
+        // never seed this session (Home's water row reads it on the
+        // first frame).
+        WaterStore.instance.warmFromDisk(currentEmail: sessionEmail),
+        // Home First-Paint package (Nov 24, 2026) — same account-bound
+        // warm for the Today Summary cache: its card seed reads memory
+        // only, so without this the disk blob could never paint on a
+        // cold start (PROFILE.md §1). The warm enforces the blob's
+        // ownerEmail stamp against the session account inside
+        // TodaySummaryCache.load — a foreign blob is wiped, never
+        // seeded.
+        TodaySummaryCache.instance.warmFromDisk(currentEmail: sessionEmail),
+        // Bandit cosmetics cold-start fix (Nov 29, 2026) — same
+        // account-bound warm for the cosmetics hydration blob: the
+        // equipped Bandit/chair/book look from the last adopted
+        // profile payload is seeded into CosmeticsService BEFORE the
+        // first frame, so a cold start paints the real look instead
+        // of the defaults while the profile pull is still in flight.
+        // Local read only, zero network; never throws.
+        CosmeticsService.instance.hydrateFromDisk(currentEmail: sessionEmail),
+      ]);
+      LaunchTrace.instance.mark(LaunchTrace.cachesWarmed);
+    },
+    load: [
+      () async {
+        // Dev-only app background override (Nov 19, 2026): load the
+        // persisted device-local hex into the background token BEFORE
+        // the first frame, so a device a dev re-skinned starts on the
+        // chosen color with no flash of the default. Local prefs only
+        // (SettingsStore) — never synced. Never throws: an unreadable
+        // store resolves to the shipped default.
+        try {
+          await AppBackgroundController.instance.load();
+        } catch (_) {
+          // Keep the default already in the token; the app must start
+          // identically without the override.
+        }
+      },
+      () async {
+        // Theme-mode package (Nov 27, 2026): load the persisted theme
+        // mode BEFORE the first frame, next to the background load
+        // above — a LIGHT/SYSTEM value stored before the Oct 2026
+        // disabling takes effect on this first launch, with the
+        // matching NotelColors palette already selected, so there is
+        // no dark flash. Never throws (the controller's load resolves
+        // unreadable stores to DARK, the shipped default).
+        try {
+          await ThemeModeController.instance.load();
+          // Analytics `theme` global (Juno enum ruling, Nov 28, 2026,
+          // §5): wire the provider only AFTER the stored preference has
+          // been read, so the key is omitted — never defaulted — before
+          // that read. The provider reads the controller's live mode,
+          // which the Settings Appearance picker keeps current through
+          // applyMode, so captures always carry the actual selection.
+          Analytics.themeProvider = () => ThemeModeController.instance.mode;
+        } catch (_) {
+          // Keep the dark default already in the tokens.
+        }
+      },
+      () async {
+        // Boundary migration (Nov 19, 2026 founder decision): load the
+        // persisted Tabs-day cutover BEFORE the first frame, next to
+        // the background load above and in the same pattern — every
+        // Tabs-day derivation in the app reads this singleton, so it
+        // must be settled before any of them runs. On first load under
+        // the new build it stamps the first midnight strictly after
+        // now (the seam: instants before it keep the legacy 04:00 rule,
+        // from it on the Tabs day is the calendar day). Never throws;
+        // a failure leaves the legacy derivation, exactly the pre-
+        // migration behavior.
+        try {
+          await TabsDayBoundary.instance.load();
+        } catch (_) {
+          // Keep the uninitialized (legacy) derivation; the app must
+          // start identically without the cutover.
+        }
+      },
+      () async {
+        // PostHog analytics bootstrap (Nov 28, 2026; Juno ruling §5):
+        // read the stored Settings → Privacy "Usage analytics"
+        // preference (default ON) and hand it to the wrapper BEFORE the
+        // first frame. The SDK inside starts opted-out and opts in only
+        // from this read; in default builds (no POSTHOG_ENABLED /
+        // POSTHOG_API_KEY dart-defines) the bootstrap is a no-op and the
+        // SDK never initialises. Never throws: analytics must never
+        // block or break app start.
+        try {
+          final usageEnabled = await SettingsStore().getUsageAnalyticsEnabled();
+          await Analytics.bootstrap(usageEnabled: usageEnabled);
+        } catch (_) {
+          // App start continues identically without analytics.
+        }
+      },
+    ],
+  );
   // V-1 correction — the ONE app-level notification bootstrap:
   // plugin.initialize for the foreground isolate happens here,
   // once, with the dispatching response callback (score payloads
@@ -315,7 +314,7 @@ Future<void> _bootstrap() async {
   DailyScoreRefreshOwner.instance.onRefreshed = () {
     unawaited(WearCompanionSync.instance.pushToday());
   };
-  runApp(const TabsLabApp());
+  runApp(TabsLabApp(bootstrapSession: bootstrapSession));
   LaunchTrace.instance.mark(LaunchTrace.runAppCalled);
   unawaited(WearCompanionSync.instance.pushToday());
   WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -346,7 +345,14 @@ class TabsLabApp extends StatefulWidget {
   /// bootstrap loads before the first frame.
   final ThemeModeController? themeModeController;
 
-  const TabsLabApp({super.key, this.weatherApi, this.themeModeController});
+  final ({String? email})? bootstrapSession;
+
+  const TabsLabApp({
+    super.key,
+    this.weatherApi,
+    this.themeModeController,
+    this.bootstrapSession,
+  });
 
   @override
   State<TabsLabApp> createState() => _TabsLabAppState();
@@ -627,15 +633,16 @@ class _TabsLabAppState extends State<TabsLabApp>
             ),
         ],
       ),
-      home: AppFlow(weatherApi: widget.weatherApi ?? sharedWeatherApiClient),
+      home: AppFlow(
+        weatherApi: widget.weatherApi ?? sharedWeatherApiClient,
+        bootstrapSession: widget.bootstrapSession,
+      ),
     );
   }
 }
 
-/// Round 5 app flow: the opening splash runs its own 3900ms timeline
-/// (logo bloom, ECG trace, spin-return, fade-out — see SplashScreen),
-/// then a 550ms exit (slide-up, easeInCubic, no fade) reveals the
-/// welcome screen underneath.
+/// The opening splash covers the landing stage during session restore,
+/// then reveals it with a 550 ms slide-up.
 /// Welcome Register -> login screen in register mode;
 /// welcome Log In -> login screen in login mode; login back -> welcome.
 /// Login "Log In" performs REAL authentication against
@@ -688,10 +695,14 @@ class AppFlow extends StatefulWidget {
   /// iOS only; on Android nothing is ever created.
   final RevenueCatService? revenueCatService;
 
+  /// An already-resolved bootstrap read, including a missing email.
+  final ({String? email})? bootstrapSession;
+
   const AppFlow(
       {super.key,
       this.authApi,
       this.sessionStore,
+      this.bootstrapSession,
       this.weatherApi,
       this.locationService,
       this.healthConnectService,
@@ -714,15 +725,19 @@ enum _VerifyOrigin { register, login, restore, preAccountRegister }
 
 class _AppFlowState extends State<AppFlow>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
-  // Opening splash replacement (Dec 1, 2026): the splash runs its
-  // own 3900ms internal timeline (see SplashScreen), then this exit
-  // sweep slides the emptied splash up and off.
-  static const _splashDismissMs = 3900;
+  static const _splashMinimum = Duration(milliseconds: 600);
+  static const _splashCap = Duration(milliseconds: 3900);
   static const _exitMs = 550;
 
   late final AnimationController _exitController;
   late final Animation<double> _exit;
   bool _splashVisible = true;
+  bool _splashMinimumElapsed = false;
+  bool _restoreResolved = false;
+  bool _landingFrameRendered = false;
+  bool _splashExiting = false;
+  Timer? _splashMinimumTimer;
+  Timer? _splashCapTimer;
   _FlowStage _stage = _FlowStage.welcome;
   bool _loginIsRegister = true;
   String? _loggedInEmail;
@@ -1027,9 +1042,9 @@ class _AppFlowState extends State<AppFlow>
   // independent of each other, so they run in parallel inside
   // the gate (sequential sum → parallel max).
   Future<({bool hasState, OnboardingStep? resumeStep})>
-      _readOnboardingGate() async {
+      _readOnboardingGate({bool? knownState}) async {
     try {
-      final hasState = await _onboardingStore.hasAnyState();
+      final hasState = knownState ?? await _onboardingStore.hasAnyState();
       if (!hasState) return (hasState: false, resumeStep: null);
       final flags = await Future.wait([
         _onboardingStore.getHasConsented(),
@@ -1119,7 +1134,10 @@ class _AppFlowState extends State<AppFlow>
       // onboarding gate. Session validation remains exactly what
       // Round 31 made it: stored-session PRESENCE only, no network
       // round-trip at launch, ever.
-      final email = await _readEmailOrNull();
+      final bootstrapSession = widget.bootstrapSession;
+      final email = bootstrapSession == null
+          ? await _readEmailOrNull()
+          : bootstrapSession.email;
       // Phase 1 item 6 (F2): bind the lean-test store's owner from
       // the restored session BEFORE any home landing can load,
       // retry, or serve a lean session. The binding is
@@ -1147,8 +1165,8 @@ class _AppFlowState extends State<AppFlow>
       // otherwise masquerade as Round 32 state and drop a legacy
       // session into onboarding. A null email makes the claim a
       // no-op (the house fail-open pattern).
-      final hadStateBeforeClaim = await _onboardingStore.hasAnyState();
-      await _onboardingStore.clearIfOwnerMismatch(email);
+      final claim = await _onboardingStore.claimForRestore(email);
+      final hadStateBeforeClaim = claim.hadState;
       // Lab (streak screen package, Nov 4, 2026): same restore-claim
       // enforcement for the local streak record. UNAWAITED, like
       // every other cache claim: the claim stamp and any in-memory
@@ -1189,9 +1207,10 @@ class _AppFlowState extends State<AppFlow>
       // verify stage. Absent/null (every legacy session) and a
       // throwing read both pass through as verified.
       final storedVerified = await _readEmailVerifiedOrNull();
-      final gate = await _readOnboardingGate();
       final hasState = hadStateBeforeClaim;
-      final resumeStep = hadStateBeforeClaim ? gate.resumeStep : null;
+      final resumeStep = hasState
+          ? (await _readOnboardingGate(knownState: claim.hasState)).resumeStep
+          : null;
       // If the user already moved past welcome (or the widget is
       // gone), the restore has nothing to do.
       if (!mounted || _stage != _FlowStage.welcome) return;
@@ -2396,7 +2415,10 @@ class _AppFlowState extends State<AppFlow>
     _migraineController = widget.migraineController ??
         MigraineController.production(backend: _tabsBackend);
     unawaited(_initMigraine());
-    unawaited(_restoreSession());
+    unawaited(_restoreSession().whenComplete(() {
+      if (!mounted || _splashExiting) return;
+      setState(() => _restoreResolved = true);
+    }));
     // Daily Score background scoring (founder amendment #2) —
     // register the periodic WorkManager task and arm the
     // score-ready notification tap routing. Both are best-effort
@@ -2434,29 +2456,34 @@ class _AppFlowState extends State<AppFlow>
       parent: _exitController,
       curve: Curves.easeInCubic,
     );
-    // The splash's own 3900ms timeline runs first, then this exit
-    // sweep slides it up and off.
-    // Audit 6c (Oct 27, 2026) — reduced motion: skip the 550ms exit
-    // sweep entirely and remove the splash instantly at the same
-    // moment the sweep would have started (the central
-    // [animationsDisabled] gate; final state rendered instantly,
-    // matching StaggeredEntrance / SlidePageTransitionsBuilder).
-    Future.delayed(
-      const Duration(milliseconds: _splashDismissMs),
-      () {
-        if (!mounted) return;
-        if (animationsDisabled(context)) {
-          setState(() => _splashVisible = false);
-          _onOpeningFinished();
-          return;
-        }
-        _exitController.forward().whenComplete(() {
-          if (!mounted) return;
-          setState(() => _splashVisible = false);
-          _onOpeningFinished();
-        });
-      },
-    );
+    _splashMinimumTimer = Timer(_splashMinimum, () {
+      _splashMinimumElapsed = true;
+      _dismissSplashIfReady();
+    });
+    _splashCapTimer = Timer(_splashCap, _dismissSplash);
+  }
+
+  void _dismissSplashIfReady() {
+    if (_splashMinimumElapsed && _landingFrameRendered) _dismissSplash();
+  }
+
+  void _dismissSplash() {
+    if (!mounted || _splashExiting) return;
+    _splashExiting = true;
+    _splashMinimumTimer?.cancel();
+    _splashCapTimer?.cancel();
+
+    void finish() {
+      if (!mounted) return;
+      setState(() => _splashVisible = false);
+      _onOpeningFinished();
+    }
+
+    if (animationsDisabled(context)) {
+      finish();
+    } else {
+      _exitController.forward().whenComplete(finish);
+    }
   }
 
   /// The opening has finished and the Home screen is up
@@ -2845,12 +2872,23 @@ class _AppFlowState extends State<AppFlow>
     if (TabsBackend.onSessionExpired == _onSessionExpired) {
       TabsBackend.onSessionExpired = null;
     }
+    _splashMinimumTimer?.cancel();
+    _splashCapTimer?.cancel();
     _exitController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_restoreResolved && !_landingFrameRendered && !_splashExiting) {
+      // This build contains the restore's chosen landing stage. Wait
+      // for its frame to finish before starting the exit sweep.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _splashExiting) return;
+        _landingFrameRendered = true;
+        _dismissSplashIfReady();
+      });
+    }
     final screenHeight = MediaQuery.sizeOf(context).height;
     return Stack(
       children: [
@@ -2927,8 +2965,7 @@ class _AppFlowState extends State<AppFlow>
         if (_splashVisible && animationsDisabled(context))
           // Audit 6c — reduced motion: the splash renders plain, with
           // no exit-sweep Transform/Opacity wrappers applied; it is
-          // removed instantly when the 3900ms dismissal lands
-          // (initState).
+          // removed instantly when dismissal starts.
           const SplashScreen()
         else if (_splashVisible)
           AnimatedBuilder(

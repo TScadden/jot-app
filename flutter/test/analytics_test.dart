@@ -17,6 +17,19 @@ void main() {
 
   tearDown(Analytics.resetForTesting);
 
+  test('compiled-out production bootstrap skips the version provider',
+      () async {
+    var calls = 0;
+    await Analytics.bootstrap(
+      usageEnabled: true,
+      versionProvider: () async {
+        calls++;
+        return (version: '1.0', buildNumber: '1');
+      },
+    );
+    expect(calls, 0);
+  }, skip: Analytics.buildEnabled);
+
   group('wrapper schema + denylist validation', () {
     test('allowlisted event with enum property passes verbatim', () {
       final out = Analytics.validateProperties('screen_viewed', {
@@ -601,7 +614,9 @@ void main() {
       final offenders = <String>[];
       for (final entity in libDir.listSync(recursive: true)) {
         if (entity is! File || !entity.path.endsWith('.dart')) continue;
-        if (entity.path.endsWith('src/data/analytics.dart')) continue;
+        if (entity.path.replaceAll(r'\', '/').endsWith('src/data/analytics.dart')) {
+          continue;
+        }
         final text = entity.readAsStringSync();
         // The wrapper's own SDK calls live in analytics.dart. Any
         // Posthog().capture / Posthog().identify / captureException

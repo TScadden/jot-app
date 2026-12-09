@@ -483,9 +483,11 @@ class _HeartScreenState extends State<HeartScreen> {
   }
 
   Future<void> _init() async {
-    await _cache.clearIfOwnerMismatch(widget.email);
-    await _seriesStore.clearIfOwnerMismatch(widget.email);
-    await _detailStore.clearIfOwnerMismatch(widget.email);
+    await Future.wait([
+      _cache.clearIfOwnerMismatch(widget.email),
+      _seriesStore.clearIfOwnerMismatch(widget.email),
+      _detailStore.clearIfOwnerMismatch(widget.email),
+    ]);
     if (_data == null) {
       await _cache.warmFromDisk(currentEmail: widget.email);
     }
@@ -653,6 +655,15 @@ class _HeartScreenState extends State<HeartScreen> {
     if (connected) await _load(force: forceLoad);
   }
 
+  static const _pastDayWarmTimeout = Duration(milliseconds: 250);
+  Completer<void>? _disposeSignal;
+
+  @override
+  void dispose() {
+    _disposeSignal?.complete();
+    super.dispose();
+  }
+
   Future<void> _load({bool force = false}) async {
     // Heart store-first fix — capture the date at entry and apply
     // the result under THAT key. The old code re-evaluated the
@@ -697,15 +708,31 @@ class _HeartScreenState extends State<HeartScreen> {
     // with no read. Anything else with a series falls through
     // to the read below, which becomes a bounded DELTA read
     // off the series' watermark instead of a full-day read.
-    //
-    // The decision reads MEMORY only (peekDay): the store's
-    // disk→memory step is the warm's job (_init, and every
-    // capture), never this load's — a slow or wedged storage
-    // read must not gate the load (the _init doctrine). A load
-    // that runs before the warm lands behaves exactly like
-    // the pre-package screen, and its terminal persist
-    // populates the store for the next open.
+    final todayStr = _fmtDate(_now());
     var resolvedSeries = _seriesStore.peekDay(dateStr);
+    var joinedInFlight = false;
+    if (dateStr.compareTo(todayStr) < 0 &&
+        resolvedSeries?.complete != true &&
+        _detailStore.peekDay(dateStr)?.isFinal != true) {
+      final pending = [
+        ?_seriesStore.pendingWarm,
+        ?_detailStore.pendingWarm,
+      ];
+      if (pending.isNotEmpty) {
+        _inFlightDates.add(dateStr);
+        joinedInFlight = true;
+        final disposeSignal = _disposeSignal ??= Completer<void>();
+        await Future.any<void>([
+          Future.wait(pending),
+          disposeSignal.future,
+        ]).timeout(_pastDayWarmTimeout, onTimeout: () {});
+        if (!mounted) {
+          _inFlightDates.remove(dateStr);
+          return;
+        }
+        resolvedSeries = _seriesStore.peekDay(dateStr);
+      }
+    }
     // Past-Day Heart Read Truncation Fix (Dec 7, 2026): set
     // when the day's stored detail verdict is REFILLABLE —
     // its bundle paints as this load's seed, but the load
@@ -723,33 +750,20 @@ class _HeartScreenState extends State<HeartScreen> {
     // (paint from the store, delta sync behind it) and
     // finalizes when it rolls over.
     //
-    // The probes obey the doctrine above: memory first
-    // (peek), and a disk probe ONLY when the store is
-    // already warmed AND the date is index-known — i.e. only
-    // on IO the warm already proved, so a slow or wedged
-    // storage layer can never gate this load. An unwarmed
-    // store or an unknown date falls straight through to
-    // the shipped read path with its timing unchanged; the
-    // warm-upgrade re-seed paints the bundle when the warm
-    // lands, and the load's own terminal finalizes the day.
-    if (dateStr != _fmtDate(_now())) {
+    // Probe memory first and disk only for an index-known date whose
+    // warm has finished. A wedged eager day read can leave the index
+    // populated, so probing that store after timeout could block again.
+    // Keep the in-flight claim until the live load or a local return.
+    if (dateStr != todayStr) {
       var detail = _detailStore.peekDay(dateStr);
-      // The disk probes await, so a date they engage joins
-      // the in-flight set first: the spinner strip keeps its
-      // timing and a concurrent load for this date joins at
-      // the entry check above. [joinedInFlight] tracks the
-      // join so every exit hands the set back correctly: the
-      // local paints and the complete-series branch remove
-      // it (they return without a read); a fall-through to
-      // the read path leaves it in, and the read path owns
-      // it from there (its own add is a no-op) and removes
-      // it at its terminal, exactly as before this package.
-      var joinedInFlight = false;
       if (resolvedSeries == null &&
           _seriesStore.isWarmed &&
+          _seriesStore.pendingWarm == null &&
           _seriesStore.hasDay(dateStr)) {
-        _inFlightDates.add(dateStr);
-        joinedInFlight = true;
+        if (!joinedInFlight) {
+          _inFlightDates.add(dateStr);
+          joinedInFlight = true;
+        }
         try {
           resolvedSeries = await _seriesStore.readDay(dateStr);
         } catch (_) {
@@ -759,6 +773,7 @@ class _HeartScreenState extends State<HeartScreen> {
       if ((resolvedSeries == null || !resolvedSeries.complete) &&
           detail == null &&
           _detailStore.isWarmed &&
+          _detailStore.pendingWarm == null &&
           _detailStore.hasVerdict(dateStr)) {
         if (!joinedInFlight) {
           _inFlightDates.add(dateStr);

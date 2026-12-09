@@ -268,6 +268,7 @@ class HeartDayDetailStore {
     _knownDates.clear();
     _ownerEmail = null;
     _warmed = false;
+    _pendingWarm = null;
     _writeChain = Future.value();
     _clock = DateTime.now;
   }
@@ -297,9 +298,13 @@ class HeartDayDetailStore {
   final Set<String> _knownDates = {};
   String? _ownerEmail;
   bool _warmed = false;
+  Future<void>? _pendingWarm;
   Future<void> _writeChain = Future.value();
 
   bool get isWarmed => _warmed;
+
+  /// A warm can still be loading the index after isWarmed becomes true.
+  Future<void>? get pendingWarm => _pendingWarm;
   String? get ownerEmail => _ownerEmail;
 
   static String? _normEmail(String? email) {
@@ -545,6 +550,16 @@ class HeartDayDetailStore {
   Future<void> warmFromDisk({String? currentEmail}) async {
     if (_warmed) return;
     _warmed = true;
+    final pending = _loadIndex(currentEmail);
+    _pendingWarm = pending;
+    try {
+      await pending;
+    } finally {
+      if (identical(_pendingWarm, pending)) _pendingWarm = null;
+    }
+  }
+
+  Future<void> _loadIndex(String? currentEmail) async {
     final email = _normEmail(currentEmail);
     try {
       final raw = await _readIndexFile();
