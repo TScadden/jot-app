@@ -96,7 +96,162 @@ class WatchViewStateTest {
         assertEquals("0", WatchViewState.from(zeroes, now).spikesText)
         assertEquals(0L, zeroes?.scoreComputedAtMs)
         assertNull(TodayPayload.parse(required - "generatedAtMs"))
-        assertNull(TodayPayload.parse(required + ("v" to 2)))
+        // Schema v2 is accepted from the v2 package on; unknown versions are not.
+        assertNull(TodayPayload.parse(required + ("v" to 3)))
+    }
+
+    // ---- Schema v2: dayState (founder data rule, Dec 9, 2026) ----
+    // pending = inputs still arriving / not yet pulled (WAITING);
+    // finalData = pull complete, score stands; finalNoData = pull
+    // complete, day genuinely empty (SETTLED empty, never waiting).
+
+    private fun v2Fields(
+        dayState: String?,
+        score: Int? = 86,
+        spikes: Int? = 3,
+        date: String = "2026-12-07",
+        generatedAtMs: Long = payload.generatedAtMs,
+    ): Map<String, Any?> = buildMap {
+        put("v", 2)
+        put("date", date)
+        put("generatedAtMs", generatedAtMs)
+        if (score != null) put("score", score)
+        if (spikes != null) put("spikes", spikes)
+        if (dayState != null) put("dayState", dayState)
+    }
+
+    @Test
+    fun `V2 finalData carries the day state and shows the score`() {
+        val parsed = TodayPayload.parse(v2Fields("finalData"))
+
+        assertNotNull(parsed)
+        assertEquals(DayState.FINAL_DATA, parsed?.dayState)
+        val state = WatchViewState.from(parsed, now)
+        assertEquals(PayloadStatus.LIVE, state.status)
+        assertEquals(DayState.FINAL_DATA, state.dayState)
+        assertEquals("86", state.scoreText)
+        assertEquals("3", state.spikesText)
+        assertFalse(state.isSettledEmpty)
+        assertEquals(ScoreArcMode.SWEEP, state.scoreArcMode)
+    }
+
+    @Test
+    fun `V2 pending hides even a carried score and keeps the waiting treatment`() {
+        // The founder rule is no score before the pull: a pending payload
+        // must render waiting even if a score value rides along.
+        val parsed = TodayPayload.parse(v2Fields("pending"))
+
+        assertEquals(DayState.PENDING, parsed?.dayState)
+        val state = WatchViewState.from(parsed, now)
+        assertEquals("––", state.scoreText)
+        assertNull(state.score)
+        // Spikes are the phone's count and still render as sent.
+        assertEquals("3", state.spikesText)
+        assertFalse(state.isSettledEmpty)
+        assertEquals(ScoreArcMode.FAINT_TRACK, state.scoreArcMode)
+        assertNull(ringSweepDegrees(state.score))
+    }
+
+    @Test
+    fun `V2 finalNoData is settled empty and never presents a number`() {
+        val parsed = TodayPayload.parse(v2Fields("finalNoData", score = null, spikes = 0))
+
+        assertEquals(DayState.FINAL_NO_DATA, parsed?.dayState)
+        val state = WatchViewState.from(parsed, now)
+        assertEquals("––", state.scoreText)
+        assertTrue(state.isSettledEmpty)
+        assertEquals(ScoreArcMode.SETTLED_TRACK, state.scoreArcMode)
+        assertNull(ringSweepDegrees(state.score))
+    }
+
+    @Test
+    fun `V2 finalNoData suppresses a stray carried score`() {
+        val parsed = TodayPayload.parse(v2Fields("finalNoData", score = 86))
+
+        val state = WatchViewState.from(parsed, now)
+        assertEquals("––", state.scoreText)
+        assertNull(state.score)
+        assertTrue(state.isSettledEmpty)
+    }
+
+    @Test
+    fun `V2 settled empty is visually distinct from pending while both show the placeholder`() {
+        val pending = WatchViewState.from(TodayPayload.parse(v2Fields("pending", score = null)), now)
+        val settled = WatchViewState.from(
+            TodayPayload.parse(v2Fields("finalNoData", score = null)), now,
+        )
+
+        assertEquals("––", pending.scoreText)
+        assertEquals("––", settled.scoreText)
+        assertFalse(pending.isSettledEmpty)
+        assertTrue(settled.isSettledEmpty)
+        assertEquals(ScoreArcMode.FAINT_TRACK, pending.scoreArcMode)
+        assertEquals(ScoreArcMode.SETTLED_TRACK, settled.scoreArcMode)
+    }
+
+    @Test
+    fun `V1 fallback maps score presence to finalData and absence to pending`() {
+        val withScore = TodayPayload.parse(
+            mapOf(
+                "v" to 1, "date" to "2026-12-07",
+                "generatedAtMs" to payload.generatedAtMs, "score" to 86, "spikes" to 3,
+            ),
+        )
+        val withoutScore = TodayPayload.parse(
+            mapOf("v" to 1, "date" to "2026-12-07", "generatedAtMs" to payload.generatedAtMs),
+        )
+
+        assertEquals(DayState.FINAL_DATA, withScore?.dayState)
+        assertEquals("86", WatchViewState.from(withScore, now).scoreText)
+        assertEquals(DayState.PENDING, withoutScore?.dayState)
+        assertEquals("––", WatchViewState.from(withoutScore, now).scoreText)
+        assertFalse(WatchViewState.from(withoutScore, now).isSettledEmpty)
+    }
+
+    @Test
+    fun `V2 missing or unknown dayState falls back by score presence`() {
+        val missingWithScore = TodayPayload.parse(v2Fields(null))
+        val missingNoScore = TodayPayload.parse(v2Fields(null, score = null))
+        val unknownWithScore = TodayPayload.parse(v2Fields("bogus"))
+        val unknownNoScore = TodayPayload.parse(v2Fields("bogus", score = null))
+
+        assertEquals(DayState.FINAL_DATA, missingWithScore?.dayState)
+        assertEquals(DayState.PENDING, missingNoScore?.dayState)
+        assertEquals(DayState.FINAL_DATA, unknownWithScore?.dayState)
+        assertEquals(DayState.PENDING, unknownNoScore?.dayState)
+    }
+
+    @Test
+    fun `V2 wrong day blanks score and spikes for every day state`() {
+        for (dayState in listOf("pending", "finalData", "finalNoData")) {
+            val parsed = TodayPayload.parse(v2Fields(dayState, date = "2026-12-06"))
+            val state = WatchViewState.from(parsed, now)
+
+            assertEquals(dayState, PayloadStatus.WRONG_DAY, state.status)
+            assertEquals(dayState, "––", state.scoreText)
+            assertEquals(dayState, "––", state.spikesText)
+            assertFalse(dayState, state.isSettledEmpty)
+            assertEquals(dayState, ScoreArcMode.FAINT_TRACK, state.scoreArcMode)
+        }
+    }
+
+    @Test
+    fun `V2 stale finalData keeps the score and stale finalNoData stays settled`() {
+        val staleAt = now.minusHours(4).toInstant().toEpochMilli()
+
+        val dataState = WatchViewState.from(
+            TodayPayload.parse(v2Fields("finalData", generatedAtMs = staleAt)), now,
+        )
+        assertEquals(PayloadStatus.STALE_TODAY, dataState.status)
+        assertEquals("86", dataState.scoreText)
+        assertFalse(dataState.isSettledEmpty)
+
+        val emptyState = WatchViewState.from(
+            TodayPayload.parse(v2Fields("finalNoData", score = null, generatedAtMs = staleAt)), now,
+        )
+        assertEquals(PayloadStatus.STALE_TODAY, emptyState.status)
+        assertEquals("––", emptyState.scoreText)
+        assertTrue(emptyState.isSettledEmpty)
     }
 
     @Test
