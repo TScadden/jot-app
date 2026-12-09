@@ -350,7 +350,7 @@ void main() {
 
     testWidgets(
         'T4a (Dec 4, 2026 shape): the day read runs through the '
-        'chunked range reader — 12 windows over the exact local '
+        'chunked range reader — 24 windows over the exact local '
         'day — and renders', (tester) async {
       final today = DateTime.now();
       final store = await _seededStore(_FakeKv(), const []);
@@ -367,16 +367,20 @@ void main() {
 
       // The single-day read is no longer this path's read at
       // all (the F4 retry is retired with it): the day arrived
-      // as 12 sequential 2-hour windows covering exactly the
-      // local day [midnight, next midnight).
+      // as 24 sequential 1-hour windows covering exactly the
+      // local day [midnight, next midnight). Today slices at
+      // one hour because its load runs to completion since
+      // the Dec 8, 2026 today-truncation fix — the same
+      // slicing past-day completion reads have used since
+      // Diagnosis 2 (cf. T4c's 72 calls).
       expect(hc.readDates, isEmpty);
-      expect(hc.rangeArgs, hasLength(12));
+      expect(hc.rangeArgs, hasLength(24));
       final dayStart = DateTime(today.year, today.month, today.day);
       final dayEnd = DateTime(today.year, today.month, today.day + 1);
       expect(hc.rangeArgs.first,
           (dayStart.millisecondsSinceEpoch,
               dayStart.millisecondsSinceEpoch +
-                  const Duration(hours: 2).inMilliseconds));
+                  const Duration(hours: 1).inMilliseconds));
       expect(hc.rangeArgs.last.$2, dayEnd.millisecondsSinceEpoch);
       expect(find.text(heartChartSummaryOnlyMessage), findsNothing);
       expect(find.text('Peak 108 bpm'), findsOneWidget);
@@ -471,7 +475,10 @@ void main() {
 
       await pumpHeart(tester, hc: hc, store: store, initialDate: today);
 
-      expect(hc.rangeArgs, hasLength(12));
+      // 24 windows (today's completion slicing, Dec 8, 2026),
+      // each read exactly once — a clean empty outcome never
+      // retries.
+      expect(hc.rangeArgs, hasLength(24));
       expect(find.text(heartNoReadingsTitle), findsOneWidget);
     });
   });

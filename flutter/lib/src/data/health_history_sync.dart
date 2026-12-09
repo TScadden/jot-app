@@ -1596,11 +1596,12 @@ class HealthHistorySync {
               day: day,
               budget: spikeSummaryDayBudget,
               clock: _now,
-              // The per-window bound is the reader's 12 s in
-              // production; a test's injected shorter read bound
-              // wins so a wedged-window test does not wait the
-              // production 12 s per window (the old leg's
-              // boundedRead contract, carried over).
+              // The per-window bound is the reader's 30 s in
+              // production (aligned past the native deadline,
+              // Dec 8, 2026); a test's injected shorter read
+              // bound wins so a wedged-window test does not
+              // wait the production 30 s per window (the old
+              // leg's boundedRead contract, carried over).
               windowTimeout: _readTimeout <
                       HealthConnectService.chunkedWindowTimeout
                   ? _readTimeout

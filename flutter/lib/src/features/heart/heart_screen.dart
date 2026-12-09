@@ -960,10 +960,23 @@ class _HeartScreenState extends State<HeartScreen> {
         // runs to completion — full reads and delta reads
         // alike — because its terminal outcome is the day's
         // finalization verdict, and a budget-cut verdict
-        // would freeze a subset as the day's truth. Today's
-        // read keeps the budget: its data is still arriving
-        // and nothing finalizes today.
-        runToCompletion: dateStr != _fmtDate(_now()),
+        // would freeze a subset as the day's truth.
+        //
+        // Heart today-truncation fix (Dec 8, 2026): TODAY's
+        // read runs to completion too. The Dec 7 carve-out
+        // ("today keeps the budget: its data is still
+        // arriving and nothing finalizes today") confused
+        // finalizing with applying: tonight a budgeted today
+        // read landed slice 0 only, and the terminal apply
+        // below froze that subset as the day (chart to
+        // 02:00, Awake "--", "Synced 34 min ago" overhead).
+        // Today still never FINALIZES — the past-day
+        // finalization branch below stays past-only — but
+        // its read attempts the whole span before the
+        // terminal apply, exactly like a past day's.
+        // Progressive paint is unchanged: the progress
+        // callback below fires per landed window throughout.
+        runToCompletion: true,
         onProgress: (accumulated, ledger) {
           if (!mounted) return;
           // While a refillable day's stored bundle is on
@@ -1091,6 +1104,14 @@ class _HeartScreenState extends State<HeartScreen> {
         raw,
         ownerEmail: widget.email,
         succeeded: countsAsSync,
+        // Heart today-truncation fix (Dec 8, 2026): TODAY's
+        // terminal apply union-merges over the cached series
+        // — the merge the progress path above already
+        // performs per window — so a thinner partial can
+        // never replace a fuller cached today. A past day's
+        // apply keeps replace semantics: its raw is already
+        // the authoritative series merged over the store.
+        mergeOverCached: dateStr == _fmtDate(_now()),
       );
       if (countsAsSync) unawaited(_cache.persist());
       // Heart Instant Load (Dec 6, 2026) — persist what this

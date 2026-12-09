@@ -168,8 +168,17 @@ class HeartDataCache {
   /// re-stamped. This guard lives here, not only in callers, so
   /// every apply caller is protected. A clean empty apply on a date
   /// with nothing (or only an empty series) cached is unchanged.
+  ///
+  /// [mergeOverCached] (Dec 8, 2026) extends that protection to
+  /// NON-empty partial overwrites: the stored series becomes the
+  /// per-timestamp union of the cached and incoming series, so a
+  /// thinner partial can never replace a fuller cached series.
+  /// The Heart screen passes it for today's terminal apply only.
   HeartDayData apply(String dateStr, List<HrSample> raw,
-      {DateTime? now, String? ownerEmail, bool succeeded = true}) {
+      {DateTime? now,
+      String? ownerEmail,
+      bool succeeded = true,
+      bool mergeOverCached = false}) {
     final valid = validHrSamples(raw);
     final cachedSeries = _byDate[dateStr];
     if (valid.isEmpty && cachedSeries != null && cachedSeries.isNotEmpty) {
@@ -184,12 +193,34 @@ class HeartDataCache {
       // in the cache, not in callers remembering to skip persist().
       return HeartDayData.fromSamples(valid);
     }
-    _byDate[dateStr] = valid;
+    // Heart today-truncation fix (Dec 8, 2026) — union-merge
+    // applies: with [mergeOverCached] the stored series is the
+    // per-timestamp union of the cached series and the incoming
+    // one, the incoming sample winning per timestamp — the same
+    // merge the Heart screen's progress path and the day-series
+    // store's mergeDay already perform. The B-01 guard above
+    // refuses only EMPTY overwrites; tonight a NON-empty
+    // slice-0 partial replaced a fuller cached today wholesale
+    // and the screen rendered the subset as the day. The
+    // screen's terminal apply passes this for today only;
+    // every other caller keeps replace semantics (Home's
+    // write-through applies clean — complete — reads, where
+    // replace is the correct verdict).
+    var stored = valid;
+    if (mergeOverCached && cachedSeries != null && cachedSeries.isNotEmpty) {
+      final byTime = <int, HrSample>{
+        for (final s in cachedSeries) s.timeMs: s,
+        for (final s in valid) s.timeMs: s,
+      };
+      stored = byTime.values.toList()
+        ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
+    }
+    _byDate[dateStr] = stored;
     _diskDateStr = dateStr;
     _lastSyncAt = now ?? DateTime.now();
     _fetchedAtByDate[dateStr] = _lastSyncAt!;
     bindToAccount(ownerEmail);
-    return HeartDayData.fromSamples(valid);
+    return HeartDayData.fromSamples(stored);
   }
 
   /// Persists the most recently applied date's series + sync time.
