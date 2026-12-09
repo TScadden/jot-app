@@ -94,10 +94,18 @@ TabsBackend _gatedBackend(Completer<void> gate, FakeSessionStore session) {
   return TabsBackend(client: client, sessionStore: session);
 }
 
+class _EmailGatedSession extends FakeSessionStore {
+  final emailRead = Completer<String?>();
+
+  @override
+  Future<String?> readEmail() => emailRead.future;
+}
+
 Widget _cardHost({
   required TabsBackend backend,
   required TodaySummaryCache cache,
   required FakeSessionStore session,
+  ({String? email})? account,
 }) {
   return MaterialApp(
     home: Scaffold(
@@ -107,6 +115,7 @@ Widget _cardHost({
           planStore: _planStoreWith(_Mem()),
           summaryCache: cache,
           sessionStore: session,
+          account: account,
         ),
       ),
     ),
@@ -225,6 +234,31 @@ void main() {
           reason: 'warmed seed paints the progress bar');
       gate.complete();
       await tester.pumpAndSettle();
+    });
+
+    testWidgets('Home account paints the seed while secure email is pending',
+        (tester) async {
+      final cache = _cacheWith(_Mem());
+      await cache.save(
+        email: 'a@x.com',
+        todayStr: _todayStr(),
+        plan: _seedPlan,
+        trends: const [],
+      );
+      final session = _EmailGatedSession()..token = 'tok-t1';
+      final pullGate = Completer<void>();
+      await tester.pumpWidget(_cardHost(
+        backend: _gatedBackend(pullGate, session),
+        cache: cache,
+        session: session,
+        account: (email: 'a@x.com'),
+      ));
+      final painted = find.text('SEEDED SUMMARY').evaluate().isNotEmpty;
+      session.emailRead.complete('a@x.com');
+      pullGate.complete();
+      await tester.pumpAndSettle();
+
+      expect(painted, isTrue);
     });
 
     test('warmFromDisk refuses a foreign account blob', () async {

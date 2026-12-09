@@ -4533,6 +4533,7 @@ class _HomeScreenState extends State<HomeScreen>
                     StaggeredEntrance(
                       index: 2,
                       child: TodaySummaryCard(
+                        account: (email: widget.email),
                         // Celebration-delay fix (Nov 23, 2026):
                         // the card shares Home's resolved backend
                         // (one sync-pull session — the pull caches
