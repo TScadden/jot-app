@@ -1,4 +1,9 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:tabs_lab/src/data/hc_availability.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
@@ -518,10 +523,20 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       );
       final fileName =
           days == -1 ? 'jot_metrics_alltime.csv' : 'jot_metrics_${days}d.csv';
-      final exportRes = await _readGuarded(
-        () => _hc.exportCsvFile(fileName: fileName, content: csv),
-      );
-      final ok = !exportRes.failed && (exportRes.value ?? false);
+      final bool ok;
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        // iOS: `exportCsvFile` is an Android-only bridge method
+        // (MediaStore Downloads + intent chooser) — the iOS bridge
+        // does not implement it. Hand the same CSV to the system
+        // share sheet instead (no read timeout: the sheet stays up
+        // as long as the user needs).
+        ok = await _shareCsvIos(fileName, csv);
+      } else {
+        final exportRes = await _readGuarded(
+          () => _hc.exportCsvFile(fileName: fileName, content: csv),
+        );
+        ok = !exportRes.failed && (exportRes.value ?? false);
+      }
       if (!mounted) return;
       if (!ok) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -545,6 +560,31 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       }
     } finally {
       if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  /// iOS CSV hand-off: writes [csv] to the temp directory and opens
+  /// the system share sheet on it. True when the sheet was shown.
+  Future<bool> _shareCsvIos(String fileName, String csv) async {
+    try {
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}${Platform.pathSeparator}$fileName');
+      await file.writeAsString(csv, flush: true);
+      if (!mounted) return false;
+      // iPad presents the sheet as a popover and needs an anchor.
+      final box = context.findRenderObject() as RenderBox?;
+      final origin = box != null && box.hasSize
+          ? box.localToGlobal(Offset.zero) & box.size
+          : null;
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(file.path, mimeType: 'text/csv')],
+          sharePositionOrigin: origin,
+        ),
+      );
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 

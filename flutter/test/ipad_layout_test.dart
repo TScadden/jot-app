@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -8,7 +9,14 @@ import 'package:tabs_lab/main.dart';
 import 'package:tabs_lab/src/data/auth_api.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
+import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
+import 'package:tabs_lab/src/data/labs_api.dart';
+import 'package:tabs_lab/src/data/labs_models.dart';
+import 'package:tabs_lab/src/data/migraine_attack_store.dart';
+import 'package:tabs_lab/src/data/migraine_controller.dart';
+import 'package:tabs_lab/src/data/migraine_notification.dart';
+import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/streak_engine.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
@@ -18,8 +26,15 @@ import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/home/streak_screen.dart';
 import 'package:tabs_lab/src/features/onboarding/welcome_screen.dart';
 import 'package:tabs_lab/src/features/settings/settings_screen.dart';
+import 'package:tabs_lab/src/features/shell/heart_sleep_mode.dart';
+import 'package:tabs_lab/src/features/shell/main_shell.dart';
+import 'package:tabs_lab/src/features/shell/nav_dock_solid.dart';
+import 'package:tabs_lab/src/features/shell/tablet_content_shell.dart';
 import 'package:tabs_lab/src/features/tools/body_info_screen.dart';
+import 'package:tabs_lab/src/features/tools/labs_screen.dart';
+import 'package:tabs_lab/src/features/tools/medications_screen.dart';
 import 'package:tabs_lab/src/features/tools/sleep_screen.dart';
+import 'package:tabs_lab/src/theme/notel_theme.dart';
 
 import 'test_helpers.dart';
 
@@ -231,6 +246,148 @@ SettingsStore _fakeSettingsStore(Map<String, String> map) =>
       write: (k, v) async => map[k] = v,
       delete: (k) async => map.remove(k),
     );
+
+// ── Tablet-shell pass (iOS Phase 1) ─────────────────────────────
+
+/// iOS Phase 1 — iPad layout pass. The app's top-level surfaces are
+/// pumped at iPad logical sizes (iPad Air 820x1180, iPad Pro 12.9"
+/// 1024x1366, both @2x) inside the same [TabletContentShell] the app
+/// wraps every route in (main.dart's MaterialApp builder), so the
+/// layouts under test are the ones an iPad user actually gets.
+///
+/// Fails on ANY framework exception (RenderFlex overflow included):
+/// exceptions are drained per surface so one bad surface cannot mask
+/// the rest, and the drained list is asserted empty. Also asserts
+/// the nav dock lies fully on-screen.
+///
+/// Coverage:
+/// - MainShell tabs: Home (+ scrolled), Tools, Quick Log, Heart,
+///   and Sleep (the heart slot's Sleep mode, pre-seeded in the mode
+///   store) — the real shell with the Health Connect / HealthKit
+///   bridge unavailable (the same harness text_scale_survival_test
+///   uses).
+/// - Medications, Labs and Settings are pushed routes (drawer /
+///   Tools tile / gear), not dock tabs; they are pumped standalone
+///   inside the tablet shell with the fakes their own suites use
+///   (light_backgrounds_sweep_test, labs_total_count_test).
+class _UnavailableHc extends HealthConnectService {
+  static const _snapshot = HcAvailability(
+    serviceAvailable: false,
+    grantedPermissions: {},
+    bridgeErrorCode: null,
+    stepsProbe: HcReadProbeOutcome.securityFailure,
+    persistedConnected: false,
+  );
+
+  @override
+  Future<HcAvailability> probeAvailability() async => _snapshot;
+
+  @override
+  Future<HcAvailability> probeGrantState() async => _snapshot;
+}
+
+class _FakeNotifier implements MigraineNotifier {
+  @override
+  Future<void> initialize() async {}
+  @override
+  Future<bool> showAttack(int elapsedMin) async => true;
+  @override
+  Future<void> cancel() async {}
+  @override
+  Future<bool> areNotificationsEnabled() async => true;
+  @override
+  Future<bool> launchMigrainePayload() async => false;
+}
+
+class _FakeGateway implements MigraineTrendsGateway {
+  @override
+  Future<bool> postEntry(QuickLogEntry entry) async => true;
+  @override
+  Future<String> resolveMigraineCategoryId() async => '7';
+  @override
+  Future<String> generateEntryId() async => '100';
+  @override
+  Future<bool?> entryExists(String entryId) async => true;
+}
+
+class _PullBackend extends TabsBackend {
+  _PullBackend({required this.pull}) : super(sessionStore: FakeSessionStore());
+  final Map<String, dynamic> pull;
+
+  @override
+  Future<Map<String, dynamic>?> fetchSyncPull() async => pull;
+
+  @override
+  Future<({bool isUnlimited, bool isAdmin})> fetchMembership() async =>
+      (isUnlimited: pull['isUnlimited'] == true, isAdmin: false);
+}
+
+class _FakeLabsApi extends LabsApi {
+  @override
+  Future<List<LabReportSummary>> listReports() async => [
+        const LabReportSummary(
+          id: 'r1',
+          drawDate: '2026-11-19',
+          reportedDate: null,
+          orderingClinician: null,
+          source: 'labcorp_pdf',
+          panelCount: 2,
+          resultCount: 23,
+          flaggedCount: 1,
+          panelNames: ['Comprehensive Metabolic Panel', 'Lipid Panel'],
+          includeInReports: true,
+          includeInFriendSharing: true,
+        ),
+      ];
+}
+
+MigraineController _testMigraineController() {
+  final map = <String, String>{};
+  return MigraineController(
+    store: MigraineAttackStore.withStorage(
+      read: (k) async => map[k],
+      write: (k, v) async => map[k] = v,
+      delete: (k) async => map.remove(k),
+    ),
+    notifier: _FakeNotifier(),
+    gateway: _FakeGateway(),
+  );
+}
+
+WeatherApiClient _testWeather() => WeatherApiClient(
+      client: MockClient((request) async {
+        if (request.url.host == 'ipinfo.io') {
+          return http.Response(
+            '{"city":"Orem","loc":"40.2969,-111.6946","country":"US"}',
+            200,
+          );
+        }
+        return http.Response('not found', 404);
+      }),
+    );
+
+SettingsStore _memSettingsStore() {
+  final map = <String, String>{SettingsStore.navBarStyleKey: 'solid'};
+  return SettingsStore.withStorage(
+    read: (k) async => map[k],
+    write: (k, v) async => map[k] = v,
+    delete: (k) async => map.remove(k),
+  );
+}
+
+HeartSleepModeStore _memModeStore() {
+  final map = <String, String>{};
+  return HeartSleepModeStore()
+    ..debugSetIO(
+      read: (key) async => map[key],
+      write: (key, value) async => map[key] = value,
+    );
+}
+
+const Map<String, Size> _ipadSizes = {
+  'iPad 820x1180': Size(820, 1180),
+  'iPad Pro 1024x1366': Size(1024, 1366),
+};
 
 // ── Tests ───────────────────────────────────────────────────────
 
@@ -528,5 +685,281 @@ void main() {
       expectNoException(tester);
       expect(find.text('Create Your Account'), findsOneWidget);
     });
+  });
+
+  _tabletShellPass();
+}
+
+/// iOS Phase 1 tablet-shell group: real MainShell tabs plus the
+/// pushed Medications / Labs / Settings routes, at 820x1180 and
+/// 1024x1366 @2x inside [TabletContentShell].
+void _tabletShellPass() {
+  group('tablet shell @2x', () {
+    setUp(mockHealthConnectUnavailable);
+    setUp(() {
+      final mem = <String, String>{};
+      HealthHistoryStore.instance.debugSetStore(
+        read: (k) async => mem[k],
+        write: (k, v) async => mem[k] = v,
+        delete: (k) async => mem.remove(k),
+      );
+      HealthHistoryStore.instance.debugReset();
+    });
+
+    Future<void> loadFonts(WidgetTester tester) async {
+      await tester.runAsync(() async {
+        final loader = FontLoader('Roboto');
+        loader.addFont(rootBundle.load('assets/fonts/Roboto-Regular.ttf'));
+        loader.addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf'));
+        await loader.load();
+      });
+    }
+
+    void setIpad(WidgetTester tester, Size logical) {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      tester.view.devicePixelRatio = 2.0;
+      tester.view.physicalSize = logical * 2.0;
+      // iPad status bar + home indicator insets (logical 24 / 20 @2x).
+      tester.view.viewPadding = const FakeViewPadding(top: 48, bottom: 40);
+      tester.view.padding = const FakeViewPadding(top: 48, bottom: 40);
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearAllTestValues);
+    }
+
+    /// The app's own wrapping (main.dart): every route lays out inside
+    /// the capped, centered tablet column.
+    Widget app(Widget home) => MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: notelDarkTheme(),
+          builder: (context, child) =>
+              TabletContentShell(child: child ?? const SizedBox.shrink()),
+          home: home,
+        );
+
+    void drain(WidgetTester tester, String where, List<String> sink) {
+      var e = tester.takeException();
+      while (e != null) {
+        final s = e.toString().replaceAll('\n', ' ');
+        sink.add('[$where] ${s.length > 600 ? s.substring(0, 600) : s}');
+        e = tester.takeException();
+      }
+    }
+
+    Future<void> settle(WidgetTester tester) async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 700));
+    }
+
+    Future<void> scrollLast(
+        WidgetTester tester, String where, List<String> sink) async {
+      final scrollables = find.byType(Scrollable);
+      if (scrollables.evaluate().isEmpty) return;
+      await tester.fling(scrollables.last, const Offset(0, -900), 1000);
+      await settle(tester);
+      drain(tester, '$where-scrolled', sink);
+    }
+
+    void expectOnScreen(
+        WidgetTester tester, Finder f, Size logical, String where,
+        List<String> sink) {
+      if (f.evaluate().isEmpty) {
+        sink.add('[$where] not found');
+        return;
+      }
+      final r = tester.getRect(f.first);
+      final screen = Offset.zero & logical;
+      if (!(screen.contains(r.topLeft) &&
+          screen.contains(r.bottomRight - const Offset(0.01, 0.01)))) {
+        sink.add('[$where] off-screen: $r not inside $screen');
+      }
+    }
+
+    /// Flush the shell services' one-shot timers (bounded HC reads,
+    /// retry/debounce timers) so the binding's pending-timer check
+    /// does not fail the test for reasons unrelated to layout. Any
+    /// layout exception raised meanwhile is still drained.
+    Future<void> flushTimers(
+        WidgetTester tester, String where, List<String> sink) async {
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(seconds: 31));
+      }
+      drain(tester, '$where-after-time', sink);
+    }
+
+    for (final entry in _ipadSizes.entries) {
+      final label = entry.key;
+      final size = entry.value;
+
+      group(label, () {
+        testWidgets('MainShell tabs: Home, Tools, Quick Log, Heart',
+            (tester) async {
+          final failures = <String>[];
+          await loadFonts(tester);
+          setIpad(tester, size);
+
+          await tester.pumpWidget(app(MainShell(
+            settingsStore: _memSettingsStore(),
+            heartSleepModeStore: _memModeStore(),
+            weatherApi: _testWeather(),
+            healthConnectService: _UnavailableHc(),
+            migraineController: _testMigraineController(),
+          )));
+          await settle(tester);
+          drain(tester, 'home', failures);
+          expectOnScreen(
+              tester, find.byType(NavDockSolid), size, 'dock@home', failures);
+          await scrollLast(tester, 'home', failures);
+
+          for (final (icon, name) in <(IconData, String)>[
+            (Icons.assignment, 'tools'),
+            (Icons.edit, 'quicklog'),
+            (Icons.favorite, 'heart'),
+          ]) {
+            final dockIcon = find.descendant(
+              of: find.byType(NavDockSolid),
+              matching: find.byIcon(icon),
+            );
+            if (dockIcon.evaluate().isEmpty) {
+              failures.add('[$name] dock icon not found');
+              continue;
+            }
+            await tester.tap(dockIcon);
+            await settle(tester);
+            drain(tester, name, failures);
+          if (name == 'heart' &&
+              find.byType(HeartScreen).evaluate().isEmpty) {
+            failures.add('[heart] HeartScreen not shown');
+          }
+            expectOnScreen(tester, find.byType(NavDockSolid), size,
+                'dock@$name', failures);
+            await scrollLast(tester, name, failures);
+          }
+
+          await flushTimers(tester, 'shell', failures);
+          expect(failures, isEmpty, reason: failures.join('\n'));
+        });
+
+        testWidgets('MainShell heart slot in Sleep mode', (tester) async {
+          final failures = <String>[];
+          await loadFonts(tester);
+          setIpad(tester, size);
+          final modeStore = _memModeStore();
+          await tester.runAsync(() => modeStore.saveMode(HeartSleepMode.sleep));
+
+          await tester.pumpWidget(app(MainShell(
+            settingsStore: _memSettingsStore(),
+            heartSleepModeStore: modeStore,
+            weatherApi: _testWeather(),
+            healthConnectService: _UnavailableHc(),
+            migraineController: _testMigraineController(),
+          )));
+          await settle(tester);
+          drain(tester, 'home', failures);
+          // The heart slot's glyph follows the mode; tap the slot by
+          // its position (the dock's last cell) rather than its icon.
+          final cells = find.descendant(
+            of: find.byType(NavDockSolid),
+            matching: find.byType(Icon),
+          );
+          if (cells.evaluate().isEmpty) {
+            failures.add('[sleep] dock cells not found');
+          } else {
+            await tester.tap(cells.last);
+            await settle(tester);
+            drain(tester, 'sleep', failures);
+            if (find.byType(SleepScreen).evaluate().isEmpty) {
+              failures.add('[sleep] SleepScreen not shown in heart slot');
+            }
+            expectOnScreen(tester, find.byType(NavDockSolid), size,
+                'dock@sleep', failures);
+            await scrollLast(tester, 'sleep', failures);
+          }
+
+          await flushTimers(tester, 'sleep', failures);
+          expect(failures, isEmpty, reason: failures.join('\n'));
+        });
+
+        testWidgets('Medications screen', (tester) async {
+          final failures = <String>[];
+          await loadFonts(tester);
+          setIpad(tester, size);
+          final rows = [
+            {
+              'id': 'a',
+              'name': 'Ivabradine',
+              'dose': '5mg',
+              'frequency': 'Twice daily',
+            },
+            {
+              'id': 'b',
+              'name': 'Carvedilol',
+              'dose': '25mg',
+              'frequency': 'Twice daily',
+            },
+          ];
+          await tester.pumpWidget(app(MedicationsScreen(
+            backend: _PullBackend(pull: {
+              'isUnlimited': true,
+              'isAdmin': false,
+              'nickname': 'Tester',
+              'tag': '1234',
+              'profile': <String, dynamic>{'medications': jsonEncode(rows)},
+              'insights': const [],
+            }),
+          )));
+          await settle(tester);
+          drain(tester, 'medications', failures);
+          if (find.text('Ivabradine').evaluate().isEmpty) {
+            failures.add('[medications] seeded rows not rendered');
+          }
+          await scrollLast(tester, 'medications', failures);
+          await flushTimers(tester, 'medications', failures);
+          expect(failures, isEmpty, reason: failures.join('\n'));
+        });
+
+        testWidgets('Labs screen', (tester) async {
+          final failures = <String>[];
+          await loadFonts(tester);
+          setIpad(tester, size);
+          await tester.pumpWidget(app(LabsScreen(api: _FakeLabsApi())));
+          await settle(tester);
+          drain(tester, 'labs', failures);
+          if (find.byType(LabsScreen).evaluate().isEmpty) {
+            failures.add('[labs] LabsScreen not shown');
+          }
+          await scrollLast(tester, 'labs', failures);
+          await flushTimers(tester, 'labs', failures);
+          expect(failures, isEmpty, reason: failures.join('\n'));
+        });
+
+        testWidgets('Settings screen', (tester) async {
+          final failures = <String>[];
+          await loadFonts(tester);
+          setIpad(tester, size);
+          await tester.pumpWidget(app(SettingsScreen(
+            backend: _PullBackend(pull: {
+              'isUnlimited': false,
+              'isAdmin': false,
+              'nickname': 'Tester',
+              'tag': '1234',
+              'profile': <String, dynamic>{},
+              'insights': const [],
+            }),
+            settingsStore: _memSettingsStore(),
+            notificationService: FakeReminderNotificationService(),
+            urlLauncher: (uri) async => true,
+          )));
+          await settle(tester);
+          drain(tester, 'settings', failures);
+          expectOnScreen(
+              tester, find.byType(AppBar), size, 'settings-appbar', failures);
+          await scrollLast(tester, 'settings', failures);
+          await flushTimers(tester, 'settings', failures);
+          expect(failures, isEmpty, reason: failures.join('\n'));
+        });
+      });
+    }
   });
 }

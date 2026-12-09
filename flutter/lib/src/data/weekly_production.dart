@@ -110,7 +110,7 @@ class WeeklyGenerationExecutor {
   final Future<List<WeeklyArchiveRecord>> Function() recordsLoader;
 
   final Future<String> Function(List<int> bytes, String fileName) savePdf;
-  final Future<bool> Function(List<int> bytes, String fileName) saveToDownloads;
+  final Future<bool> Function(List<int> bytes, String fileName)? saveToDownloads;
 
   /// The standard service's generating flag (the page's second
   /// lock); null in the background isolate, where no standard
@@ -297,6 +297,13 @@ Future<String> defaultWeeklySavePdf(List<int> bytes, String fileName) async {
 /// default, shared with the background entry. Never throws.
 Future<bool> defaultWeeklySaveToDownloads(List<int> bytes, String fileName) =>
     ReportDownloadsSaver.instance.savePdf(bytes: bytes, fileName: fileName);
+
+/// [defaultWeeklySaveToDownloads] where the Downloads copy exists
+/// (Android), null elsewhere (iOS: not attempted — see
+/// [reportDownloadsCopySupported]).
+Future<bool> Function(List<int> bytes, String fileName)?
+    get platformWeeklySaveToDownloads =>
+        reportDownloadsCopySupported ? defaultWeeklySaveToDownloads : null;
 
 /// The background entry's profile loader: the profile input
 /// built from a fresh sync pull (the same source the page's

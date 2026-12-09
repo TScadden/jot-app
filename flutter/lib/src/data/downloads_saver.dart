@@ -23,9 +23,20 @@
 ///   block report generation or sharing.
 library;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'package:tabs_lab/src/data/health_connect_service.dart';
+
+/// Whether the automatic Downloads copy exists on this platform.
+/// `savePdfToDownloads` is an Android-only bridge method
+/// (MediaStore); iOS has no public Downloads folder and its bridge
+/// does not implement it. Off Android the default Downloads step is
+/// not wired at all (the ready outcome's `downloadsSaved` stays
+/// null), so no "could not be saved to Downloads" copy is shown —
+/// the report is still saved in the app and shared via the sheet.
+bool get reportDownloadsCopySupported =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
 /// Thin, never-throwing wrapper over the bridge channel's
 /// Downloads writer. See the file header for the full contract.
