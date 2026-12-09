@@ -594,11 +594,27 @@ class DailyScoreMeta {
   /// `'rmssd'` | `'sdnn'` | null — see the class doc.
   final String? hrvSeries;
 
+  /// WATCH V2 pull-before-score provenance (Dec 9, 2026): epoch ms
+  /// of the Health Connect capture (the store's `lastCaptureMs`)
+  /// in force when this score was computed — the pull the
+  /// computation followed. Stamped ONLY by the local compute
+  /// paths (the engine's [HealthHistoryStore.persistScore] and
+  /// the refresher's [HealthHistoryStore.replaceScore]) from the
+  /// capture stamp in force at compute time; null when no capture
+  /// had ever landed before the computation (import/hydration-only
+  /// data) and on every pre-V2 record. The wear payload gate
+  /// (wear_companion_sync.dart) carries a score only when this
+  /// stamp proves pull-then-compute order for the day. Hydrated
+  /// (server) records deliberately carry NO local pull stamp:
+  /// their computation did not follow THIS phone's pull.
+  final int? pulledAtMs;
+
   const DailyScoreMeta({
     required this.source,
     required this.computedAt,
     required this.algorithmVersion,
     this.hrvSeries,
+    this.pulledAtMs,
   });
 
   Map<String, dynamic> toJson() => {
@@ -606,6 +622,7 @@ class DailyScoreMeta {
         'computedAt': computedAt,
         'algorithmVersion': algorithmVersion,
         if (hrvSeries != null) 'hrvSeries': hrvSeries,
+        if (pulledAtMs != null) 'pulledAtMs': pulledAtMs,
       };
 
   static DailyScoreMeta? fromJson(dynamic raw) {
@@ -620,11 +637,13 @@ class DailyScoreMeta {
     // as absent (legacy), never guessed: the label falls back
     // to the field derivation.
     final series = raw['hrvSeries']?.toString();
+    final pulled = raw['pulledAtMs'];
     return DailyScoreMeta(
       source: source,
       computedAt: computedAt.toInt(),
       algorithmVersion: version is num ? version.toInt() : 1,
       hrvSeries: (series == 'rmssd' || series == 'sdnn') ? series : null,
+      pulledAtMs: pulled is num ? pulled.toInt() : null,
     );
   }
 
@@ -634,15 +653,17 @@ class DailyScoreMeta {
       other.source == source &&
       other.computedAt == computedAt &&
       other.algorithmVersion == algorithmVersion &&
-      other.hrvSeries == hrvSeries;
+      other.hrvSeries == hrvSeries &&
+      other.pulledAtMs == pulledAtMs;
 
   @override
   int get hashCode =>
-      Object.hash(source, computedAt, algorithmVersion, hrvSeries);
+      Object.hash(source, computedAt, algorithmVersion, hrvSeries, pulledAtMs);
 
   @override
   String toString() => 'DailyScoreMeta($source @ $computedAt, '
-      'v$algorithmVersion${hrvSeries != null ? ', $hrvSeries' : ''})';
+      'v$algorithmVersion${hrvSeries != null ? ', $hrvSeries' : ''}'
+      '${pulledAtMs != null ? ', pull@$pulledAtMs' : ''})';
 }
 
 /// One server Daily Score record, translated for hydration (see
@@ -1571,6 +1592,7 @@ class HealthHistoryStore {
     int? scoreComputedAt,
     int? scoreAlgorithmVersion,
     String? scoreHrvSeries,
+    int? scorePullAtMs,
   }) async {
     await _ensureWarmed();
     final existing = _days[date];
@@ -1592,6 +1614,7 @@ class HealthHistoryStore {
         computedAt: scoreComputedAt,
         algorithmVersion: scoreAlgorithmVersion ?? 1,
         hrvSeries: scoreHrvSeries,
+        pulledAtMs: scorePullAtMs,
       );
     }
     await persist();
@@ -1625,6 +1648,7 @@ class HealthHistoryStore {
     int? scoreComputedAt,
     int? scoreAlgorithmVersion,
     String? scoreHrvSeries,
+    int? scorePullAtMs,
   }) async {
     await _ensureWarmed();
     final existing = _days[date];
@@ -1664,6 +1688,9 @@ class HealthHistoryStore {
         // computation's series, null when its HRV component did
         // not contribute.
         hrvSeries: scoreHrvSeries,
+        // Same restamp rule for the pull provenance (WATCH V2):
+        // the stamp describes THIS computation's pull.
+        pulledAtMs: scorePullAtMs,
       );
     }
     await persist();

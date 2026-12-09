@@ -661,6 +661,14 @@ class DailyScoreEngine {
           scoreComputedAt: computedAt,
           scoreAlgorithmVersion: dailyScoreAlgorithmVersion,
           scoreHrvSeries: computation.hrvSeries,
+          // WATCH V2 pull-before-score provenance (Dec 9, 2026):
+          // the capture stamp in force at compute time — the pull
+          // this computation followed (the post-capture run's own
+          // capture, or the most recent successful capture whose
+          // merged data the store holds). Null when no capture has
+          // ever landed, in which case the wear gate treats the
+          // score as unproven and does not carry it.
+          scorePullAtMs: store.lastCaptureMs,
         );
         if (ok) {
           written++;
