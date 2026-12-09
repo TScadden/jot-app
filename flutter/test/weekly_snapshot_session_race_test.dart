@@ -85,6 +85,12 @@ void main() {
     expect(cache.lookup(SnapshotMetric.sleepHours), isNull,
         reason: 'the dead session\'s result is never cached '
             'for the next session');
+    // VERA-FENCE (Dec 9, 2026): the mounted card must not
+    // PAINT the completion its cache fence rejected either.
+    expect(find.text('7h 0m'), findsNothing,
+        reason: 'a completion from the dead session never '
+            'reaches the screen, even on a card that stayed '
+            'mounted across the clear');
   });
 
   testWidgets('C4: an empty refresh keeps the painted week '

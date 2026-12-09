@@ -227,6 +227,17 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     } catch (_) {
       if (!mounted || generation != _loadGeneration) return;
       _emptyTimer?.cancel();
+      // VERA-FENCE (Dec 9, 2026): the session turned over
+      // while this load was in flight — its failure belongs
+      // to the dead session; re-sync to the live cache
+      // instead of painting the empty state.
+      if (_cache.generation != cacheGeneration) {
+        setState(() {
+          _loaded = _cache.lookup(metric);
+          _loadInFlight = false;
+        });
+        return;
+      }
       // A throwing loader is a bug. Background: keep the painted
       // data. Foreground (WSNAP): keep a painted non-empty week too —
       // the empty state is for genuinely empty data, never for a
@@ -265,6 +276,17 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     }
     if (!mounted || generation != _loadGeneration) return;
     _emptyTimer?.cancel();
+    // VERA-FENCE (Dec 9, 2026): the cache fence dropped this
+    // load's write because the session turned over mid-load;
+    // the card must not paint what the fence rejected. Fall
+    // back to whatever the live session's cache holds.
+    if (_cache.generation != cacheGeneration) {
+      setState(() {
+        _loaded = _cache.lookup(metric);
+        _loadInFlight = false;
+      });
+      return;
+    }
     setState(() {
       if (!keepPainted) _loaded = data;
       _loadInFlight = false;

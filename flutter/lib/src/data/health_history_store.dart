@@ -829,6 +829,24 @@ class HealthHistoryStore {
   Map<String, DailyScoreMeta> get scoreMeta => Map.unmodifiable(_scoreMeta);
   bool _warmed = false;
 
+  /// VERA-FENCE round 2 (Dec 9, 2026): every durable write
+  /// and delete runs through this one chain, in submission
+  /// order. Before the chain, a persist whose write was
+  /// still in flight could land AFTER a clear's delete and
+  /// resurrect the wiped blob on the next warm; chained, a
+  /// pre-clear write always lands before the delete.
+  Future<void> _diskChain = Future<void>.value();
+
+  Future<void> _chainDisk(Future<void> Function() op) {
+    final run = _diskChain.then((_) async {
+      try {
+        await op();
+      } catch (_) {}
+    });
+    _diskChain = run;
+    return run;
+  }
+
   /// Whether the most recent completed disk warm adopted a
   /// populated blob whose owner could not be verified (the blob
   /// recorded no owner and no session account was known at warm
@@ -1060,9 +1078,7 @@ class HealthHistoryStore {
   Future<void> clear() async {
     _resetMemory();
     _warmed = true; // memory is authoritative-empty until next write
-    try {
-      await _delete(storageKey);
-    } catch (_) {}
+    await _chainDisk(() => _delete(storageKey));
   }
 
   // ── Warm / persist ─────────────────────────────────────────────
@@ -1139,9 +1155,7 @@ class HealthHistoryStore {
         _resetMemory();
         _warmed = true;
         _ownerEmail = expected;
-        try {
-          await _delete(storageKey);
-        } catch (_) {}
+        await _chainDisk(() => _delete(storageKey));
         return;
       }
       if (blobOwner == null && !hasData) _ownerEmail = expected;
@@ -1239,9 +1253,10 @@ class HealthHistoryStore {
     if (!_warmed) return;
     try {
       final dates = _days.keys.toList()..sort();
-      await _write(
-        storageKey,
-        jsonEncode({
+      // The payload is encoded NOW (submission-time memory);
+      // the write itself joins the disk chain so it can
+      // never land after a later clear's delete.
+      final payload = jsonEncode({
           'ownerEmail': _ownerEmail,
           'lastCaptureMs': _lastCaptureMs,
           'sleepTotalsRuleVersion': _sleepTotalsRuleVersion,
@@ -1262,8 +1277,8 @@ class HealthHistoryStore {
               for (final d in (_scoreMeta.keys.toList()..sort()))
                 if (_days.containsKey(d)) d: _scoreMeta[d]!.toJson(),
             },
-        }),
-      );
+      });
+      await _chainDisk(() => _write(storageKey, payload));
     } catch (_) {
       // Memory stays; disk just won't have this refresh.
     }
@@ -1462,14 +1477,17 @@ class HealthHistoryStore {
   /// shrinks. The zero rule is applied to incoming rows first.
   Future<HealthHistoryMergeResult> mergeRefresh(
       Iterable<DailyBiometrics> rows,
-      {HealthHistoryStoreStamp? stamp}) async {
+      {HealthHistoryStoreStamp? stamp,
+      DailyBiometrics Function(DailyBiometrics row,
+              DailyBiometrics? current)?
+          guardRow}) async {
     await _ensureWarmed();
     // Session fence: a write pinned to a dead session is
     // dropped whole — no mutation, no persist.
     if (stamp != null && !stampIsCurrent(stamp)) {
       return HealthHistoryMergeResult.empty;
     }
-    final result = _applyRefreshMerge(rows);
+    final result = _applyRefreshMerge(rows, guardRow: guardRow);
     if (result.daysTouched > 0) await persist();
     return result;
   }
@@ -1484,13 +1502,16 @@ class HealthHistoryStore {
   /// the store is not warm (nothing applied); the caller
   /// then falls back to the async [mergeRefresh].
   bool applyRefreshMergeNow(Iterable<DailyBiometrics> rows,
-      {HealthHistoryStoreStamp? stamp}) {
+      {HealthHistoryStoreStamp? stamp,
+      DailyBiometrics Function(DailyBiometrics row,
+              DailyBiometrics? current)?
+          guardRow}) {
     if (!_warmed) return false;
     // Session fence: a write pinned to a dead session is
     // dropped whole. Returns true (handled) — the caller must
     // NOT fall back to an async merge for a fenced write.
     if (stamp != null && !stampIsCurrent(stamp)) return true;
-    final result = _applyRefreshMerge(rows);
+    final result = _applyRefreshMerge(rows, guardRow: guardRow);
     if (result.daysTouched > 0) {
       persist().then<void>((_) {}, onError: (Object e, StackTrace st) {});
     }
@@ -1498,12 +1519,23 @@ class HealthHistoryStore {
   }
 
   HealthHistoryMergeResult _applyRefreshMerge(
-      Iterable<DailyBiometrics> rows) {
+      Iterable<DailyBiometrics> rows,
+      {DailyBiometrics Function(DailyBiometrics row,
+              DailyBiometrics? current)?
+          guardRow}) {
     var daysAdded = 0;
     var cellsFilled = 0;
     var daysTouched = 0;
     for (final raw in rows) {
-      final incoming = raw.sanitized();
+      var incoming = raw.sanitized();
+      // The guard runs HERE, at the mutation, against the
+      // store's live rows — a caller-supplied finality guard
+      // (VERA-FENCE round 2) sees the state as it is when
+      // the write lands, not as it was when the reader
+      // started.
+      if (guardRow != null) {
+        incoming = guardRow(incoming, _days[incoming.date]);
+      }
       if (!incoming.hasAnyValue) continue;
       final existing = _days[incoming.date];
       if (existing == null) {
