@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:tabs_lab/src/data/hc_coverage.dart';
+import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 
@@ -43,6 +45,19 @@ import 'package:tabs_lab/src/data/health_history_store.dart';
 /// 180 days is the deepest real one; Key Metrics "All Time" asks
 /// for years) the store is the only possible source beyond the cap
 /// and a giant bridge scan would buy nothing.
+///
+/// PACKAGE UNION (Dec 9, 2026) — the HC leg is coverage-bounded.
+/// A finalized past day (a clean capture read landed >= 24 h after
+/// its end, hc_coverage.dart) never changes: when the store holds
+/// its row, the union serves it from the store alone and never asks
+/// Health Connect for it again. Only DUE days (not final for the
+/// metric's coverage type, or with no store row at all) are
+/// requested, each read is bounded to the span reaching the oldest
+/// due day, and returned rows are filtered to the due days before
+/// merging. Unusable coverage (unwarmed / unowned / another
+/// account's) makes every day due — the legacy full-window read.
+/// The union never writes coverage marks; only the capture pass
+/// (health_history_sync.dart) does.
 
 /// One store-backed metric family. `sleep` covers both the sleep
 /// total and deep sleep (one bridge read produces both).
@@ -175,9 +190,22 @@ class HealthHistoryQueries {
   final HealthConnectService hc;
   final HealthHistoryStore store;
 
-  HealthHistoryQueries({HealthConnectService? hc, HealthHistoryStore? store})
-      : hc = hc ?? HealthConnectService(),
-        store = store ?? HealthHistoryStore.instance;
+  /// PACKAGE UNION (Dec 9, 2026): the per-day / per-type coverage
+  /// marks that decide which days the HC leg may skip.
+  final HcCoverageStore coverage;
+
+  /// Injectable clock (tests); production is [DateTime.now].
+  final DateTime Function() _clock;
+
+  HealthHistoryQueries({
+    HealthConnectService? hc,
+    HealthHistoryStore? store,
+    HcCoverageStore? coverage,
+    DateTime Function()? clock,
+  })  : hc = hc ?? HealthConnectService(),
+        store = store ?? HealthHistoryStore.instance,
+        coverage = coverage ?? HcCoverageStore.instance,
+        _clock = clock ?? DateTime.now;
 
   /// Union for the [days]-day window ending at [end] (inclusive,
   /// device-local calendar days; defaults to today).
@@ -220,8 +248,11 @@ class HealthHistoryQueries {
   /// HC failures named in [HistoryUnion.failedMetrics].
   ///
   /// VC 100130 bounds (all optional, null = unbounded / uncapped,
-  /// preserving every existing caller):
-  /// - [readTimeout]: a per-read bound. Each loader's outcome
+  /// preserving every existing caller — except [readTimeout], see
+  /// below):
+  /// - [readTimeout]: a per-read bound (PACKAGE UNION: null now
+  ///   means the service bound [HealthConnectService.readTimeout],
+  ///   never unbounded). Each loader's outcome
   ///   await is wrapped so a read that exceeds it fails THAT
   ///   metric only, recorded with the class-only detail
   ///   `TimeoutException` (the Juno J1 evidence convention — a
@@ -310,7 +341,8 @@ class HealthHistoryQueries {
     //    today, at most the cap.
     final rangeDays = _rangeDayCount(startDate, endDate);
     final endParsed = DateTime.tryParse(endDate);
-    final nowDay = DateTime.now();
+    final now = _clock();
+    final nowDay = now;
     var daysBack = 0;
     if (endParsed != null) {
       daysBack =
@@ -325,6 +357,49 @@ class HealthHistoryQueries {
         ? maxFetchDays
         : maxHealthConnectFetchDays;
     final fetchDays = wantedFetch > fetchCap ? fetchCap : wantedFetch;
+
+    // 2a. PACKAGE UNION (Dec 9, 2026) — the coverage-bounded HC
+    //     leg. A day is FINAL once a clean capture read landed
+    //     >= 24 h after its end (hc_coverage.dart); a final day
+    //     never changes, so when the store holds its row it is
+    //     served from the store alone and never re-read. Per
+    //     metric, the DUE days are the requested days (within the
+    //     fetch cap, not in the future) that are not final per the
+    //     metric's coverage type OR have no store row at all (a
+    //     final mark over a missing row is a hole — re-fetched,
+    //     never served empty). Null = coverage unusable (unwarmed,
+    //     unowned, or owned by another account than the history
+    //     store): every day is due and the HC leg is the legacy
+    //     full-window read, byte-for-byte.
+    final dueByMetric = _coverageUsable()
+        ? _dueDaysByMetric(
+            metrics: metrics,
+            startDate: startDate,
+            endDate: endDate,
+            stored: stored,
+            now: now,
+            fetchCap: fetchCap,
+          )
+        : null;
+    Set<String>? dueFor(HistoryMetric metric) => dueByMetric?[metric];
+
+    // The HC readers for these metrics are all trailing-N-days
+    // (window ending today) — none accepts explicit endpoints — so
+    // the request is bounded to the span reaching back to the
+    // OLDEST due day (hcDueSpanDays), capped at the fetch cap, and
+    // the returned rows are FILTERED to the due days before they
+    // are merged (see [isDue]): a stale-window row for a final day
+    // can never overwrite that day's store row, in the returned
+    // union or in the store. 0 = nothing due: no HC read at all.
+    int fetchDaysFor(Set<String>? due) {
+      if (due == null) return fetchDays; // legacy full window
+      if (due.isEmpty) return 0;
+      final span = hcDueSpanDays(dueDays: due.toList()..sort(), now: now);
+      return span > fetchCap ? fetchCap : span;
+    }
+
+    bool isDue(Set<String>? due, String date) =>
+        due == null || due.contains(date);
 
     // Fresh rows collected per date, merged into the store in
     // step 3 and overlaid on the returned maps in step 4.
@@ -407,10 +482,13 @@ class HealthHistoryQueries {
     // thrown TimeoutException, which the loader's catch records
     // with the class-only detail token below (Juno J1) — never
     // the raw TimeoutException string, which carries a message.
-    Future<T> bounded<T>(Future<T> read) {
-      final t = readTimeout;
-      return t == null ? read : read.timeout(t);
-    }
+    //
+    // PACKAGE UNION: every union HC read is bounded — a caller
+    // that passes no [readTimeout] gets the service read bound
+    // ([HealthConnectService.readTimeout], 30 s) instead of an
+    // unbounded wait.
+    Future<T> bounded<T>(Future<T> read) =>
+        read.timeout(readTimeout ?? HealthConnectService.readTimeout);
 
     String failureDetailOf(Object e) =>
         e is TimeoutException ? 'TimeoutException' : e.toString();
@@ -461,13 +539,17 @@ class HealthHistoryQueries {
 
     Future<_UnionLoaderResult> loadRestingHr() async {
       final rows = <String, DailyBiometrics>{};
+      final due = dueFor(HistoryMetric.restingHr);
+      final days = fetchDaysFor(due);
+      if (days == 0) return const _UnionLoaderResult();
       try {
         final outcome =
-            await bounded(hc.readRestingHrHistoryWithOutcome(fetchDays));
+            await bounded(hc.readRestingHrHistoryWithOutcome(days));
         if (outcome.failed) {
           return _UnionLoaderResult.failure(outcome.errorDetails);
         }
         for (final r in outcome.value) {
+          if (!isDue(due, r.date)) continue; // final day: store wins
           // Zero rule, exactly as the readers it replaces.
           if (r.bpm > 0) putRow(rows, r.date, hr: r.bpm);
         }
@@ -479,9 +561,12 @@ class HealthHistoryQueries {
 
     Future<_UnionLoaderResult> loadSleep() async {
       final rows = <String, DailyBiometrics>{};
+      final due = dueFor(HistoryMetric.sleep);
+      final days = fetchDaysFor(due);
+      if (days == 0) return const _UnionLoaderResult();
       try {
         final outcome =
-            await bounded(hc.readSleepHistoryWithOutcome(fetchDays));
+            await bounded(hc.readSleepHistoryWithOutcome(days));
         if (outcome.failed) {
           return _UnionLoaderResult.failure(outcome.errorDetails);
         }
@@ -489,6 +574,7 @@ class HealthHistoryQueries {
         // partial signal rides along as a warning, never as a
         // failed metric.
         for (final r in outcome.value) {
+          if (!isDue(due, r.date)) continue; // final day: store wins
           if (r.mins > 0) putRow(rows, r.date, sleep: r.mins);
           if (r.deep > 0) putRow(rows, r.date, deep: r.deep);
         }
@@ -500,13 +586,17 @@ class HealthHistoryQueries {
 
     Future<_UnionLoaderResult> loadCalories() async {
       final rows = <String, DailyBiometrics>{};
+      final due = dueFor(HistoryMetric.calories);
+      final days = fetchDaysFor(due);
+      if (days == 0) return const _UnionLoaderResult();
       try {
         final outcome =
-            await bounded(hc.readCaloriesHistoryWithOutcome(fetchDays));
+            await bounded(hc.readCaloriesHistoryWithOutcome(days));
         if (outcome.failed) {
           return _UnionLoaderResult.failure(outcome.errorDetails);
         }
         for (final r in outcome.value) {
+          if (!isDue(due, r.date)) continue; // final day: store wins
           if (r.kcal > 0) putRow(rows, r.date, kcal: r.kcal);
         }
         return _UnionLoaderResult(rows: rows);
@@ -517,13 +607,17 @@ class HealthHistoryQueries {
 
     Future<_UnionLoaderResult> loadSpikes() async {
       final rows = <String, DailyBiometrics>{};
+      final due = dueFor(HistoryMetric.spikes);
+      final days = fetchDaysFor(due);
+      if (days == 0) return const _UnionLoaderResult();
       try {
         final outcome =
-            await bounded(hc.readSpikeCountsWithOutcome(fetchDays));
+            await bounded(hc.readSpikeCountsWithOutcome(days));
         if (outcome.failed) {
           return _UnionLoaderResult.failure(outcome.errorDetails);
         }
         for (final r in outcome.value) {
+          if (!isDue(due, r.date)) continue; // final day: store wins
           // 0 spikes is REAL data (a sampled day, no spikes).
           if (r.count >= 0) putRow(rows, r.date, spikeCount: r.count);
         }
@@ -537,17 +631,23 @@ class HealthHistoryQueries {
       // R71 — ONE range read of raw HRV samples; day attribution +
       // the daily top-tier rule run in Dart (attributeDailyHrv).
       final rows = <String, DailyBiometrics>{};
+      final due = dueFor(HistoryMetric.hrv);
+      final days = fetchDaysFor(due);
+      if (days == 0) return const _UnionLoaderResult();
       try {
         final outcome =
-            await bounded(hc.readHrvSamplesWithOutcome(fetchDays));
+            await bounded(hc.readHrvSamplesWithOutcome(days));
         if (outcome.failed) {
           return _UnionLoaderResult.failure(outcome.errorDetails);
         }
         // Partial data is data (Defect 0): the surviving chunks'
         // samples are processed; the partial signal rides along
         // as a warning, exactly like sleep above.
+        // Attribution only onto due days (all range days when
+        // coverage is unusable): a final day's HRV stays the
+        // store's.
         final dailyHrv = attributeDailyHrv(
-            outcome.value, _datesInRange(startDate, endDate).toSet());
+            outcome.value, due ?? _datesInRange(startDate, endDate).toSet());
         for (final entry in dailyHrv.entries) {
           if (entry.value > 0) putRow(rows, entry.key, hrvValue: entry.value);
         }
@@ -661,6 +761,63 @@ class HealthHistoryQueries {
       partialMetrics: partial,
       failureDetails: failureDetails,
     );
+  }
+
+  /// HC coverage type for each union metric (hc_coverage.dart's
+  /// capture-leg names).
+  static const Map<HistoryMetric, String> _coverageTypeOf = {
+    HistoryMetric.restingHr: 'restingHr',
+    HistoryMetric.sleep: 'sleep',
+    HistoryMetric.calories: 'calories',
+    HistoryMetric.spikes: 'spikeCounts',
+    HistoryMetric.hrv: 'hrv',
+  };
+
+  /// Whether the coverage marks may be trusted to skip days for
+  /// THIS union: the coverage store has completed its warm, is not
+  /// holding adopted-unowned data (H1-04), and is bound to the SAME
+  /// account as the history store the union serves from. Anything
+  /// else fails due (legacy full-window read) — marks from another
+  /// account must never hide that account's holes.
+  bool _coverageUsable() {
+    if (!coverage.isWarmed || coverage.warmLoadedUnownedData) return false;
+    final coverageOwner = coverage.ownerEmail;
+    return coverageOwner != null && coverageOwner == store.ownerEmail;
+  }
+
+  /// The due days per requested metric for [startDate]..[endDate]
+  /// (see step 2a of [loadRange]). Only dates the HC leg could
+  /// cover are considered: not in the future, and within the
+  /// [fetchCap]-day window ending today.
+  Map<HistoryMetric, Set<String>> _dueDaysByMetric({
+    required Set<HistoryMetric> metrics,
+    required String startDate,
+    required String endDate,
+    required Map<String, DailyBiometrics> stored,
+    required DateTime now,
+    required int fetchCap,
+  }) {
+    final today = hcDateStr(now);
+    final capFloor =
+        hcDateStr(DateTime(now.year, now.month, now.day - (fetchCap - 1)));
+    final candidates = [
+      for (final d in _datesInRange(startDate, endDate))
+        if (d.compareTo(today) <= 0 && d.compareTo(capFloor) >= 0) d,
+    ];
+    final marks = coverage.marks;
+    return {
+      for (final metric in metrics)
+        metric: {
+          for (final d in candidates)
+            if (!stored.containsKey(d) ||
+                hcIsDue(
+                  date: d,
+                  markMs: marks[d]?[_coverageTypeOf[metric]],
+                  now: now,
+                ))
+              d,
+        },
+    };
   }
 
   static int _rangeDayCount(String startDate, String endDate) {
