@@ -1,5 +1,10 @@
 package com.notel.notel
 
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PathMeasure
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.text.format.DateFormat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -10,34 +15,58 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material.Text
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.res.stringResource
-import kotlin.math.sqrt
 
 private val Navy = Color(0xFF080E1A)
 private val Violet = Color(0xFF7C6EFF)
 private val MutedWhite = Color.White.copy(alpha = 0.7f)
+private val ClockWhite = Color.White.copy(alpha = 0.85f)
+private val GlowViolet = Color(0xFF2B1A63)
+private val GaugeLabelColor = Color(0xFFC9BFFF)
 private val Clock12Hour = DateTimeFormatter.ofPattern("h:mm")
 private val Clock24Hour = DateTimeFormatter.ofPattern("HH:mm")
+
+// The gauge gradient, as stops of a clockwise turn from 3 o'clock. The
+// gauge spans 30 degrees (right end) through 90 (bottom) to 150 (left
+// end): deep violet at the right end, mid violet at the bottom, light
+// lavender at the left end. The fill grows from the left end, so a
+// rising score reveals more of the deep end, as on the ad face.
+internal val GaugeGradientLight = Color(0xFFC0AFFF)
+internal val GaugeGradientMid = Color(0xFF8A63FF)
+internal val GaugeGradientDeep = Color(0xFF6A3DF0)
+internal val GAUGE_GRADIENT_STOPS: List<Pair<Float, Color>> = listOf(
+    0f to GaugeGradientDeep,
+    30f / 360f to GaugeGradientDeep,
+    90f / 360f to GaugeGradientMid,
+    150f / 360f to GaugeGradientLight,
+    1f to GaugeGradientDeep,
+)
+private const val GAUGE_END_DEGREES = 30f
+private const val GAUGE_START_DEGREES = GAUGE_END_DEGREES + SCORE_ARC_DEGREES
 
 @Composable
 internal fun TabsWatchView(
@@ -52,10 +81,9 @@ internal fun TabsWatchView(
         modifier = Modifier.fillMaxSize().background(Navy).pointerInput(onDictate) {
             detectTapGestures(onDoubleTap = { onDictate() })
         },
-        contentAlignment = Alignment.Center,
     ) {
-        // Reserve two lines for each long caption. Keep the whole stack within
-        // the round display when the usual caption area needs extra lines.
+        // Shrink the stack when the long captions need extra lines, so
+        // the captions stay inside the gauge's bowl.
         val captionLines = (if (state.status == PayloadStatus.LIVE) 0 else 1) +
             (if (heartRate.permissionDenied) 2 else 0) + (if (noteQueued) 2 else 0)
         val captionFit = when {
@@ -64,12 +92,19 @@ internal fun TabsWatchView(
             else -> 1f
         }
         val scale = minOf(maxWidth, maxHeight).value / 192f * captionFit
+        ScoreGauge(
+            sweep = ringSweepDegrees(state.score),
+            label = state.scoreLabel,
+            labelTextSizePx = with(LocalDensity.current) { (12.sp * scale).toPx() },
+            modifier = Modifier.fillMaxSize(),
+        )
         Column(
-            modifier = Modifier.fillMaxWidth(0.78f),
+            modifier = Modifier.fillMaxWidth(0.84f).align(Alignment.TopCenter)
+                .padding(top = maxHeight * 0.115f),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp * scale),
         ) {
-            Text(now.format(clockFormat), color = MutedWhite, fontSize = 12.sp * scale)
+            Text(now.format(clockFormat), color = ClockWhite, fontSize = 12.sp * scale)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp * scale),
                 verticalAlignment = Alignment.CenterVertically,
@@ -77,22 +112,16 @@ internal fun TabsWatchView(
                 Text(
                     heartRate.text,
                     color = Color.White,
-                    fontSize = 44.sp * scale,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 54.sp * scale,
+                    fontWeight = FontWeight.Bold,
                     maxLines = 1,
                 )
-                Text("♥︎", color = Violet, fontSize = 18.sp * scale)
+                Text("♥︎", color = Color.White, fontSize = 16.sp * scale)
             }
             Text("Spikes ${state.spikesText}", color = Color.White, fontSize = 15.sp * scale)
-            ScoreArc(
-                sweep = ringSweepDegrees(state.score),
-                modifier = Modifier.fillMaxWidth().height(30.dp * scale),
-                strokeWidth = 3.dp * scale,
-            )
-            Text("Daily Score ${state.scoreText}", color = Color.White, fontSize = 13.sp * scale)
 
             Column(
-                modifier = Modifier.heightIn(min = 25.dp * scale),
+                modifier = Modifier.padding(top = 6.dp * scale),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 val dataCaption = when (state.status) {
@@ -114,18 +143,91 @@ internal fun TabsWatchView(
 }
 
 @Composable
-private fun ScoreArc(sweep: Float?, modifier: Modifier, strokeWidth: Dp) {
-    Canvas(modifier) {
-        val stroke = Stroke(width = strokeWidth.toPx(), cap = StrokeCap.Round)
-        // A 120-degree arc occupies half the radius vertically and sqrt(3) radii across.
-        val radius = minOf(2 * (size.height - stroke.width), (size.width - stroke.width) / sqrt(3f))
-        val topLeft = Offset((size.width / 2) - radius, size.height - (stroke.width / 2) - (2 * radius))
-        val bounds = Size(2 * radius, 2 * radius)
-        drawArc(Violet.copy(alpha = 0.22f), 30f, SCORE_ARC_DEGREES, false, topLeft, bounds, style = stroke)
-        if (sweep != null && sweep > 0f) {
-            drawArc(Violet, 150f - sweep, sweep, false, topLeft, bounds, style = stroke)
+private fun ScoreGauge(sweep: Float?, label: String, labelTextSizePx: Float, modifier: Modifier) {
+    val labelPaint = remember {
+        Paint().apply {
+            isAntiAlias = true
+            typeface = Typeface.DEFAULT
+            color = GaugeLabelColor.toArgb()
         }
     }
+    Canvas(modifier) {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        // Soft violet glow behind the numbers, over the navy face.
+        val glowCenter = Offset(center.x, size.height * 0.40f)
+        val glowRadius = size.minDimension * 0.62f
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(GlowViolet.copy(alpha = 0.8f), GlowViolet.copy(alpha = 0f)),
+                center = glowCenter,
+                radius = glowRadius,
+            ),
+            radius = glowRadius,
+            center = glowCenter,
+        )
+        val strokeWidth = size.minDimension * 0.052f
+        val radius = size.minDimension * 0.415f
+        val topLeft = Offset(center.x - radius, center.y - radius)
+        val bounds = Size(radius * 2f, radius * 2f)
+        val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+        // The ad face's thin inner accent line, in two segments inside
+        // the gauge near its ends.
+        val accentRadius = radius - strokeWidth * 1.45f
+        val accentTopLeft = Offset(center.x - accentRadius, center.y - accentRadius)
+        val accentBounds = Size(accentRadius * 2f, accentRadius * 2f)
+        val accent = Stroke(width = size.minDimension * 0.008f, cap = StrokeCap.Round)
+        drawArc(
+            Violet.copy(alpha = 0.35f), GAUGE_END_DEGREES, 24f,
+            false, accentTopLeft, accentBounds, style = accent,
+        )
+        drawArc(
+            Violet.copy(alpha = 0.35f), GAUGE_START_DEGREES - 24f, 24f,
+            false, accentTopLeft, accentBounds, style = accent,
+        )
+        // Track, then the gradient fill growing from the left end.
+        drawArc(
+            Violet.copy(alpha = 0.22f), GAUGE_END_DEGREES, SCORE_ARC_DEGREES,
+            false, topLeft, bounds, style = stroke,
+        )
+        if (sweep != null && sweep > 0f) {
+            drawArc(
+                brush = Brush.sweepGradient(GAUGE_GRADIENT_STOPS, center),
+                startAngle = GAUGE_START_DEGREES - sweep,
+                sweepAngle = sweep,
+                useCenter = false,
+                topLeft = topLeft,
+                size = bounds,
+                style = stroke,
+            )
+        }
+        drawGaugeLabel(
+            label, center,
+            pathRadius = radius - strokeWidth / 2f - labelTextSizePx * 1.3f,
+            textSizePx = labelTextSizePx,
+            paint = labelPaint,
+        )
+    }
+}
+
+// The score label rides the gauge's curve, inside the arc, centered on
+// the bottom. The path runs from the left end through the bottom to the
+// right end, so the text reads upright along the curve.
+private fun DrawScope.drawGaugeLabel(
+    text: String,
+    center: Offset,
+    pathRadius: Float,
+    textSizePx: Float,
+    paint: Paint,
+) {
+    paint.textSize = textSizePx
+    val rect = RectF(
+        center.x - pathRadius, center.y - pathRadius,
+        center.x + pathRadius, center.y + pathRadius,
+    )
+    val path = Path().apply { addArc(rect, GAUGE_START_DEGREES, -SCORE_ARC_DEGREES) }
+    val length = PathMeasure(path, false).length
+    val start = ((length - paint.measureText(text)) / 2f).coerceAtLeast(0f)
+    drawContext.canvas.nativeCanvas.drawTextOnPath(text, path, start, 0f, paint)
 }
 
 @Composable

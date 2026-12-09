@@ -55,6 +55,7 @@ internal data class WatchViewState(
 ) {
     val scoreText: String get() = score?.toString() ?: EMPTY_METRIC
     val spikesText: String get() = spikes?.toString() ?: EMPTY_METRIC
+    val scoreLabel: String get() = "Daily Score $scoreText"
 
     fun staleClock(now: ZonedDateTime): String? {
         val zone = generatedUtcOffsetMinutes?.let { ZoneOffset.ofTotalSeconds(it * 60) } ?: now.zone
