@@ -71,6 +71,8 @@ class _PassHc extends HealthConnectService {
   List<({String date, int count})> spikes = const [];
   List<({int t, double ms, int tier})> hrvSamples = const [];
   String? failMetric;
+  String? sleepPartialCode;
+  Future<void> Function()? beforeSleep;
   Future<void> Function()? beforeHrv;
   Future<void> Function()? beforeSpikeDay;
 
@@ -99,7 +101,19 @@ class _PassHc extends HealthConnectService {
   Future<List<({String date, int mins, int deep})>> readSleepHistory(
       int days) async {
     _note('sleep', days);
+    await beforeSleep?.call();
     return _fail('sleep') ? const [] : sleep;
+  }
+
+  @override
+  Future<HcReadOutcome<List<({String date, int mins, int deep})>>>
+      readSleepHistoryWithOutcome(int days) async {
+    final partialCode = sleepPartialCode;
+    if (partialCode == null) return super.readSleepHistoryWithOutcome(days);
+    return HcReadOutcome(
+      value: await readSleepHistory(days),
+      partialCode: partialCode,
+    );
   }
 
   @override
@@ -415,6 +429,173 @@ void main() {
         expect(sync.lastPassDiagnostics?.perType['sleep']?.failed, 90);
       },
     );
+  });
+
+  group('Vera capture ordering', () {
+    final now = DateTime(2026, 12, 9, 12);
+    const today = '2026-12-09';
+    const yesterday = '2026-12-08';
+    const checkpointTimeout = Duration(seconds: 5);
+
+    HealthHistorySync captureWith(
+      HealthHistoryStore store,
+      _PassHc hc, {
+      HcCoverageStore? coverage,
+    }) =>
+        HealthHistorySync.withDeps(
+          hc: hc,
+          store: store,
+          now: () => now,
+          coverageStore: coverage ?? _coverageOver(_Disk()),
+        );
+
+    test('a failed retry cannot score sleep from an interrupted partial pass',
+        () async {
+      final liveDisk = _Disk();
+      final store = _historyOver(liveDisk);
+      await store.warmFromDisk(currentEmail: _owner);
+      await store.mergeRefresh([
+        for (var day = 8; day <= 30; day++)
+          DailyBiometrics(
+              date: '2026-11-${day.toString().padLeft(2, '0')}',
+              sleepMinutes: 420),
+        for (var day = 1; day <= 7; day++)
+          DailyBiometrics(date: '2026-12-0$day', sleepMinutes: 420),
+      ]);
+      final hrvStarted = Completer<void>();
+      final releaseHrv = Completer<void>();
+      final hc = _PassHc()
+        ..sleep = const [(date: yesterday, mins: 420, deep: 60)]
+        ..sleepPartialCode = 'SLEEP_HISTORY_PARTIAL'
+        ..beforeHrv = () {
+          hrvStarted.complete();
+          return releaseHrv.future;
+        };
+      final capture = captureWith(store, hc)
+          .captureFromHealthConnect(force: true);
+      final restartDisk = _Disk();
+      try {
+        await hrvStarted.future.timeout(checkpointTimeout);
+        // Take the durable state at the kill point. The first capture
+        // can finish for cleanup without touching the restarted store.
+        restartDisk.values.addAll(liveDisk.values);
+      } finally {
+        releaseHrv.complete();
+        await capture;
+      }
+      final restarted = _historyOver(restartDisk);
+      await restarted.warmFromDisk(currentEmail: _owner);
+      await captureWith(restarted, _PassHc()..failMetric = 'sleep')
+          .captureFromHealthConnect(force: true);
+
+      final retried = await restarted.readDay(yesterday);
+      expect(retried?.dailyScore, isNull);
+      expect(retried?.sleepMinutes, isNull);
+      final completed = _historyOver(liveDisk);
+      await completed.warmFromDisk(currentEmail: _owner);
+      expect((await completed.readDay(yesterday))?.sleepMinutes, 420);
+      expect(completed.lastCaptureDiagnostics['sleep']?.errorCode,
+          'SLEEP_HISTORY_PARTIAL');
+    });
+
+    test('coverage waits until the scalar history write succeeds', () async {
+      final disk = _Disk();
+      final coverage = _coverageOver(_Disk());
+      final store = _historyOver(disk);
+      await store.warmFromDisk(currentEmail: _owner);
+      await coverage.warmFromDisk(currentEmail: _owner);
+      final writeStarted = Completer<void>();
+      final releaseWrite = Completer<void>();
+      store.debugSetStore(
+        read: disk.read,
+        write: (key, value) async {
+          if (!writeStarted.isCompleted) {
+            writeStarted.complete();
+            await releaseWrite.future;
+          }
+          await disk.write(key, value);
+        },
+        delete: disk.delete,
+      );
+      final hc = _PassHc()..hr = const [(date: today, bpm: 60)];
+      final capture = captureWith(store, hc, coverage: coverage)
+          .captureFromHealthConnect(force: true);
+      try {
+        await writeStarted.future.timeout(checkpointTimeout);
+        expect(coverage.markFor(today, 'restingHr'), isNull);
+        final reopened = _historyOver(disk);
+        await reopened.warmFromDisk(currentEmail: _owner);
+        expect((await reopened.readDay(today))?.restingHrBpm, isNull);
+      } finally {
+        releaseWrite.complete();
+        await capture;
+      }
+      final reopened = _historyOver(disk);
+      await reopened.warmFromDisk(currentEmail: _owner);
+      expect((await reopened.readDay(today))?.restingHrBpm, 60);
+      expect(coverage.markFor(today, 'restingHr'), now.millisecondsSinceEpoch);
+    });
+
+    test('the terminal scalar merge wins over a union write during spikes',
+        () async {
+      final store = _historyOver(_Disk());
+      await store.warmFromDisk(currentEmail: _owner);
+      final spikeStarted = Completer<void>();
+      final releaseSpikes = Completer<void>();
+      final hc = _PassHc()
+        ..hr = const [(date: today, bpm: 60)]
+        ..beforeSpikeDay = () {
+          if (!spikeStarted.isCompleted) spikeStarted.complete();
+          return releaseSpikes.future;
+        };
+      final capture =
+          captureWith(store, hc).captureFromHealthConnect(force: true);
+      try {
+        await spikeStarted.future.timeout(checkpointTimeout);
+        expect((await store.readDay(today))?.restingHrBpm, 60);
+        expect(store.applyRefreshMergeNow(
+          const [DailyBiometrics(date: today, restingHrBpm: 61)],
+          stamp: store.ownerStamp,
+        ), isTrue);
+        expect((await store.readDay(today))?.restingHrBpm, 61);
+      } finally {
+        releaseSpikes.complete();
+        await capture;
+      }
+      expect((await store.readDay(today))?.restingHrBpm, 60);
+    });
+
+    test('a stale capture cannot write a scalar leg after a same-owner reset',
+        () async {
+      final disk = _Disk();
+      final store = _historyOver(disk);
+      await store.warmFromDisk(currentEmail: _owner);
+      final sleepStarted = Completer<void>();
+      final releaseSleep = Completer<void>();
+      final hc = _PassHc()
+        ..sleep = const [(date: today, mins: 420, deep: 60)]
+        ..beforeSleep = () {
+          sleepStarted.complete();
+          return releaseSleep.future;
+        };
+      final capture =
+          captureWith(store, hc).captureFromHealthConnect(force: true);
+      try {
+        await sleepStarted.future.timeout(checkpointTimeout);
+        final oldStamp = store.ownerStamp;
+        await store.clear();
+        store.bindToAccount(_owner);
+        expect(store.ownerEmail, oldStamp.email);
+        expect(store.stampIsCurrent(oldStamp), isFalse);
+      } finally {
+        releaseSleep.complete();
+        await capture;
+      }
+      expect((await store.readDay(today))?.sleepMinutes, isNull);
+      final reopened = _historyOver(disk);
+      await reopened.warmFromDisk(currentEmail: _owner);
+      expect((await reopened.readDay(today))?.sleepMinutes, isNull);
+    });
   });
 
   group('background door (DESIGN acceptance)', () {

@@ -226,7 +226,13 @@ class HealthHistorySync {
   /// are retried whole.
   static bool _outcomeClean(HcReadOutcome<dynamic> outcome) =>
       (outcome.errorCode == null || outcome.errorCode!.isEmpty) &&
-      (outcome.partialCode == null || outcome.partialCode!.isEmpty);
+      _capturePartialCode(outcome) == null;
+
+  static String? _capturePartialCode(HcReadOutcome<dynamic> outcome) {
+    final code = outcome.partialCode;
+    if (code != null && code.isNotEmpty) return code;
+    return (outcome.windowsMissing ?? 0) > 0 ? 'READ_WINDOWS_MISSING' : null;
+  }
 
   /// Intraday heart-read fix (Dec 4, 2026) — the spike-summary
   /// leg's budgets. The leg now walks due days ONE at a time
@@ -894,6 +900,7 @@ class HealthHistorySync {
   }) async {
     try {
       await _store.warmFromDisk();
+      final stamp = _store.ownerStamp;
       final sleepRuleUpgradePending = _store.sleepTotalsRuleVersion <
           HealthHistoryStore.currentSleepTotalsRuleVersion;
       final now = _now();
@@ -917,36 +924,24 @@ class HealthHistorySync {
       }
 
       // ── Due-days pass setup (DESIGN §§1–2) ──────────────────
-      // The coverage store is warmed owner-bound at bootstrap /
-      // by the background runner (main.dart / the runner's warm
-      // seam), exactly like its sibling stores, so its marks
-      // are already in memory here. This head call is the safety
-      // net for any isolate that reaches a capture unwarmed: it
-      // is STARTED but not awaited — the marks snapshot below is
-      // either authoritative (a completed warm) or empty (a
-      // fresh isolate's memory, where every pair is honestly
-      // due), never foreign, because in-memory marks can only
-      // exist after a completed warm or a mark write (both
-      // owner-checked). The mark/persist paths are gated on a
-      // completed warm inside the store (never blocking): a
-      // warm that cannot land means this pass's marks are
-      // skipped and the days stay due — fail-open toward
-      // re-reading, never toward wedging the capture.
-      // One exception, awaited: when the in-memory marks are
-      // bound to a DIFFERENT account than the history store's
-      // (an in-isolate account switch), the mismatch drop must
-      // land before the snapshot — it is a memory clear + disk
-      // delete over an already-warmed store, never a read.
-      final coverageOwner = _coverage.ownerEmail;
-      final historyOwner = _store.ownerEmail;
-      if (coverageOwner != null &&
-          historyOwner != null &&
-          coverageOwner != historyOwner) {
-        try {
-          await _coverage.clearIfOwnerMismatch(historyOwner);
-        } catch (_) {}
+      final historyOwner = stamp.email;
+      var coverageReady = true;
+      try {
+        await _coverage
+            .warmFromDisk(currentEmail: historyOwner)
+            .timeout(_readTimeout);
+      } on TimeoutException {
+        // Leave coverage due if its storage channel is wedged.
+        coverageReady = false;
       }
-      unawaited(_coverage.warmFromDisk(currentEmail: historyOwner));
+      if (!_store.stampIsCurrent(stamp)) return false;
+
+      bool canMarkCoverage() =>
+          coverageReady &&
+          _coverage.isWarmed &&
+          _store.stampIsCurrent(stamp) &&
+          _coverage.ownerEmail == historyOwner;
+
       // Heart Instant Load (Dec 6, 2026): the day-series store
       // warms and owner-guards alongside the coverage store —
       // the walk below persists clean days' series into it.
@@ -960,7 +955,9 @@ class HealthHistorySync {
       }
       unawaited(
           _seriesStore.warmFromDisk(currentEmail: historyOwner));
-      final coverageMarks = _coverage.marks;
+      final coverageMarks = canMarkCoverage()
+          ? _coverage.marks
+          : const <String, Map<String, int>>{};
       int sweepFor(String type) => hcCoverageSweepDays(
             type,
             hrvBackfillComplete: _store.hrvBackfillComplete,
@@ -1028,15 +1025,24 @@ class HealthHistorySync {
         }
       }
 
-      Future<void> markLeg(String type, int windowDays) async {
+      Future<void> markCoverage(String type, Iterable<String> dates) async {
+        if (!canMarkCoverage()) return;
         try {
           await _coverage.markRead(
-            dates: hcWindowDates(windowDays: windowDays, now: now),
+            dates: dates,
             type: type,
             readAtMs: nowMs,
             now: now,
           );
         } catch (_) {}
+      }
+
+      Future<void> markLeg(String type, int windowDays) =>
+          markCoverage(type, hcWindowDates(windowDays: windowDays, now: now));
+
+      Future<void> markSpikeCoverage(Iterable<String> dates) async {
+        await markCoverage('spikeSummary', dates);
+        await markCoverage('spikeCounts', dates);
       }
 
       // Background door (DESIGN §4): the workout leg runs
@@ -1131,12 +1137,18 @@ class HealthHistorySync {
         );
       }
 
-      // Each scalar leg uses the same per-date coalescing as the spike
-      // walk. Flush and clear the batch so later writes only refresh
-      // their own fields.
-      Future<void> mergeScalarLeg() async {
-        if (byDate.isNotEmpty && _store.ownerEmail == historyOwner) {
-          await _store.mergeRefresh(byDate.values);
+      // Keep the scalar rows for the terminal merge so capture wins
+      // over overlapping snapshot writes that land during the walk.
+      final scalarRows = <DailyBiometrics>[];
+      Future<void> finishScalarLeg(
+        String type,
+        int windowDays, {
+        required bool clean,
+      }) async {
+        scalarRows.addAll(byDate.values);
+        if (clean &&
+            await _store.mergeCaptureLeg(byDate.values, stamp: stamp)) {
+          await markLeg(type, windowDays);
         }
         byDate.clear();
       }
@@ -1176,7 +1188,7 @@ class HealthHistorySync {
         // own input vocabulary (see [CaptureMetricEvidence]).
         final code = outcome.errorCode;
         final failed = code != null && code.isNotEmpty;
-        final partialCode = outcome.partialCode;
+        final partialCode = _capturePartialCode(outcome);
         final partial = partialCode != null && partialCode.isNotEmpty;
         _lastCaptureEvidence[metric] = CaptureMetricEvidence(
           readFailed: failed,
@@ -1186,12 +1198,12 @@ class HealthHistorySync {
           errorCode: failed ? code : null,
           partialCode: partial ? partialCode : null,
         );
+        if (partial) captureHadPartial = true;
         if (failed) {
           captureFailures[metric] = code;
           return;
         }
         if (partial) {
-          captureHadPartial = true;
           if (metric == 'hrv') {
             // The HRV partial is already durably recorded via
             // the hrvPartialCode passed to
@@ -1244,11 +1256,10 @@ class HealthHistorySync {
       // window covered; a failed/partial read marks nothing.
       final hrClean = _outcomeClean(hrOutcome);
       settleLeg('restingHr', clean: hrClean, windowDays: restingHrWindowDays);
-      if (hrClean) await markLeg('restingHr', restingHrWindowDays);
       for (final r in hrOutcome.value) {
         put(r.date, hr: r.bpm);
       }
-      await mergeScalarLeg();
+      await finishScalarLeg('restingHr', restingHrWindowDays, clean: hrClean);
       final sleepOutcome = await boundedRead(
           _hc.readSleepHistoryWithOutcome(sleepWindowDays));
       noteRead('sleep', sleepOutcome);
@@ -1260,15 +1271,15 @@ class HealthHistorySync {
       // empty-string code counted as not-clean for the stamp
       // even though noteRead treats it as no failure.)
       final sleepReadClean =
-          sleepOutcome.errorCode == null && sleepOutcome.partialCode == null;
+          sleepOutcome.errorCode == null && sleepOutcome.partialCode == null &&
+          (sleepOutcome.windowsMissing ?? 0) == 0;
       // Coverage (DESIGN §1): clean sleep read marks its window.
       final sleepClean = _outcomeClean(sleepOutcome);
       settleLeg('sleep', clean: sleepClean, windowDays: sleepWindowDays);
-      if (sleepClean) await markLeg('sleep', sleepWindowDays);
       for (final r in sleepOutcome.value) {
         put(r.date, sleep: r.mins, deep: r.deep);
       }
-      await mergeScalarLeg();
+      await finishScalarLeg('sleep', sleepWindowDays, clean: sleepClean);
 
       // HRV — the platform-split leg (chunk 4, design §5).
       //
@@ -1319,13 +1330,12 @@ class HealthHistorySync {
         final sdnnOutcome = await boundedRead(
             _hc.readHrvSdnnSamplesWithOutcome(sdnnWindowDays));
         final sdnnCode = sdnnOutcome.errorCode;
-        final sdnnPartialCode = sdnnOutcome.partialCode;
+        final sdnnPartialCode = _capturePartialCode(sdnnOutcome);
         // Coverage (DESIGN §1): the SDNN leg fills the `hrv`
         // coverage slot on iOS — clean marks, failed/partial
         // marks nothing, exactly like the RMSSD branch below.
         final sdnnClean = _outcomeClean(sdnnOutcome);
         settleLeg('hrv', clean: sdnnClean, windowDays: sdnnWindowDays);
-        if (sdnnClean) await markLeg('hrv', sdnnWindowDays);
         if (sdnnCode != null && sdnnCode.isNotEmpty) {
           captureFailures['sdnn'] = sdnnCode;
           _lastCaptureEvidence['sdnn'] = CaptureMetricEvidence(
@@ -1335,7 +1345,11 @@ class HealthHistorySync {
             errorCode: sdnnCode,
           );
         } else {
-          captureSucceeded.add('sdnn');
+          if (sdnnPartialCode == null || sdnnPartialCode.isEmpty) {
+            captureSucceeded.add('sdnn');
+          } else {
+            captureFailures['sdnn'] = sdnnPartialCode;
+          }
           _lastCaptureEvidence['sdnn'] = CaptureMetricEvidence(
             readFailed: false,
             partialRead:
@@ -1356,6 +1370,7 @@ class HealthHistorySync {
         for (final entry in dailySdnn.entries) {
           put(entry.key, sdnn: entry.value);
         }
+        await finishScalarLeg('hrv', sdnnWindowDays, clean: sdnnClean);
       } else {
         // ── Android: RMSSD (unchanged) ──────────────────────────
         // ONE range read of raw samples; day attribution + the
@@ -1386,7 +1401,6 @@ class HealthHistorySync {
         // window; a failed/partial read marks nothing.
         final hrvClean = _outcomeClean(hrvOutcome);
         settleLeg('hrv', clean: hrvClean, windowDays: hrvWindowDays);
-        if (hrvClean) await markLeg('hrv', hrvWindowDays);
         final hrvSamples = hrvOutcome.value;
         // Defect 1b — HRV outcome numbers: the partial code (the
         // read returned data with chunks missing — Defect 0's new
@@ -1394,13 +1408,14 @@ class HealthHistorySync {
         // the attributed day count are recorded alongside any error
         // code, so a recurrence is diagnosable from the diagnostics
         // record alone. Counts are operational metadata, not values.
-        hrvPartialCode = hrvOutcome.partialCode;
+        hrvPartialCode = _capturePartialCode(hrvOutcome);
         // Snapshot the HRV leg's cleanliness NOW, from its own
         // outcome: the backfill flag below may be set only by a
         // clean read (no error, no partial — strict null checks,
         // exactly as the slot snapshot read them).
         hrvReadClean =
-            hrvOutcome.errorCode == null && hrvPartialCode == null;
+            hrvOutcome.errorCode == null && hrvOutcome.partialCode == null &&
+            (hrvOutcome.windowsMissing ?? 0) == 0;
         hrvSampleCount = hrvSamples.length;
         final dailyHrv = attributeDailyHrv(hrvSamples, hrvDates);
         captureRowCounts['hrv'] = dailyHrv.length;
@@ -1408,9 +1423,8 @@ class HealthHistorySync {
         for (final entry in dailyHrv.entries) {
           put(entry.key, hrv: entry.value);
         }
+        await finishScalarLeg('hrv', hrvWindowDays, clean: hrvClean);
       }
-
-      await mergeScalarLeg();
 
       final calOutcome = await boundedRead(
           _hc.readCaloriesHistoryWithOutcome(caloriesWindowDays));
@@ -1419,11 +1433,11 @@ class HealthHistorySync {
       // Coverage (DESIGN §1): clean calories read marks its window.
       final calClean = _outcomeClean(calOutcome);
       settleLeg('calories', clean: calClean, windowDays: caloriesWindowDays);
-      if (calClean) await markLeg('calories', caloriesWindowDays);
       for (final r in calOutcome.value) {
         put(r.date, kcal: r.kcal);
       }
-      await mergeScalarLeg();
+      await finishScalarLeg('calories', caloriesWindowDays, clean: calClean);
+      if (!_store.stampIsCurrent(stamp)) return false;
       onScalarLegsComplete?.call();
 
       // HEART RIDER 3 (Dec 5, 2026, F1) — the monolithic counts
@@ -1563,6 +1577,7 @@ class HealthHistorySync {
       // the summary leg marks per DAY now, so one failed day
       // leaves only itself due.
       final spikeSummaryCleanDates = <String>{};
+      final spikeSummaryDurableDates = <String>{};
       // HEART RIDER 3 (F3): the dates the walk actually STARTED,
       // split by outcome — the pass accounting's attempted set.
       // Due days outside this set were deferred (budget), never
@@ -1656,8 +1671,8 @@ class HealthHistorySync {
           }
           // Clean gate, per day: every window landed (no error,
           // no partial, ledger shows zero missing).
-          final dayClean = _outcomeClean(dayOutcome) &&
-              (dayOutcome.windowsMissing ?? 0) == 0;
+          if (!_store.stampIsCurrent(stamp)) return false;
+          final dayClean = _outcomeClean(dayOutcome);
           if (!dayClean) {
             spikeSummaryDaysFailed++;
             spikeWalkFailedDates.add(dateStr);
@@ -1687,38 +1702,16 @@ class HealthHistorySync {
               // at the leg's design comment above).
               spikes: summary.spikeCount,
             );
-            // Persisted partial progress: this clean day's
-            // summary is written as it lands, not held for the
-            // end-of-capture merge (which still runs below and
-            // re-merges the same rows idempotently).
-            final row = byDate[dateStr];
-            if (row != null) {
-              try {
-                await _store.mergeRefresh([row]);
-              } catch (_) {}
-            }
           }
-          // Coverage recorded as the day lands (the bulk mark
-          // below remains as the backstop). HEART RIDER 3 (F1,
-          // A3): a fully clean day settles BOTH spike coverage
-          // types for its date — the walk is the sole count
-          // writer now, so its clean day IS the counts read for
-          // that day. An unclean day settles neither (the failed
-          // branch above marks nothing).
-          try {
-            await _coverage.markRead(
-              dates: {dateStr},
-              type: 'spikeSummary',
-              readAtMs: nowMs,
-              now: now,
-            );
-            await _coverage.markRead(
-              dates: {dateStr},
-              type: 'spikeCounts',
-              readAtMs: nowMs,
-              now: now,
-            );
-          } catch (_) {}
+          final row = byDate[dateStr];
+          if (await _store.mergeCaptureLeg(
+            row == null ? const [] : [row],
+            stamp: stamp,
+          )) {
+            spikeSummaryDurableDates.add(dateStr);
+            await markSpikeCoverage({dateStr});
+          }
+          if (!_store.stampIsCurrent(stamp)) return false;
           // Heart Instant Load (Dec 6, 2026): the walk just
           // paid a full clean read of this day — KEEP the
           // series. Before this, the samples were discarded
@@ -1742,7 +1735,7 @@ class HealthHistorySync {
                   ? (readCoverage < nowMs ? readCoverage : nowMs)
                   : dayEndMs,
               complete: !isToday,
-              ownerEmail: _store.ownerEmail,
+              ownerEmail: historyOwner,
             );
           } catch (_) {}
         }
@@ -1776,21 +1769,8 @@ class HealthHistorySync {
           passDeferredDue[type] =
               due.difference(spikeWalkAttemptedDates).length;
         }
-        if (spikeSummaryCleanDates.isNotEmpty) {
-          try {
-            await _coverage.markRead(
-              dates: spikeSummaryCleanDates,
-              type: 'spikeSummary',
-              readAtMs: nowMs,
-              now: now,
-            );
-            await _coverage.markRead(
-              dates: spikeSummaryCleanDates,
-              type: 'spikeCounts',
-              readAtMs: nowMs,
-              now: now,
-            );
-          } catch (_) {}
+        if (spikeSummaryDurableDates.isNotEmpty) {
+          await markSpikeCoverage(spikeSummaryDurableDates);
         }
       }
       // HEART RIDER 3 (F1): the `spikes` metric's evidence, row
@@ -1819,11 +1799,12 @@ class HealthHistorySync {
       );
       captureRowCounts['spikes'] = spikeSummaryDaysFilled;
 
-      await _store.mergeRefresh(byDate.values);
       // A failed read leaves a visible trace even though the
       // capture itself still completes (merge + throttle stamp
       // unchanged): the diagnostics record is on the store.
       await _store.recordCaptureDiagnostics(
+        captureRows: [...scalarRows, ...byDate.values],
+        stamp: stamp,
         failures: captureFailures,
         succeeded: captureSucceeded,
         atMs: now.millisecondsSinceEpoch,
@@ -1835,6 +1816,7 @@ class HealthHistorySync {
         spikeSummarySampleCount: spikeSummarySamplesApplied,
         spikeSummaryDayCount: spikeSummaryDaysFilled,
       );
+      if (!_store.stampIsCurrent(stamp)) return false;
       // Sleep-totals upgrade: stamp the current rule version
       // only when the pending full-window sleep re-read above
       // completed cleanly. A failed or partial sleep read does
@@ -1842,14 +1824,14 @@ class HealthHistorySync {
       // capture retries the full 90-day window.
       if (sleepRuleUpgradePending && sleepReadClean) {
         await _store.markSleepTotalsRuleVersion(
-            HealthHistoryStore.currentSleepTotalsRuleVersion);
+            HealthHistoryStore.currentSleepTotalsRuleVersion, stamp: stamp);
       }
       // HRV backfill (B-02): the persisted flag is set ONLY by a
       // clean HRV read — a partial or failed read leaves it
       // unset, so the next capture still spans the full 90 days
       // and the chunks that failed get re-read.
       if (hrvReadClean) {
-        await _store.markHrvBackfillComplete();
+        await _store.markHrvBackfillComplete(stamp: stamp);
       }
       // Spike backfill (HEART RIDER 3, Dec 5, 2026, F2 —
       // supersedes the VC 100132 / Nov 23 rule): the persisted
@@ -1873,7 +1855,7 @@ class HealthHistorySync {
       // anywhere in the capture — the mechanism retired with
       // the monolithic walk, Dec 5, 2026; the store fields and
       // their persistence stay intact for old blobs.
-      if (!_store.spikeBackfillComplete) {
+      if (canMarkCoverage() && !_store.spikeBackfillComplete) {
         final marksNow = _coverage.marks;
         final routineFloor = _historyDateStr(
             DateTime(now.year, now.month, now.day - 30));
@@ -1885,7 +1867,7 @@ class HealthHistorySync {
             ).every((d) => d.compareTo(routineFloor) >= 0);
         if (noDeepSpikeDaysDue('spikeSummary') &&
             noDeepSpikeDaysDue('spikeCounts')) {
-          await _store.markSpikeBackfillComplete();
+          await _store.markSpikeBackfillComplete(stamp: stamp);
         }
       }
       _lastCaptureRowCounts = captureRowCounts;
@@ -1913,7 +1895,7 @@ class HealthHistorySync {
       if (captureSucceeded.isNotEmpty ||
           captureHadPartial ||
           spikeSummaryDaysFilled > 0) {
-        await _store.markCaptured(now.millisecondsSinceEpoch);
+        await _store.markCaptured(nowMs, stamp: stamp);
       }
       // R70 Daily Score — after-capture compute trigger: any day
       // whose inputs now exist gets its (write-once) score. The
@@ -1936,6 +1918,7 @@ class HealthHistorySync {
       // missing BECAUSE a chunk failed. The merged partial data
       // stays in the store; the next clean capture scores those
       // days exactly as a clean capture always did.
+      if (!_store.stampIsCurrent(stamp)) return false;
       if (!captureHadPartial) {
         await DailyScoreEngine(store: _store, scoreSync: _scoreSync)
             .computeMissingScores(
@@ -1978,6 +1961,7 @@ class HealthHistorySync {
         debugPrint('${HcPassDiagnostics.marker} '
             '${HealthConnectService.heartRider3Marker} at=$nowMs '
             '${record.perType.entries.map((e) => '${e.key}:${e.value.due}/${e.value.read}/${e.value.failed}').join(' ')}');
+        if (!canMarkCoverage()) return;
         try {
           await _coverage.recordPass(record);
         } catch (_) {}

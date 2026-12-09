@@ -116,11 +116,7 @@ class HcCoverageStore {
 
   // ── Warm / owner binding (sibling-store contract) ───────────
 
-  /// An in-flight warm, shared by concurrent callers: the
-  /// capture pass starts its warm without blocking its first
-  /// read on the storage round trip, and the mark/persist paths
-  /// join the SAME attempt through [_ensureWarmed] instead of
-  /// issuing a second read.
+  /// Concurrent bootstrap and capture callers share one disk read.
   Future<void>? _warmInFlight;
 
   /// Cold-start warm from the disk blob. Never throws — a
@@ -182,7 +178,7 @@ class HcCoverageStore {
       _warmed = true;
       _ownerEmail = expected;
       try {
-        await _delete(storageKey);
+        await _chainDisk(() => _delete(storageKey));
       } catch (_) {}
       return;
     }
@@ -215,19 +211,8 @@ class HcCoverageStore {
     if (!_warmed) await warmFromDisk();
   }
 
-  /// The mark/record paths' warm gate: fail-open, never
-  /// blocking. Marking is best-effort by design (an unmarked
-  /// day simply stays due and is re-read next pass), so a
-  /// capture must never wait on a warm whose storage read is
-  /// slow — or, in a wedged-channel environment, never lands
-  /// at all. Marks applied over an unloaded blob would be
-  /// clobbered by the warm's load (and must never persist
-  /// over it, H1-04), so an unwarmed store SKIPS the mark
-  /// entirely. Warming is owned by the bootstrap, the
-  /// background runner's warm seam, and the pass head, which
-  /// starts (but does not await) a warm on every pass — on a
-  /// real device the warm lands long before the first leg
-  /// finishes reading, so marks apply from the first pass.
+  /// An unwarmed store skips best-effort marks so the next pass can
+  /// retry without overwriting the existing disk snapshot.
   bool get _readyToMark => _warmed;
 
   /// Ownership enforcement — the sibling-store contract.
@@ -248,14 +233,25 @@ class HcCoverageStore {
     return true;
   }
 
+  // A pre-clear snapshot must reach disk before the clear's delete.
+  Future<void> _diskChain = Future<void>.value();
+
+  Future<void> _chainDisk(Future<void> Function() operation) {
+    final run = _diskChain.then((_) async {
+      try {
+        await operation();
+      } catch (_) {}
+    });
+    _diskChain = run;
+    return run;
+  }
+
   /// Wipes memory + disk (logout / account-deletion hook).
   /// Never throws.
   Future<void> clear() async {
     _resetMemory();
     _warmed = true; // memory is authoritative-empty until next write
-    try {
-      await _delete(storageKey);
-    } catch (_) {}
+    await _chainDisk(() => _delete(storageKey));
   }
 
   /// Persists the current memory state. Never throws. Gated on
@@ -267,21 +263,19 @@ class HcCoverageStore {
     if (!_warmed) return;
     try {
       final dates = _marks.keys.toList()..sort();
-      await _write(
-        storageKey,
-        jsonEncode({
-          'ownerEmail': _ownerEmail,
-          'marks': {
-            for (final d in dates)
-              d: {
-                for (final e in (_marks[d]!.entries.toList()
-                      ..sort((a, b) => a.key.compareTo(b.key))))
-                  e.key: e.value,
-              },
-          },
-          if (_lastPass != null) 'lastPass': _lastPass!.toJson(),
-        }),
-      );
+      final payload = jsonEncode({
+        'ownerEmail': _ownerEmail,
+        'marks': {
+          for (final d in dates)
+            d: {
+              for (final e in (_marks[d]!.entries.toList()
+                    ..sort((a, b) => a.key.compareTo(b.key))))
+                e.key: e.value,
+            },
+        },
+        if (_lastPass != null) 'lastPass': _lastPass!.toJson(),
+      });
+      await _chainDisk(() => _write(storageKey, payload));
     } catch (_) {
       // Memory stays; disk just won't have this refresh.
     }
