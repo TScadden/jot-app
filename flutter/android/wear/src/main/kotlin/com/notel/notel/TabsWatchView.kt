@@ -121,7 +121,7 @@ internal fun TabsWatchView(
         )
         Column(
             modifier = Modifier.fillMaxWidth(0.84f).align(Alignment.TopCenter)
-                .padding(top = maxHeight * 0.062f),
+                .padding(top = maxHeight * 0.049f),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(5.dp * scale),
         ) {
