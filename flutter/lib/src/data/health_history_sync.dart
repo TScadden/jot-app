@@ -483,15 +483,17 @@ class HealthHistorySync {
   // forced run is started by the instance that received the
   // forced call, exactly as before.
   static Future<bool>? _inFlightCapture;
+  static Future<bool>? _inFlightScalarLegs;
   static bool _inFlightForced = false;
 
   /// Test hook (the [debugSetDeps] pattern): clear the shared
   /// single-flight state so tests that pend a capture cannot
   /// leak an in-flight run into the next test. Production code
   /// never calls this — a live run's own identity cleanup in
-  /// [_trackFlight] is the only clearing path there.
+  /// [_startCapture] clears the milestones when the flight ends.
   static void debugResetFlight() {
     _inFlightCapture = null;
+    _inFlightScalarLegs = null;
     _inFlightForced = false;
   }
 
@@ -678,11 +680,18 @@ class HealthHistorySync {
       if (!force || _inFlightForced) return inFlight;
       // Forced call arriving mid-flight of a non-forced run:
       // chain a fresh forced run behind it.
-      final chained = inFlight.then((_) => _startCapture(force: true));
-      _trackFlight(chained, forced: true);
-      return chained;
+      return _startCapture(force: true, after: inFlight);
     }
     return _startCapture(force: force);
+  }
+
+  /// Starts or joins a normal capture and returns both milestones from
+  /// that flight. The scalar future reports whether the scalar phase reached
+  /// its merge boundary, including when individual reads failed. It is
+  /// false if the run skipped or exited before that boundary.
+  ({Future<bool> scalarLegs, Future<bool> complete}) captureForScoreRepaint() {
+    final complete = capture();
+    return (scalarLegs: _inFlightScalarLegs!, complete: complete);
   }
 
   /// The app-open entry point (founder directive, Oct 22, 2026):
@@ -746,32 +755,35 @@ class HealthHistorySync {
     return _startCapture(force: false, backgroundDoor: true);
   }
 
-  Future<bool> _startCapture(
-      {required bool force,
-      bool bypassThrottle = false,
-      bool backgroundDoor = false}) {
-    final run = captureFromHealthConnect(
-        force: force,
-        bypassThrottle: bypassThrottle,
-        backgroundDoor: backgroundDoor);
-    _trackFlight(run, forced: force);
-    return run;
-  }
+  Future<bool> _startCapture({
+    required bool force,
+    bool bypassThrottle = false,
+    bool backgroundDoor = false,
+    Future<bool>? after,
+  }) {
+    final scalarLegs = Completer<bool>();
+    Future<bool> start() => _captureFromHealthConnect(
+          force: force,
+          bypassThrottle: bypassThrottle,
+          backgroundDoor: backgroundDoor,
+          onScalarLegsComplete: () => scalarLegs.complete(true),
+        );
+    final run = after == null ? start() : after.then((_) => start());
 
-  void _trackFlight(Future<bool> run, {required bool forced}) {
     _inFlightCapture = run;
-    _inFlightForced = forced;
-    unawaited(run.then((_) {
+    _inFlightScalarLegs = scalarLegs.future;
+    _inFlightForced = force;
+    void finish() {
+      if (!scalarLegs.isCompleted) scalarLegs.complete(false);
       if (identical(_inFlightCapture, run)) {
         _inFlightCapture = null;
+        _inFlightScalarLegs = null;
         _inFlightForced = false;
       }
-    }, onError: (_) {
-      if (identical(_inFlightCapture, run)) {
-        _inFlightCapture = null;
-        _inFlightForced = false;
-      }
-    }));
+    }
+
+    unawaited(run.then<void>((_) => finish(), onError: (Object _) => finish()));
+    return run;
   }
 
   /// Reads the Health Connect windows and merge-refreshes them into
@@ -863,10 +875,23 @@ class HealthHistorySync {
   /// legacy windows for every leg — but its successful reads
   /// still MARK coverage (a read that landed is a read that
   /// landed, whatever door opened it).
-  Future<bool> captureFromHealthConnect(
-      {bool force = false,
-      bool bypassThrottle = false,
-      bool backgroundDoor = false}) async {
+  Future<bool> captureFromHealthConnect({
+    bool force = false,
+    bool bypassThrottle = false,
+    bool backgroundDoor = false,
+  }) =>
+      _captureFromHealthConnect(
+        force: force,
+        bypassThrottle: bypassThrottle,
+        backgroundDoor: backgroundDoor,
+      );
+
+  Future<bool> _captureFromHealthConnect({
+    required bool force,
+    required bool bypassThrottle,
+    required bool backgroundDoor,
+    void Function()? onScalarLegsComplete,
+  }) async {
     try {
       await _store.warmFromDisk();
       final sleepRuleUpgradePending = _store.sleepTotalsRuleVersion <
@@ -1106,6 +1131,16 @@ class HealthHistorySync {
         );
       }
 
+      // Each scalar leg uses the same per-date coalescing as the spike
+      // walk. Flush and clear the batch so later writes only refresh
+      // their own fields.
+      Future<void> mergeScalarLeg() async {
+        if (byDate.isNotEmpty && _store.ownerEmail == historyOwner) {
+          await _store.mergeRefresh(byDate.values);
+        }
+        byDate.clear();
+      }
+
       // Capture diagnostics (HRV visibility fix): the HC service
       // fails closed — a failed read returns [] — and the capture
       // used to never look, so e.g. an HRV read blocked by a
@@ -1200,7 +1235,7 @@ class HealthHistorySync {
 
       // Critical-first order: resting HR → sleep → HRV, then
       // the sibling reads (calories, spikes). Each read's block
-      // (bounded outcome read / note / put loop) moves intact.
+      // keeps its outcome and coverage bookkeeping before the merge.
       final hrOutcome = await boundedRead(
           _hc.readRestingHrHistoryWithOutcome(restingHrWindowDays));
       noteRead('restingHr', hrOutcome);
@@ -1213,6 +1248,7 @@ class HealthHistorySync {
       for (final r in hrOutcome.value) {
         put(r.date, hr: r.bpm);
       }
+      await mergeScalarLeg();
       final sleepOutcome = await boundedRead(
           _hc.readSleepHistoryWithOutcome(sleepWindowDays));
       noteRead('sleep', sleepOutcome);
@@ -1232,6 +1268,7 @@ class HealthHistorySync {
       for (final r in sleepOutcome.value) {
         put(r.date, sleep: r.mins, deep: r.deep);
       }
+      await mergeScalarLeg();
 
       // HRV — the platform-split leg (chunk 4, design §5).
       //
@@ -1373,6 +1410,8 @@ class HealthHistorySync {
         }
       }
 
+      await mergeScalarLeg();
+
       final calOutcome = await boundedRead(
           _hc.readCaloriesHistoryWithOutcome(caloriesWindowDays));
       noteRead('calories', calOutcome);
@@ -1384,6 +1423,9 @@ class HealthHistorySync {
       for (final r in calOutcome.value) {
         put(r.date, kcal: r.kcal);
       }
+      await mergeScalarLeg();
+      onScalarLegsComplete?.call();
+
       // HEART RIDER 3 (Dec 5, 2026, F1) — the monolithic counts
       // read is RETIRED from the capture. The convicted shape
       // (STAGE-LOG Q1): one window call for the whole due span
