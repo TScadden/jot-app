@@ -4,6 +4,9 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZonedDateTime
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.time.format.DateTimeParseException
 import kotlin.math.roundToInt
 
@@ -17,6 +20,7 @@ internal data class TodayPayload(
     val score: Int?,
     val spikes: Int?,
     val scoreComputedAtMs: Long?,
+    val generatedUtcOffsetMinutes: Int? = null,
 ) {
     companion object {
         fun parse(fields: Map<String, Any?>): TodayPayload? {
@@ -33,6 +37,8 @@ internal data class TodayPayload(
                 score = fields["score"] as? Int,
                 spikes = fields["spikes"] as? Int,
                 scoreComputedAtMs = fields["scoreComputedAtMs"] as? Long,
+                generatedUtcOffsetMinutes = (fields["generatedUtcOffsetMinutes"] as? Int)
+                    ?.takeIf { it in -1080..1080 },
             )
         }
     }
@@ -45,11 +51,19 @@ internal data class WatchViewState(
     val score: Int? = null,
     val spikes: Int? = null,
     val staleSince: Instant? = null,
+    val generatedUtcOffsetMinutes: Int? = null,
 ) {
     val scoreText: String get() = score?.toString() ?: EMPTY_METRIC
     val spikesText: String get() = spikes?.toString() ?: EMPTY_METRIC
 
+    fun staleClock(now: ZonedDateTime): String? {
+        val zone = generatedUtcOffsetMinutes?.let { ZoneOffset.ofTotalSeconds(it * 60) } ?: now.zone
+        return staleSince?.atZone(zone)?.format(CaptionTime)
+    }
+
     companion object {
+        private val CaptionTime = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+
         fun from(payload: TodayPayload?, now: ZonedDateTime): WatchViewState {
             if (payload == null) return WatchViewState(PayloadStatus.NO_PAYLOAD)
             if (payload.date != now.toLocalDate()) return WatchViewState(PayloadStatus.WRONG_DAY)
@@ -61,6 +75,7 @@ internal data class WatchViewState(
                 score = payload.score,
                 spikes = payload.spikes,
                 staleSince = generatedAt.takeIf { stale },
+                generatedUtcOffsetMinutes = payload.generatedUtcOffsetMinutes,
             )
         }
     }

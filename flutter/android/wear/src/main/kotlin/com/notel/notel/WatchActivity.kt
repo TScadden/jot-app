@@ -1,11 +1,16 @@
 package com.notel.notel
 
 import android.Manifest
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,6 +35,37 @@ import java.time.temporal.ChronoUnit
 import java.util.concurrent.ExecutionException
 
 class WatchActivity : ComponentActivity() {
+    private val noteStore by lazy { StoredWatchNotes(this) }
+    private var noteQueued by mutableStateOf(false)
+    private val noteListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        noteQueued = noteStore.preferences.all.isNotEmpty()
+    }
+    private val dictate = { openDictation() }
+    private val dictationResult = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (it.resultCode == Activity.RESULT_OK) {
+            val text = it.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()?.trim()
+            if (!text.isNullOrEmpty()) {
+                if (WatchNoteQueue(noteStore).confirm(text, System.currentTimeMillis())) {
+                    WatchNoteWorker.schedule(this)
+                } else {
+                    android.util.Log.e("TabsWatch", "Could not persist watch note")
+                }
+            }
+        }
+    }
+
+    private fun openDictation() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(
+            RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+        )
+        try {
+            dictationResult.launch(intent)
+        } catch (_: ActivityNotFoundException) {
+            android.util.Log.w("TabsWatch", "Wear speech input unavailable")
+        }
+    }
+
     private val dataClient by lazy { Wearable.getDataClient(this) }
     private val measureClient by lazy { HealthServices.getClient(this).measureClient }
     private val permissionPreferences by lazy { getPreferences(MODE_PRIVATE) }
@@ -57,12 +93,17 @@ class WatchActivity : ComponentActivity() {
                 now = now,
                 state = WatchViewState.from(payload, now),
                 heartRate = HeartRateState.from(heartRate, permissionDenied),
+                noteQueued = noteQueued,
+                onDictate = dictate,
             )
         }
     }
 
     override fun onStart() {
         super.onStart()
+        noteStore.preferences.registerOnSharedPreferenceChangeListener(noteListener)
+        noteQueued = noteStore.preferences.all.isNotEmpty()
+        WatchNoteWorker.schedule(this)
         readToday()
     }
 
@@ -97,6 +138,7 @@ class WatchActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        noteStore.preferences.unregisterOnSharedPreferenceChangeListener(noteListener)
         dataReadId++
         super.onStop()
     }

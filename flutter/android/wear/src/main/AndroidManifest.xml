@@ -4,6 +4,16 @@
 
     <application android:label="@string/tabs_app_name" android:theme="@style/TabsWatchTheme">
         <meta-data android:name="com.google.android.wearable.standalone" android:value="false" />
+        <service android:name=".WatchNoteEvents" android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+                <data android:scheme="wear" android:host="*" android:path="/tabs/log-note-ack" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.CAPABILITY_CHANGED" />
+                <data android:scheme="wear" android:host="*" android:path="/tabs_watch_note_inbox" />
+            </intent-filter>
+        </service>
         <activity android:name=".WatchActivity" android:exported="true" android:label="@string/tabs_app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

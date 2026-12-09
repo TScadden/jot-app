@@ -3,6 +3,7 @@ package com.notel.notel
 import android.text.format.DateFormat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,7 +29,8 @@ import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material.Text
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
-import java.util.Locale
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import kotlin.math.sqrt
 
 private val Navy = Color(0xFF080E1A)
@@ -35,16 +38,32 @@ private val Violet = Color(0xFF7C6EFF)
 private val MutedWhite = Color.White.copy(alpha = 0.7f)
 private val Clock12Hour = DateTimeFormatter.ofPattern("h:mm")
 private val Clock24Hour = DateTimeFormatter.ofPattern("HH:mm")
-private val CaptionTime = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
 
 @Composable
-internal fun TabsWatchView(now: ZonedDateTime, state: WatchViewState, heartRate: HeartRateState) {
+internal fun TabsWatchView(
+    now: ZonedDateTime,
+    state: WatchViewState,
+    heartRate: HeartRateState,
+    noteQueued: Boolean,
+    onDictate: () -> Unit,
+) {
     val clockFormat = if (DateFormat.is24HourFormat(LocalContext.current)) Clock24Hour else Clock12Hour
     BoxWithConstraints(
-        modifier = Modifier.fillMaxSize().background(Navy),
+        modifier = Modifier.fillMaxSize().background(Navy).pointerInput(onDictate) {
+            detectTapGestures(onDoubleTap = { onDictate() })
+        },
         contentAlignment = Alignment.Center,
     ) {
-        val scale = minOf(maxWidth, maxHeight).value / 192f
+        // Reserve two lines for each long caption. Keep the whole stack within
+        // the round display when the usual caption area needs extra lines.
+        val captionLines = (if (state.status == PayloadStatus.LIVE) 0 else 1) +
+            (if (heartRate.permissionDenied) 2 else 0) + (if (noteQueued) 2 else 0)
+        val captionFit = when {
+            captionLines >= 5 -> 0.75f
+            captionLines >= 3 -> 0.85f
+            else -> 1f
+        }
+        val scale = minOf(maxWidth, maxHeight).value / 192f * captionFit
         Column(
             modifier = Modifier.fillMaxWidth(0.78f),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -73,23 +92,22 @@ internal fun TabsWatchView(now: ZonedDateTime, state: WatchViewState, heartRate:
             Text("Daily Score ${state.scoreText}", color = Color.White, fontSize = 13.sp * scale)
 
             Column(
-                modifier = Modifier.height(25.dp * scale),
+                modifier = Modifier.heightIn(min = 25.dp * scale),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 val dataCaption = when (state.status) {
-                    // PROPOSED — awaiting crew Juno ruling
-                    PayloadStatus.STALE_TODAY -> state.staleSince?.let {
-                        "as of ${CaptionTime.format(it.atZone(now.zone))}"
+                    PayloadStatus.STALE_TODAY -> state.staleClock(now)?.let {
+                        stringResource(R.string.stale_today, it)
                     }
-                    // PROPOSED — awaiting crew Juno ruling
-                    PayloadStatus.NO_PAYLOAD -> "Open Tabs on your phone"
-                    else -> null
+                    PayloadStatus.WRONG_DAY -> stringResource(R.string.wrong_day)
+                    PayloadStatus.NO_PAYLOAD -> stringResource(R.string.no_payload)
+                    PayloadStatus.LIVE -> null
                 }
                 if (dataCaption != null) Caption(dataCaption, scale)
                 if (heartRate.permissionDenied) {
-                    // PROPOSED — awaiting crew Juno ruling
-                    Caption("Heart rate access denied", scale)
+                    Caption(stringResource(R.string.heart_rate_permission_denied), scale)
                 }
+                if (noteQueued) Caption(stringResource(R.string.note_queued), scale)
             }
         }
     }
