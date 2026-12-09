@@ -95,14 +95,14 @@ internal fun TabsWatchView(
         ScoreGauge(
             sweep = ringSweepDegrees(state.score),
             label = state.scoreLabel,
-            labelTextSizePx = with(LocalDensity.current) { (12.sp * scale).toPx() },
+            labelTextSizePx = with(LocalDensity.current) { (11.5.sp * scale).toPx() },
             modifier = Modifier.fillMaxSize(),
         )
         Column(
             modifier = Modifier.fillMaxWidth(0.84f).align(Alignment.TopCenter)
-                .padding(top = maxHeight * 0.10f),
+                .padding(top = maxHeight * 0.075f),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp * scale),
+            verticalArrangement = Arrangement.spacedBy(5.dp * scale),
         ) {
             Text(now.format(clockFormat), color = ClockWhite, fontSize = 12.sp * scale)
             Row(
@@ -112,7 +112,7 @@ internal fun TabsWatchView(
                 Text(
                     heartRate.text,
                     color = Color.White,
-                    fontSize = 52.sp * scale,
+                    fontSize = 49.sp * scale,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                 )
@@ -121,7 +121,7 @@ internal fun TabsWatchView(
             Text("Spikes ${state.spikesText}", color = Color.White, fontSize = 15.sp * scale)
 
             Column(
-                modifier = Modifier.padding(top = 6.dp * scale),
+                modifier = Modifier.padding(top = 9.dp * scale),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 val dataCaption = when (state.status) {
@@ -154,7 +154,7 @@ private fun ScoreGauge(sweep: Float?, label: String, labelTextSizePx: Float, mod
     Canvas(modifier) {
         val center = Offset(size.width / 2f, size.height / 2f)
         // Soft violet glow behind the numbers, over the navy face.
-        val glowCenter = Offset(center.x, size.height * 0.40f)
+        val glowCenter = Offset(center.x, size.height * 0.38f)
         val glowRadius = size.minDimension * 0.58f
         drawCircle(
             brush = Brush.radialGradient(
@@ -165,9 +165,9 @@ private fun ScoreGauge(sweep: Float?, label: String, labelTextSizePx: Float, mod
             radius = glowRadius,
             center = glowCenter,
         )
-        val gaugeCenter = Offset(center.x, size.height * 0.53f)
+        val gaugeCenter = Offset(center.x, size.height * 0.575f)
         val strokeWidth = size.minDimension * 0.052f
-        val radius = size.minDimension * 0.40f
+        val radius = size.minDimension * 0.38f
         val topLeft = Offset(gaugeCenter.x - radius, gaugeCenter.y - radius)
         val bounds = Size(radius * 2f, radius * 2f)
         val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round)
@@ -203,7 +203,7 @@ private fun ScoreGauge(sweep: Float?, label: String, labelTextSizePx: Float, mod
         }
         drawGaugeLabel(
             label, gaugeCenter,
-            pathRadius = radius - strokeWidth / 2f - labelTextSizePx * 1.45f,
+            pathRadius = radius - strokeWidth / 2f - labelTextSizePx * 1.28f,
             textSizePx = labelTextSizePx,
             paint = labelPaint,
         )
@@ -237,7 +237,7 @@ private fun Caption(text: String, scale: Float) {
         text,
         color = MutedWhite,
         fontSize = 10.sp * scale,
-        lineHeight = 11.5.sp * scale,
+        lineHeight = 12.5.sp * scale,
         textAlign = TextAlign.Center,
     )
 }
