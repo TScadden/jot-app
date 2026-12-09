@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,18 +11,32 @@ import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/features/heart/heart_screen.dart';
 
 /// Owner-gate revision (Dec 9, 2026) — Vera NO SIGNs on
-/// COLDOPEN and VITALS, one root: a warm run with NO known
-/// account (the bootstrap session-email read failed or
-/// resolved null) adopted an owned blob unchecked, and the
-/// restore that later recovered a different account never
-/// claimed these stores before Home/Heart seeded from the
-/// residue. The rules proven here:
-///  * a warm with no known account adopts only an UNOWNED
-///    blob; an owned blob stays on disk, unadopted and
-///    undeleted, for its owner's next properly-bound warm;
+/// COLDOPEN and VITALS, one root: the pre-frame warm could
+/// run with NO known account (the bootstrap session-email
+/// read failed or resolved null) and adopt an owned blob
+/// unchecked; the restore that later recovered a different
+/// account never claimed the Heart cache or the history
+/// store before Home/Heart seeded from the residue; and the
+/// Heart screen kept a seeded copy in widget state even
+/// after its own owner claim wiped the source store.
+///
+/// The fix, and what these tests pin:
+///  * the bootstrap warms the Heart cache and the history
+///    store pre-frame only under a known account, and the
+///    restore claims both stores for the recovered account
+///    before the shell mounts (main.dart — verified by
+///    trace in the Vera re-review);
 ///  * a Heart mount for account B never paints account A's
-///    cached day — the owner claim's wipe also clears what
-///    the screen seeded into its own state before the claim.
+///    cached day: the claim wipe also clears what the
+///    screen seeded into its own state before the claim;
+///  * a Heart mount with NO account never adopts an owned
+///    disk blob into its paint: the screen's bound warms
+///    run only under a known account, so an unidentified
+///    session loads live or shows nothing.
+/// The stores' no-account warm contract itself (adopt and
+/// bind to the blob's owner) is the standing H1-04 /
+/// background-path behavior and is NOT changed — the gates
+/// live at the bootstrap, restore, and display call sites.
 
 class _FakeKv {
   final Map<String, String> values = {};
@@ -99,129 +112,18 @@ List<HrSample> _daySamples(DateTime day) {
 }
 
 void main() {
-  group('HeartDataCache owner-gated warm', () {
-    late _FakeKv kv;
+  late _FakeKv kv;
+  late HeartDayDetailStore detailStore;
+  late HeartDaySeriesStore seriesStore;
+  late HealthHistoryStore hist;
 
-    setUp(() {
-      kv = _FakeKv();
-      HeartDataCache.instance.debugSetStore(
-          read: kv.read, write: kv.write, delete: kv.delete);
-      HeartDataCache.instance.debugReset();
-    });
-
-    Future<void> seedOwnedBlob() async {
-      HeartDataCache.instance.apply(
-        '2026-12-06',
-        _daySamples(DateTime(2026, 12, 6)),
-        now: DateTime.now(),
-        ownerEmail: 'a@b.c',
-      );
-      await HeartDataCache.instance.persist();
-      expect(kv.values[HeartDataCache.storageKey], isNotNull);
-      HeartDataCache.instance.debugReset();
-    }
-
-    test('an owned blob is not adopted when the warm has no '
-        'account — and is left on disk for its owner', () async {
-      await seedOwnedBlob();
-      await HeartDataCache.instance.warmFromDisk();
-      expect(HeartDataCache.instance.snapshot('2026-12-06'), isNull,
-          reason: 'an owned blob must not enter memory under an '
-              'unknown account');
-      expect(kv.values[HeartDataCache.storageKey], isNotNull,
-          reason: 'the blob is not deleted — its owner may be '
-              'the returning session');
-    });
-
-    test('the same blob is adopted when the warm names its '
-        'owner (control)', () async {
-      await seedOwnedBlob();
-      await HeartDataCache.instance
-          .warmFromDisk(currentEmail: 'a@b.c');
-      final snap = HeartDataCache.instance.snapshot('2026-12-06');
-      expect(snap, isNotNull);
-      expect(snap!.peakBpm, 169);
-    });
-
-    test('an unowned blob is still adopted under an unknown '
-        'account (legacy pre-account shape)', () async {
-      HeartDataCache.instance.apply(
-        '2026-12-06',
-        _daySamples(DateTime(2026, 12, 6)),
-        now: DateTime.now(),
-      );
-      await HeartDataCache.instance.persist();
-      HeartDataCache.instance.debugReset();
-      await HeartDataCache.instance.warmFromDisk();
-      expect(HeartDataCache.instance.snapshot('2026-12-06'),
-          isNotNull);
-    });
-  });
-
-  group('HealthHistoryStore owner-gated warm', () {
-    late _FakeKv kv;
-
-    HealthHistoryStore storeOver() {
-      final s = HealthHistoryStore.testInstance();
-      s.debugSetStore(read: kv.read, write: kv.write, delete: kv.delete);
-      return s;
-    }
-
-    setUp(() => kv = _FakeKv());
-
-    test('an owned blob is not adopted when the warm has no '
-        'account — and is left on disk for its owner', () async {
-      final seed = storeOver();
-      await seed.mergeRefresh(const [
-        DailyBiometrics(
-            date: '2026-12-06', sleepMinutes: 446, restingHrBpm: 58),
-      ]);
-      seed.bindToAccount('a@b.c');
-      await seed.persist();
-      final blob = kv.values[HealthHistoryStore.storageKey]!;
-      expect(jsonDecode(blob)['ownerEmail'], 'a@b.c');
-
-      final unknownWarm = storeOver();
-      await unknownWarm.warmFromDisk();
-      expect(unknownWarm.peekDay('2026-12-06'), isNull,
-          reason: 'an owned blob must not enter memory under an '
-              'unknown account');
-      expect(kv.values[HealthHistoryStore.storageKey], blob,
-          reason: 'the blob is byte-identical — not deleted, '
-              'not rewritten');
-
-      final ownerWarm = storeOver();
-      await ownerWarm.warmFromDisk(currentEmail: 'a@b.c');
-      expect(ownerWarm.peekDay('2026-12-06')?.sleepMinutes, 446,
-          reason: 'the owner adopts the same blob (control)');
-
-      final foreignWarm = storeOver();
-      await foreignWarm.warmFromDisk(currentEmail: 'b@b.c');
-      expect(foreignWarm.peekDay('2026-12-06'), isNull,
-          reason: 'a different account drops it by the standing '
-              'owner rule');
-    });
-  });
-
-  testWidgets('a Heart mount for account B never paints account '
-      'A\'s cached day — the claim wipe clears the seeded state '
-      'too', (tester) async {
-    final kv = _FakeKv();
-    final cache = HeartDataCache.instance;
-    cache.debugSetStore(read: kv.read, write: kv.write, delete: kv.delete);
-    cache.debugReset();
-    // Account A's day sits in the singleton, FRESH — the exact
-    // residue a null-account pre-frame warm used to create. The
-    // freshness makes the screen's load skip, so only the owner
-    // claim can protect the paint.
-    cache.apply(
-      '2026-12-06',
-      _daySamples(DateTime(2026, 12, 6)),
-      now: DateTime.now(),
-      ownerEmail: 'a@b.c',
-    );
+  setUp(() {
+    kv = _FakeKv();
+    HeartDataCache.instance.debugSetStore(
+        read: kv.read, write: kv.write, delete: kv.delete);
+    HeartDataCache.instance.debugReset();
     final detailFiles = <String, String>{};
-    final detailStore = HeartDayDetailStore.testInstance();
+    detailStore = HeartDayDetailStore.testInstance();
     detailStore.debugSetIO(
       readDay: (d) async => detailFiles[d],
       writeDay: (d, j) async => detailFiles[d] = j,
@@ -230,7 +132,7 @@ void main() {
       writeIndex: (j) async => detailFiles['index'] = j,
     );
     final seriesFiles = <String, String>{};
-    final seriesStore = HeartDaySeriesStore.testInstance();
+    seriesStore = HeartDaySeriesStore.testInstance();
     seriesStore.debugSetIO(
       readDay: (d) async => seriesFiles[d],
       writeDay: (d, j) async => seriesFiles[d] = j,
@@ -239,18 +141,21 @@ void main() {
       writeIndex: (j) async => seriesFiles['index'] = j,
     );
     final histValues = <String, String>{};
-    final hist = HealthHistoryStore.testInstance();
+    hist = HealthHistoryStore.testInstance();
     hist.debugSetStore(
       read: (k) async => histValues[k],
       write: (k, v) async => histValues[k] = v,
       delete: (k) async => histValues.remove(k),
     );
+  });
+
+  Future<void> pumpHeart(WidgetTester tester, {required String? email}) async {
     await tester.pumpWidget(
       MaterialApp(
         home: HeartScreen(
-          email: 'b@b.c',
+          email: email,
           healthConnectService: _StalledHc(),
-          cache: cache,
+          cache: HeartDataCache.instance,
           historyStore: hist,
           seriesStore: seriesStore,
           detailStore: detailStore,
@@ -262,8 +167,62 @@ void main() {
     for (var i = 0; i < 40; i++) {
       await tester.pump(const Duration(milliseconds: 50));
     }
+  }
+
+  testWidgets('a Heart mount for account B never paints account '
+      'A\'s cached day — the claim wipe clears the seeded state '
+      'too', (tester) async {
+    // Account A's day sits in the singleton, FRESH — the exact
+    // residue a null-account pre-frame warm used to create. The
+    // freshness makes the screen's load skip, so only the owner
+    // claim can protect the paint.
+    HeartDataCache.instance.apply(
+      '2026-12-06',
+      _daySamples(DateTime(2026, 12, 6)),
+      now: DateTime.now(),
+      ownerEmail: 'a@b.c',
+    );
+    await pumpHeart(tester, email: 'b@b.c');
     expect(find.text('Peak 169 bpm'), findsNothing,
         reason: 'account A\'s peak must never paint on account '
             'B\'s Heart screen');
+  });
+
+  testWidgets('a Heart mount with NO account never adopts '
+      'account A\'s disk blob into its paint', (tester) async {
+    // Account A's day is on DISK only (memory reset): the
+    // screen's own bound warm is the only path that could
+    // bring it in, and it must not run under an unknown
+    // account.
+    HeartDataCache.instance.apply(
+      '2026-12-06',
+      _daySamples(DateTime(2026, 12, 6)),
+      now: DateTime.now(),
+      ownerEmail: 'a@b.c',
+    );
+    await HeartDataCache.instance.persist();
+    HeartDataCache.instance.debugReset();
+    await pumpHeart(tester, email: null);
+    expect(find.text('Peak 169 bpm'), findsNothing,
+        reason: 'an unidentified session must not be shown an '
+            'account-bound day');
+    expect(HeartDataCache.instance.snapshot('2026-12-06'), isNull,
+        reason: 'the blob was never adopted into memory');
+    expect(kv.values[HeartDataCache.storageKey], isNotNull,
+        reason: 'the blob stays on disk for its owner');
+  });
+
+  testWidgets('a Heart mount for the blob\'s owner still paints '
+      'the cached day instantly (control)', (tester) async {
+    HeartDataCache.instance.apply(
+      '2026-12-06',
+      _daySamples(DateTime(2026, 12, 6)),
+      now: DateTime.now(),
+      ownerEmail: 'a@b.c',
+    );
+    await pumpHeart(tester, email: 'a@b.c');
+    expect(find.text('Peak 169 bpm'), findsOneWidget,
+        reason: 'the same-owner cold paint is the feature '
+            'this batch exists to keep');
   });
 }
