@@ -59,6 +59,12 @@ HealthHistoryStore _fakeStore() {
   return store;
 }
 
+HcCoverageStore _fakeCoverage() {
+  final disk = _FakeStore();
+  return HcCoverageStore.testInstance()
+    ..debugSetStore(read: disk.read, write: disk.write, delete: disk.delete);
+}
+
 /// Capture HC fake driven at the outcome layer: every leg's
 /// outcome is a field the test sets. Resting-HR calls count the
 /// capture runs (one per run).
@@ -146,7 +152,12 @@ void _failAllLegs(_OutcomeHc hc) {
 
 HealthHistorySync _sync(_OutcomeHc hc, HealthHistoryStore store,
         {DateTime Function()? now}) =>
-    HealthHistorySync.withDeps(hc: hc, store: store, now: now);
+    HealthHistorySync.withDeps(
+      hc: hc,
+      store: store,
+      now: now,
+      coverageStore: _fakeCoverage(),
+    );
 
 // ── Connections fake (grant flow) ─────────────────────────────
 
@@ -201,12 +212,6 @@ Widget _settingsScreen({
 
 void main() {
   setUp(() {
-    // Capture now awaits coverage warm. Give the widget tests storage
-    // that completes in the test zone just like the history fake.
-    final disk = _FakeStore();
-    HcCoverageStore.instance
-      ..debugReset()
-      ..debugSetStore(read: disk.read, write: disk.write, delete: disk.delete);
     HealthHistorySync.debugResetFlight();
     HealthHistorySync.debugResetPostGrantStatus();
   });
@@ -527,8 +532,11 @@ void main() {
         ..restingHrGate = Completer<void>()
         ..restingHrOutcome = HcReadOutcome(
             value: const [(date: '2026-11-23', bpm: 61)]);
-      HealthHistorySync.instance
-          .debugSetDeps(hc: captureHc, store: store);
+      HealthHistorySync.instance.debugSetDeps(
+        hc: captureHc,
+        store: store,
+        coverageStore: _fakeCoverage(),
+      );
 
       final service =
           _GrantHc(grantResult: HealthConnectService.requiredPermissions);
