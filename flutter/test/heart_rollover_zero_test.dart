@@ -340,23 +340,41 @@ void main() {
     final seriesAfter = await seriesStore.readDay(dec8Str);
     expect(seriesAfter == null || !seriesAfter!.complete, isTrue);
     // The next open (Dec 9) reads the remaining tail; only
-    // that whole read finalizes the day.
+    // that whole read finalizes the day. (The cache is
+    // re-stamped stale first — the reopen is hours later,
+    // past the cache's 5-minute fresh window.)
+    HeartDataCache.instance.apply(
+      dec8Str,
+      _fullDay(dec8),
+      now: DateTime.now().subtract(const Duration(minutes: 10)),
+      ownerEmail: 'a@b.c',
+    );
     fakeNow = DateTime(2026, 12, 9, 10);
+    // The next OPEN: unmount the screen first — a same-type
+    // pumpWidget would reuse the live State and no new load
+    // would ever fire (the reopen is a fresh mount by
+    // definition).
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    await tester.pump();
+    final hc2 = _CannedChunkedHc(
+      canned: (day) => HcReadOutcome(
+        value: _fullDay(day),
+        windowsTotal: 12,
+        windowsLanded: 12,
+        windowsMissing: 0,
+      ),
+    );
     await pumpScreen(
       tester,
-      hc: _CannedChunkedHc(
-        canned: (day) => HcReadOutcome(
-          value: _fullDay(day),
-          windowsTotal: 12,
-          windowsLanded: 12,
-          windowsMissing: 0,
-        ),
-      ),
+      hc: hc2,
       seriesStore: seriesStore,
       detailStore: detailStore,
       initialDate: dec8,
       now: () => fakeNow,
     );
+    await detailStore.pendingWrites;
+    expect(hc2.readCount, greaterThan(0),
+        reason: 'the reopen actually re-reads the unfinished day');
     final verdict = await detailStore.readDay(dec8Str);
     expect(verdict, isNotNull);
     expect(verdict!.isFinal, isTrue,

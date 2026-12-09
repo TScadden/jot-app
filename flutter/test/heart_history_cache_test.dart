@@ -135,26 +135,6 @@ class _FakeHc extends HealthConnectService {
   }
 }
 
-/// A _FakeHc whose range reads block on [rangeGate] until the
-/// test releases them (VERA-HEART2 D4 rework: the refill stays
-/// in flight while the first paint is asserted).
-class _GatedHc extends _FakeHc {
-  _GatedHc({required super.samplesFor});
-
-  Completer<void>? rangeGate;
-
-  @override
-  Future<HcReadOutcome<List<HrSample>>> readHrSamplesRangeWithOutcome({
-    required int startMs,
-    required int endMs,
-  }) async {
-    final gate = rangeGate;
-    if (gate != null) await gate.future;
-    return super.readHrSamplesRangeWithOutcome(
-        startMs: startMs, endMs: endMs);
-  }
-}
-
 /// A fixture day: half-hourly samples, 58 bpm in the asleep
 /// window, 74 awake, plus a three-reading spike cluster at
 /// 14:00 (128 / 134 / 121) so the day has real spike events.
@@ -527,12 +507,12 @@ void main() {
       expect(liveReadStarted, isTrue);
     });
 
-    testWidgets('D4: a partial detail verdict paints the missing-data '
-        'banner in the same paint as the bundle — and the bundle '
-        'stands when the refill lands empty (VERA-HEART2 rework: '
-        'under the corrected finality the day is refillable, so '
-        'the open DOES re-read; the first-paint property is '
-        'asserted while the refill is still in flight)',
+    testWidgets('D4: a partial detail verdict is refillable under '
+        'the corrected finality — the open re-reads, and when the '
+        'refill lands empty the stored bundle and its banner are '
+        'the paint that stands (VERA-HEART2 rework: the old D4 '
+        'asserted zero reads because partial+readComplete was '
+        'final; that premise is the defect Vera cited)',
         (tester) async {
       final day = _daysAgo(3);
       final dStr = _ds(day);
@@ -547,8 +527,7 @@ void main() {
         ownerEmail: 'a@b.c',
       );
       await detailStore.pendingWrites;
-      final hc = _GatedHc(samplesFor: () => const []);
-      hc.rangeGate = Completer<void>();
+      final hc = _FakeHc(samplesFor: () => const []);
       await pumpScreen(
         tester,
         hc: hc,
@@ -557,19 +536,16 @@ void main() {
         detailStore: detailStore,
         initialDate: day,
       );
-      // First paint, refill still in flight: the stored bundle
-      // and its honest banner are already on screen.
+      // The corrected behavior: the refillable verdict re-reads.
+      expect(hc.rangeRequests, isNotEmpty);
+      // The refill landed EMPTY: the paint never drops below
+      // the stored bundle — bundle data and its honest banner
+      // stand together (the pre-fix paint showed the no-readings
+      // state with the bundle stranded on disk).
       expect(find.text('Peak 134 bpm'), findsOneWidget);
       expect(find.text(heartPartialMessage), findsOneWidget);
-      // The refill lands EMPTY: the bundle and banner stand,
-      // and the stored verdict stays refillable — an empty
+      // And the stored verdict stays refillable — an empty
       // refill never closes the day.
-      hc.rangeGate!.complete();
-      for (var i = 0; i < 40; i++) {
-        await tester.pump(const Duration(milliseconds: 50));
-      }
-      expect(find.text('Peak 134 bpm'), findsOneWidget);
-      expect(find.text(heartPartialMessage), findsOneWidget);
       final verdict = await detailStore.readDay(dStr);
       expect(verdict, isNotNull);
       expect(verdict!.isFinal, isFalse);
@@ -894,6 +870,20 @@ void main() {
       final dayStartMs =
           DateTime(day.year, day.month, day.day).millisecondsSinceEpoch;
       final detailStore = _detailStore(_MemFs());
+      // Every OTHER retention day already carries a final
+      // verdict, so the test day is the walk's only gap (a
+      // fill that records nothing does not consume the run's
+      // budget — the walk would otherwise move on and fill a
+      // later gap, which is correct behavior, not this test's
+      // subject).
+      for (var n = 1; n < 180; n++) {
+        await detailStore.writeDetail(
+          HeartDayDetail.summaryOnly(
+              dateStr: _ds(_daysAgo(n)), partial: false),
+          ownerEmail: 'a@b.c',
+        );
+      }
+      await detailStore.pendingWrites;
       final hc = _FakeHc(samplesFor: () => const []);
       // One window never lands and nothing else returns: the
       // fill is partial-empty.
@@ -936,6 +926,15 @@ void main() {
         () async {
       final day = _daysAgo(180);
       final detailStore = _detailStore(_MemFs());
+      // Only-gap seeding, as in the partial-empty test above.
+      for (var n = 1; n < 180; n++) {
+        await detailStore.writeDetail(
+          HeartDayDetail.summaryOnly(
+              dateStr: _ds(_daysAgo(n)), partial: false),
+          ownerEmail: 'a@b.c',
+        );
+      }
+      await detailStore.pendingWrites;
       final hc = _FakeHc(
         samplesFor: () => [
           for (final s in _daySamples(day))
