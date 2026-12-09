@@ -66,6 +66,7 @@ import 'package:tabs_lab/src/data/tabs_day.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
+import 'package:tabs_lab/src/data/wear_companion_sync.dart';
 import 'package:tabs_lab/src/data/widget_sync.dart';
 import 'package:tabs_lab/src/features/auth/email_verification_screen.dart';
 import 'package:tabs_lab/src/features/auth/login_screen.dart';
@@ -311,8 +312,12 @@ Future<void> _bootstrap() async {
     hasSession: sessionEmail != null,
     snapshot: HomeDataCache.instance.snapshot,
   ));
+  DailyScoreRefreshOwner.instance.onRefreshed = () {
+    unawaited(WearCompanionSync.instance.pushToday());
+  };
   runApp(const TabsLabApp());
   LaunchTrace.instance.mark(LaunchTrace.runAppCalled);
+  unawaited(WearCompanionSync.instance.pushToday());
   WidgetsBinding.instance.addPostFrameCallback((_) {
     LaunchTrace.instance.mark(LaunchTrace.firstFrame);
   });
@@ -1232,7 +1237,7 @@ class _AppFlowState extends State<AppFlow>
         // rebuild the reminder schedules once (see _kickFirstRunResync).
         _kickFirstRunResync();
         // App-open sync: a cold start landing home is an app open.
-        _triggerAppOpenCapture();
+        unawaited(_triggerAppOpenCapture());
         // R4: re-seed the Connected Apps identity flags from the
         // profile pull's server truth (restore has no auth
         // response to seed from).
@@ -1742,7 +1747,7 @@ class _AppFlowState extends State<AppFlow>
       _kickFirstRunResync();
       // App-open sync: signing in lands home — an app open for
       // this session.
-      _triggerAppOpenCapture();
+      unawaited(_triggerAppOpenCapture());
     }
   }
 
@@ -1843,8 +1848,8 @@ class _AppFlowState extends State<AppFlow>
     unawaited(_waterLogMirror?.reconcileNow().catchError((_) => null));
   }
 
-  void _triggerAppOpenCapture() {
-    unawaited(HealthHistorySync.instance.captureOnAppOpen());
+  Future<bool> _triggerAppOpenCapture() {
+    final capture = HealthHistorySync.instance.captureOnAppOpen();
     // Water intake (Dec 5, 2026): an app open is a push trigger for
     // changed day totals and a re-arm point for the reminder (SPEC
     // water_sync / water_reminders). Both are silent here.
@@ -1854,6 +1859,7 @@ class _AppFlowState extends State<AppFlow>
     // here (and only here), which is exactly the allowlist's
     // app_opened meaning. No-op unless the canary gate is open.
     Analytics.capture(AnalyticsEvent.appOpened);
+    return capture;
   }
 
   /// Optimistic-logging retry trigger: every home landing is a
@@ -1862,6 +1868,7 @@ class _AppFlowState extends State<AppFlow>
   /// single-flight and its failures stay visible as Not synced in
   /// History rather than surfacing here.
   void _retryPendingLogEntries() {
+    unawaited(WearCompanionSync.instance.drainPendingWatchNotes(_tabsBackend));
     unawaited(LogEntryOutbox.instance.flush(_tabsBackend));
     // Phase 1 item 6: a lean-test result that was built but never
     // staged (app killed at close) retries here with its persisted
@@ -2237,7 +2244,7 @@ class _AppFlowState extends State<AppFlow>
         } else {
           setState(() => _stage = _FlowStage.home);
           _kickFirstRunResync();
-          _triggerAppOpenCapture();
+          unawaited(_triggerAppOpenCapture());
         }
     }
   }
@@ -2283,7 +2290,7 @@ class _AppFlowState extends State<AppFlow>
     // also a first-run door (see _kickFirstRunResync).
     _kickFirstRunResync();
     // App-open sync: landing home from onboarding is an app open.
-    _triggerAppOpenCapture();
+    unawaited(_triggerAppOpenCapture());
     // Flow3: the notification ask moved from a flow step to a
     // one-time card over this first post-onboarding Home landing.
     unawaited(_maybeShowPostOnboardingNotificationCard());
@@ -2799,13 +2806,18 @@ class _AppFlowState extends State<AppFlow>
       // the shared single-flight. Resumes into welcome / login /
       // onboarding do not capture; those flows capture when they
       // land home.
-      if (_stage == _FlowStage.home) _triggerAppOpenCapture();
+      final capture = _stage == _FlowStage.home ? _triggerAppOpenCapture() : null;
       // Refresh keep-alive tap, live half: a tap delivered to
       // the running singleTop MainActivity (onNewIntent) while
       // the app was backgrounded is consumed on resume and
       // routed to the same day-detail destination as a
       // score-ready tap.
       unawaited(_consumeKeepAliveTap());
+      // Read the stored snapshot once the foreground health capture settles.
+      unawaited(() async {
+        await capture;
+        await WearCompanionSync.instance.pushToday();
+      }());
     }
   }
 

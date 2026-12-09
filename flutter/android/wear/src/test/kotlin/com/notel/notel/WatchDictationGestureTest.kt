@@ -1,0 +1,53 @@
+package com.notel.notel
+
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import java.time.ZonedDateTime
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class WatchDictationGestureTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun singleTapDoesNothingAndDoubleTapStartsDictationOnce() {
+        var launches = 0
+        compose.setContent {
+            TabsWatchView(
+                now = ZonedDateTime.parse("2026-12-08T18:00:00Z"),
+                state = WatchViewState(PayloadStatus.NO_PAYLOAD),
+                heartRate = HeartRateState.from(null, false),
+                noteQueued = false,
+                onDictate = { launches++ },
+            )
+        }
+
+        compose.onRoot().performTouchInput { click() }
+        compose.mainClock.advanceTimeBy(500)
+        compose.runOnIdle { assertEquals(0, launches) }
+        compose.onRoot().performTouchInput { doubleClick() }
+        compose.runOnIdle { assertEquals(1, launches) }
+    }
+
+    @Test fun staleCaptionUsesPhoneLocalTime() {
+        val now = ZonedDateTime.parse("2026-12-08T23:00:00-05:00")
+        val payload = TodayPayload(
+            date = now.toLocalDate(),
+            generatedAtMs = ZonedDateTime.parse("2026-12-08T14:41:00-07:00")
+                .toInstant().toEpochMilli(),
+            score = 86,
+            spikes = 3,
+            scoreComputedAtMs = null,
+            generatedUtcOffsetMinutes = -420,
+        )
+        assertEquals("2:41 PM", WatchViewState.from(payload, now).staleClock(now))
+    }
+}
