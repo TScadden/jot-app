@@ -28,6 +28,7 @@ import 'package:tabs_lab/src/data/badge_store.dart';
 import 'package:tabs_lab/src/data/gem_service.dart';
 import 'package:tabs_lab/src/data/streak_store.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot_cache.dart';
+import 'package:tabs_lab/src/data/weekly_snapshot_day_store.dart';
 import 'package:tabs_lab/src/data/launch_trace.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
@@ -169,6 +170,10 @@ Future<void> _bootstrap() async {
     // account is dropped here instead of seeding another account's
     // all-time history + Daily Scores into this session.
     HealthHistoryStore.instance.warmFromDisk(currentEmail: sessionEmail),
+    // Weekly Snapshot local rolling cache (Dec 8, 2026) — the
+    // persisted week is in memory before the first frame so the
+    // card paints it at once; owner-bound like the store above.
+    WeeklySnapshotDayStore.instance.warmFromDisk(currentEmail: sessionEmail),
     // Optimistic logging (Oct 27, 2026) — same account-bound warm
     // for the log-entry outbox: entries staged locally but not yet
     // pushed (including by a session the OS killed mid-push) are in
@@ -1327,6 +1332,9 @@ class _AppFlowState extends State<AppFlow>
     // is account-bound too: session expiry leaves none of the expired
     // account's all-time history or Daily Scores on device.
     unawaited(HealthHistoryStore.instance.clear());
+    // Weekly Snapshot local rolling cache (Dec 8, 2026): the
+    // persisted week is account-bound health data too.
+    unawaited(WeeklySnapshotDayStore.instance.clear());
     // Background Health Sync (Dec 1, 2026): the HC coverage
     // marks are account data too — session expiry leaves none
     // of the expired account's watermarks on device.
@@ -1489,6 +1497,9 @@ class _AppFlowState extends State<AppFlow>
     // R70 fix pass (Vera F1 / Juno C1) — same owner-mismatch
     // enforcement for the historical health store.
     unawaited(HealthHistoryStore.instance.clearIfOwnerMismatch(email));
+    // Weekly Snapshot local rolling cache (Dec 8, 2026): same
+    // owner-mismatch enforcement for the persisted week.
+    unawaited(WeeklySnapshotDayStore.instance.clearIfOwnerMismatch(email));
     // Daily Score server sync (Oct 28, 2026): same enforcement
     // for the pending-push queue — a previous account's queued
     // scores are dropped UNSENT before they can flush under this
@@ -2080,6 +2091,9 @@ class _AppFlowState extends State<AppFlow>
     // R70 fix pass (Vera F1 / Juno C1) — same owner-mismatch
     // enforcement for the historical health store.
     unawaited(HealthHistoryStore.instance.clearIfOwnerMismatch(email));
+    // Weekly Snapshot local rolling cache (Dec 8, 2026): same
+    // owner-mismatch enforcement for the persisted week.
+    unawaited(WeeklySnapshotDayStore.instance.clearIfOwnerMismatch(email));
     // Background Health Sync (Dec 1, 2026): same enforcement
     // for the HC coverage store as login.
     unawaited(HcCoverageStore.instance.clearIfOwnerMismatch(email));

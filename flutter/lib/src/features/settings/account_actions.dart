@@ -21,6 +21,7 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot_cache.dart';
+import 'package:tabs_lab/src/data/weekly_snapshot_day_store.dart';
 
 /// Round 29 — logout / delete-account flows (plus the Oct 2026
 /// founder-fix [resetAccountStatus], which deliberately diverges
@@ -231,6 +232,10 @@ class AccountActions {
     // is account-bound all-time health data — logout / account
     // deletion must leave none of it on device.
     await _bounded(HealthHistoryStore.instance.clear(), cacheStepTimeout);
+    // Weekly Snapshot local rolling cache (Dec 8, 2026): the
+    // persisted week is account-bound health data — the same wipe.
+    await _bounded(
+        WeeklySnapshotDayStore.instance.clear(), cacheStepTimeout);
     // Daily Score server sync (Oct 28, 2026): the pending-push
     // queue is owner-stamped account data — the same wipe covers
     // it, and its generation bump aborts any in-flight hydration
