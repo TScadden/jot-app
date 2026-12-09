@@ -161,5 +161,8 @@ void main() {
     expect(3850 + goneAt!, lessThanOrEqualTo(4500));
     gate.complete();
     await tester.pump(const Duration(milliseconds: 100));
+    // Home mounts after the delayed restore and starts its entrance
+    // timers. Drain them before the widget-test teardown.
+    await tester.pump(const Duration(milliseconds: 400));
   });
 }
