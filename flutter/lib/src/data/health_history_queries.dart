@@ -645,9 +645,13 @@ class HealthHistoryQueries {
           await store.mergeRefresh(fresh.values);
         } catch (_) {}
       } else {
-        // WSNAP: started, never awaited, never thrown past here.
-        unawaited(Future.sync(() => store.mergeRefresh(fresh.values))
-            .then<void>((_) {}, onError: (Object _) {}));
+        // WSNAP: the memory merge lands synchronously when the
+        // store is warm (persist scheduled, never awaited); on a
+        // cold store it starts unawaited. Never thrown past here.
+        if (!store.applyRefreshMergeNow(fresh.values)) {
+          unawaited(Future.sync(() => store.mergeRefresh(fresh.values))
+              .then<void>((_) {}, onError: (Object _) {}));
+        }
       }
     }
 

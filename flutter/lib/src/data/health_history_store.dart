@@ -1435,6 +1435,31 @@ class HealthHistoryStore {
   Future<HealthHistoryMergeResult> mergeRefresh(
       Iterable<DailyBiometrics> rows) async {
     await _ensureWarmed();
+    final result = _applyRefreshMerge(rows);
+    if (result.daysTouched > 0) await persist();
+    return result;
+  }
+
+  /// PACKAGE WSNAP (Dec 9, 2026): the memory half of
+  /// [mergeRefresh], applied SYNCHRONOUSLY when the store is
+  /// already warm, with the persist scheduled but never
+  /// awaited - for paint-critical readers (the Weekly
+  /// Snapshot) that must not gate their result on the
+  /// whole-blob disk write, yet must still land the fresh
+  /// rows in memory before they return. Returns false when
+  /// the store is not warm (nothing applied); the caller
+  /// then falls back to the async [mergeRefresh].
+  bool applyRefreshMergeNow(Iterable<DailyBiometrics> rows) {
+    if (!_warmed) return false;
+    final result = _applyRefreshMerge(rows);
+    if (result.daysTouched > 0) {
+      persist().then<void>((_) {}, onError: (Object e, StackTrace st) {});
+    }
+    return true;
+  }
+
+  HealthHistoryMergeResult _applyRefreshMerge(
+      Iterable<DailyBiometrics> rows) {
     var daysAdded = 0;
     var cellsFilled = 0;
     var daysTouched = 0;
@@ -1479,7 +1504,6 @@ class HealthHistoryStore {
         daysTouched++;
       }
     }
-    if (daysTouched > 0) await persist();
     return HealthHistoryMergeResult(
         daysAdded: daysAdded,
         cellsFilled: cellsFilled,
