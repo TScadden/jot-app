@@ -191,7 +191,7 @@ private fun ScoreGauge(sweep: Float?, label: String, labelTextSizePx: Float, mod
         )
         if (sweep != null && sweep > 0f) {
             drawArc(
-                brush = Brush.sweepGradient(GAUGE_GRADIENT_STOPS, center),
+                brush = Brush.sweepGradient(*GAUGE_GRADIENT_STOPS.toTypedArray(), center = center),
                 startAngle = GAUGE_START_DEGREES - sweep,
                 sweepAngle = sweep,
                 useCenter = false,
