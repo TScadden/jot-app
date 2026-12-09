@@ -139,6 +139,77 @@ class WatchViewStateTest {
     }
 
     @Test
+    fun `W5 unpaired face carries no captions`() {
+        val heartRate = HeartRateState.from(72.0, permissionDenied = false)
+
+        assertEquals(
+            emptyList<WatchCaption>(),
+            faceCaptions(WatchViewState.from(null, now), heartRate, noteQueued = false),
+        )
+    }
+
+    @Test
+    fun `W5 paired faces keep their data captions`() {
+        val heartRate = HeartRateState.from(72.0, permissionDenied = false)
+
+        // Live: no data caption.
+        assertEquals(
+            emptyList<WatchCaption>(),
+            faceCaptions(WatchViewState.from(payload, now), heartRate, noteQueued = false),
+        )
+        // Stale today: the "As of" caption stays.
+        val generatedAt = Instant.ofEpochMilli(payload.generatedAtMs)
+        val stale = WatchViewState.from(
+            payload,
+            generatedAt.atZone(now.zone).plusHours(3).plusNanos(1_000_000),
+        )
+        assertEquals(
+            listOf(WatchCaption.AS_OF),
+            faceCaptions(stale, heartRate, noteQueued = false),
+        )
+        // Wrong day: the "Not synced today" caption stays.
+        val yesterdayEvening = now.withHour(23).withMinute(30)
+        val wrongDay = WatchViewState.from(
+            payload.copy(generatedAtMs = yesterdayEvening.toInstant().toEpochMilli()),
+            yesterdayEvening.plusHours(1),
+        )
+        assertEquals(
+            listOf(WatchCaption.NOT_SYNCED_TODAY),
+            faceCaptions(wrongDay, heartRate, noteQueued = false),
+        )
+    }
+
+    @Test
+    fun `W5 transient captions ride along in paired and unpaired states alike`() {
+        val denied = HeartRateState.from(72.0, permissionDenied = true)
+        val granted = HeartRateState.from(72.0, permissionDenied = false)
+        val unpaired = WatchViewState.from(null, now)
+        val live = WatchViewState.from(payload, now)
+
+        assertEquals(
+            listOf(WatchCaption.PERMISSION_DENIED),
+            faceCaptions(unpaired, denied, noteQueued = false),
+        )
+        assertEquals(
+            listOf(WatchCaption.PERMISSION_DENIED),
+            faceCaptions(live, denied, noteQueued = false),
+        )
+        assertEquals(
+            listOf(WatchCaption.NOTE_SAVED),
+            faceCaptions(unpaired, granted, noteQueued = true),
+        )
+        assertEquals(
+            listOf(WatchCaption.NOTE_SAVED),
+            faceCaptions(live, granted, noteQueued = true),
+        )
+        // Display order: data caption, then permission, then note.
+        assertEquals(
+            listOf(WatchCaption.PERMISSION_DENIED, WatchCaption.NOTE_SAVED),
+            faceCaptions(unpaired, denied, noteQueued = true),
+        )
+    }
+
+    @Test
     fun `W4 gauge gradient runs deep at the right end through mid to light at the left end`() {
         val stops = GAUGE_GRADIENT_STOPS
 
