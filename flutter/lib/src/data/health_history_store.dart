@@ -1237,6 +1237,71 @@ class HealthHistoryStore {
     _warmed = true;
   }
 
+  /// PACKAGE RESUME (Dec 9, 2026) — adopts the disk blob when
+  /// another isolate moved it under the SAME owner while this
+  /// isolate was backgrounded (the background capture writes
+  /// the same blob from its own isolate; this isolate's warm
+  /// memory otherwise never sees those days, and its stale
+  /// [lastCaptureMs] makes the resume capture run again).
+  ///
+  /// The probe is the blob header only (owner + capture stamp
+  /// + day count): when all three match memory, nothing is
+  /// re-parsed. Owner discipline is absolute — a foreign or
+  /// unowned blob is never adopted here (the login/logout
+  /// paths own those transitions), and a missing or corrupt
+  /// blob leaves memory exactly as it stands. A same-owner
+  /// adoption is NOT an ownership transition: the session
+  /// fence's generation does not move, so in-flight readers'
+  /// pins stay valid. Returns true when memory changed.
+  /// Never throws.
+  Future<bool> refreshFromDiskIfChanged() async {
+    if (!_warmed) return false;
+    final String? raw;
+    try {
+      raw = await _read(storageKey);
+    } catch (_) {
+      return false;
+    }
+    if (raw == null || raw.isEmpty) return false;
+    Map<String, dynamic> map;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return false;
+      map = decoded;
+    } catch (_) {
+      return false;
+    }
+    final blobOwner = _normalizeEmail(map['ownerEmail']?.toString());
+    if (blobOwner == null || blobOwner != _ownerEmail) return false;
+    final blobCaptureMs = (map['lastCaptureMs'] as num?)?.toInt();
+    final daysRaw = map['days'];
+    final blobDayCount = daysRaw is Map ? daysRaw.length : 0;
+    if (blobCaptureMs == _lastCaptureMs && blobDayCount == _days.length) {
+      return false;
+    }
+    final freshDays = <String, DailyBiometrics>{};
+    if (daysRaw is Map) {
+      for (final entry in daysRaw.entries) {
+        final row = DailyBiometrics.fromJson(entry.value);
+        if (row != null && row.hasAnyValue) freshDays[row.date] = row;
+      }
+    }
+    _days
+      ..clear()
+      ..addAll(freshDays);
+    _lastCaptureMs = blobCaptureMs;
+    _scoreMeta.clear();
+    final meta = map['scoreMeta'];
+    if (meta is Map) {
+      for (final entry in meta.entries) {
+        final m = DailyScoreMeta.fromJson(entry.value);
+        final date = entry.key.toString();
+        if (m != null && _days.containsKey(date)) _scoreMeta[date] = m;
+      }
+    }
+    return true;
+  }
+
   Future<void> _ensureWarmed() async {
     if (!_warmed) await warmFromDisk();
   }
