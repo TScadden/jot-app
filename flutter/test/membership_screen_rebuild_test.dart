@@ -95,6 +95,13 @@ Future<void> _pumpMembership(
   await tester.pumpAndSettle();
 }
 
+/// The tier card's name (34sp) — scoped because the checkmark
+/// table's column headers also read "Free" / "Premium" (Dec 9,
+/// 2026); the tier assertions were always about the card.
+Finder _tierName(String name) => find.byWidgetPredicate(
+      (w) => w is Text && w.data == name && w.style?.fontSize == 34,
+    );
+
 const _tileLabels = [
   'AI Coach',
   'AI suggestions',
@@ -112,7 +119,7 @@ void main() {
       final backend = _FakeBackend()..pullBody = _pull(isUnlimited: true);
       await _pumpMembership(tester, backend: backend, launched: launched);
 
-      expect(find.text('Premium'), findsOneWidget);
+      expect(_tierName('Premium'), findsOneWidget);
       expect(find.text('ACTIVE'), findsOneWidget);
       expect(find.text('All features unlocked, including every AI tool.'),
           findsOneWidget);
@@ -149,7 +156,7 @@ void main() {
       final backend = _FakeBackend()..pullBody = _pull(isAdmin: true);
       await _pumpMembership(tester, backend: backend);
 
-      expect(find.text('Premium'), findsOneWidget);
+      expect(_tierName('Premium'), findsOneWidget);
       expect(find.text('ACTIVE'), findsOneWidget);
       expect(find.text('All features unlocked, including every AI tool.'),
           findsOneWidget);
@@ -184,8 +191,8 @@ void main() {
       await _pumpMembership(tester, backend: backend);
 
       // Founder check for the shipping batch: his card reads Dev.
-      expect(find.text('Dev'), findsOneWidget);
-      expect(find.text('Premium'), findsNothing);
+      expect(_tierName('Dev'), findsOneWidget);
+      expect(_tierName('Premium'), findsNothing);
       expect(find.text('ACTIVE'), findsOneWidget);
       // M-09: the combined line names the six AND Labs and the
       // developer area; neither candidate line renders here.
@@ -224,7 +231,7 @@ void main() {
       final backend = _FakeBackend()..pullBody = _pull(devAccess: true);
       await _pumpMembership(tester, backend: backend);
 
-      expect(find.text('Dev'), findsOneWidget);
+      expect(_tierName('Dev'), findsOneWidget);
       expect(find.text('ACTIVE'), findsOneWidget);
       expect(
           find.text(
@@ -255,7 +262,7 @@ void main() {
       final backend = _FakeBackend()..pullBody = _pull();
       await _pumpMembership(tester, backend: backend);
 
-      expect(find.text('Free'), findsOneWidget);
+      expect(_tierName('Free'), findsOneWidget);
       expect(find.text('ACTIVE'), findsNothing);
       expect(
           find.text('Premium unlocks every AI tool, Patterns, '
@@ -291,7 +298,7 @@ void main() {
         'entitlement', (tester) async {
       final backend = _FakeBackend()..pullBody = _pull();
       await _pumpMembership(tester, backend: backend);
-      expect(find.text('Free'), findsOneWidget);
+      expect(_tierName('Free'), findsOneWidget);
       final invalidationsBefore = backend.invalidateCount;
 
       // The account subscribes elsewhere; the pull now says so.
@@ -302,8 +309,8 @@ void main() {
       // The reload really ran (cache invalidated + pull re-read)…
       expect(backend.invalidateCount, greaterThan(invalidationsBefore));
       // …and the screen repainted with the fresh state.
-      expect(find.text('Premium'), findsOneWidget);
-      expect(find.text('Free'), findsNothing);
+      expect(_tierName('Premium'), findsOneWidget);
+      expect(_tierName('Free'), findsNothing);
       expect(find.text('All features unlocked, including every AI tool.'),
           findsOneWidget);
       expect(find.text('Manage subscription'), findsOneWidget);
