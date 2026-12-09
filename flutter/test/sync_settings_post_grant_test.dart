@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart' show HrSample;
 import 'package:tabs_lab/src/data/health_history_store.dart';
@@ -200,6 +201,12 @@ Widget _settingsScreen({
 
 void main() {
   setUp(() {
+    // Capture now awaits coverage warm. Give the widget tests storage
+    // that completes in the test zone just like the history fake.
+    final disk = _FakeStore();
+    HcCoverageStore.instance
+      ..debugReset()
+      ..debugSetStore(read: disk.read, write: disk.write, delete: disk.delete);
     HealthHistorySync.debugResetFlight();
     HealthHistorySync.debugResetPostGrantStatus();
   });
