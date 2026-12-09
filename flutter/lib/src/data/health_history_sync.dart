@@ -936,11 +936,16 @@ class HealthHistorySync {
       }
       if (!_store.stampIsCurrent(stamp)) return false;
 
+      // A verified coverage owner can already be available while the
+      // history store is still unbound. Keep that store's marks usable
+      // for this pass, provided neither store changes owner.
+      final coverageOwner = _coverage.ownerEmail;
       bool canMarkCoverage() =>
           coverageReady &&
           _coverage.isWarmed &&
           _store.stampIsCurrent(stamp) &&
-          _coverage.ownerEmail == historyOwner;
+          _coverage.ownerEmail == coverageOwner &&
+          (historyOwner == null || coverageOwner == historyOwner);
 
       // Heart Instant Load (Dec 6, 2026): the day-series store
       // warms and owner-guards alongside the coverage store —
