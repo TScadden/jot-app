@@ -2833,7 +2833,20 @@ class _AppFlowState extends State<AppFlow>
       // the shared single-flight. Resumes into welcome / login /
       // onboarding do not capture; those flows capture when they
       // land home.
-      final capture = _stage == _FlowStage.home ? _triggerAppOpenCapture() : null;
+      //
+      // PACKAGE RESUME (Dec 9, 2026): the history store is
+      // refreshed from disk BEFORE the capture is decided — if
+      // the background isolate captured while the app was away,
+      // its days are in memory for Home's paints and the
+      // capture's cadence guard judges the fresh stamp, so the
+      // redundant foreground capture never starts.
+      final capture = _stage == _FlowStage.home
+          ? () async {
+              await HealthHistoryStore.instance
+                  .refreshFromDiskIfChanged();
+              return _triggerAppOpenCapture();
+            }()
+          : null;
       // Refresh keep-alive tap, live half: a tap delivered to
       // the running singleTop MainActivity (onNewIntent) while
       // the app was backgrounded is consumed on resume and
