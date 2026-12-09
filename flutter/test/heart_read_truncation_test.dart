@@ -772,10 +772,11 @@ void main() {
       expect(find.text('Peak 169 bpm'), findsOneWidget);
     });
 
-    testWidgets('a FINAL partial detail day still opens with '
-        'zero Health Connect calls and keeps its honest '
-        'banner (the E3 zero-call proof, scoped to final '
-        'days)', (tester) async {
+    testWidgets('a legacy FINAL-stamped partial detail day '
+        'is refillable: the open re-reads and repairs it '
+        'whole (VERA-HEART revision, Dec 9, 2026 — a partial '
+        'fetch is never final, so the E3 zero-call proof no '
+        'longer scopes to it)', (tester) async {
       final day = _daysAgo(3);
       final dStr = _ds(day);
       final detailStore = _detailStore(_MemFs());
@@ -798,10 +799,16 @@ void main() {
         detailStore: detailStore,
         initialDate: day,
       );
-      expect(hc.rangeRequests, isEmpty);
-      expect(hc.aggregateCalls, 0);
-      expect(find.text('Peak 117 bpm'), findsOneWidget);
-      expect(find.text(heartPartialMessage), findsOneWidget);
+      // The refill ran and repaired the day whole; the
+      // stored verdict is now a clean final one.
+      expect(hc.rangeRequests, isNotEmpty);
+      expect(find.text('Peak 169 bpm'), findsOneWidget);
+      expect(find.text(heartPartialMessage), findsNothing);
+      await detailStore.pendingWrites;
+      final verdict = await detailStore.readDay(dStr);
+      expect(verdict!.isFinal, isTrue);
+      expect(verdict.partial, isFalse);
+      expect(verdict.peakBpm, 169);
     });
   });
 

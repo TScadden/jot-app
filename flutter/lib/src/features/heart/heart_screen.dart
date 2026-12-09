@@ -922,6 +922,16 @@ class _HeartScreenState extends State<HeartScreen> {
           : DateTime(loadDay.year, loadDay.month, loadDay.day + 1)
               .millisecondsSinceEpoch;
     }
+    // VERA-HEART revision (Dec 9, 2026) — the load's date
+    // classification is pinned HERE, at load start: whether
+    // this load began as TODAY decides the terminal apply's
+    // merge semantics, the series store's complete flag, and
+    // whether this load may finalize the day at all. A read
+    // that starts tonight and completes after midnight must
+    // not be reclassified by the completion-time clock: its
+    // coverage stops at its start moment, so the day stays
+    // refillable and a later open finishes it.
+    final startedAsToday = dateStr == _fmtDate(_now());
     // Chart aggregates (ACCEPTANCE D): a series-less day with
     // a stored summary — the founder's stuck state — paints
     // its chart from ONE aggregate call while the raw read
@@ -1100,7 +1110,13 @@ class _HeartScreenState extends State<HeartScreen> {
     // (Its error LINE stays the partial sentence — Juno J4: the
     // partial copy must not claim total failure — and its
     // heartRead diagnostic stays the partial's, not a failure's.)
-    final failed = hardFailed || partialEmpty;
+    // VERA-HEART revision (Dec 9, 2026) — the founder's zero
+    // rule applied at the verdict: a merged day with samples
+    // but NO valid sample (every bpm 0) is a failed read, not
+    // a sync. It stamps no freshness, persists nothing, and
+    // finalizes nothing — exactly the thrown-read path below.
+    final zeroOnly = raw.isNotEmpty && validHrSamples(raw).isEmpty;
+    final failed = hardFailed || partialEmpty || zeroOnly;
     final countsAsSync = !failed;
     HeartDayData data;
     if (threw) {
@@ -1126,7 +1142,7 @@ class _HeartScreenState extends State<HeartScreen> {
         // never replace a fuller cached today. A past day's
         // apply keeps replace semantics: its raw is already
         // the authoritative series merged over the store.
-        mergeOverCached: dateStr == _fmtDate(_now()),
+        mergeOverCached: startedAsToday,
       );
       if (countsAsSync) unawaited(_cache.persist());
       // Heart Instant Load (Dec 6, 2026) — persist what this
@@ -1134,8 +1150,9 @@ class _HeartScreenState extends State<HeartScreen> {
       // paints locally and reads only a delta. Runs on every
       // landed outcome (clean, partial-with-samples, honest
       // empty); a thrown read read nothing and persists
-      // nothing.
-      if (loadDayStart != null) {
+      // nothing. A zero-only read (VERA-HEART revision) read
+      // nothing valid and persists nothing either.
+      if (loadDayStart != null && !zeroOnly) {
         unawaited(_persistSeriesAfterLoad(
           dateStr: dateStr,
           dayStart: loadDayStart,
@@ -1145,6 +1162,7 @@ class _HeartScreenState extends State<HeartScreen> {
               partialCode == null &&
               (windowsMissing ?? 0) == 0,
           wasDelta: series != null,
+          isToday: startedAsToday,
         ));
         // Heart History Cache (Dec 6, 2026) — a PAST day's
         // terminal outcome is also its finalization verdict
@@ -1153,7 +1171,7 @@ class _HeartScreenState extends State<HeartScreen> {
         // the merged series this load applied (delta reads
         // merge over the local series first), so the bundle
         // is computed from exactly what the read path painted.
-        if (dateStr != _fmtDate(_now())) {
+        if (!startedAsToday) {
           unawaited(_finalizePastDayAfterLoad(
             dateStr: dateStr,
             mergedSamples: raw,
@@ -1236,7 +1254,7 @@ class _HeartScreenState extends State<HeartScreen> {
         _hrReadBlocked =
             hardFailed && (errDetails?.contains('SecurityException') ?? false);
         if (!_hrWedged) _repairSecondStep = false;
-        if (hardFailed) {
+        if (hardFailed || zeroOnly) {
           _error = 'Could not read heart rate data.';
         } else if (partialCode != null) {
           // Juno J4 / Ruling 2 (Dec 4, 2026): partial copy must
@@ -1266,12 +1284,17 @@ class _HeartScreenState extends State<HeartScreen> {
     required int? coveredThroughMs,
     required bool clean,
     required bool wasDelta,
+    // VERA-HEART revision (Dec 9, 2026): the caller's
+    // load-start classification, never a completion-time
+    // re-derivation — a read that started as today caps its
+    // coverage at its own moment and never marks the day
+    // complete, even when it lands after midnight.
+    required bool isToday,
   }) async {
     try {
       final dayEndMs =
           DateTime(dayStart.year, dayStart.month, dayStart.day + 1)
               .millisecondsSinceEpoch;
-      final isToday = dateStr == _fmtDate(_now());
       final nowMs = DateTime.now().millisecondsSinceEpoch;
       if (!wasDelta && clean) {
         await _seriesStore.writeDay(
@@ -1353,7 +1376,8 @@ class _HeartScreenState extends State<HeartScreen> {
           ownerEmail: widget.email,
         );
       } else if (clean ||
-          _storeSeedFor(dateStr, _store.peekDay(dateStr)) != null) {
+          (_storeSeedFor(dateStr, _store.peekDay(dateStr)) != null &&
+              !partial)) {
         await _detailStore.writeDetail(
           HeartDayDetail.summaryOnly(
             dateStr: dateStr,

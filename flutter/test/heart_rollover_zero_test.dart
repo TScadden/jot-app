@@ -226,6 +226,11 @@ void main() {
       ownerEmail: 'a@b.c',
     );
     expect(HeartDataCache.instance.snapshot(dec8Str)!.peakBpm, 169);
+    final seededTimes = HeartDataCache.instance
+        .snapshot(dec8Str)!
+        .samples
+        .map((s) => s.timeMs)
+        .toSet();
     // The re-read lands thin — and the clock crosses midnight
     // while it is in flight.
     final hc = _CannedChunkedHc(
@@ -258,7 +263,11 @@ void main() {
     expect(snap!.peakBpm, 169,
         reason: 'a started-as-today load union-merges at '
             'completion even after midnight');
-    expect(snap.samples.length, _fullDay(dec8).length);
+    expect(
+      snap.samples.map((s) => s.timeMs).toSet(),
+      containsAll(seededTimes),
+      reason: 'every seeded timestamp survives the union',
+    );
     // No finalization: the day was still today when its read
     // began, and its coverage stops at the read-start moment.
     final detail = await detailStore.readDay(dec8Str);
@@ -272,8 +281,8 @@ void main() {
   });
 
   testWidgets(
-      'V2: a partial past-day read leaves a refillable verdict; '
-      'a clean whole read finalizes', (tester) async {
+      'V2: a partial past-day read leaves a refillable verdict',
+      (tester) async {
     final dec7 = DateTime(2026, 12, 7);
     final dec7Str = _ds(dec7);
     final pinnedNow = DateTime(2026, 12, 8, 23, 5);
@@ -301,7 +310,13 @@ void main() {
     expect(partialDetail == null || !partialDetail!.isFinal, isTrue,
         reason: 'a partial read must never freeze the day as '
             'final (got isFinal=${partialDetail?.isFinal})');
-    // Positive control: the clean whole read finalizes.
+  });
+
+  testWidgets('V2b: a clean whole past-day read still finalizes',
+      (tester) async {
+    final dec7 = DateTime(2026, 12, 7);
+    final dec7Str = _ds(dec7);
+    final pinnedNow = DateTime(2026, 12, 8, 23, 5);
     final detailFsC = _MemFs();
     final detailStoreC = _detailStore(detailFsC);
     await pumpScreen(
@@ -327,7 +342,7 @@ void main() {
 
   testWidgets(
       'V3: a zero-only read stamps no freshness and persists '
-      'nothing; a valid read still stamps', (tester) async {
+      'nothing', (tester) async {
     final dec8 = DateTime(2026, 12, 8);
     final pinnedNow = DateTime(2026, 12, 8, 23, 5);
     await pumpScreen(
@@ -350,13 +365,12 @@ void main() {
             'stamp');
     expect(cacheKv.values, isEmpty,
         reason: 'zero-only data persists no cache blob');
-    // Positive control.
-    HeartDataCache.instance.debugReset();
-    HeartDataCache.instance.debugSetStore(
-      read: cacheKv.read,
-      write: cacheKv.write,
-      delete: cacheKv.delete,
-    );
+  });
+
+  testWidgets('V3c: a valid clean read still stamps freshness',
+      (tester) async {
+    final dec8 = DateTime(2026, 12, 8);
+    final pinnedNow = DateTime(2026, 12, 8, 23, 5);
     await pumpScreen(
       tester,
       hc: _CannedChunkedHc(
