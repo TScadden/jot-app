@@ -68,6 +68,14 @@ internal val GAUGE_GRADIENT_STOPS: List<Pair<Float, Color>> = listOf(
 private const val GAUGE_END_DEGREES = 30f
 private const val GAUGE_START_DEGREES = GAUGE_END_DEGREES + SCORE_ARC_DEGREES
 
+// The curved label's baseline sits this fraction of the label text
+// size outside the accent-line circle. Text drawn on the path rises
+// from its baseline toward the circle's center by roughly half the
+// cap height, so this lift puts the glyphs' vertical center on the
+// accent circle itself: the segments flanking the label bisect the
+// text height instead of passing underneath it.
+private const val LABEL_BASELINE_LIFT = 0.36f
+
 @Composable
 internal fun TabsWatchView(
     now: ZonedDateTime,
@@ -84,8 +92,13 @@ internal fun TabsWatchView(
     ) {
         // Shrink the stack when the long captions need extra lines, so
         // the captions stay inside the gauge's bowl.
-        val captionLines = (if (state.status == PayloadStatus.LIVE) 0 else 1) +
-            (if (heartRate.permissionDenied) 2 else 0) + (if (noteQueued) 2 else 0)
+        val captions = faceCaptions(state, heartRate, noteQueued)
+        val captionLines = captions.sumOf { caption ->
+            when (caption) {
+                WatchCaption.AS_OF, WatchCaption.NOT_SYNCED_TODAY -> 1
+                WatchCaption.PERMISSION_DENIED, WatchCaption.NOTE_SAVED -> 2
+            }
+        }
         val captionFit = when {
             captionLines >= 5 -> 0.75f
             captionLines >= 3 -> 0.85f
@@ -124,19 +137,19 @@ internal fun TabsWatchView(
                 modifier = Modifier.padding(top = 9.dp * scale),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                val dataCaption = when (state.status) {
-                    PayloadStatus.STALE_TODAY -> state.staleClock(now)?.let {
-                        stringResource(R.string.stale_today, it)
+                for (caption in captions) {
+                    when (caption) {
+                        WatchCaption.AS_OF -> state.staleClock(now)?.let {
+                            Caption(stringResource(R.string.stale_today, it), scale)
+                        }
+                        WatchCaption.NOT_SYNCED_TODAY ->
+                            Caption(stringResource(R.string.wrong_day), scale)
+                        WatchCaption.PERMISSION_DENIED ->
+                            Caption(stringResource(R.string.heart_rate_permission_denied), scale)
+                        WatchCaption.NOTE_SAVED ->
+                            Caption(stringResource(R.string.note_queued), scale)
                     }
-                    PayloadStatus.WRONG_DAY -> stringResource(R.string.wrong_day)
-                    PayloadStatus.NO_PAYLOAD -> stringResource(R.string.no_payload)
-                    PayloadStatus.LIVE -> null
                 }
-                if (dataCaption != null) Caption(dataCaption, scale)
-                if (heartRate.permissionDenied) {
-                    Caption(stringResource(R.string.heart_rate_permission_denied), scale)
-                }
-                if (noteQueued) Caption(stringResource(R.string.note_queued), scale)
             }
         }
     }
@@ -203,7 +216,7 @@ private fun ScoreGauge(sweep: Float?, label: String, labelTextSizePx: Float, mod
         }
         drawGaugeLabel(
             label, gaugeCenter,
-            pathRadius = radius - strokeWidth / 2f - labelTextSizePx * 1.28f,
+            pathRadius = accentRadius + labelTextSizePx * LABEL_BASELINE_LIFT,
             textSizePx = labelTextSizePx,
             paint = labelPaint,
         )
