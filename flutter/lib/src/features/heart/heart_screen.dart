@@ -683,6 +683,20 @@ class _HeartScreenState extends State<HeartScreen> {
   }
 
   static const _pastDayWarmTimeout = Duration(milliseconds: 250);
+
+  /// Heart completion-load deadline (Dec 10, 2026) — the
+  /// completion read's per-window bridge calls are each
+  /// bounded (30 s), but the LOAD as a whole carried no
+  /// deadline: a bridge that keeps stalling windows could
+  /// hold this screen's spinner for ~36 minutes with no
+  /// error surface (FOUNDER-DEC9-LOADING.md, Q4). The load
+  /// now stops WAITING at this generous bound and terminates
+  /// through the existing partial classification with
+  /// whatever has landed by then; the read itself is left
+  /// to finish detached (bound the wait, not the read) and
+  /// the day stays refillable — the finality rules are
+  /// unchanged.
+  static const _completionLoadDeadline = Duration(minutes: 5);
   Completer<void>? _disposeSignal;
 
   @override
@@ -801,7 +815,14 @@ class _HeartScreenState extends State<HeartScreen> {
           joinedInFlight = true;
         }
         try {
-          resolvedSeries = await _seriesStore.readDay(dateStr);
+          // Bounded like the warm join above (deadline fix,
+          // Dec 10, 2026): a wedged storage read must never
+          // park the load — on timeout the day resolves as
+          // not-locally-known and the load falls through to
+          // the read path, exactly as a missing copy does.
+          resolvedSeries = await _seriesStore
+              .readDay(dateStr)
+              .timeout(_pastDayWarmTimeout, onTimeout: () => null);
         } catch (_) {
           resolvedSeries = null;
         }
@@ -816,7 +837,12 @@ class _HeartScreenState extends State<HeartScreen> {
           joinedInFlight = true;
         }
         try {
-          detail = await _detailStore.readDay(dateStr);
+          // Same bound as the series read above (deadline
+          // fix, Dec 10, 2026): a wedged verdict read falls
+          // through to the read path instead of parking.
+          detail = await _detailStore
+              .readDay(dateStr)
+              .timeout(_pastDayWarmTimeout, onTimeout: () => null);
         } catch (_) {
           detail = null;
         }
@@ -1015,7 +1041,14 @@ class _HeartScreenState extends State<HeartScreen> {
       final dayStart = DateTime(
           int.parse(parts[0]), int.parse(parts[1]), int.parse(parts[2]));
       loadDayStart = dayStart;
-      final outcome = await _service.readHrDayChunked(
+      // Deadline bookkeeping (completion-load deadline fix,
+      // Dec 10, 2026): the progress callback retains its
+      // latest snapshot so the deadline termination below can
+      // classify exactly what landed.
+      var progressSamples = const <HrSample>[];
+      HrWindowLedger? progressLedger;
+      var loadDeadlinePassed = false;
+      final readOutcome = _service.readHrDayChunked(
         day: dayStart,
         fromMs: deltaFromMs,
         untilMs: deltaUntilMs,
@@ -1041,6 +1074,14 @@ class _HeartScreenState extends State<HeartScreen> {
         // callback below fires per landed window throughout.
         runToCompletion: true,
         onProgress: (accumulated, ledger) {
+          // Deadline bookkeeping (Dec 10, 2026): retain the
+          // latest snapshot for a possible deadline
+          // termination below; once the deadline has
+          // terminated this load, late progress from the
+          // detached read stands down entirely.
+          if (loadDeadlinePassed) return;
+          progressSamples = accumulated;
+          progressLedger = ledger;
           if (!mounted) return;
           // While a refillable day's stored bundle is on
           // screen, progressive paints stand down (ACCEPTANCE
@@ -1088,6 +1129,38 @@ class _HeartScreenState extends State<HeartScreen> {
               _error = heartPartialMessage;
             }
           });
+        },
+      );
+      // The whole-load deadline (see _completionLoadDeadline):
+      // on expiry the load terminates through the EXISTING
+      // partial classification — the synthesized outcome
+      // carries exactly what the progress callback landed,
+      // marked with the reader's own partial code, every
+      // unlanded window counted missing, and windowUnanswered
+      // set so attemptedWholeRange is false and the day's
+      // verdict stays refillable. No clean-prefix claim is
+      // made (coveredThroughMs stays null): the series merge
+      // below stores the samples without advancing the day's
+      // watermark. The read itself is NOT cancelled — it
+      // finishes detached, its late progress stood down by
+      // loadDeadlinePassed above.
+      final outcome = await readOutcome.timeout(
+        _completionLoadDeadline,
+        onTimeout: () {
+          loadDeadlinePassed = true;
+          final ledger = progressLedger;
+          final total = ledger?.total;
+          final landed = ledger?.landed ?? 0;
+          return HcReadOutcome<List<HrSample>>(
+            value: progressSamples,
+            partialCode: 'HR_SAMPLES_PARTIAL',
+            windowsTotal: total,
+            windowsLanded: landed,
+            windowsMissing: total == null ? null : total - landed,
+            elapsedMs: ledger?.elapsedMs ??
+                DateTime.now().millisecondsSinceEpoch - loadNowMs,
+            windowUnanswered: true,
+          );
         },
       );
       raw = outcome.value;
