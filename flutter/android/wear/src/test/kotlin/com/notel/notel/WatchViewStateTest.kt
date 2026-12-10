@@ -163,43 +163,6 @@ class WatchViewStateTest {
     }
 
     @Test
-    fun `W8 legacy requested flag alone does not prove a decision`() {
-        assertFalse(heartRateRequestedBefore(recordedRequested = true, resultDelivered = false))
-    }
-
-    @Test
-    fun `W8 requested flag counts once a result was delivered`() {
-        assertTrue(heartRateRequestedBefore(recordedRequested = true, resultDelivered = true))
-    }
-
-    @Test
-    fun `W8 never requested stays never requested`() {
-        assertFalse(heartRateRequestedBefore(recordedRequested = false, resultDelivered = false))
-        assertFalse(heartRateRequestedBefore(recordedRequested = false, resultDelivered = true))
-    }
-
-    @Test
-    fun `W8 poisoned legacy flag with no rationale prompts again`() {
-        // The shipped build wrote the flag on a launch whose dialog never appeared and
-        // whose result was a silent denial: no result was ever delivered to this flow,
-        // so the recorded flag must not make the state terminal.
-        val requested = heartRateRequestedBefore(recordedRequested = true, resultDelivered = false)
-        assertEquals(
-            HeartRatePermissionAction.REQUEST_PROMPT,
-            heartRatePermissionAction(granted = false, requestedBefore = requested, shouldShowRationale = false),
-        )
-    }
-
-    @Test
-    fun `W8 delivered terminal denial still shows the settings caption`() {
-        val requested = heartRateRequestedBefore(recordedRequested = true, resultDelivered = true)
-        assertEquals(
-            HeartRatePermissionAction.SHOW_SETTINGS_CAPTION,
-            heartRatePermissionAction(granted = false, requestedBefore = requested, shouldShowRationale = false),
-        )
-    }
-
-    @Test
     fun `W9 no request in flight never expires`() {
         assertFalse(
             permissionRequestExpired(
@@ -236,6 +199,54 @@ class WatchViewStateTest {
                 inFlight = true, launchedAtMs = 1_000L,
                 nowMs = 1_000L + PERMISSION_REQUEST_TIMEOUT_MS + 60_000L,
             ),
+        )
+    }
+
+    @Test
+    fun `W10 granted goes live whatever the history`() {
+        assertEquals(
+            HeartRatePermissionAction.LIVE,
+            heartRateResumeAction(granted = true, requestedBefore = false, shouldShowRationale = false),
+        )
+        assertEquals(
+            HeartRatePermissionAction.LIVE,
+            heartRateResumeAction(granted = true, requestedBefore = true, shouldShowRationale = false),
+        )
+    }
+
+    @Test
+    fun `W10 never requested prompts`() {
+        assertEquals(
+            HeartRatePermissionAction.REQUEST_PROMPT,
+            heartRateResumeAction(granted = false, requestedBefore = false, shouldShowRationale = false),
+        )
+    }
+
+    @Test
+    fun `W10 requested with rationale prompts`() {
+        assertEquals(
+            HeartRatePermissionAction.REQUEST_PROMPT,
+            heartRateResumeAction(granted = false, requestedBefore = true, shouldShowRationale = true),
+        )
+    }
+
+    @Test
+    fun `W10 requested without rationale still prompts at resume`() {
+        // That state is produced both by a terminal denial and by a dismissal or silent
+        // resolution with no user decision, and the two cannot be told apart from inside
+        // the app (API 34 measurement: lifecycle and result timing overlap). The prompt
+        // is re-offered; the caption is a per-open outcome, never a suppression.
+        assertEquals(
+            HeartRatePermissionAction.REQUEST_PROMPT,
+            heartRateResumeAction(granted = false, requestedBefore = true, shouldShowRationale = false),
+        )
+    }
+
+    @Test
+    fun `W10 unrequested with rationale prompts`() {
+        assertEquals(
+            HeartRatePermissionAction.REQUEST_PROMPT,
+            heartRateResumeAction(granted = false, requestedBefore = false, shouldShowRationale = true),
         )
     }
 }
