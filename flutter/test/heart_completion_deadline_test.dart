@@ -239,6 +239,19 @@ Future<void> _pumpScreen(
 void main() {
   setUp(() {
     HeartDataCache.instance.debugReset();
+    // The screen's init AWAITS the cache's disk warm when no
+    // seed paints — this package's exact scenario, a day with
+    // no local copy anywhere. The cache's default store is
+    // the secure-storage channel, which never answers inside
+    // a widget test's fake clock (the load would never start:
+    // the flutter_test_config coverage-disk trap, same shape).
+    // Give the singleton an in-memory disk.
+    final disk = <String, String>{};
+    HeartDataCache.instance.debugSetStore(
+      read: (k) async => disk[k],
+      write: (k, v) async => disk[k] = v,
+      delete: (k) async => disk.remove(k),
+    );
   });
 
   testWidgets(
