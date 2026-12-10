@@ -58,10 +58,207 @@ public class HealthkitBridgePlugin: NSObject, FlutterPlugin {
       binaryMessenger: registrar.messenger())
     let instance = HealthkitBridgePlugin()
     registrar.addMethodCallDelegate(instance, channel: channel)
+    #if canImport(HealthKit)
+    instance.backgroundChannel = channel
+    // Delivery survives termination, but the observer queries do not.
+    if UserDefaults.standard.bool(forKey: backgroundEnabledKey) {
+      instance.registerBackgroundObservers()
+    }
+    #endif
   }
 
   #if canImport(HealthKit)
   private let store = HKHealthStore()
+  private static let backgroundEnabledKey = "healthkit.bgDelivery.enabled"
+  private var backgroundChannel: FlutterMethodChannel?
+  private var backgroundObservers: [String: HKObserverQuery] = [:]
+  private var pendingUpdates: [String: [() -> Void]] = [:]
+  private var backgroundOperations: [(@escaping () -> Void) -> Void] = []
+
+  /// Quantity identifiers are already HealthKit raw values. The other
+  /// read types use the bridge's stable names in both storage and payloads.
+  private static func typeKey(for type: HKObjectType) -> String {
+    switch type.identifier {
+    case HKCategoryTypeIdentifier.sleepAnalysis.rawValue: return "sleepAnalysis"
+    case HKObjectType.workoutType().identifier: return "workout"
+    case HKCorrelationTypeIdentifier.bloodPressure.rawValue: return "bloodPressure"
+    default: return type.identifier
+    }
+  }
+
+  private static func anchorKey(for typeKey: String) -> String {
+    "healthkit.bgDelivery.anchor.\(typeKey)"
+  }
+
+  // All observer and delivery state is main-thread confined. Serialize
+  // start/stop through their HealthKit replies so a late enable cannot
+  // undo a subsequent disable, and repeated starts share one observer set.
+  private func enqueueBackgroundOperation(
+    _ operation: @escaping (@escaping () -> Void) -> Void
+  ) {
+    backgroundOperations.append(operation)
+    if backgroundOperations.count == 1 { runBackgroundOperation() }
+  }
+
+  private func runBackgroundOperation() {
+    guard let operation = backgroundOperations.first else { return }
+    operation {
+      self.backgroundOperations.removeFirst()
+      self.runBackgroundOperation()
+    }
+  }
+
+  private func startBackgroundDelivery(result: @escaping FlutterResult) {
+    enqueueBackgroundOperation { finish in
+      let group = DispatchGroup()
+      var successes: [String: Bool] = [:]
+      for type in Self.healthReadTypes {
+        let key = Self.typeKey(for: type)
+        group.enter()
+        self.store.enableBackgroundDelivery(for: type, frequency: key == "workout" ? .immediate : .hourly) {
+          success, error in
+          DispatchQueue.main.async {
+            successes[key] = success && error == nil
+            group.leave()
+          }
+        }
+      }
+      // This flag records the app's request, even when some types fail.
+      UserDefaults.standard.set(true, forKey: Self.backgroundEnabledKey)
+      group.notify(queue: .main) {
+        self.registerBackgroundObservers()
+        result(["enabled": true, "types": successes])
+        finish()
+      }
+    }
+  }
+
+  private func registerBackgroundObservers() {
+    guard backgroundObservers.isEmpty, HKHealthStore.isHealthDataAvailable() else { return }
+    for case let type as HKSampleType in Self.healthReadTypes {
+      let key = Self.typeKey(for: type)
+      let observer = HKObserverQuery(sampleType: type, predicate: nil) {
+        [weak self] query, completion, error in
+        DispatchQueue.main.async {
+          // HealthKit stops delivery after repeated missed completions.
+          // Each callback must be acknowledged exactly once, even on error
+          // or after stop has invalidated this observer.
+          guard let self = self, self.backgroundObservers[key] === query else {
+            completion()
+            return
+          }
+          guard error == nil else {
+            self.sendBackgroundUpdate(key: key, samples: [])
+            completion()
+            return
+          }
+          if self.pendingUpdates[key] != nil {
+            self.pendingUpdates[key]?.append(completion)
+          } else {
+            self.pendingUpdates[key] = []
+            self.readBackgroundDelta(type: type, observer: query, completions: [completion])
+          }
+        }
+      }
+      backgroundObservers[key] = observer
+      store.execute(observer)
+    }
+  }
+
+  private func readBackgroundDelta(
+    type: HKSampleType, observer: HKObserverQuery, completions: [() -> Void]
+  ) {
+    let key = Self.typeKey(for: type)
+    let anchorKey = Self.anchorKey(for: key)
+    let anchor = UserDefaults.standard.data(forKey: anchorKey).flatMap {
+      try? NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: $0)
+    }
+    // Only one anchored read per type can advance the cursor at a time.
+    // Wakes received during it are answered by the next read.
+    let delta = HKAnchoredObjectQuery(
+      type: type, predicate: nil, anchor: anchor, limit: HKObjectQueryNoLimit
+    ) { [weak self] _, samples, _, newAnchor, error in
+      DispatchQueue.main.async {
+        guard let self = self, self.backgroundObservers[key] === observer else {
+          completions.forEach { $0() }
+          return
+        }
+        if error == nil, let newAnchor = newAnchor,
+           let data = try? NSKeyedArchiver.archivedData(withRootObject: newAnchor, requiringSecureCoding: true) {
+          UserDefaults.standard.set(data, forKey: anchorKey)
+        }
+        self.sendBackgroundUpdate(key: key, samples: error == nil ? (samples ?? []) : [])
+        completions.forEach { $0() }
+        let pending = self.pendingUpdates.removeValue(forKey: key) ?? []
+        if !pending.isEmpty {
+          self.pendingUpdates[key] = []
+          self.readBackgroundDelta(type: type, observer: observer, completions: pending)
+        }
+      }
+    }
+    store.execute(delta)
+  }
+
+  private func sendBackgroundUpdate(key: String, samples: [HKSample]) {
+    let latestEndMs = samples.map(\.endDate).max().map {
+      Int($0.timeIntervalSince1970 * 1000)
+    }
+    // The event is a wake hint. Acknowledge HealthKit after dispatching
+    // it, without waiting for Dart or for the app's refresh to finish.
+    backgroundChannel?.invokeMethod("onBackgroundHealthUpdate", arguments: [
+      "type": key, "newSampleCount": samples.count, "latestEndMs": latestEndMs.map { $0 as Any } ?? NSNull(),
+    ])
+  }
+
+  private func stopBackgroundDelivery(result: @escaping FlutterResult) {
+    enqueueBackgroundOperation { finish in
+      self.store.disableAllBackgroundDelivery { _, _ in
+        DispatchQueue.main.async {
+          for observer in self.backgroundObservers.values { self.store.stop(observer) }
+          self.backgroundObservers.removeAll()
+          // An in-flight read acknowledges its own callbacks and checks
+          // observer identity before writing. A stopped cursor stays clear.
+          for pending in self.pendingUpdates.values { pending.forEach { $0() } }
+          self.pendingUpdates.removeAll()
+          UserDefaults.standard.removeObject(forKey: Self.backgroundEnabledKey)
+          for type in Self.healthReadTypes {
+            UserDefaults.standard.removeObject(forKey: Self.anchorKey(for: Self.typeKey(for: type)))
+          }
+          result(["enabled": false])
+          finish()
+        }
+      }
+    }
+  }
+
+  private func getEarliestAuthorizedSampleDate(result: @escaping FlutterResult) {
+    let unsupported: [String: Any] = ["supported": false, "earliestByType": [String: Int]()]
+    // This API ships in the iOS 27 SDK (Xcode 27 / Swift 6.4).
+    // Keep the bridge buildable against older Xcode toolchains, too.
+    #if compiler(>=6.4)
+    guard #available(iOS 27.0, *) else {
+      result(unsupported)
+      return
+    }
+    store.getEarliestAuthorizedSampleDate(for: Self.healthReadTypes) { dates, error in
+      DispatchQueue.main.async {
+        guard error == nil, let dates = dates else {
+          result(unsupported)
+          return
+        }
+        // HealthKit omits types with either full or denied read access.
+        // A returned date marks a limited window. Earlier data is unknown.
+        var earliestByType: [String: Int] = [:]
+        for (type, date) in dates {
+          earliestByType[Self.typeKey(for: type)] = Int(date.timeIntervalSince1970 * 1000)
+        }
+        result(["supported": true, "earliestByType": earliestByType])
+      }
+    }
+    #else
+    result(unsupported)
+    #endif
+  }
 
   /// The read-only HealthKit type set this bridge reads (and the
   /// set a later chunk's authorization request will ask for).
@@ -116,6 +313,16 @@ public class HealthkitBridgePlugin: NSObject, FlutterPlugin {
       probeReadAccess(result: result)
     case "requestPermissions":
       requestPermissions(result: result)
+    case "startBackgroundDelivery":
+      startBackgroundDelivery(result: result)
+    case "stopBackgroundDelivery":
+      stopBackgroundDelivery(result: result)
+    case "getBackgroundDeliveryStatus":
+      // HealthKit exposes no system enablement query. As with read
+      // availability, report only what this app can establish itself.
+      result(["enabled": UserDefaults.standard.bool(forKey: Self.backgroundEnabledKey)])
+    case "getEarliestAuthorizedSampleDate":
+      getEarliestAuthorizedSampleDate(result: result)
     case "readHeartRateSamples":
       readHeartRateSamples(dateStr: argDateStr(call), result: result)
     case "readRestingHeartRate":

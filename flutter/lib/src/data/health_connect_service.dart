@@ -224,6 +224,64 @@ class HealthConnectService {
   /// to drive the iOS paths on a non-iOS host.
   bool get isIOS => _isIOS;
 
+  /// Only the app lifecycle owner installs a callback. Ordinary service
+  /// instances share this channel and must leave its handler alone.
+  set onBackgroundHealthUpdate(void Function(Map<String, dynamic>)? callback) {
+    if (!_isIOS) return;
+    _channel.setMethodCallHandler(callback == null ? null : (call) async {
+      if (call.method != 'onBackgroundHealthUpdate') return null;
+      try {
+        final payload = Map<String, dynamic>.from(call.arguments as Map);
+        final count = payload['newSampleCount'];
+        final latest = payload['latestEndMs'];
+        if (payload['type'] is String &&
+            count is int &&
+            count >= 0 &&
+            payload.containsKey('latestEndMs') &&
+            (latest == null || latest is int)) {
+          callback(payload);
+        }
+      } catch (_) {
+        // Native wakes are best-effort. Drop malformed events and
+        // isolate callback failures from the channel.
+      }
+      return null;
+    });
+  }
+
+  Future<Map<String, dynamic>?> startBackgroundDelivery() =>
+      _invokeIosBackgroundMethod('startBackgroundDelivery');
+
+  Future<Map<String, dynamic>?> stopBackgroundDelivery() =>
+      _invokeIosBackgroundMethod('stopBackgroundDelivery');
+
+  /// Reports the app's persisted request, since HealthKit exposes no
+  /// system enablement query.
+  Future<Map<String, dynamic>?> getBackgroundDeliveryStatus() =>
+      _invokeIosBackgroundMethod('getBackgroundDeliveryStatus');
+
+  /// Only limited-history types have dates. An omitted type may have
+  /// full or denied access, and pre-window data is unknown.
+  Future<Map<String, dynamic>?> getEarliestAuthorizedSampleDate() =>
+      _invokeIosBackgroundMethod('getEarliestAuthorizedSampleDate');
+
+  Future<Map<String, dynamic>?> _invokeIosBackgroundMethod(String method) async {
+    if (!_isIOS) return null;
+    try {
+      return await _channel.invokeMapMethod<String, dynamic>(method)
+          .timeout(_probeTimeout);
+    } on PlatformException catch (e) {
+      _notePlatformError(e);
+    } on MissingPluginException {
+      _noteReadError('NO_CHANNEL');
+    } on TimeoutException {
+      _noteReadError('READ_TIMEOUT');
+    } catch (_) {
+      _noteReadError('UNEXPECTED');
+    }
+    return null;
+  }
+
   /// True when Health Connect is installed and available on this device.
   Future<bool> isAvailable() async {
     try {

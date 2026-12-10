@@ -2529,9 +2529,17 @@ class _AppFlowState extends State<AppFlow>
   // welcome/login/onboarding is stashed and delivered on the home
   // landing, never dropped and never pushed over the auth flow.
   LocalDailyScoreReadyNotifier? _scoreNotifier;
+  HealthConnectService? _healthWakeService;
   String? _pendingScoreTapDate;
 
   Future<void> _initScoreBackground() async {
+    final health = widget.healthConnectService ?? HealthConnectService();
+    if (health.isIOS) {
+      _healthWakeService = health;
+      health.onBackgroundHealthUpdate = (_) {
+        unawaited(_captureOnHealthWake());
+      };
+    }
     // HEART RIDER 3 (F5): register, then read the scheduled
     // state back and repair a missing/cancelled schedule —
     // one fire-and-forget unit, startup order unchanged.
@@ -2774,6 +2782,17 @@ class _AppFlowState extends State<AppFlow>
     }
   }
 
+  Future<void> _captureOnHealthWake() async {
+    // Match resume's Home/session gate and use its single-flight
+    // capture path. Landing Home already captures on cold starts.
+    if (!mounted || _stage != _FlowStage.home) return;
+    try {
+      await HealthHistorySync.instance.captureOnAppOpen();
+    } catch (_) {
+      // A native wake is opportunistic, like background registration.
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // Analytics (Nov 28, 2026): the app leaves the foreground —
@@ -2824,6 +2843,7 @@ class _AppFlowState extends State<AppFlow>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _healthWakeService?.onBackgroundHealthUpdate = null;
     // Opening hold teardown (Dec 2, 2026): never leave the
     // shared generation service held by a dead flow. No replay —
     // parked outcomes stay parked for the next launch rather
