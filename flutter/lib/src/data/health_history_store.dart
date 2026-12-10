@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_data.dart' show HrSpikeEvent;
 
 /// R70 WS1 — the historical health store.
@@ -1244,18 +1245,62 @@ class HealthHistoryStore {
   /// memory otherwise never sees those days, and its stale
   /// [lastCaptureMs] makes the resume capture run again).
   ///
-  /// The probe is the blob header only (owner + capture stamp
-  /// + day count): when all three match memory, nothing is
-  /// re-parsed. Owner discipline is absolute — a foreign or
-  /// unowned blob is never adopted here (the login/logout
-  /// paths own those transitions), and a missing or corrupt
-  /// blob leaves memory exactly as it stands. A same-owner
-  /// adoption is NOT an ownership transition: the session
-  /// fence's generation does not move, so in-flight readers'
-  /// pins stay valid. Returns true when memory changed.
-  /// Never throws.
-  Future<bool> refreshFromDiskIfChanged() async {
-    if (!_warmed) return false;
+  /// Owner discipline is absolute — a foreign or unowned blob
+  /// is never adopted here (the login/logout paths own those
+  /// transitions), and a missing or corrupt blob leaves memory
+  /// exactly as it stands. A same-owner adoption is NOT an
+  /// ownership transition: the session fence's generation does
+  /// not move, so in-flight readers' pins stay valid. Returns
+  /// true when memory changed. Never throws.
+  ///
+  /// This entry point carries no coverage marks, so no disk
+  /// field can prove itself newer: held fields always win
+  /// (see [adoptFromDisk]). The resume path goes through
+  /// [adoptBackgroundCaptureFromDisk], which supplies the marks.
+  Future<bool> refreshFromDiskIfChanged() async =>
+      (await adoptFromDisk()).changed;
+
+  /// The adoption behind [refreshFromDiskIfChanged], with the
+  /// per-field coverage-mark comparison (RESUME round 3,
+  /// Dec 9, 2026 — VERA-RESUME2 finding 1).
+  ///
+  /// [diskMarkFor] answers the coverage mark the DISK coverage
+  /// blob carries for a (day, type); [localMarkFor] answers
+  /// this isolate's in-memory mark. A field's mark is the mark
+  /// of the coverage type whose leg writes it
+  /// ([kResumeFieldTypes]). Per field of a disk row:
+  ///
+  /// - the foreground lacks the field → the disk value FILLS it;
+  /// - the disk field's mark is STRICTLY newer than the
+  ///   foreground's (a missing mark is older than any mark) →
+  ///   the disk value REPLACES the held one (the background's
+  ///   later read wins — VERA-RESUME2 V1);
+  /// - otherwise (foreground mark newer or equal, or no marks
+  ///   at all) → the held value is KEPT (the round-1
+  ///   anti-rollback protection against OLDER disk snapshots).
+  ///
+  /// A disk field that is absent never deletes a held value.
+  ///
+  /// The returned [HistoryDiskAdoption.certifies] answers, per
+  /// (day, type), whether memory now carries EXACTLY the disk
+  /// row's values for every field of that type (adopted, filled
+  /// or already agreed). Only such pairs may have their disk
+  /// coverage marks adopted — a mark is never adopted for a
+  /// field whose disk value was refused. Likewise the disk
+  /// capture stamp is adopted only when no disk value was
+  /// refused: a stamp that says "fresh" must not cover a value
+  /// this isolate declined.
+  ///
+  /// The read is bounded (2 s), the blob is fully validated
+  /// before any mutation (all-or-nothing), and the adoption is
+  /// pinned to the ownership generation at entry. A rejected
+  /// adoption reports [HistoryDiskAdoption.accepted] = false
+  /// and certifies nothing.
+  Future<HistoryDiskAdoption> adoptFromDisk({
+    int? Function(String date, String type)? diskMarkFor,
+    int? Function(String date, String type)? localMarkFor,
+  }) async {
+    if (!_warmed) return HistoryDiskAdoption.rejected;
     // VERA-RESUME revision (Dec 9, 2026): the adoption is
     // pinned to the session generation at entry — a read
     // that lands after a clear / rebind (even to the SAME
@@ -1269,9 +1314,9 @@ class HealthHistoryStore {
       raw = await _read(storageKey)
           .timeout(const Duration(seconds: 2));
     } catch (_) {
-      return false;
+      return HistoryDiskAdoption.rejected;
     }
-    if (raw == null || raw.isEmpty) return false;
+    if (raw == null || raw.isEmpty) return HistoryDiskAdoption.rejected;
     // Decode and FULLY validate before any mutation: one
     // invalid row, a non-map days body, a non-numeric
     // capture stamp or invalid score metadata poisons the
@@ -1282,76 +1327,99 @@ class HealthHistoryStore {
     int? blobCaptureMs;
     try {
       final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) return false;
+      if (decoded is! Map<String, dynamic>) {
+        return HistoryDiskAdoption.rejected;
+      }
       final blobOwner = _normalizeEmail(decoded['ownerEmail']?.toString());
       if (blobOwner == null || blobOwner != stampAtEntry.email) {
-        return false;
+        return HistoryDiskAdoption.rejected;
       }
       final rawStamp = decoded['lastCaptureMs'];
-      if (rawStamp != null && rawStamp is! num) return false;
+      if (rawStamp != null && rawStamp is! num) {
+        return HistoryDiskAdoption.rejected;
+      }
       blobCaptureMs = (rawStamp as num?)?.toInt();
       final daysRaw = decoded['days'];
-      if (daysRaw is! Map) return false;
+      if (daysRaw is! Map) return HistoryDiskAdoption.rejected;
       for (final entry in daysRaw.entries) {
         final row = DailyBiometrics.fromJson(entry.value);
-        if (row == null) return false;
+        if (row == null) return HistoryDiskAdoption.rejected;
         if (row.hasAnyValue) freshDays[row.date] = row;
       }
       final metaRaw = decoded['scoreMeta'];
       if (metaRaw != null) {
-        if (metaRaw is! Map) return false;
+        if (metaRaw is! Map) return HistoryDiskAdoption.rejected;
         for (final entry in metaRaw.entries) {
           final m = DailyScoreMeta.fromJson(entry.value);
-          if (m == null) return false;
+          if (m == null) return HistoryDiskAdoption.rejected;
           freshMeta[entry.key.toString()] = m;
         }
       }
     } catch (_) {
-      return false;
+      return HistoryDiskAdoption.rejected;
     }
-    if (!stampIsCurrent(stampAtEntry)) return false;
-    // Apply FILL-ONLY (the mergeFillGaps discipline): a
-    // held field always wins over the disk snapshot, so a
-    // stale snapshot can never roll back a newer foreground
-    // value; the snapshot only supplies days and fields the
-    // foreground lacks. Score metadata fills only where
-    // none is held. The capture stamp only moves forward.
-    // (No awaits from here to the end — the generation
-    // check above and the mutation are atomic.)
+    if (!stampIsCurrent(stampAtEntry)) return HistoryDiskAdoption.rejected;
+    // Apply per field (see the doc above). (No awaits from
+    // here to the end — the generation check above and the
+    // mutation are atomic.)
+    bool diskNewer(String date, String type) {
+      final d = diskMarkFor?.call(date, type);
+      if (d == null) return false;
+      final l = localMarkFor?.call(date, type);
+      return l == null || d > l;
+    }
+
     var changed = false;
+    var refused = false;
+    final diskRows = <String, DailyBiometrics>{};
     for (final incoming in freshDays.values) {
       final clean = incoming.sanitized();
       if (!clean.hasAnyValue) continue;
-      final existing = _days[clean.date];
+      final date = clean.date;
+      diskRows[date] = clean;
+      final existing = _days[date];
       if (existing == null) {
-        _days[clean.date] = clean;
+        _days[date] = clean;
         changed = true;
         continue;
       }
+      final restingHr = diskNewer(date, 'restingHr');
+      final sleep = diskNewer(date, 'sleep');
+      final hrv = diskNewer(date, 'hrv');
+      final calories = diskNewer(date, 'calories');
+      final spikeCounts = diskNewer(date, 'spikeCounts');
+      final spikeSummary = diskNewer(date, 'spikeSummary');
+      T? pick<T>(bool newer, T? held, T? disk) =>
+          (disk != null && (held == null || newer)) ? disk : held;
       final merged = DailyBiometrics(
-        date: clean.date,
-        restingHrBpm: existing.restingHrBpm ?? clean.restingHrBpm,
-        sleepMinutes: existing.sleepMinutes ?? clean.sleepMinutes,
+        date: date,
+        restingHrBpm:
+            pick(restingHr, existing.restingHrBpm, clean.restingHrBpm),
+        sleepMinutes: pick(sleep, existing.sleepMinutes, clean.sleepMinutes),
         deepSleepMinutes:
-            existing.deepSleepMinutes ?? clean.deepSleepMinutes,
-        spikeCount: existing.spikeCount ?? clean.spikeCount,
-        caloriesKcal: existing.caloriesKcal ?? clean.caloriesKcal,
-        hrvRmssdMs: existing.hrvRmssdMs ?? clean.hrvRmssdMs,
-        hrvSdnnMs: existing.hrvSdnnMs ?? clean.hrvSdnnMs,
-        maxHrBpm: existing.maxHrBpm ?? clean.maxHrBpm,
-        maxHrAtMs: existing.maxHrAtMs ?? clean.maxHrAtMs,
-        minutesOver100:
-            existing.minutesOver100 ?? clean.minutesOver100,
-        minutesOver120:
-            existing.minutesOver120 ?? clean.minutesOver120,
-        spikeEvents: existing.spikeEvents ?? clean.spikeEvents,
+            pick(sleep, existing.deepSleepMinutes, clean.deepSleepMinutes),
+        spikeCount:
+            pick(spikeCounts, existing.spikeCount, clean.spikeCount),
+        caloriesKcal:
+            pick(calories, existing.caloriesKcal, clean.caloriesKcal),
+        hrvRmssdMs: pick(hrv, existing.hrvRmssdMs, clean.hrvRmssdMs),
+        hrvSdnnMs: pick(hrv, existing.hrvSdnnMs, clean.hrvSdnnMs),
+        maxHrBpm: pick(spikeSummary, existing.maxHrBpm, clean.maxHrBpm),
+        maxHrAtMs: pick(spikeSummary, existing.maxHrAtMs, clean.maxHrAtMs),
+        minutesOver100: pick(
+            spikeSummary, existing.minutesOver100, clean.minutesOver100),
+        minutesOver120: pick(
+            spikeSummary, existing.minutesOver120, clean.minutesOver120),
+        spikeEvents:
+            pick(spikeSummary, existing.spikeEvents, clean.spikeEvents),
         dailyScore: existing.dailyScore,
         scoreSleep: existing.scoreSleep,
         scoreHrv: existing.scoreHrv,
         scoreRestingHr: existing.scoreRestingHr,
       );
+      if (_refusesDiskValue(merged, clean)) refused = true;
       if (_fieldCountChanged(existing, merged) > 0) {
-        _days[clean.date] = merged;
+        _days[date] = merged;
         changed = true;
       }
     }
@@ -1361,11 +1429,88 @@ class HealthHistoryStore {
         changed = true;
       }
     }
-    if (blobCaptureMs != null && blobCaptureMs > (_lastCaptureMs ?? 0)) {
+    if (!refused &&
+        blobCaptureMs != null &&
+        blobCaptureMs > (_lastCaptureMs ?? 0)) {
       _lastCaptureMs = blobCaptureMs;
       changed = true;
     }
-    return changed;
+    return HistoryDiskAdoption._(
+      accepted: true,
+      changed: changed,
+      stamp: stampAtEntry,
+      diskRows: diskRows,
+      memoryRows: Map.of(_days),
+    );
+  }
+
+  /// The coverage type whose capture leg writes each biometric
+  /// field (the resume adoption's field → mark map). Score
+  /// fields carry no coverage and are never adopted onto an
+  /// existing day. `workouts` is absent on purpose: workout
+  /// rows live in another store that the resume path does not
+  /// adopt, so its marks are never certified here.
+  static const Map<String, List<String>> kResumeFieldTypes = {
+    'restingHr': ['restingHrBpm'],
+    'sleep': ['sleepMinutes', 'deepSleepMinutes'],
+    'hrv': ['hrvRmssdMs', 'hrvSdnnMs'],
+    'calories': ['caloriesKcal'],
+    'spikeCounts': ['spikeCount'],
+    'spikeSummary': [
+      'maxHrBpm',
+      'maxHrAtMs',
+      'minutesOver100',
+      'minutesOver120',
+      'spikeEvents',
+    ],
+  };
+
+  /// True when [disk] carries a value for some field that
+  /// [memory] does not hold (a refused disk value).
+  static bool _refusesDiskValue(DailyBiometrics memory, DailyBiometrics disk) {
+    for (final type in kResumeFieldTypes.keys) {
+      if (!_typeAgrees(type, memory, disk, diskMayLack: true)) return true;
+    }
+    return false;
+  }
+
+  /// Whether [memory] and [disk] agree on every field of
+  /// coverage [type]. With [diskMayLack], a field the disk row
+  /// lacks counts as agreeing (only disk-held values are
+  /// compared). A null row has every field absent.
+  static bool _typeAgrees(
+    String type,
+    DailyBiometrics? memory,
+    DailyBiometrics? disk, {
+    bool diskMayLack = false,
+  }) {
+    bool same(Object? m, Object? d) =>
+        (diskMayLack && d == null) || m == d;
+    switch (type) {
+      case 'restingHr':
+        return same(memory?.restingHrBpm, disk?.restingHrBpm);
+      case 'sleep':
+        return same(memory?.sleepMinutes, disk?.sleepMinutes) &&
+            same(memory?.deepSleepMinutes, disk?.deepSleepMinutes);
+      case 'hrv':
+        return same(memory?.hrvRmssdMs, disk?.hrvRmssdMs) &&
+            same(memory?.hrvSdnnMs, disk?.hrvSdnnMs);
+      case 'calories':
+        return same(memory?.caloriesKcal, disk?.caloriesKcal);
+      case 'spikeCounts':
+        return same(memory?.spikeCount, disk?.spikeCount);
+      case 'spikeSummary':
+        final dEvents = disk?.spikeEvents;
+        final eventsSame = (diskMayLack && dEvents == null) ||
+            listEquals(memory?.spikeEvents, dEvents);
+        return same(memory?.maxHrBpm, disk?.maxHrBpm) &&
+            same(memory?.maxHrAtMs, disk?.maxHrAtMs) &&
+            same(memory?.minutesOver100, disk?.minutesOver100) &&
+            same(memory?.minutesOver120, disk?.minutesOver120) &&
+            eventsSame;
+      default:
+        return false;
+    }
   }
 
   Future<void> _ensureWarmed() async {
@@ -2116,3 +2261,107 @@ class HealthHistoryStore {
     return (earliest: dates.first, latest: dates.last);
   }
 }
+
+/// The outcome of [HealthHistoryStore.adoptFromDisk] (RESUME
+/// round 3, Dec 9, 2026).
+class HistoryDiskAdoption {
+  const HistoryDiskAdoption._({
+    required this.accepted,
+    required this.changed,
+    required this.stamp,
+    required this.diskRows,
+    required this.memoryRows,
+  });
+
+  /// A rejected adoption: nothing changed, nothing certified.
+  static const HistoryDiskAdoption rejected = HistoryDiskAdoption._(
+    accepted: false,
+    changed: false,
+    stamp: null,
+    diskRows: {},
+    memoryRows: {},
+  );
+
+  /// True when the disk blob passed every gate (bounded read,
+  /// owner, full validation, generation pin) and was applied.
+  final bool accepted;
+
+  /// True when memory changed.
+  final bool changed;
+
+  /// The ownership stamp the adoption was pinned to (null when
+  /// rejected).
+  final HealthHistoryStoreStamp? stamp;
+
+  /// The disk rows the adoption read (sanitized), by date.
+  final Map<String, DailyBiometrics> diskRows;
+
+  /// Memory's rows right after the adoption, by date.
+  final Map<String, DailyBiometrics> memoryRows;
+
+  /// Whether the disk coverage mark for ([date], [type]) may be
+  /// adopted: the adoption was accepted, [type] is a history
+  /// coverage type, and right after the adoption memory held
+  /// EXACTLY the disk row's values for every field of [type]
+  /// (adopted, filled or already agreed — a day absent from
+  /// both counts as agreeing). A pair whose disk value was
+  /// refused is never certified.
+  bool certifies(String date, String type) {
+    if (!accepted) return false;
+    if (!HealthHistoryStore.kResumeFieldTypes.containsKey(type)) return false;
+    return HealthHistoryStore._typeAgrees(
+        type, memoryRows[date], diskRows[date]);
+  }
+}
+
+/// The resume stage's adoption chain (RESUME round 3, Dec 9,
+/// 2026 — VERA-RESUME2 findings 1–3), in one place so the app
+/// and the tests run the same order:
+///
+/// 1. Read the DISK coverage marks first, generation-pinned
+///    ([HcCoverageStore.readMarksFromDisk]) — read BEFORE the
+///    history blob because the capture persists a day's value
+///    before it marks it, so every mark seen here has its value
+///    (or a newer one) in the history read that follows.
+/// 2. Adopt the history blob per field against those marks
+///    ([HealthHistoryStore.adoptFromDisk]).
+/// 3. Only when the history adoption was ACCEPTED and its pin
+///    is still current, adopt the disk marks — and only for
+///    the (day, type) pairs the history adoption certifies
+///    ([HcCoverageStore.adoptMarks], itself generation-pinned).
+///
+/// Never throws. Each read is bounded at 2 s.
+Future<ResumeDiskAdoption> adoptBackgroundCaptureFromDisk({
+  required HealthHistoryStore history,
+  required HcCoverageStore coverage,
+}) async {
+  try {
+    final marks = await coverage.readMarksFromDisk();
+    final adoption = await history.adoptFromDisk(
+      diskMarkFor: marks?.markFor,
+      localMarkFor: coverage.markFor,
+    );
+    var marksChanged = false;
+    final pin = adoption.stamp;
+    if (adoption.accepted &&
+        marks != null &&
+        pin != null &&
+        history.stampIsCurrent(pin)) {
+      marksChanged = coverage.adoptMarks(marks, certified: adoption.certifies);
+    }
+    return (
+      historyAccepted: adoption.accepted,
+      historyChanged: adoption.changed,
+      marksChanged: marksChanged,
+    );
+  } catch (_) {
+    return (historyAccepted: false, historyChanged: false, marksChanged: false);
+  }
+}
+
+/// What [adoptBackgroundCaptureFromDisk] did.
+typedef ResumeDiskAdoption = ({
+  bool historyAccepted,
+  bool historyChanged,
+  bool marksChanged,
+});

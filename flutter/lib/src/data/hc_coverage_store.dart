@@ -61,6 +61,7 @@ class HcCoverageStore {
   void debugReset() => _resetMemory();
 
   void _resetMemory() {
+    _generation++;
     _marks.clear();
     _ownerEmail = null;
     _lastPass = null;
@@ -211,42 +212,56 @@ class HcCoverageStore {
     _warmed = true;
   }
 
-  /// PACKAGE RESUME revision (Dec 9, 2026): merge the
-  /// disk blob's coverage marks into memory, per
-  /// (day, type) taking the LATER mark. The background
-  /// isolate's capture marks land in this blob while the
-  /// app is away; without this, the foreground's coverage
-  /// stays stale after a resume and an in-flight union can
-  /// overwrite a field the background already finalized
-  /// (VERA-RESUME finding 4 — with the mark adopted, the
-  /// union's mutation-time finality guard protects the
-  /// adopted field). Marks only ever move forward and the
-  /// merge is owner-checked, so adoption cannot roll
-  /// anything back. Bounded read; quiet no-op on any
-  /// failure. Returns true when any mark advanced.
-  Future<bool> refreshMarksFromDisk() async {
-    if (!_warmed || _ownerEmail == null) return false;
+  /// Coverage generation (RESUME round 3, Dec 9, 2026 —
+  /// VERA-RESUME2 finding 3): bumped on every memory reset
+  /// ([clear], an owner-mismatch drop, [debugReset]). A disk
+  /// read pinned to an older generation belongs to a dead
+  /// session and is dropped whole — even when the store was
+  /// re-bound to the SAME account in between.
+  int _generation = 0;
+
+  /// PACKAGE RESUME round 3 (Dec 9, 2026): a generation-
+  /// pinned, read-only snapshot of the DISK blob's coverage
+  /// marks (the background isolate's capture marks land there
+  /// while the app is away). Nothing is applied here — the
+  /// resume chain (`adoptBackgroundCaptureFromDisk`) adopts
+  /// marks through [adoptMarks], and only for the (day, type)
+  /// pairs whose history values the foreground actually
+  /// adopted or already agreed with.
+  ///
+  /// The owner AND the generation are captured at entry and
+  /// re-validated after the (bounded, 2 s) read: a read that
+  /// lands after a [clear] — even one followed by a
+  /// same-account [bindToAccount] — or after an owner change
+  /// returns null. Null on any failure. Never throws.
+  Future<HcCoverageDiskMarks?> readMarksFromDisk() async {
+    if (!_warmed || _ownerEmail == null) return null;
+    final ownerAtEntry = _ownerEmail;
+    final generationAtEntry = _generation;
     final String? raw;
     try {
       raw = await _read(storageKey)
           .timeout(const Duration(seconds: 2));
     } catch (_) {
-      return false;
+      return null;
     }
-    if (raw == null || raw.isEmpty) return false;
+    if (_generation != generationAtEntry || _ownerEmail != ownerAtEntry) {
+      return null;
+    }
+    if (raw == null || raw.isEmpty) return null;
     final Map<String, dynamic> map;
     try {
       final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) return false;
+      if (decoded is! Map<String, dynamic>) return null;
       map = decoded;
     } catch (_) {
-      return false;
+      return null;
     }
     final blobOwner = _normalizeEmail(map['ownerEmail']?.toString());
-    if (blobOwner == null || blobOwner != _ownerEmail) return false;
+    if (blobOwner == null || blobOwner != ownerAtEntry) return null;
     final marksRaw = map['marks'];
-    if (marksRaw is! Map) return false;
-    var changed = false;
+    if (marksRaw is! Map) return null;
+    final marks = <String, Map<String, int>>{};
     for (final dayEntry in marksRaw.entries) {
       final date = dayEntry.key.toString();
       final perTypeRaw = dayEntry.value;
@@ -256,11 +271,44 @@ class HcCoverageStore {
         if (!kHcCoverageTypes.contains(type)) continue;
         final ms = typeEntry.value;
         if (ms is! num) continue;
+        (marks[date] ??= {})[type] = ms.toInt();
+      }
+    }
+    return HcCoverageDiskMarks._(ownerAtEntry!, generationAtEntry, marks);
+  }
+
+  /// Adopts [snapshot]'s marks into memory, per (day, type)
+  /// taking the LATER mark, but ONLY for pairs [certified]
+  /// accepts (the resume chain passes the history adoption's
+  /// certification: a mark is never adopted for a field whose
+  /// disk value the foreground refused or never adopted —
+  /// VERA-RESUME2 findings 1–2). Synchronous; re-validates the
+  /// snapshot's owner and generation pin against the store
+  /// first, so a snapshot from a dead session applies nothing.
+  /// Marks only move forward. Memory only (the next mark
+  /// persist carries them; the disk blob already holds them).
+  /// Returns true when any mark advanced.
+  bool adoptMarks(
+    HcCoverageDiskMarks snapshot, {
+    required bool Function(String date, String type) certified,
+  }) {
+    if (!_warmed ||
+        _ownerEmail == null ||
+        snapshot._owner != _ownerEmail ||
+        snapshot._generation != _generation) {
+      return false;
+    }
+    var changed = false;
+    for (final dayEntry in snapshot._marks.entries) {
+      final date = dayEntry.key;
+      for (final typeEntry in dayEntry.value.entries) {
+        final type = typeEntry.key;
+        final ms = typeEntry.value;
         final current = _marks[date]?[type];
-        if (current == null || ms.toInt() > current) {
-          (_marks[date] ??= {})[type] = ms.toInt();
-          changed = true;
-        }
+        if (current != null && ms <= current) continue;
+        if (!certified(date, type)) continue;
+        (_marks[date] ??= {})[type] = ms;
+        changed = true;
       }
     }
     return changed;
@@ -390,4 +438,18 @@ class HcCoverageStore {
     _lastPass = diagnostics;
     await persist();
   }
+}
+
+/// A generation-pinned snapshot of the DISK coverage marks
+/// ([HcCoverageStore.readMarksFromDisk]); applied only through
+/// [HcCoverageStore.adoptMarks], which re-validates the pin.
+class HcCoverageDiskMarks {
+  HcCoverageDiskMarks._(this._owner, this._generation, this._marks);
+
+  final String _owner;
+  final int _generation;
+  final Map<String, Map<String, int>> _marks;
+
+  /// The disk mark for one (day, type), or null.
+  int? markFor(String date, String type) => _marks[date]?[type];
 }

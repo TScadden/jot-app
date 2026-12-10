@@ -2848,10 +2848,18 @@ class _AppFlowState extends State<AppFlow>
               // the adopted fields), then re-check the
               // stage — a flow that left Home during the
               // refresh does not trigger a capture.
-              await HealthHistoryStore.instance
-                  .refreshFromDiskIfChanged();
-              await HcCoverageStore.instance
-                  .refreshMarksFromDisk();
+              //
+              // RESUME round 3 (VERA-RESUME2): one chain —
+              // disk marks read first (generation-pinned),
+              // history adopted per field against them, and
+              // marks adopted ONLY when the history
+              // adoption was accepted, and only for the
+              // (day, type) pairs whose values the
+              // foreground now holds.
+              await adoptBackgroundCaptureFromDisk(
+                history: HealthHistoryStore.instance,
+                coverage: HcCoverageStore.instance,
+              );
               if (_stage != _FlowStage.home) return false;
               return _triggerAppOpenCapture();
             }()
