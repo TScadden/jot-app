@@ -6,8 +6,8 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import 'crash_reporting.dart';
 
-/// App Check (Dec 3, 2026) — the client half of Play Integrity
-/// attestation for account creation (ACCEPTANCE AC-D2 / AC-D7).
+/// App Check (Dec 3, 2026) — client attestation for account
+/// creation (ACCEPTANCE AC-D2 / AC-D7).
 ///
 /// Posture, mirroring the server's monitor doctrine:
 /// - Tokens are fetched ONLY for the three account-creation calls
@@ -114,8 +114,9 @@ class AppCheckService {
   }
 
   /// Activate App Check for this build's flavor (AC-D7): the
-  /// prod flavor attests via Play Integrity; the Lab flavor uses
-  /// the debug provider (its tokens are registered in the
+  /// prod flavor attests via Play Integrity on Android and App
+  /// Attest on iOS. The Lab flavor uses the debug provider on
+  /// both platforms (its tokens are registered in the
   /// Firebase console). The flavor signal is the codebase's
   /// existing one — `appFlavor` via [CrashReporting.isLabFlavor]
   /// (prod flavor == 'prod', Lab flavor == 'lab').
@@ -141,6 +142,9 @@ class AppCheckService {
         providerAndroid: lab
             ? const AndroidDebugProvider()
             : const AndroidPlayIntegrityProvider(),
+        providerApple: lab
+            ? const AppleDebugProvider()
+            : const AppleAppAttestProvider(),
       );
       debugPrint('[$buildMarker] activated (${lab ? 'debug' : 'playIntegrity'})');
     } catch (_) {

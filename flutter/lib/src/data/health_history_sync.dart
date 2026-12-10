@@ -708,11 +708,11 @@ class HealthHistorySync {
   ///   forced refresh arriving during it still chains behind it,
   ///   exactly as it does behind any non-forced run.
   ///
-  /// FOREGROUND ONLY (Juno ruling, Oct 22, 2026, F1/F2): callers
-  /// invoke this synchronously at cold start / resume, while the
-  /// app is actually foregrounded, and the read executes in that
-  /// foreground window — it is never scheduled for later, and no
-  /// background path may call it.
+  /// FOREGROUND (Juno ruling, Oct 22, 2026, F1/F2): callers invoke
+  /// this synchronously at cold start / resume in the foreground
+  /// window. Apple Push Phase 2 also routes live HealthKit observer
+  /// wakes here for the active Home session. Scheduled background
+  /// work uses [captureInBackground].
   Future<bool> captureOnAppOpen() {
     final inFlight = _inFlightCapture;
     if (inFlight != null) return inFlight;
