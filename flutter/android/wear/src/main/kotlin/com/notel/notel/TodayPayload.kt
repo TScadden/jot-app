@@ -152,19 +152,22 @@ internal fun permissionRequestsSettled(launches: Int, results: Int): Boolean = r
  * trigger. A delivery settles immediately only when it balances the books; a
  * delivery against a newer outstanding attempt is ambiguous (it may be the newer
  * attempt's own result after an older one was lost), so it is deferred: at resume
- * or expiry, any pending result settles, because by then the current attempt's
- * dialog has left the front and the outcome is attributable to it. Settling
- * derives the outcome from the live grant state, never from the delivered value,
- * so an ambiguous delivery can neither clear a newer attempt's watchdog early
- * nor substitute its content.
+ * or expiry, a pending result must also be attributable to the current attempt:
+ * delivered at or after its stop watermark. A predecessor's late delivery lands
+ * before that watermark and cannot settle, cancel the watchdog, or produce a
+ * caption for an attempt whose own result never arrived. Settling derives the
+ * outcome from the live grant state, never from the delivered value.
  */
 internal fun permissionResultSettles(
     triggerIsDelivery: Boolean,
     launches: Int,
     results: Int,
     resultPending: Boolean,
+    deliveredAtMs: Long,
+    attemptStoppedAtMs: Long,
 ): Boolean = if (triggerIsDelivery) {
     resultPending && permissionRequestsSettled(launches, results)
 } else {
-    resultPending
+    resultPending && deliveredAtMs > 0L && attemptStoppedAtMs > 0L &&
+        deliveredAtMs >= attemptStoppedAtMs
 }

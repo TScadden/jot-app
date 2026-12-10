@@ -81,6 +81,8 @@ class WatchActivity : ComponentActivity() {
     private var permissionLaunches = 0
     private var permissionResults = 0
     private var permissionResultPending = false
+    private var permissionResultDeliveredAtMs = 0L
+    private var permissionAttemptStoppedAtMs = 0L
     private var permissionRequestInFlight = false
     private var permissionRequestLaunchedAtMs = 0L
     private var permissionRecoveryAttemptedThisOpen = false
@@ -96,13 +98,24 @@ class WatchActivity : ComponentActivity() {
     private val requestBodySensors = registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
         permissionResults++
         permissionResultPending = true
-        if (permissionResultSettles(triggerIsDelivery = true, permissionLaunches, permissionResults, permissionResultPending)) {
+        permissionResultDeliveredAtMs = SystemClock.uptimeMillis()
+        if (permissionResultSettles(
+                triggerIsDelivery = true,
+                permissionLaunches,
+                permissionResults,
+                permissionResultPending,
+                deliveredAtMs = permissionResultDeliveredAtMs,
+                attemptStoppedAtMs = permissionAttemptStoppedAtMs,
+            )
+        ) {
             settlePermissionResult()
         }
     }
 
     private fun settlePermissionResult() {
         permissionResultPending = false
+        permissionResultDeliveredAtMs = 0L
+        permissionAttemptStoppedAtMs = 0L
         permissionResults = permissionLaunches   // retire any deficit: lost results are superseded
         permissionRecoveryCheck?.let { clockHandler.removeCallbacks(it) }
         permissionRecoveryCheck = null
@@ -147,7 +160,15 @@ class WatchActivity : ComponentActivity() {
     }
 
     override fun onResume() {
-        if (permissionResultSettles(triggerIsDelivery = false, permissionLaunches, permissionResults, permissionResultPending)) {
+        if (permissionResultSettles(
+                triggerIsDelivery = false,
+                permissionLaunches,
+                permissionResults,
+                permissionResultPending,
+                deliveredAtMs = permissionResultDeliveredAtMs,
+                attemptStoppedAtMs = permissionAttemptStoppedAtMs,
+            )
+        ) {
             settlePermissionResult()
         }
         expireStalePermissionRequest()
@@ -185,6 +206,7 @@ class WatchActivity : ComponentActivity() {
     override fun onStop() {
         noteStore.preferences.unregisterOnSharedPreferenceChangeListener(noteListener)
         dataReadId++
+        if (permissionRequestInFlight) permissionAttemptStoppedAtMs = SystemClock.uptimeMillis()
         // The permission dialog itself can stop this activity; only a real exit ends the open.
         if (!permissionRequestInFlight) {
             promptedThisOpen = false
@@ -245,6 +267,9 @@ class WatchActivity : ComponentActivity() {
         permissionPromptDeferred = false
         promptedThisOpen = true
         permissionRequestInFlight = true
+        permissionResultPending = false
+        permissionResultDeliveredAtMs = 0L
+        permissionAttemptStoppedAtMs = 0L
         permissionLaunches++
         permissionRequestLaunchedAtMs = SystemClock.uptimeMillis()
         permissionRecoveryCheck?.let { clockHandler.removeCallbacks(it) }
@@ -271,7 +296,15 @@ class WatchActivity : ComponentActivity() {
         if (!permissionRequestExpired(permissionRequestInFlight, permissionRequestLaunchedAtMs, SystemClock.uptimeMillis())) return
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
 
-        if (permissionResultSettles(triggerIsDelivery = false, permissionLaunches, permissionResults, permissionResultPending)) {
+        if (permissionResultSettles(
+                triggerIsDelivery = false,
+                permissionLaunches,
+                permissionResults,
+                permissionResultPending,
+                deliveredAtMs = permissionResultDeliveredAtMs,
+                attemptStoppedAtMs = permissionAttemptStoppedAtMs,
+            )
+        ) {
             settlePermissionResult()
             return
         }
