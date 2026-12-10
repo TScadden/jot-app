@@ -161,4 +161,81 @@ class WatchViewStateTest {
             heartRatePermissionAction(granted = false, requestedBefore = true, shouldShowRationale = false),
         )
     }
+
+    @Test
+    fun `W8 legacy requested flag alone does not prove a decision`() {
+        assertFalse(heartRateRequestedBefore(recordedRequested = true, resultDelivered = false))
+    }
+
+    @Test
+    fun `W8 requested flag counts once a result was delivered`() {
+        assertTrue(heartRateRequestedBefore(recordedRequested = true, resultDelivered = true))
+    }
+
+    @Test
+    fun `W8 never requested stays never requested`() {
+        assertFalse(heartRateRequestedBefore(recordedRequested = false, resultDelivered = false))
+        assertFalse(heartRateRequestedBefore(recordedRequested = false, resultDelivered = true))
+    }
+
+    @Test
+    fun `W8 poisoned legacy flag with no rationale prompts again`() {
+        // The shipped build wrote the flag on a launch whose dialog never appeared and
+        // whose result was a silent denial: no result was ever delivered to this flow,
+        // so the recorded flag must not make the state terminal.
+        val requested = heartRateRequestedBefore(recordedRequested = true, resultDelivered = false)
+        assertEquals(
+            HeartRatePermissionAction.REQUEST_PROMPT,
+            heartRatePermissionAction(granted = false, requestedBefore = requested, shouldShowRationale = false),
+        )
+    }
+
+    @Test
+    fun `W8 delivered terminal denial still shows the settings caption`() {
+        val requested = heartRateRequestedBefore(recordedRequested = true, resultDelivered = true)
+        assertEquals(
+            HeartRatePermissionAction.SHOW_SETTINGS_CAPTION,
+            heartRatePermissionAction(granted = false, requestedBefore = requested, shouldShowRationale = false),
+        )
+    }
+
+    @Test
+    fun `W9 no request in flight never expires`() {
+        assertFalse(
+            permissionRequestExpired(
+                inFlight = false, launchedAtMs = 1_000L,
+                nowMs = 1_000L + PERMISSION_REQUEST_TIMEOUT_MS + 1L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W9 request inside the timeout has not expired`() {
+        assertFalse(
+            permissionRequestExpired(
+                inFlight = true, launchedAtMs = 1_000L,
+                nowMs = 1_000L + PERMISSION_REQUEST_TIMEOUT_MS - 1L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W9 request at the timeout has expired`() {
+        assertTrue(
+            permissionRequestExpired(
+                inFlight = true, launchedAtMs = 1_000L,
+                nowMs = 1_000L + PERMISSION_REQUEST_TIMEOUT_MS,
+            ),
+        )
+    }
+
+    @Test
+    fun `W9 request past the timeout has expired`() {
+        assertTrue(
+            permissionRequestExpired(
+                inFlight = true, launchedAtMs = 1_000L,
+                nowMs = 1_000L + PERMISSION_REQUEST_TIMEOUT_MS + 60_000L,
+            ),
+        )
+    }
 }
