@@ -1702,7 +1702,11 @@ class HealthHistoryStore {
   /// history. [clear] re-arms writes explicitly (it marks the
   /// store warmed over an authoritative-empty memory).
   Future<void> persist() async {
-    if (!_warmed) return;
+    await _persistSnapshot();
+  }
+
+  Future<bool> _persistSnapshot() async {
+    if (!_warmed) return false;
     try {
       final dates = _days.keys.toList()..sort();
       // The payload is encoded NOW (submission-time memory);
@@ -1730,15 +1734,21 @@ class HealthHistoryStore {
                 if (_days.containsKey(d)) d: _scoreMeta[d]!.toJson(),
             },
       });
-      await _chainDisk(() => _write(storageKey, payload));
+      var written = false;
+      await _chainDisk(() async {
+        await _write(storageKey, payload);
+        written = true;
+      });
+      return written;
     } catch (_) {
-      // Memory stays; disk just won't have this refresh.
+      return false;
     }
   }
 
   /// Stamps the last-successful-capture time and persists it.
-  Future<void> markCaptured(int epochMs) async {
+  Future<void> markCaptured(int epochMs, {HealthHistoryStoreStamp? stamp}) async {
     await _ensureWarmed();
+    if (stamp != null && !stampIsCurrent(stamp)) return;
     _lastCaptureMs = epochMs;
     await persist();
   }
@@ -1748,8 +1758,12 @@ class HealthHistoryStore {
   /// a value at or below the current in-memory version is
   /// ignored, so a stale caller can never resurrect legacy
   /// single-bout semantics after the upgrade has landed.
-  Future<void> markSleepTotalsRuleVersion(int version) async {
+  Future<void> markSleepTotalsRuleVersion(
+    int version, {
+    HealthHistoryStoreStamp? stamp,
+  }) async {
     await _ensureWarmed();
+    if (stamp != null && !stampIsCurrent(stamp)) return;
     if (version <= _sleepTotalsRuleVersion) return;
     _sleepTotalsRuleVersion = version;
     await persist();
@@ -1760,8 +1774,9 @@ class HealthHistoryStore {
   /// complete it stays complete, so a stale caller can never
   /// resurrect the full-window re-read after a clean backfill
   /// has landed.
-  Future<void> markHrvBackfillComplete() async {
+  Future<void> markHrvBackfillComplete({HealthHistoryStoreStamp? stamp}) async {
     await _ensureWarmed();
+    if (stamp != null && !stampIsCurrent(stamp)) return;
     if (_hrvBackfillComplete) return;
     _hrvBackfillComplete = true;
     await persist();
@@ -1770,8 +1785,9 @@ class HealthHistoryStore {
   /// Marks the spike 180-day backfill complete and persists it
   /// (see [spikeBackfillComplete]). Only ever moves forward,
   /// exactly like [markHrvBackfillComplete].
-  Future<void> markSpikeBackfillComplete() async {
+  Future<void> markSpikeBackfillComplete({HealthHistoryStoreStamp? stamp}) async {
     await _ensureWarmed();
+    if (stamp != null && !stampIsCurrent(stamp)) return;
     if (_spikeBackfillComplete) return;
     _spikeBackfillComplete = true;
     await persist();
@@ -1826,8 +1842,11 @@ class HealthHistoryStore {
     int? heartReadWindowsMissing,
     int? heartReadElapsedMs,
     String? backgroundScheduleStateCode,
+    Iterable<DailyBiometrics> captureRows = const [],
+    HealthHistoryStoreStamp? stamp,
   }) async {
     await _ensureWarmed();
+    if (stamp != null && !stampIsCurrent(stamp)) return;
     var changed = false;
     for (final metric in succeeded) {
       if (metric == 'hrv') continue; // rewritten below, not cleared
@@ -1918,7 +1937,9 @@ class HealthHistoryStore {
         changed = true;
       }
     }
-    if (changed) await persist();
+    // Submit rows and their diagnostic snapshot together.
+    final merged = _applyRefreshMerge(captureRows);
+    if (changed || merged.daysTouched > 0) await persist();
   }
 
   // ── Merges (merge-only, per-field, never-shrink) ───────────────
@@ -1952,6 +1973,22 @@ class HealthHistoryStore {
         obtainedAtMs: obtainedAtMs, guardRow: guardRow);
     if (result.daysTouched > 0) await persist();
     return result;
+  }
+
+  /// Applies one clean capture leg. Coverage may advance only after
+  /// its rows have reached disk under the capture's pinned owner.
+  Future<bool> mergeCaptureLeg(
+    Iterable<DailyBiometrics> rows, {
+    required HealthHistoryStoreStamp stamp,
+    int? obtainedAtMs,
+  }) async {
+    await _ensureWarmed();
+    if (!_warmed || !stampIsCurrent(stamp)) return false;
+    if (rows.isEmpty) return true;
+    _applyRefreshMerge(rows, obtainedAtMs: obtainedAtMs);
+    // Even identical rows can still be awaiting a write, or have
+    // survived a failed write in memory. Submit and await this snapshot.
+    return await _persistSnapshot() && stampIsCurrent(stamp);
   }
 
   /// PACKAGE WSNAP (Dec 9, 2026): the memory half of
