@@ -81,7 +81,8 @@ class WatchActivity : ComponentActivity() {
     private var permissionRequestInFlight = false
     private var permissionRequestLaunchedAtMs = 0L
     private var permissionRecoveryAttemptedThisOpen = false
-    private val permissionRecoveryCheck = Runnable { recoverUndeliveredPermissionRequest() }
+    private var permissionRequestGeneration = 0
+    private var permissionRecoveryCheck: Runnable? = null
     private var permissionPromptDeferred = false
     private var promptOnResume = false
     private var promptedThisOpen = false
@@ -90,16 +91,16 @@ class WatchActivity : ComponentActivity() {
     private var heartRateCallback: MeasureCallback? = null
 
     private val requestBodySensors = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        clockHandler.removeCallbacks(permissionRecoveryCheck)
+        permissionRecoveryCheck?.let { clockHandler.removeCallbacks(it) }
+        permissionRecoveryCheck = null
         permissionRequestLaunchedAtMs = 0L
-        permissionPreferences.edit().putBoolean(REQUESTED_BODY_SENSORS_CONFIRMED, true).apply()
         permissionRequestInFlight = false
         if (it) {
             permissionDenied = false
             if (dataListener != null) startHeartRate()
         } else {
             // Denied with rationale still REQUEST_PROMPT: caption stays off, the next open prompts again.
-            permissionDenied = bodySensorsPermissionAction() == HeartRatePermissionAction.SHOW_SETTINGS_CAPTION
+            permissionDenied = settingsCaptionAction() == HeartRatePermissionAction.SHOW_SETTINGS_CAPTION
         }
     }
 
@@ -146,7 +147,7 @@ class WatchActivity : ComponentActivity() {
         }
         updateClock()
         val action = bodySensorsPermissionAction()
-        permissionDenied = !permissionRequestInFlight && action == HeartRatePermissionAction.SHOW_SETTINGS_CAPTION
+        if (action == HeartRatePermissionAction.LIVE) permissionDenied = false
         promptOnResume = action == HeartRatePermissionAction.REQUEST_PROMPT ||
             (permissionPromptDeferred && action != HeartRatePermissionAction.LIVE)
         startHeartRate()
@@ -207,12 +208,15 @@ class WatchActivity : ComponentActivity() {
     private fun hasBodySensorsPermission(): Boolean =
         checkSelfPermission(Manifest.permission.BODY_SENSORS) == PackageManager.PERMISSION_GRANTED
 
-    private fun bodySensorsPermissionAction(): HeartRatePermissionAction = heartRatePermissionAction(
+    private fun bodySensorsPermissionAction(): HeartRatePermissionAction = heartRateResumeAction(
         granted = hasBodySensorsPermission(),
-        requestedBefore = heartRateRequestedBefore(
-            recordedRequested = permissionPreferences.getBoolean(REQUESTED_BODY_SENSORS, false),
-            resultDelivered = permissionPreferences.getBoolean(REQUESTED_BODY_SENSORS_CONFIRMED, false),
-        ),
+        requestedBefore = permissionPreferences.getBoolean(REQUESTED_BODY_SENSORS, false),
+        shouldShowRationale = shouldShowRequestPermissionRationale(Manifest.permission.BODY_SENSORS),
+    )
+
+    private fun settingsCaptionAction(): HeartRatePermissionAction = heartRatePermissionAction(
+        granted = hasBodySensorsPermission(),
+        requestedBefore = permissionPreferences.getBoolean(REQUESTED_BODY_SENSORS, false),
         shouldShowRationale = shouldShowRequestPermissionRationale(Manifest.permission.BODY_SENSORS),
     )
 
@@ -226,8 +230,11 @@ class WatchActivity : ComponentActivity() {
         promptedThisOpen = true
         permissionRequestInFlight = true
         permissionRequestLaunchedAtMs = SystemClock.uptimeMillis()
-        clockHandler.removeCallbacks(permissionRecoveryCheck)
-        clockHandler.postDelayed(permissionRecoveryCheck, PERMISSION_REQUEST_TIMEOUT_MS)
+        permissionRecoveryCheck?.let { clockHandler.removeCallbacks(it) }
+        val generation = ++permissionRequestGeneration
+        val recoveryCheck = Runnable { recoverUndeliveredPermissionRequest(generation) }
+        permissionRecoveryCheck = recoveryCheck
+        clockHandler.postDelayed(recoveryCheck, PERMISSION_REQUEST_TIMEOUT_MS)
         permissionPreferences.edit().putBoolean(REQUESTED_BODY_SENSORS, true).apply()
         requestBodySensors.launch(Manifest.permission.BODY_SENSORS)
     }
@@ -236,26 +243,31 @@ class WatchActivity : ComponentActivity() {
         if (permissionRequestExpired(permissionRequestInFlight, permissionRequestLaunchedAtMs, SystemClock.uptimeMillis())) {
             permissionRequestInFlight = false
             permissionRequestLaunchedAtMs = 0L
-            clockHandler.removeCallbacks(permissionRecoveryCheck)
+            promptedThisOpen = false
+            permissionRecoveryCheck?.let { clockHandler.removeCallbacks(it) }
+            permissionRecoveryCheck = null
         }
     }
 
-    private fun recoverUndeliveredPermissionRequest() {
+    private fun recoverUndeliveredPermissionRequest(generation: Int) {
+        if (generation != permissionRequestGeneration) return
         if (!permissionRequestExpired(permissionRequestInFlight, permissionRequestLaunchedAtMs, SystemClock.uptimeMillis())) return
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
 
         permissionRequestInFlight = false
         permissionRequestLaunchedAtMs = 0L
-        val action = bodySensorsPermissionAction()
+        val action = settingsCaptionAction()
         permissionDenied = action == HeartRatePermissionAction.SHOW_SETTINGS_CAPTION
         if (action == HeartRatePermissionAction.LIVE) {
             if (dataListener != null) startHeartRate()
             return
         }
-        if (action == HeartRatePermissionAction.REQUEST_PROMPT && !permissionRecoveryAttemptedThisOpen) {
-            permissionRecoveryAttemptedThisOpen = true
+        if (action == HeartRatePermissionAction.REQUEST_PROMPT) {
             promptedThisOpen = false
-            launchBodySensorsPrompt()
+            if (!permissionRecoveryAttemptedThisOpen) {
+                permissionRecoveryAttemptedThisOpen = true
+                launchBodySensorsPrompt()
+            }
         }
     }
 
@@ -302,7 +314,6 @@ class WatchActivity : ComponentActivity() {
     private companion object {
         val TODAY_URI: Uri = Uri.parse("wear://*/tabs/today")
         const val REQUESTED_BODY_SENSORS = "requested_body_sensors"
-        const val REQUESTED_BODY_SENSORS_CONFIRMED = "requested_body_sensors_confirmed"
     }
 }
 

@@ -112,14 +112,21 @@ internal fun heartRatePermissionAction(
 }
 
 /**
- * Whether the recorded requested-before flag proves the user has actually decided. The
- * shipped build wrote the legacy flag BEFORE launching, including launches whose dialog
- * never appeared and which resolved with no user decision and no rationale, so the flag
- * alone proves nothing. It becomes proof once this flow has received a result for a
- * request it launched ([resultDelivered]).
+ * The resume-time decision: prompt unless already granted. A prior request with no
+ * rationale is NOT treated as terminal here: that state follows both a terminal
+ * denial and a dismissal or silent resolution with no user decision, and the two
+ * cannot be told apart from inside the app (measured on API 34: the permission
+ * activity pauses and stops this activity in both outcomes, and result timing
+ * overlaps). The Settings caption is decided only from a completed request's
+ * outcome within the open (the result callback), never persisted as suppression,
+ * so an undecided user is re-offered the dialog on the next open.
  */
-internal fun heartRateRequestedBefore(recordedRequested: Boolean, resultDelivered: Boolean): Boolean =
-    recordedRequested && resultDelivered
+internal fun heartRateResumeAction(
+    granted: Boolean,
+    requestedBefore: Boolean,
+    shouldShowRationale: Boolean,
+): HeartRatePermissionAction =
+    if (granted) HeartRatePermissionAction.LIVE else HeartRatePermissionAction.REQUEST_PROMPT
 
 internal const val PERMISSION_REQUEST_TIMEOUT_MS = 30_000L
 
