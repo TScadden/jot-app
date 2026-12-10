@@ -218,4 +218,277 @@ class WatchViewStateTest {
         assertEquals(GaugeGradientMid, stops.first { it.first == 90f / 360f }.second)
         assertEquals(GaugeGradientLight, stops.first { it.first == 150f / 360f }.second)
     }
+
+    @Test
+    fun `W6 granted permission goes live`() {
+        assertEquals(
+            HeartRatePermissionAction.LIVE,
+            heartRatePermissionAction(granted = true, requestedBefore = true, shouldShowRationale = false),
+        )
+    }
+
+    @Test
+    fun `W6 never requested prompts with the system dialog`() {
+        assertEquals(
+            HeartRatePermissionAction.REQUEST_PROMPT,
+            heartRatePermissionAction(granted = false, requestedBefore = false, shouldShowRationale = false),
+        )
+    }
+
+    @Test
+    fun `W6 requested before with rationale prompts again`() {
+        assertEquals(
+            HeartRatePermissionAction.REQUEST_PROMPT,
+            heartRatePermissionAction(granted = false, requestedBefore = true, shouldShowRationale = true),
+        )
+    }
+
+    @Test
+    fun `W6 requested before without rationale shows the settings caption`() {
+        assertEquals(
+            HeartRatePermissionAction.SHOW_SETTINGS_CAPTION,
+            heartRatePermissionAction(granted = false, requestedBefore = true, shouldShowRationale = false),
+        )
+    }
+
+    @Test
+    fun `W9 no request in flight never expires`() {
+        assertFalse(
+            permissionRequestExpired(
+                inFlight = false, launchedAtMs = 1_000L,
+                nowMs = 1_000L + PERMISSION_REQUEST_TIMEOUT_MS + 1L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W9 request inside the timeout has not expired`() {
+        assertFalse(
+            permissionRequestExpired(
+                inFlight = true, launchedAtMs = 1_000L,
+                nowMs = 1_000L + PERMISSION_REQUEST_TIMEOUT_MS - 1L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W9 request at the timeout has expired`() {
+        assertTrue(
+            permissionRequestExpired(
+                inFlight = true, launchedAtMs = 1_000L,
+                nowMs = 1_000L + PERMISSION_REQUEST_TIMEOUT_MS,
+            ),
+        )
+    }
+
+    @Test
+    fun `W9 request past the timeout has expired`() {
+        assertTrue(
+            permissionRequestExpired(
+                inFlight = true, launchedAtMs = 1_000L,
+                nowMs = 1_000L + PERMISSION_REQUEST_TIMEOUT_MS + 60_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W10 granted goes live whatever the history`() {
+        assertEquals(
+            HeartRatePermissionAction.LIVE,
+            heartRateResumeAction(granted = true, requestedBefore = false, shouldShowRationale = false),
+        )
+        assertEquals(
+            HeartRatePermissionAction.LIVE,
+            heartRateResumeAction(granted = true, requestedBefore = true, shouldShowRationale = false),
+        )
+    }
+
+    @Test
+    fun `W10 never requested prompts`() {
+        assertEquals(
+            HeartRatePermissionAction.REQUEST_PROMPT,
+            heartRateResumeAction(granted = false, requestedBefore = false, shouldShowRationale = false),
+        )
+    }
+
+    @Test
+    fun `W10 requested with rationale prompts`() {
+        assertEquals(
+            HeartRatePermissionAction.REQUEST_PROMPT,
+            heartRateResumeAction(granted = false, requestedBefore = true, shouldShowRationale = true),
+        )
+    }
+
+    @Test
+    fun `W10 requested without rationale still prompts at resume`() {
+        // That state is produced both by a terminal denial and by a dismissal or silent
+        // resolution with no user decision, and the two cannot be told apart from inside
+        // the app (API 34 measurement: lifecycle and result timing overlap). The prompt
+        // is re-offered; the caption is a per-open outcome, never a suppression.
+        assertEquals(
+            HeartRatePermissionAction.REQUEST_PROMPT,
+            heartRateResumeAction(granted = false, requestedBefore = true, shouldShowRationale = false),
+        )
+    }
+
+    @Test
+    fun `W10 unrequested with rationale prompts`() {
+        assertEquals(
+            HeartRatePermissionAction.REQUEST_PROMPT,
+            heartRateResumeAction(granted = false, requestedBefore = false, shouldShowRationale = true),
+        )
+    }
+
+    @Test
+    fun `W11 no launches are settled`() {
+        assertTrue(permissionRequestsSettled(launches = 0, results = 0))
+    }
+
+    @Test
+    fun `W11 an outstanding launch is not settled`() {
+        assertFalse(permissionRequestsSettled(launches = 1, results = 0))
+        assertFalse(permissionRequestsSettled(launches = 2, results = 1))
+    }
+
+    @Test
+    fun `W11 balanced or over-delivered books are settled`() {
+        assertTrue(permissionRequestsSettled(launches = 1, results = 1))
+        assertTrue(permissionRequestsSettled(launches = 2, results = 2))
+        assertTrue(permissionRequestsSettled(launches = 1, results = 2))
+    }
+
+    @Test
+    fun `W12 a balancing delivery settles immediately`() {
+        assertTrue(
+            permissionResultSettles(
+                triggerIsDelivery = true, launches = 1, results = 1, resultPending = true,
+                deliveredAtMs = 0L, launchedAtMs = 500L, attemptStoppedAtMs = 0L,
+            ),
+        )
+        assertTrue(
+            permissionResultSettles(
+                triggerIsDelivery = true, launches = 2, results = 2, resultPending = true,
+                deliveredAtMs = 0L, launchedAtMs = 500L, attemptStoppedAtMs = 0L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W12 a delivery against a newer outstanding attempt defers`() {
+        assertFalse(
+            permissionResultSettles(
+                triggerIsDelivery = true, launches = 2, results = 1, resultPending = true,
+                deliveredAtMs = 0L, launchedAtMs = 500L, attemptStoppedAtMs = 0L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W12 a pending result settles at resume whatever the deficit`() {
+        // An outcome delivered after the current attempt stopped retires the deficit.
+        assertTrue(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
+                deliveredAtMs = 2_000L, launchedAtMs = 500L, attemptStoppedAtMs = 1_000L,
+            ),
+        )
+        assertTrue(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 3, results = 1, resultPending = true,
+                deliveredAtMs = 2_000L, launchedAtMs = 500L, attemptStoppedAtMs = 1_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W12 nothing pending never settles`() {
+        assertFalse(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 1, results = 0, resultPending = false,
+                deliveredAtMs = 2_000L, launchedAtMs = 500L, attemptStoppedAtMs = 1_000L,
+            ),
+        )
+        assertFalse(
+            permissionResultSettles(
+                triggerIsDelivery = true, launches = 1, results = 1, resultPending = false,
+                deliveredAtMs = 2_000L, launchedAtMs = 500L, attemptStoppedAtMs = 1_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W13 a result delivered before the attempt stopped is not attributable`() {
+        // Sequence B: the predecessor's late result lands during the transition to
+        // the current dialog, before this activity stops for it. It must not settle
+        // the current attempt at resume.
+        assertFalse(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
+                deliveredAtMs = 900L, launchedAtMs = 500L, attemptStoppedAtMs = 1_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W13 a result delivered after the attempt stopped is attributable`() {
+        assertTrue(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
+                deliveredAtMs = 1_500L, launchedAtMs = 500L, attemptStoppedAtMs = 1_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W13 a result delivered at the stop is attributable`() {
+        assertTrue(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
+                deliveredAtMs = 1_000L, launchedAtMs = 500L, attemptStoppedAtMs = 1_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W13 a missing delivery stamp never attributes`() {
+        assertFalse(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
+                deliveredAtMs = 0L, launchedAtMs = 500L, attemptStoppedAtMs = 1_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W14 a no-dialog terminal result settles at resume`() {
+        // The OS answers a terminal (USER_FIXED) request without a dialog, so the
+        // activity never stops for the attempt: the genuine result arrives after
+        // the launch with the stop watermark still zero.
+        assertTrue(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
+                deliveredAtMs = 2_000L, launchedAtMs = 1_500L, attemptStoppedAtMs = 0L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W14 a result delivered before the current launch never settles`() {
+        assertFalse(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
+                deliveredAtMs = 1_200L, launchedAtMs = 1_500L, attemptStoppedAtMs = 0L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W14 a pre-stop delivery stays rejected after the current launch`() {
+        assertFalse(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
+                deliveredAtMs = 1_800L, launchedAtMs = 1_500L, attemptStoppedAtMs = 2_000L,
+            ),
+        )
+    }
 }

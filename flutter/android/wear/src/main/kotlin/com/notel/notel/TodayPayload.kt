@@ -115,3 +115,82 @@ internal data class HeartRateState(val text: String, val permissionDenied: Boole
         }
     }
 }
+
+internal enum class HeartRatePermissionAction { LIVE, REQUEST_PROMPT, SHOW_SETTINGS_CAPTION }
+
+/**
+ * BODY_SENSORS flow: prompt unless the system has stopped offering the dialog. A prior request only
+ * becomes terminal (Settings caption) once the system reports no rationale, i.e. the user denied twice
+ * or chose "don't ask again".
+ */
+internal fun heartRatePermissionAction(
+    granted: Boolean,
+    requestedBefore: Boolean,
+    shouldShowRationale: Boolean,
+): HeartRatePermissionAction = when {
+    granted -> HeartRatePermissionAction.LIVE
+    !requestedBefore || shouldShowRationale -> HeartRatePermissionAction.REQUEST_PROMPT
+    else -> HeartRatePermissionAction.SHOW_SETTINGS_CAPTION
+}
+
+/**
+ * The resume-time decision: prompt unless already granted. A prior request with no
+ * rationale is NOT treated as terminal here: that state follows both a terminal
+ * denial and a dismissal or silent resolution with no user decision, and the two
+ * cannot be told apart from inside the app (measured on API 34: the permission
+ * activity pauses and stops this activity in both outcomes, and result timing
+ * overlaps). The Settings caption is decided only from a completed request's
+ * outcome within the open (the result callback), never persisted as suppression,
+ * so an undecided user is re-offered the dialog on the next open.
+ */
+internal fun heartRateResumeAction(
+    granted: Boolean,
+    requestedBefore: Boolean,
+    shouldShowRationale: Boolean,
+): HeartRatePermissionAction =
+    if (granted) HeartRatePermissionAction.LIVE else HeartRatePermissionAction.REQUEST_PROMPT
+
+internal const val PERMISSION_REQUEST_TIMEOUT_MS = 30_000L
+
+/**
+ * A permission request whose result has not arrived within
+ * [PERMISSION_REQUEST_TIMEOUT_MS] is treated as undelivered: the pending state must not
+ * wedge the flow for the life of the activity.
+ */
+internal fun permissionRequestExpired(inFlight: Boolean, launchedAtMs: Long, nowMs: Long): Boolean =
+    inFlight && launchedAtMs > 0L && nowMs - launchedAtMs >= PERMISSION_REQUEST_TIMEOUT_MS
+
+/**
+ * Whether every launched permission request has had a result delivered. The activity
+ * result registry dispatches by request code and key with no attempt identity, so a
+ * late result belonging to an earlier attempt can be delivered while a newer attempt
+ * is still outstanding; only a delivery that balances the books (results catch up
+ * with launches) may clear the outstanding attempt's state or be acted on.
+ */
+internal fun permissionRequestsSettled(launches: Int, results: Int): Boolean = results >= launches
+
+/**
+ * Whether a delivered permission result settles the outstanding attempt at this
+ * trigger. A balancing delivery settles immediately. A pending result is attributable
+ * to the current attempt when delivered at or after its launch and either the attempt
+ * never stopped the activity (a terminal request is answered without a dialog, so no
+ * stop watermark exists) or the delivery is at or after the stop watermark. An
+ * attributable result settles at resume or at expiry. A predecessor's
+ * late delivery lands before the stop watermark and cannot settle, cancel the watchdog,
+ * or produce a caption for an attempt whose own result never arrived. Settling derives
+ * the outcome from the live grant state, never from the delivered value.
+ */
+internal fun permissionResultSettles(
+    triggerIsDelivery: Boolean,
+    launches: Int,
+    results: Int,
+    resultPending: Boolean,
+    deliveredAtMs: Long,
+    launchedAtMs: Long,
+    attemptStoppedAtMs: Long,
+): Boolean = if (triggerIsDelivery) {
+    resultPending && permissionRequestsSettled(launches, results)
+} else {
+    resultPending && deliveredAtMs > 0L && deliveredAtMs >= launchedAtMs &&
+        (attemptStoppedAtMs == 0L || deliveredAtMs >= attemptStoppedAtMs)
+}
