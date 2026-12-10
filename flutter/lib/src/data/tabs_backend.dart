@@ -2392,10 +2392,34 @@ class TabsBackend {
   static final Map<(String, String?), Future<List<HabitDto>?>>
       _habitsInFlight = {};
 
+  /// Habits-cache mutation epoch (Dec 10, 2026) — the habits twin
+  /// of [_pullMutationEpoch]. Every successful habit write bumps it
+  /// (via [invalidateHabits], the one call all five write paths
+  /// funnel through on success only). [fetchHabitsOrNull] records
+  /// it when a fetch starts and stamps the cache on completion ONLY
+  /// if it is unchanged — the mirror of
+  /// `_getSyncPullEpochChecked`'s fetchEpoch discipline. Before
+  /// this counter existed, the habits cache had NO such protection:
+  /// a GET that started before a Done tap could land after it and
+  /// be stamped fresh for the full 5-minute TTL, so the Habits
+  /// screen rendered the habit unchecked (the founder's VC 100260
+  /// "habits keep coming back after I click Done").
+  static int _habitsMutationEpoch = 0;
+
   /// Drops the cached habits list for every session. Called after
   /// successful habit writes so post-write re-fetches stay honest.
+  /// Dec 10, 2026: also drops the IN-FLIGHT slot and bumps
+  /// [_habitsMutationEpoch] — the mirror of [invalidateSyncPull].
+  /// Dropping the slot cannot strand its awaiters (they hold the
+  /// future itself, and the slot's completion cleanup is
+  /// identical()-guarded); it only stops NEW callers from joining a
+  /// fetch that started before the write, and the epoch stops that
+  /// fetch from stamping its pre-write result into the cache when
+  /// it lands.
   void invalidateHabits() {
     _habitsCacheBySession.clear();
+    _habitsInFlight.clear();
+    _habitsMutationEpoch++;
   }
 
   /// Test-only: clears the shared pull/habits caches so suites that
@@ -2420,6 +2444,12 @@ class TabsBackend {
       final inFlight = _habitsInFlight[key];
       if (inFlight != null) return inFlight;
     }
+    // Dec 10, 2026: record the mutation epoch at fetch start; the
+    // completion below stamps the cache only if no habit write
+    // landed while this fetch was in flight. The fetching caller
+    // still receives its result either way — only the stamp is
+    // gated, exactly as the epoch-checked sync pull gates its own.
+    final fetchEpoch = _habitsMutationEpoch;
     late final Future<List<HabitDto>?> future;
     future = _fetchHabitsUncached().whenComplete(() {
       if (key != null && identical(_habitsInFlight[key], future)) {
@@ -2428,7 +2458,7 @@ class TabsBackend {
     });
     if (key != null) _habitsInFlight[key] = future;
     final result = await future;
-    if (result != null && key != null) {
+    if (result != null && key != null && fetchEpoch == _habitsMutationEpoch) {
       _habitsCacheBySession[key] = (habits: result, at: DateTime.now());
     }
     return result;
