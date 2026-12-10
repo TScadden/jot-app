@@ -148,7 +148,18 @@ Future<void> _bootstrap() async {
     warm: () async {
       await Future.wait([
         HomeDataCache.instance.warmFromDisk(currentEmail: sessionEmail),
-        HeartDataCache.instance.warmFromDisk(currentEmail: sessionEmail),
+        // Owner-gate revision (Dec 9, 2026): the Heart cache
+        // warms pre-frame only under a KNOWN account. A warm
+        // run with no known account (the session-email read
+        // failed or resolved null) adopts an owned blob
+        // unchecked, and a restore that later recovers a
+        // different account would find the residue already in
+        // memory. With no account known the cache stays
+        // unwarmed here; the restore claims and the screens'
+        // own bound warms resolve it under the recovered
+        // account instead (Vera COLDOPEN NO SIGN).
+        if (sessionEmail != null)
+          HeartDataCache.instance.warmFromDisk(currentEmail: sessionEmail),
         // Round 19c — same warm for Quick Log: cold starts seed last-known
         // categories / recents / count / membership instead of skeletons.
         QuickLogCache.instance.warmFromDisk(currentEmail: sessionEmail),
@@ -156,7 +167,11 @@ Future<void> _bootstrap() async {
         // the historical health store: a blob owned by a different
         // account is dropped here instead of seeding another account's
         // all-time history + Daily Scores into this session.
-        HealthHistoryStore.instance.warmFromDisk(currentEmail: sessionEmail),
+        // Owner-gate revision (Dec 9, 2026): same known-account
+        // gate as the Heart cache above — no pre-frame warm
+        // under an unknown account (Vera VITALS NO SIGN).
+        if (sessionEmail != null)
+          HealthHistoryStore.instance.warmFromDisk(currentEmail: sessionEmail),
         // Optimistic logging (Oct 27, 2026) — same account-bound warm
         // for the log-entry outbox: entries staged locally but not yet
         // pushed (including by a session the OS killed mid-push) are in
@@ -1201,6 +1216,15 @@ class _AppFlowState extends State<AppFlow>
       // Water intake (Dec 5, 2026): same restore-claim enforcement
       // for the local water store.
       unawaited(WaterStore.instance.clearIfOwnerMismatch(email));
+      // Owner-gate revision (Dec 9, 2026): same restore-claim
+      // enforcement for the Heart cache and the health history
+      // store — both warm pre-frame, and a bootstrap warm that
+      // ran with no known account can leave a previous account's
+      // data in memory; the restore that recovers THIS account
+      // must claim both before the shell mounts and any screen
+      // seeds from them (Vera COLDOPEN/VITALS NO SIGNs).
+      unawaited(HeartDataCache.instance.clearIfOwnerMismatch(email));
+      unawaited(HealthHistoryStore.instance.clearIfOwnerMismatch(email));
       // VC 100134 — verification gate, AFTER the owner claims and
       // BEFORE the onboarding gate is consulted for routing: an
       // explicitly-unverified stored session restores INTO the

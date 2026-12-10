@@ -483,12 +483,33 @@ class _HeartScreenState extends State<HeartScreen> {
   }
 
   Future<void> _init() async {
-    await Future.wait([
+    final claims = await Future.wait([
       _cache.clearIfOwnerMismatch(widget.email),
       _seriesStore.clearIfOwnerMismatch(widget.email),
       _detailStore.clearIfOwnerMismatch(widget.email),
     ]);
-    if (_data == null) {
+    if (claims.any((c) => c)) {
+      // Owner-gate revision (Dec 9, 2026): a claim wiped a
+      // store this screen may already have seeded from —
+      // initState seeds before the claims land, and the reseed
+      // below only ever ADDS data, so a wiped store's copy
+      // would otherwise survive in widget state for the whole
+      // visit (VERA-COLDOPEN). Drop the seeded state for the
+      // selected date; the warm + reseed below repopulate it
+      // from this account's own sources only.
+      _data = null;
+      _chartBucketsByDate.remove(_dateStr);
+      _error = null;
+    }
+    // Owner-gate revision (Dec 9, 2026): every bound warm in
+    // this _init runs only under a KNOWN account. A warm with
+    // no account adopts an owned blob unchecked (the stores'
+    // standing no-account contract, kept for the background
+    // and recovery paths) — a display path must never be the
+    // adopter that puts a previous account's day in front of
+    // an unidentified session. Under no account the screen
+    // simply loads live.
+    if (_data == null && widget.email != null) {
       await _cache.warmFromDisk(currentEmail: widget.email);
     }
     if (!mounted) return;
@@ -504,55 +525,61 @@ class _HeartScreenState extends State<HeartScreen> {
     // disk blob may hold the selected date's summary even when
     // memory started empty); live samples on screen are never
     // replaced by a seed.
-    unawaited(
-      _store.warmFromDisk(currentEmail: widget.email).then((_) {
-        if (!mounted) return;
-        // The warm may be the first moment the persisted capture
-        // stamp is readable — re-evaluate the F6 stale trigger
-        // against it (no-op once fired, or while fresh).
-        _maybeTriggerStaleCapture();
-        final d = _data;
-        if (d == null || d.storedSummaryOnly || d.samples.isEmpty) {
-          setState(() {
-            _seedFromLocalSources();
-            _lastSyncAt = _effectiveLastSyncAt() ?? _lastSyncAt;
-          });
-        }
-      }),
-    );
+    if (widget.email != null) {
+        unawaited(
+        _store.warmFromDisk(currentEmail: widget.email).then((_) {
+          if (!mounted) return;
+          // The warm may be the first moment the persisted capture
+          // stamp is readable — re-evaluate the F6 stale trigger
+          // against it (no-op once fired, or while fresh).
+          _maybeTriggerStaleCapture();
+          final d = _data;
+          if (d == null || d.storedSummaryOnly || d.samples.isEmpty) {
+            setState(() {
+              _seedFromLocalSources();
+              _lastSyncAt = _effectiveLastSyncAt() ?? _lastSyncAt;
+            });
+          }
+        }),
+      );
+    }
     // Heart Instant Load (Dec 6, 2026) — the day-series store
     // warms concurrently the same way: when it lands, a
     // seed-only screen upgrades to the persisted series (the
     // cold-open paint path — the summary seed never blocks it).
-    unawaited(
-      _seriesStore.warmFromDisk(currentEmail: widget.email).then((_) {
-        if (!mounted) return;
-        final d = _data;
-        if (d == null || d.storedSummaryOnly || d.samples.isEmpty) {
-          setState(() {
-            _seedFromLocalSources();
-            _lastSyncAt = _effectiveLastSyncAt() ?? _lastSyncAt;
-          });
-        }
-      }),
-    );
+    if (widget.email != null) {
+        unawaited(
+        _seriesStore.warmFromDisk(currentEmail: widget.email).then((_) {
+          if (!mounted) return;
+          final d = _data;
+          if (d == null || d.storedSummaryOnly || d.samples.isEmpty) {
+            setState(() {
+              _seedFromLocalSources();
+              _lastSyncAt = _effectiveLastSyncAt() ?? _lastSyncAt;
+            });
+          }
+        }),
+      );
+    }
     // Heart History Cache (Dec 6, 2026) — the finalized-day
     // detail store warms concurrently the same way: when it
     // lands, a seed-only screen upgrades to the day's stored
     // bundle (a finalized day's full paint, still with zero
     // Health Connect reads — _load resolves it locally).
-    unawaited(
-      _detailStore.warmFromDisk(currentEmail: widget.email).then((_) {
-        if (!mounted) return;
-        final d = _data;
-        if (d == null || d.storedSummaryOnly || d.samples.isEmpty) {
-          setState(() {
-            _seedFromLocalSources();
-            _lastSyncAt = _effectiveLastSyncAt() ?? _lastSyncAt;
-          });
-        }
-      }),
-    );
+    if (widget.email != null) {
+        unawaited(
+        _detailStore.warmFromDisk(currentEmail: widget.email).then((_) {
+          if (!mounted) return;
+          final d = _data;
+          if (d == null || d.storedSummaryOnly || d.samples.isEmpty) {
+            setState(() {
+              _seedFromLocalSources();
+              _lastSyncAt = _effectiveLastSyncAt() ?? _lastSyncAt;
+            });
+          }
+        }),
+      );
+    }
     await _checkConnectionAndLoad();
   }
 

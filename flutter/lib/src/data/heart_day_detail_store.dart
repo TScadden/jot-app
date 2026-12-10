@@ -619,9 +619,12 @@ class HeartDayDetailStore {
 
   /// Cache-parity owner guard: a different signed-in account
   /// drops every bundle in memory and on disk.
-  Future<void> clearIfOwnerMismatch(String? currentEmail) async {
+  /// Returns true when a wipe happened (owner-gate revision:
+  /// callers that seeded UI state before the claim need to
+  /// know their seed's source is gone).
+  Future<bool> clearIfOwnerMismatch(String? currentEmail) async {
     final email = _normEmail(currentEmail);
-    if (email == null) return;
+    if (email == null) return false;
     if (_ownerEmail != null && _ownerEmail != email) {
       final dates = _knownDates.toList();
       _days.clear();
@@ -631,7 +634,9 @@ class HeartDayDetailStore {
         unawaited(_deleteDayFile(d));
       }
       await _persistIndex(const []);
+      return true;
     }
+    return false;
   }
 
   /// Binds the store to [email] when unbound (the
