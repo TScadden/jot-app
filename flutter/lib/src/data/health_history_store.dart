@@ -1108,6 +1108,24 @@ class HealthHistoryStore {
       stamp.email == _ownerEmail &&
       stamp.generation == _ownerGeneration;
 
+  /// VERA-COLDOPEN2 / VERA-VITALS2 revision (Dec 9, 2026):
+  /// the REQUIRED owner. Set synchronously by
+  /// [bindToAccount] and by [clearIfOwnerMismatch] before
+  /// any await, and consulted by EVERY warm at decision
+  /// time (after its read) — so once an account is known,
+  /// no warm, bound or unbound, in flight or retried after
+  /// a failed read, can adopt a different account's blob
+  /// or rebind the store away from the required owner.
+  /// Cleared only by [clear] (logout ends the session's
+  /// requirement; the next bind sets the new one).
+  String? _requiredOwner;
+
+  /// Shared warm barrier: concurrent warm calls join the
+  /// one in-flight read instead of racing separate reads
+  /// (a claim's warm and a Home read could otherwise
+  /// interleave adoption and enforcement).
+  Future<void>? _warmInFlight;
+
   static String? _normalizeEmail(String? email) {
     final e = email?.trim().toLowerCase();
     return (e == null || e.isEmpty) ? null : e;
@@ -1115,9 +1133,12 @@ class HealthHistoryStore {
 
   void bindToAccount(String? email) {
     final normalized = _normalizeEmail(email);
-    if (normalized != null && normalized != _ownerEmail) {
+    if (normalized != null) {
+      if (normalized != _ownerEmail) {
+        _ownerGeneration++;
+      }
       _ownerEmail = normalized;
-      _ownerGeneration++;
+      _requiredOwner = normalized;
     }
   }
 
@@ -1129,6 +1150,9 @@ class HealthHistoryStore {
   Future<bool> clearIfOwnerMismatch(String? email) async {
     final expected = _normalizeEmail(email);
     if (expected == null) return false;
+    // The requirement lands synchronously, before the
+    // warm below (and any concurrent warm) can adopt.
+    _requiredOwner = expected;
     await _ensureWarmed();
     final hasData = _days.isNotEmpty;
     if (_ownerEmail == expected) return false;
@@ -1136,7 +1160,18 @@ class HealthHistoryStore {
       _ownerEmail = expected;
       return false;
     }
-    await _clearForOwner(expected);
+    // VERA-OWNERATOMIC A2 (Dec 10, 2026): a claim wipe is not
+    // a logout. The wipe's reset nulls the requirement;
+    // re-assert it right after the wipe's synchronous reset —
+    // before its chained disk delete is awaited — so no warm
+    // deciding during or after the wipe (a failed delete
+    // leaves the foreign blob on disk) can adopt it
+    // unrequired. The fence's [_clearForOwner] keeps the
+    // delete on the store's one disk chain and stamps the
+    // owner it was given.
+    final wipe = _clearForOwner(expected);
+    _requiredOwner = expected;
+    await wipe;
     return true;
   }
 
@@ -1147,6 +1182,7 @@ class HealthHistoryStore {
   Future<void> _clearForOwner(String? owner) async {
     _resetMemory();
     _ownerEmail = owner;
+    _requiredOwner = null;
     _warmed = true; // memory is authoritative-empty until next write
     await _chainDisk(() => _delete(storageKey));
   }
@@ -1166,8 +1202,42 @@ class HealthHistoryStore {
   /// unwarmed, binds nothing, and [persist] stays gated off — so a
   /// transient failure can never be mistaken for an empty blob and
   /// overwritten. The next [_ensureWarmed] retries the read.
-  Future<void> warmFromDisk({String? currentEmail}) async {
-    final expected = _normalizeEmail(currentEmail);
+  ///
+  /// VERA-OWNERATOMIC A1 (Dec 10, 2026): a BOUND call
+  /// ([currentEmail] non-null) sets the required owner
+  /// synchronously, before it starts or joins a warm, so an
+  /// in-flight warm it joins decides against that account at
+  /// its decision time (one shared read, nothing foreign
+  /// adopted). A bound joiner then re-decides once the joined
+  /// warm completes, covering a warm that had already decided
+  /// before the join; the barrier never drops a bound
+  /// caller's owner.
+  Future<void> warmFromDisk({String? currentEmail}) {
+    final bound = _normalizeEmail(currentEmail);
+    if (bound != null) _requiredOwner = bound;
+    final inFlight = _warmInFlight;
+    if (inFlight != null) {
+      if (bound == null) return inFlight;
+      return _joinBound(inFlight, bound);
+    }
+    late final Future<void> future;
+    future = _warmFromDiskImpl(currentEmail: currentEmail)
+        .whenComplete(() {
+      if (identical(_warmInFlight, future)) _warmInFlight = null;
+    });
+    _warmInFlight = future;
+    return future;
+  }
+
+  Future<void> _joinBound(Future<void> inFlight, String bound) async {
+    await inFlight;
+    // A failed shared read leaves the store unwarmed with the
+    // requirement set; the next warm decides against it, so
+    // only a completed warm needs re-deciding (no extra read).
+    if (_warmed) await clearIfOwnerMismatch(bound);
+  }
+
+  Future<void> _warmFromDiskImpl({String? currentEmail}) async {
     if (_warmed) {
       if (currentEmail != null) await clearIfOwnerMismatch(currentEmail);
       return;
@@ -1183,6 +1253,10 @@ class HealthHistoryStore {
       // older history. Leave everything untouched and unwarmed.
       return;
     }
+    // The effective expected owner is resolved NOW, at
+    // decision time: a requirement set while this warm was
+    // in flight (a restore claim, a bind) governs adoption.
+    final expected = _normalizeEmail(currentEmail) ?? _requiredOwner;
     if (raw == null || raw.isEmpty) {
       // R70 fix D — no blob exists to adopt, so there is no
       // foreign-owned data to guard against: bind to the known
