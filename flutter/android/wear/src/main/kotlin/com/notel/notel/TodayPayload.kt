@@ -137,3 +137,12 @@ internal const val PERMISSION_REQUEST_TIMEOUT_MS = 30_000L
  */
 internal fun permissionRequestExpired(inFlight: Boolean, launchedAtMs: Long, nowMs: Long): Boolean =
     inFlight && launchedAtMs > 0L && nowMs - launchedAtMs >= PERMISSION_REQUEST_TIMEOUT_MS
+
+/**
+ * Whether every launched permission request has had a result delivered. The activity
+ * result registry dispatches by request code and key with no attempt identity, so a
+ * late result belonging to an earlier attempt can be delivered while a newer attempt
+ * is still outstanding; only a delivery that balances the books (results catch up
+ * with launches) may clear the outstanding attempt's state or be acted on.
+ */
+internal fun permissionRequestsSettled(launches: Int, results: Int): Boolean = results >= launches

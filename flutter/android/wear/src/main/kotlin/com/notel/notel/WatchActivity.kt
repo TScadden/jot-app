@@ -78,6 +78,8 @@ class WatchActivity : ComponentActivity() {
     private var payload by mutableStateOf<TodayPayload?>(null)
     private var heartRate by mutableStateOf<Double?>(null)
     private var permissionDenied by mutableStateOf(false)
+    private var permissionLaunches = 0
+    private var permissionResults = 0
     private var permissionRequestInFlight = false
     private var permissionRequestLaunchedAtMs = 0L
     private var permissionRecoveryAttemptedThisOpen = false
@@ -91,6 +93,13 @@ class WatchActivity : ComponentActivity() {
     private var heartRateCallback: MeasureCallback? = null
 
     private val requestBodySensors = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        permissionResults++
+        if (!permissionRequestsSettled(permissionLaunches, permissionResults)) {
+            // A stale delivery against a newer outstanding attempt: counted, otherwise
+            // ignored. The outstanding attempt keeps its watchdog and its own result
+            // will carry the current truth when it balances the books.
+            return@registerForActivityResult
+        }
         permissionRecoveryCheck?.let { clockHandler.removeCallbacks(it) }
         permissionRecoveryCheck = null
         permissionRequestLaunchedAtMs = 0L
@@ -229,6 +238,7 @@ class WatchActivity : ComponentActivity() {
         permissionPromptDeferred = false
         promptedThisOpen = true
         permissionRequestInFlight = true
+        permissionLaunches++
         permissionRequestLaunchedAtMs = SystemClock.uptimeMillis()
         permissionRecoveryCheck?.let { clockHandler.removeCallbacks(it) }
         val generation = ++permissionRequestGeneration
@@ -256,9 +266,9 @@ class WatchActivity : ComponentActivity() {
 
         permissionRequestInFlight = false
         permissionRequestLaunchedAtMs = 0L
-        val action = settingsCaptionAction()
-        permissionDenied = action == HeartRatePermissionAction.SHOW_SETTINGS_CAPTION
+        val action = bodySensorsPermissionAction()
         if (action == HeartRatePermissionAction.LIVE) {
+            permissionDenied = false
             if (dataListener != null) startHeartRate()
             return
         }
