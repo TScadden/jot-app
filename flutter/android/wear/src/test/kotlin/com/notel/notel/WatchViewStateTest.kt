@@ -267,4 +267,57 @@ class WatchViewStateTest {
         assertTrue(permissionRequestsSettled(launches = 2, results = 2))
         assertTrue(permissionRequestsSettled(launches = 1, results = 2))
     }
+
+    @Test
+    fun `W12 a balancing delivery settles immediately`() {
+        assertTrue(
+            permissionResultSettles(
+                triggerIsDelivery = true, launches = 1, results = 1, resultPending = true,
+            ),
+        )
+        assertTrue(
+            permissionResultSettles(
+                triggerIsDelivery = true, launches = 2, results = 2, resultPending = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `W12 a delivery against a newer outstanding attempt defers`() {
+        assertFalse(
+            permissionResultSettles(
+                triggerIsDelivery = true, launches = 2, results = 1, resultPending = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `W12 a pending result settles at resume whatever the deficit`() {
+        // The lost predecessor is superseded: once the current attempt's dialog has
+        // left the front, its outcome is attributable and the deficit is retired.
+        assertTrue(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
+            ),
+        )
+        assertTrue(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 3, results = 1, resultPending = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `W12 nothing pending never settles`() {
+        assertFalse(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 1, results = 0, resultPending = false,
+            ),
+        )
+        assertFalse(
+            permissionResultSettles(
+                triggerIsDelivery = true, launches = 1, results = 1, resultPending = false,
+            ),
+        )
+    }
 }
