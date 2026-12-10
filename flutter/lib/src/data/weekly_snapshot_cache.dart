@@ -48,6 +48,28 @@ class WeeklySnapshotCache {
   String? _ownerEmail;
   String? get ownerEmail => _ownerEmail;
 
+  /// Session generation for the write fence (VERA-WSNAP
+  /// revision, Dec 9, 2026): bumped whenever the session's
+  /// ownership turns over (clear, or a rebind that drops /
+  /// adopts). A load captures the generation when it starts
+  /// and presents it when it stores; a write from a dead
+  /// session is dropped, so a previous account's late result
+  /// can never land in the new session's cache.
+  int _generation = 0;
+  int get generation => _generation;
+
+  /// Per-metric load tokens for the newest-load fence: each
+  /// [beginLoad] supersedes every earlier load for that
+  /// metric, across card States — a disposed card's late
+  /// result cannot overwrite the entry its successor's load
+  /// produced, even within one session.
+  final Map<SnapshotMetric, int> _loadTokens = {};
+
+  /// Issues the newest load token for [metric]; every earlier
+  /// token for the metric is stale from this moment.
+  int beginLoad(SnapshotMetric metric) =>
+      _loadTokens[metric] = (_loadTokens[metric] ?? 0) + 1;
+
   static String? _normalizeEmail(String? email) {
     final e = email?.trim().toLowerCase();
     return (e == null || e.isEmpty) ? null : e;
@@ -55,11 +77,24 @@ class WeeklySnapshotCache {
 
   /// Stores a successful load for [metric], stamped with the local
   /// day and week of [loadedAt] (defaults to now).
+  ///
+  /// Fences (VERA-WSNAP revision): when [generation] is given
+  /// it must still be the cache's current generation, and when
+  /// [loadToken] is given it must still be the newest token
+  /// issued for [metric] — a write failing either fence is
+  /// dropped silently (the load it belonged to is dead or
+  /// superseded; its result must not surface).
   void store(
     SnapshotMetric metric,
     WeeklySnapshotMetricData data, {
     DateTime? loadedAt,
+    int? generation,
+    int? loadToken,
   }) {
+    if (generation != null && generation != _generation) return;
+    if (loadToken != null && loadToken != _loadTokens[metric]) {
+      return;
+    }
     final at = loadedAt ?? DateTime.now();
     _entries[metric] = WeeklySnapshotCacheEntry(
       data: data,
@@ -87,6 +122,7 @@ class WeeklySnapshotCache {
   void clear() {
     _entries.clear();
     _ownerEmail = null;
+    _generation++;
   }
 
   /// Login-success ownership enforcement (parity with
@@ -101,10 +137,12 @@ class WeeklySnapshotCache {
     if (_ownerEmail == expected) return false;
     if (_ownerEmail == null && _entries.isEmpty) {
       _ownerEmail = expected;
+      _generation++;
       return false;
     }
     _entries.clear();
     _ownerEmail = expected;
+    _generation++;
     return true;
   }
 

@@ -298,11 +298,31 @@ class HealthHistoryQueries {
     // The union soft budget is tracked from loadRange entry.
     final unionWatch = Stopwatch()..start();
     // 1. The store's slice of the range (full stored depth).
+    // VERA-FENCE round 2 (Dec 9, 2026): the session stamp is
+    // pinned BEFORE the slice read, not after — pinning after
+    // the await let a turnover during the read hand the dead
+    // session's slice to the new session under the new
+    // session's own stamp. If the stamp moved during the
+    // read, the slice is re-read once under the live pin; a
+    // second turnover leaves the union store-less rather
+    // than serving the wrong account's rows.
+    var sessionStamp = store.ownerStamp;
     Map<String, DailyBiometrics> stored = const {};
     try {
       stored = await store.readRange(startDate, endDate);
     } catch (_) {
       stored = const {};
+    }
+    if (!store.stampIsCurrent(sessionStamp)) {
+      sessionStamp = store.ownerStamp;
+      try {
+        stored = await store.readRange(startDate, endDate);
+      } catch (_) {
+        stored = const {};
+      }
+      if (!store.stampIsCurrent(sessionStamp)) {
+        stored = const {};
+      }
     }
     final restingHr = <String, int>{
       for (final e in stored.entries)
@@ -724,7 +744,8 @@ class HealthHistoryQueries {
     ];
     final pending = [for (final step in plan) runLoader(step.$2)];
     final results = await Future.wait(pending);
-    for (var i = 0; i < plan.length; i++) {
+    final sessionLiveAfterReads = store.stampIsCurrent(sessionStamp);
+    for (var i = 0; sessionLiveAfterReads && i < plan.length; i++) {
       final metric = plan[i].$1;
       final result = results[i];
       if (result.failed) {
@@ -735,6 +756,131 @@ class HealthHistoryQueries {
       absorbRows(result.rows);
     }
 
+    // VERA-UNION revision — finality is re-checked at merge
+    //    time: a day the capture finalized (fresh coverage
+    //    mark + a published store row carrying the field)
+    //    while this union was in flight keeps the capture's
+    //    value; the in-flight read's older row for that
+    //    day/field is stripped before it can merge or overlay.
+    final freshDates = fresh.keys.toList();
+    var marksNow = coverage.marks;
+    var checkNow = _clock();
+    // Finality is claimed only from USABLE coverage (warmed,
+    // same-account — see _coverageUsable): a foreign or
+    // unowned mark must never protect a value in this
+    // session's union.
+    bool finalNow(HistoryMetric m, String date) =>
+        _coverageUsable() &&
+        !hcIsDue(
+          date: date,
+          markMs: marksNow[date]?[_coverageTypeOf[m]],
+          now: checkNow,
+        );
+    // VERA-FENCE round 2: the recheck runs on EVERY path
+    // (the round-1 code gated it on an entry-time due plan,
+    // so the legacy fallback — coverage cold at entry —
+    // merged with no finality protection at all).
+    if (fresh.isNotEmpty) {
+      for (final date in fresh.keys.toList()) {
+        final row = fresh[date]!;
+        final storedNow = store.peekDay(date);
+        if (storedNow == null) continue;
+        final stripped = DailyBiometrics(
+          date: date,
+          restingHrBpm: finalNow(HistoryMetric.restingHr, date) &&
+                  storedNow.restingHrBpm != null
+              ? null
+              : row.restingHrBpm,
+          sleepMinutes: finalNow(HistoryMetric.sleep, date) &&
+                  storedNow.sleepMinutes != null
+              ? null
+              : row.sleepMinutes,
+          deepSleepMinutes: finalNow(HistoryMetric.sleep, date) &&
+                  storedNow.sleepMinutes != null
+              ? null
+              : row.deepSleepMinutes,
+          caloriesKcal: finalNow(HistoryMetric.calories, date) &&
+                  storedNow.caloriesKcal != null
+              ? null
+              : row.caloriesKcal,
+          spikeCount: finalNow(HistoryMetric.spikes, date) &&
+                  storedNow.spikeCount != null
+              ? null
+              : row.spikeCount,
+          hrvRmssdMs:
+              finalNow(HistoryMetric.hrv, date) && storedNow.hrvRmssdMs != null
+                  ? null
+                  : row.hrvRmssdMs,
+        );
+        // A stripped field serves the capture's published
+        // value in the returned union (the maps still hold
+        // the entry slice, which predates the publication).
+        if (stripped.restingHrBpm == null && row.restingHrBpm != null) {
+          restingHr[date] = storedNow.restingHrBpm!;
+        }
+        if (stripped.sleepMinutes == null && row.sleepMinutes != null) {
+          sleepMinutes[date] = storedNow.sleepMinutes!;
+        }
+        if (stripped.deepSleepMinutes == null &&
+            row.deepSleepMinutes != null &&
+            storedNow.deepSleepMinutes != null) {
+          deepSleepMinutes[date] = storedNow.deepSleepMinutes!;
+        }
+        if (stripped.caloriesKcal == null && row.caloriesKcal != null) {
+          calories[date] = storedNow.caloriesKcal!;
+        }
+        if (stripped.spikeCount == null && row.spikeCount != null) {
+          spikes[date] = storedNow.spikeCount!;
+        }
+        if (stripped.hrvRmssdMs == null && row.hrvRmssdMs != null) {
+          hrv[date] = storedNow.hrvRmssdMs!;
+        }
+        if (stripped.hasAnyValue) {
+          fresh[date] = stripped;
+        } else {
+          fresh.remove(date);
+        }
+      }
+    }
+
+    // VERA-FENCE round 2 — the finality guard: evaluated
+    // INSIDE the store's apply, at the moment of mutation,
+    // against the coverage marks and store rows as they are
+    // THEN. A field that is final-marked and already
+    // published when the write lands is refused, on every
+    // path (due-planned or legacy fallback, awaited or
+    // synchronous) — the recheck above can only see what was
+    // true before the merge's own awaits.
+    DailyBiometrics finalityGuard(
+        DailyBiometrics row, DailyBiometrics? current) {
+      if (current == null) return row;
+      if (!_coverageUsable()) return row;
+      final marksLive = coverage.marks;
+      final nowLive = _clock();
+      bool prot(HistoryMetric m, bool published) =>
+          published &&
+          !hcIsDue(
+            date: row.date,
+            markMs: marksLive[row.date]?[_coverageTypeOf[m]],
+            now: nowLive,
+          );
+      final pHr = prot(HistoryMetric.restingHr, current.restingHrBpm != null);
+      final pSleep = prot(HistoryMetric.sleep, current.sleepMinutes != null);
+      final pCal = prot(HistoryMetric.calories, current.caloriesKcal != null);
+      final pSpk = prot(HistoryMetric.spikes, current.spikeCount != null);
+      final pHrv = prot(HistoryMetric.hrv, current.hrvRmssdMs != null);
+      if (!pHr && !pSleep && !pCal && !pSpk && !pHrv) return row;
+      return DailyBiometrics(
+        date: row.date,
+        restingHrBpm: pHr ? null : row.restingHrBpm,
+        sleepMinutes: pSleep ? null : row.sleepMinutes,
+        deepSleepMinutes: pSleep ? null : row.deepSleepMinutes,
+        caloriesKcal: pCal ? null : row.caloriesKcal,
+        spikeCount: pSpk ? null : row.spikeCount,
+        hrvRmssdMs: pHrv ? null : row.hrvRmssdMs,
+      );
+    }
+
     // 3. Everything fresh feeds the store BEFORE returning — no
     //    reader can bypass the store's growth. mergeRefresh
     //    re-applies the zero rule; a failed store write never
@@ -742,17 +888,29 @@ class HealthHistoryQueries {
     if (fresh.isNotEmpty) {
       if (awaitStoreRefresh) {
         try {
-          await store.mergeRefresh(fresh.values);
+          await store.mergeRefresh(fresh.values,
+              stamp: sessionStamp, guardRow: finalityGuard);
         } catch (_) {}
       } else {
         // WSNAP: the memory merge lands synchronously when the
         // store is warm (persist scheduled, never awaited); on a
         // cold store it starts unawaited. Never thrown past here.
-        if (!store.applyRefreshMergeNow(fresh.values)) {
-          unawaited(Future.sync(() => store.mergeRefresh(fresh.values))
+        if (!store.applyRefreshMergeNow(fresh.values,
+            stamp: sessionStamp, guardRow: finalityGuard)) {
+          unawaited(Future.sync(() => store.mergeRefresh(fresh.values,
+                  stamp: sessionStamp, guardRow: finalityGuard))
               .then<void>((_) {}, onError: (Object _) {}));
         }
       }
+    }
+
+    // Persistence can yield across a session turnover.
+    final sessionLive = store.stampIsCurrent(sessionStamp);
+    if (!sessionLive) {
+      failed.addAll(metrics);
+      partial.clear();
+      failureDetails.clear();
+      fresh.clear();
     }
 
     // 4. Per-field union: fresh HC wins for the days/fields it
@@ -766,6 +924,70 @@ class HealthHistoryQueries {
       if (row.caloriesKcal != null) calories[row.date] = row.caloriesKcal!;
       if (row.spikeCount != null) spikes[row.date] = row.spikeCount!;
       if (row.hrvRmssdMs != null) hrv[row.date] = row.hrvRmssdMs!;
+    }
+
+    // VERA-FENCE round 2 — post-merge re-point: a field the
+    // guard refused at the mutation (final + published by
+    // merge time) serves the store's published value in the
+    // returned union, not the stale read the overlay applied.
+    if (sessionLive && freshDates.isNotEmpty) {
+      marksNow = coverage.marks;
+      checkNow = _clock();
+      for (final date in freshDates) {
+        final storedNow = store.peekDay(date);
+        if (storedNow == null) continue;
+        if (finalNow(HistoryMetric.restingHr, date) &&
+            storedNow.restingHrBpm != null) {
+          restingHr[date] = storedNow.restingHrBpm!;
+        }
+        if (finalNow(HistoryMetric.sleep, date) &&
+            storedNow.sleepMinutes != null) {
+          sleepMinutes[date] = storedNow.sleepMinutes!;
+          if (storedNow.deepSleepMinutes != null) {
+            deepSleepMinutes[date] = storedNow.deepSleepMinutes!;
+          } else {
+            deepSleepMinutes.remove(date);
+          }
+        }
+        if (finalNow(HistoryMetric.calories, date) &&
+            storedNow.caloriesKcal != null) {
+          calories[date] = storedNow.caloriesKcal!;
+        }
+        if (finalNow(HistoryMetric.spikes, date) &&
+            storedNow.spikeCount != null) {
+          spikes[date] = storedNow.spikeCount!;
+        }
+        if (finalNow(HistoryMetric.hrv, date) &&
+            storedNow.hrvRmssdMs != null) {
+          hrv[date] = storedNow.hrvRmssdMs!;
+        }
+      }
+    }
+    if (!sessionLive) {
+      // VERA-FENCE round 2 — the entry slice belonged to the
+      // dead session: rebuild the returned maps from the
+      // CURRENT store (the live session's rows) so no caller
+      // can read the old account's values behind the failure
+      // flags. The requested metrics stay marked failed.
+      restingHr.clear();
+      sleepMinutes.clear();
+      deepSleepMinutes.clear();
+      calories.clear();
+      spikes.clear();
+      hrv.clear();
+      for (final ds in _datesInRange(startDate, endDate)) {
+        final row = store.peekDay(ds);
+        if (row != null) {
+          if (row.restingHrBpm != null) restingHr[ds] = row.restingHrBpm!;
+          if (row.sleepMinutes != null) sleepMinutes[ds] = row.sleepMinutes!;
+          if (row.deepSleepMinutes != null) {
+            deepSleepMinutes[ds] = row.deepSleepMinutes!;
+          }
+          if (row.caloriesKcal != null) calories[ds] = row.caloriesKcal!;
+          if (row.spikeCount != null) spikes[ds] = row.spikeCount!;
+          if (row.hrvRmssdMs != null) hrv[ds] = row.hrvRmssdMs!;
+        }
+      }
     }
 
     return HistoryUnion(
@@ -829,7 +1051,14 @@ class HealthHistoryQueries {
       for (final metric in metrics)
         metric: {
           for (final d in candidates)
-            if (!stored.containsKey(d) ||
+            // VERA-UNION revision: due is per-FIELD — a day
+            // whose store row lacks THIS metric's field is
+            // due for this metric even under a final mark (a
+            // sibling field can never stand in for it: the
+            // mark may have landed while this metric's row
+            // was still unpublished, and serving the hole as
+            // examined-empty freezes it).
+            if (!_metricFieldPresent(stored[d], metric) ||
                 hcIsDue(
                   date: d,
                   markMs: marks[d]?[_coverageTypeOf[metric]],
@@ -837,6 +1066,19 @@ class HealthHistoryQueries {
                 ))
               d,
         },
+    };
+  }
+
+  /// Whether [row] carries [metric]'s own field (the value the
+  /// union's result maps would serve for it).
+  static bool _metricFieldPresent(DailyBiometrics? row, HistoryMetric metric) {
+    if (row == null) return false;
+    return switch (metric) {
+      HistoryMetric.restingHr => row.restingHrBpm != null,
+      HistoryMetric.sleep => row.sleepMinutes != null,
+      HistoryMetric.calories => row.caloriesKcal != null,
+      HistoryMetric.spikes => row.spikeCount != null,
+      HistoryMetric.hrv => row.hrvRmssdMs != null,
     };
   }
 
