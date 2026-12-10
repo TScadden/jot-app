@@ -699,10 +699,49 @@ class _HeartScreenState extends State<HeartScreen> {
   static const _completionLoadDeadline = Duration(minutes: 5);
   Completer<void>? _disposeSignal;
 
+  /// Live completion-load deadline timers (deadline fix,
+  /// Dec 10, 2026) — each is cancelled when its read lands,
+  /// and all are cancelled on dispose, so no deadline timer
+  /// ever outlives the screen that set it.
+  final Set<Timer> _loadDeadlineTimers = {};
+
   @override
   void dispose() {
+    for (final timer in _loadDeadlineTimers) {
+      timer.cancel();
+    }
+    _loadDeadlineTimers.clear();
     _disposeSignal?.complete();
     super.dispose();
+  }
+
+  /// Races a completion [read] against
+  /// [_completionLoadDeadline] (deadline fix, Dec 10, 2026).
+  /// The read is never cancelled: whichever side loses
+  /// finishes detached, and the caller stands the read's
+  /// late progress down. When the deadline wins, the load
+  /// terminates with [onDeadline]'s synthesized outcome
+  /// instead of waiting for the read's own resolution.
+  Future<HcReadOutcome<List<HrSample>>> _awaitWithDeadline(
+    Future<HcReadOutcome<List<HrSample>>> read, {
+    required HcReadOutcome<List<HrSample>> Function() onDeadline,
+  }) {
+    final completer = Completer<HcReadOutcome<List<HrSample>>>();
+    final timer = Timer(_completionLoadDeadline, () {
+      _loadDeadlineTimers.remove(timer);
+      if (!completer.isCompleted) completer.complete(onDeadline());
+    });
+    _loadDeadlineTimers.add(timer);
+    read.then((outcome) {
+      timer.cancel();
+      _loadDeadlineTimers.remove(timer);
+      if (!completer.isCompleted) completer.complete(outcome);
+    }, onError: (Object e, StackTrace st) {
+      timer.cancel();
+      _loadDeadlineTimers.remove(timer);
+      if (!completer.isCompleted) completer.completeError(e, st);
+    });
+    return completer.future;
   }
 
   Future<void> _load({bool force = false}) async {
@@ -1133,32 +1172,50 @@ class _HeartScreenState extends State<HeartScreen> {
       );
       // The whole-load deadline (see _completionLoadDeadline):
       // on expiry the load terminates through the EXISTING
-      // partial classification — the synthesized outcome
-      // carries exactly what the progress callback landed,
-      // marked with the reader's own partial code, every
-      // unlanded window counted missing, and windowUnanswered
-      // set so attemptedWholeRange is false and the day's
-      // verdict stays refillable. No clean-prefix claim is
-      // made (coveredThroughMs stays null): the series merge
+      // terminal classification with exactly what has landed
+      // by then. Something landed: the reader's own partial
+      // shape — its partial code, every unlanded window
+      // counted missing, windowUnanswered set so
+      // attemptedWholeRange is false and the day's verdict
+      // stays refillable, and no clean-prefix claim
+      // (coveredThroughMs stays null) so the series merge
       // below stores the samples without advancing the day's
-      // watermark. The read itself is NOT cancelled — it
-      // finishes detached, its late progress stood down by
-      // loadDeadlinePassed above.
-      final outcome = await readOutcome.timeout(
-        _completionLoadDeadline,
-        onTimeout: () {
+      // watermark. Nothing landed: the reader's own
+      // nothing-landed terminal — its first error code, else
+      // its first partial code, else READ_TIMEOUT — so a
+      // bridge that never answered resolves as the hard
+      // failure it is, never as a partial.
+      final outcome = await _awaitWithDeadline(
+        readOutcome,
+        onDeadline: () {
           loadDeadlinePassed = true;
           final ledger = progressLedger;
-          final total = ledger?.total;
-          final landed = ledger?.landed ?? 0;
+          final elapsed = ledger?.elapsedMs ??
+              DateTime.now().millisecondsSinceEpoch - loadNowMs;
+          if (progressSamples.isNotEmpty) {
+            final total = ledger?.total;
+            final landed = ledger?.landed ?? 0;
+            return HcReadOutcome<List<HrSample>>(
+              value: progressSamples,
+              partialCode: 'HR_SAMPLES_PARTIAL',
+              windowsTotal: total,
+              windowsLanded: landed,
+              windowsMissing: total == null ? null : total - landed,
+              elapsedMs: elapsed,
+              windowUnanswered: true,
+            );
+          }
+          final firstError = ledger?.firstErrorCode;
+          final firstPartial = ledger?.firstPartialCode;
           return HcReadOutcome<List<HrSample>>(
-            value: progressSamples,
-            partialCode: 'HR_SAMPLES_PARTIAL',
-            windowsTotal: total,
-            windowsLanded: landed,
-            windowsMissing: total == null ? null : total - landed,
-            elapsedMs: ledger?.elapsedMs ??
-                DateTime.now().millisecondsSinceEpoch - loadNowMs,
+            value: const [],
+            errorCode: firstError ??
+                (firstPartial == null ? 'READ_TIMEOUT' : null),
+            partialCode: firstError == null ? firstPartial : null,
+            windowsTotal: ledger?.total,
+            windowsLanded: ledger?.landed ?? 0,
+            windowsMissing: ledger?.missing,
+            elapsedMs: elapsed,
             windowUnanswered: true,
           );
         },
