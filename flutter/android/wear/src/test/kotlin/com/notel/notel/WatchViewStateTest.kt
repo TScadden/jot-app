@@ -273,11 +273,13 @@ class WatchViewStateTest {
         assertTrue(
             permissionResultSettles(
                 triggerIsDelivery = true, launches = 1, results = 1, resultPending = true,
+                deliveredAtMs = 0L, attemptStoppedAtMs = 0L,
             ),
         )
         assertTrue(
             permissionResultSettles(
                 triggerIsDelivery = true, launches = 2, results = 2, resultPending = true,
+                deliveredAtMs = 0L, attemptStoppedAtMs = 0L,
             ),
         )
     }
@@ -287,22 +289,24 @@ class WatchViewStateTest {
         assertFalse(
             permissionResultSettles(
                 triggerIsDelivery = true, launches = 2, results = 1, resultPending = true,
+                deliveredAtMs = 0L, attemptStoppedAtMs = 0L,
             ),
         )
     }
 
     @Test
     fun `W12 a pending result settles at resume whatever the deficit`() {
-        // The lost predecessor is superseded: once the current attempt's dialog has
-        // left the front, its outcome is attributable and the deficit is retired.
+        // An outcome delivered after the current attempt stopped retires the deficit.
         assertTrue(
             permissionResultSettles(
                 triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
+                deliveredAtMs = 2_000L, attemptStoppedAtMs = 1_000L,
             ),
         )
         assertTrue(
             permissionResultSettles(
                 triggerIsDelivery = false, launches = 3, results = 1, resultPending = true,
+                deliveredAtMs = 2_000L, attemptStoppedAtMs = 1_000L,
             ),
         )
     }
@@ -312,11 +316,62 @@ class WatchViewStateTest {
         assertFalse(
             permissionResultSettles(
                 triggerIsDelivery = false, launches = 1, results = 0, resultPending = false,
+                deliveredAtMs = 2_000L, attemptStoppedAtMs = 1_000L,
             ),
         )
         assertFalse(
             permissionResultSettles(
                 triggerIsDelivery = true, launches = 1, results = 1, resultPending = false,
+                deliveredAtMs = 2_000L, attemptStoppedAtMs = 1_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W13 a result delivered before the attempt stopped is not attributable`() {
+        // Sequence B: the predecessor's late result lands during the transition to
+        // the current dialog, before this activity stops for it. It must not settle
+        // the current attempt at resume.
+        assertFalse(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
+                deliveredAtMs = 900L, attemptStoppedAtMs = 1_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W13 a result delivered after the attempt stopped is attributable`() {
+        assertTrue(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
+                deliveredAtMs = 1_500L, attemptStoppedAtMs = 1_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W13 a result delivered at the stop is attributable`() {
+        assertTrue(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
+                deliveredAtMs = 1_000L, attemptStoppedAtMs = 1_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W13 missing watermarks never attribute`() {
+        assertFalse(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
+                deliveredAtMs = 0L, attemptStoppedAtMs = 1_000L,
+            ),
+        )
+        assertFalse(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
+                deliveredAtMs = 1_500L, attemptStoppedAtMs = 0L,
             ),
         )
     }
