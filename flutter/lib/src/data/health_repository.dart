@@ -259,6 +259,17 @@ class HealthRepository {
       activeCalories = (cal != null && cal > 0) ? cal : null;
       final sleep = reads[1] as int?;
       sleepMinutes = (sleep != null && sleep > 0) ? sleep : null;
+      // PACKAGE VITALS (Dec 9, 2026) — store fallback: last
+      // night's sleep is settled data the history store already
+      // holds (the capture wrote it). When the live read failed
+      // or timed out, the store value fills the pill instead of
+      // blanking it; a live value always wins. The zero rule
+      // applies to the store value too (0 = failed read).
+      if (sleepMinutes == null) {
+        final stored =
+            HealthHistoryStore.instance.peekDay(today)?.sleepMinutes;
+        if (stored != null && stored > 0) sleepMinutes = stored;
+      }
     } catch (_) {
       // Nulls stand — the UI shows "--".
     }
