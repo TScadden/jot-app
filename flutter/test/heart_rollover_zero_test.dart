@@ -17,7 +17,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
-import 'package:tabs_lab/src/data/heart_data.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
 import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
@@ -275,7 +274,7 @@ void main() {
         reason: 'a started-as-today load never finalizes its '
             'day in that load');
     final series = await seriesStore.readDay(dec8Str);
-    expect(series == null || !series!.complete, isTrue,
+    expect(series == null || !series.complete, isTrue,
         reason: 'the series store must not mark the day '
             'complete from a read capped at its start moment');
   });
@@ -338,7 +337,7 @@ void main() {
         reason: 'no finalization from a started-as-today '
             'delta, capped at its start moment');
     final seriesAfter = await seriesStore.readDay(dec8Str);
-    expect(seriesAfter == null || !seriesAfter!.complete, isTrue);
+    expect(seriesAfter == null || !seriesAfter.complete, isTrue);
     // The next open (Dec 9) reads the remaining tail; only
     // that whole read finalizes the day. (The cache is
     // re-stamped stale first — the reopen is hours later,
@@ -460,7 +459,7 @@ void main() {
             'crossing between the old code\'s separate reads '
             'cannot reclassify it as a past-day load');
     final seriesAfter = await seriesStore.readDay(dec8Str);
-    expect(seriesAfter == null || !seriesAfter!.complete, isTrue);
+    expect(seriesAfter == null || !seriesAfter.complete, isTrue);
   });
 
   testWidgets(
@@ -490,7 +489,7 @@ void main() {
       now: () => pinnedNow,
     );
     final partialDetail = await detailStoreP.readDay(dec7Str);
-    expect(partialDetail == null || !partialDetail!.isFinal, isTrue,
+    expect(partialDetail == null || !partialDetail.isFinal, isTrue,
         reason: 'a partial read must never freeze the day as '
             'final (got isFinal=${partialDetail?.isFinal})');
   });
@@ -601,7 +600,7 @@ void main() {
     expect(await detailStore.readDay(dec7Str), isNull,
         reason: 'zero-only data finalizes nothing');
     final series = await seriesStore.readDay(dec7Str);
-    expect(series == null || series!.coveredThroughMs == 0, isTrue,
+    expect(series == null || series.coveredThroughMs == 0, isTrue,
         reason: 'zero-only data moves no clean watermark');
   });
 }
