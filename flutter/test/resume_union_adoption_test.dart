@@ -327,10 +327,14 @@ void main() {
 
     final fg = _hist(hDisk);
     await fg.warmFromDisk(currentEmail: _a);
+    // RESUME round 4: the held values carry their read time
+    // (`at`) as their write-time — a held value of unknown age
+    // (no write-time, no mark) is never replaced (see
+    // resume_write_time_test.dart U2).
     await fg.mergeRefresh([
       DailyBiometrics(date: _d7, caloriesKcal: 900, sleepMinutes: 420),
       DailyBiometrics(date: _day, caloriesKcal: 700),
-    ]);
+    ], obtainedAtMs: at);
     final fgCov = _cov(cDisk);
     await fgCov.warmFromDisk(currentEmail: _a);
     await fgCov.markRead(

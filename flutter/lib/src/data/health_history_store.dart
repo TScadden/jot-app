@@ -800,6 +800,7 @@ class HealthHistoryStore {
     _ownerGeneration++;
     _days.clear();
     _scoreMeta.clear();
+    _valueObtainedAt.clear();
     _ownerEmail = null;
     _lastCaptureMs = null;
     _captureDiagnostics.clear();
@@ -813,6 +814,72 @@ class HealthHistoryStore {
   }
 
   final Map<String, DailyBiometrics> _days = {};
+
+  /// RESUME round 4 (Dec 9, 2026 — VERA-RESUME3 finding 1): the
+  /// per-(date, coverage type) VALUE WRITE-TIME — when the data
+  /// underlying the value memory currently holds for that pair
+  /// was obtained. In memory only: it lives and dies with the
+  /// values it describes ([_resetMemory] clears both), so a
+  /// value whose persist failed still carries its write-time.
+  /// A warm-loaded value carries none (a cold foreground holds
+  /// nothing to protect).
+  ///
+  /// Every write path stamps it:
+  /// - [mergeRefresh] / [applyRefreshMergeNow] with the
+  ///   caller's `obtainedAtMs` (the capture's read time, the
+  ///   Home union's merge-time clock) for every type the
+  ///   landed row carries; a merge given NO time clears the
+  ///   stamp of every type whose value it changed (provenance
+  ///   unknown — see [adoptFromDisk]);
+  /// - [mergeFillGaps] and [applyHydratedScores] with the
+  ///   store clock at the write for every type they fill;
+  /// - [adoptFromDisk] with the disk mark the adopted or filled
+  ///   value came from (cleared when the disk carries none).
+  /// Score writes ([persistScore], [replaceScore], hydration's
+  /// score half) change no biometric value and leave every
+  /// stamp as it stands.
+  final Map<String, Map<String, int>> _valueObtainedAt = {};
+
+  /// The store clock for the fill paths' write-times.
+  int Function() _nowMs = () => DateTime.now().millisecondsSinceEpoch;
+
+  @visibleForTesting
+  void debugSetClock(int Function() nowMs) => _nowMs = nowMs;
+
+  /// The recorded write-time of the value held for ([date],
+  /// [type]), or null when none is recorded (see
+  /// [_valueObtainedAt]).
+  @visibleForTesting
+  int? valueObtainedAtFor(String date, String type) =>
+      _valueObtainedAt[date]?[type];
+
+  /// Coverage types whose fields [row] carries a value for.
+  static Iterable<String> _typesCarried(DailyBiometrics row) =>
+      kResumeFieldTypes.keys
+          .where((t) => !_typeAgrees(t, row, null));
+
+  /// Coverage types whose field values differ between [a] and [b].
+  static Iterable<String> _typesChanged(
+          DailyBiometrics? a, DailyBiometrics b) =>
+      kResumeFieldTypes.keys.where((t) => !_typeAgrees(t, a, b));
+
+  /// Stamps ([date], [type]) as obtained at [atMs]. A stamp
+  /// never moves backwards.
+  void _stampObtained(String date, String type, int atMs) {
+    final byType = _valueObtainedAt.putIfAbsent(date, () => {});
+    final prior = byType[type];
+    if (prior == null || atMs > prior) byType[type] = atMs;
+  }
+
+  /// Sets ([date], [type])'s write-time to exactly [atMs]
+  /// (null clears it) — the adoption's provenance transfer.
+  void _setObtained(String date, String type, int? atMs) {
+    if (atMs == null) {
+      _valueObtainedAt[date]?.remove(type);
+      return;
+    }
+    _valueObtainedAt.putIfAbsent(date, () => {})[type] = atMs;
+  }
 
   /// Sidecar per-day Daily Score metadata (see [DailyScoreMeta]).
   /// Written only by the score write paths and by hydration;
@@ -1271,13 +1338,19 @@ class HealthHistoryStore {
   /// ([kResumeFieldTypes]). Per field of a disk row:
   ///
   /// - the foreground lacks the field → the disk value FILLS it;
-  /// - the disk field's mark is STRICTLY newer than the
-  ///   foreground's (a missing mark is older than any mark) →
-  ///   the disk value REPLACES the held one (the background's
-  ///   later read wins — VERA-RESUME2 V1);
-  /// - otherwise (foreground mark newer or equal, or no marks
-  ///   at all) → the held value is KEPT (the round-1
-  ///   anti-rollback protection against OLDER disk snapshots).
+  /// - the disk field's mark is STRICTLY newer than the HELD
+  ///   VALUE — the newer of its recorded write-time and its
+  ///   foreground mark (RESUME round 4) → the disk value
+  ///   REPLACES the held one (the background's later read
+  ///   wins — VERA-RESUME2 V1);
+  /// - otherwise (held value as new or newer, the disk mark
+  ///   missing, or a held value of unknown age: no write-time
+  ///   and no mark) → the held value is KEPT (the round-1
+  ///   anti-rollback protection against OLDER disk snapshots,
+  ///   VERA-RESUME3 finding 1).
+  ///
+  /// An adopted or filled value's write-time becomes the disk
+  /// mark it came from.
   ///
   /// A disk field that is absent never deletes a held value.
   ///
@@ -1362,11 +1435,36 @@ class HealthHistoryStore {
     // Apply per field (see the doc above). (No awaits from
     // here to the end — the generation check above and the
     // mutation are atomic.)
+    //
+    // RESUME round 4 (VERA-RESUME3 finding 1): a disk value is
+    // newer only when its mark is STRICTLY later than the HELD
+    // VALUE — the newest of the value's recorded write-time
+    // ([_valueObtainedAt]) and its coverage mark (the mark is
+    // a floor: a read at the mark confirmed the field). A mark
+    // alone never proves "newer" over a value written after it
+    // (the Home union merges fresh reads without marking). A
+    // held value with neither a write-time nor a mark has an
+    // unknown age: it is kept, and the pair — memory then
+    // differing from disk — is not certified.
     bool diskNewer(String date, String type) {
       final d = diskMarkFor?.call(date, type);
       if (d == null) return false;
+      final w = _valueObtainedAt[date]?[type];
       final l = localMarkFor?.call(date, type);
-      return l == null || d > l;
+      if (w == null && l == null) return false;
+      final floor = (w == null || (l != null && l > w)) ? l! : w;
+      return d > floor;
+    }
+
+    // Provenance transfer: every type the adoption changed
+    // takes the disk mark its value came from as its
+    // write-time (never moved backwards — a type only filled
+    // beside held fields keeps the held fields' newer stamp).
+    void stampAdopted(DailyBiometrics? before, DailyBiometrics after) {
+      for (final t in _typesChanged(before, after)) {
+        final d = diskMarkFor?.call(after.date, t);
+        if (d != null) _stampObtained(after.date, t, d);
+      }
     }
 
     var changed = false;
@@ -1380,6 +1478,7 @@ class HealthHistoryStore {
       final existing = _days[date];
       if (existing == null) {
         _days[date] = clean;
+        stampAdopted(null, clean);
         changed = true;
         continue;
       }
@@ -1419,6 +1518,7 @@ class HealthHistoryStore {
       );
       if (_refusesDiskValue(merged, clean)) refused = true;
       if (_fieldCountChanged(existing, merged) > 0) {
+        stampAdopted(existing, merged);
         _days[date] = merged;
         changed = true;
       }
@@ -1751,9 +1851,18 @@ class HealthHistoryStore {
   /// overwrites the stored field; a null/absent incoming field
   /// NEVER erases a stored value; the stored date set NEVER
   /// shrinks. The zero rule is applied to incoming rows first.
+  ///
+  /// [obtainedAtMs] is when the incoming data was read from
+  /// Health Connect (RESUME round 4): it stamps the value
+  /// write-time of every (date, type) the landed rows carry, so
+  /// a held value is protected against any disk value not
+  /// proven newer than it (see [adoptFromDisk]). Every
+  /// production caller supplies it; a merge without it leaves
+  /// the changed values' provenance unknown.
   Future<HealthHistoryMergeResult> mergeRefresh(
       Iterable<DailyBiometrics> rows,
       {HealthHistoryStoreStamp? stamp,
+      int? obtainedAtMs,
       DailyBiometrics Function(DailyBiometrics row,
               DailyBiometrics? current)?
           guardRow}) async {
@@ -1763,7 +1872,8 @@ class HealthHistoryStore {
     if (stamp != null && !stampIsCurrent(stamp)) {
       return HealthHistoryMergeResult.empty;
     }
-    final result = _applyRefreshMerge(rows, guardRow: guardRow);
+    final result = _applyRefreshMerge(rows,
+        obtainedAtMs: obtainedAtMs, guardRow: guardRow);
     if (result.daysTouched > 0) await persist();
     return result;
   }
@@ -1779,6 +1889,7 @@ class HealthHistoryStore {
   /// then falls back to the async [mergeRefresh].
   bool applyRefreshMergeNow(Iterable<DailyBiometrics> rows,
       {HealthHistoryStoreStamp? stamp,
+      int? obtainedAtMs,
       DailyBiometrics Function(DailyBiometrics row,
               DailyBiometrics? current)?
           guardRow}) {
@@ -1787,7 +1898,8 @@ class HealthHistoryStore {
     // dropped whole. Returns true (handled) — the caller must
     // NOT fall back to an async merge for a fenced write.
     if (stamp != null && !stampIsCurrent(stamp)) return true;
-    final result = _applyRefreshMerge(rows, guardRow: guardRow);
+    final result = _applyRefreshMerge(rows,
+        obtainedAtMs: obtainedAtMs, guardRow: guardRow);
     if (result.daysTouched > 0) {
       persist().then<void>((_) {}, onError: (Object e, StackTrace st) {});
     }
@@ -1796,7 +1908,8 @@ class HealthHistoryStore {
 
   HealthHistoryMergeResult _applyRefreshMerge(
       Iterable<DailyBiometrics> rows,
-      {DailyBiometrics Function(DailyBiometrics row,
+      {int? obtainedAtMs,
+      DailyBiometrics Function(DailyBiometrics row,
               DailyBiometrics? current)?
           guardRow}) {
     var daysAdded = 0;
@@ -1814,6 +1927,15 @@ class HealthHistoryStore {
       }
       if (!incoming.hasAnyValue) continue;
       final existing = _days[incoming.date];
+      // Value write-times (RESUME round 4): a timed merge
+      // stamps every type the LANDED row carries (after the
+      // guard — a stripped field was not written); an untimed
+      // merge clears the stamp of every type it changes.
+      if (obtainedAtMs != null) {
+        for (final t in _typesCarried(incoming)) {
+          _stampObtained(incoming.date, t, obtainedAtMs);
+        }
+      }
       if (existing == null) {
         _days[incoming.date] = incoming;
         daysAdded++;
@@ -1846,6 +1968,11 @@ class HealthHistoryStore {
       );
       final changed = _fieldCountChanged(existing, merged);
       if (changed > 0) {
+        if (obtainedAtMs == null) {
+          for (final t in _typesChanged(existing, merged)) {
+            _setObtained(incoming.date, t, null);
+          }
+        }
         _days[incoming.date] = merged;
         cellsFilled += changed;
         daysTouched++;
@@ -1866,12 +1993,20 @@ class HealthHistoryStore {
     var daysAdded = 0;
     var cellsFilled = 0;
     var daysTouched = 0;
+    // Value write-times (RESUME round 4): a fill is stamped
+    // with the store clock at the write — the import's data
+    // carries no read time of its own, and the write itself is
+    // the latest moment it can have been obtained.
+    final fillAtMs = _nowMs();
     for (final raw in rows) {
       final incoming = raw.sanitized();
       if (!incoming.hasAnyValue) continue;
       final existing = _days[incoming.date];
       if (existing == null) {
         _days[incoming.date] = incoming;
+        for (final t in _typesCarried(incoming)) {
+          _stampObtained(incoming.date, t, fillAtMs);
+        }
         daysAdded++;
         daysTouched++;
         cellsFilled += _fieldCount(incoming);
@@ -1902,6 +2037,9 @@ class HealthHistoryStore {
       );
       final changed = _fieldCountChanged(existing, merged);
       if (changed > 0) {
+        for (final t in _typesChanged(existing, merged)) {
+          _stampObtained(incoming.date, t, fillAtMs);
+        }
         _days[incoming.date] = merged;
         cellsFilled += changed;
         daysTouched++;
@@ -2076,6 +2214,17 @@ class HealthHistoryStore {
   Future<int> applyHydratedScores(List<HydratedScore> records) async {
     await _ensureWarmed();
     var changed = 0;
+    // Value write-times (RESUME round 4): every biometric fill
+    // below is stamped with the store clock at the write (see
+    // [mergeFillGaps]); the score half changes no biometric
+    // value and stamps nothing.
+    final fillAtMs = _nowMs();
+    void stampFills(DailyBiometrics? before, DailyBiometrics after) {
+      for (final t in _typesChanged(before, after)) {
+        _stampObtained(after.date, t, fillAtMs);
+      }
+    }
+
     for (final rec in records) {
       if (rec.date.isEmpty) continue;
       final existing = _days[rec.date];
@@ -2130,6 +2279,7 @@ class HealthHistoryStore {
           scoreHrv: rec.scoreHrv,
           scoreRestingHr: rec.scoreRestingHr,
         );
+        stampFills(null, row);
         _days[rec.date] = row;
         _scoreMeta[rec.date] = DailyScoreMeta(
           source: rec.source,
@@ -2146,6 +2296,7 @@ class HealthHistoryStore {
           (rec.source == 'manual_refresh' &&
               rec.computedAt > localComputedAt);
       if (takeServer) {
+        stampFills(existing, withFills(existing));
         _days[rec.date] = withFills(existing).withScores(
           dailyScore: rec.dailyScore,
           scoreSleep: rec.scoreSleep,
@@ -2169,6 +2320,7 @@ class HealthHistoryStore {
       // only locally absent biometrics from the server record.
       final filled = withFills(existing);
       if (filled != existing) {
+        stampFills(existing, filled);
         _days[rec.date] = filled;
         changed++;
       }
