@@ -1,6 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-feature android:name="android.hardware.type.watch" android:required="true" />
-    <uses-permission android:name="android.permission.BODY_SENSORS" />
+    <!-- API 36 (Android 16 / Wear OS 6) migration, per Health Services' prescribed manifest:
+         BODY_SENSORS caps at 35; the granular health permission gates heart rate from 36 on. -->
+    <uses-permission android:name="android.permission.BODY_SENSORS" android:maxSdkVersion="35" />
+    <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
 
     <application android:label="@string/tabs_app_name" android:theme="@style/TabsWatchTheme"
         android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round">

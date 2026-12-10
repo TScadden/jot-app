@@ -1,12 +1,12 @@
 package com.notel.notel
 
-import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -122,7 +122,7 @@ class WatchActivity : ComponentActivity() {
         permissionRecoveryCheck = null
         permissionRequestLaunchedAtMs = 0L
         permissionRequestInFlight = false
-        if (hasBodySensorsPermission()) {
+        if (hasHeartRatePermission()) {
             permissionDenied = false
             if (dataListener != null) startHeartRate()
         } else {
@@ -245,23 +245,26 @@ class WatchActivity : ComponentActivity() {
         clockHandler.postDelayed(clockTick, nextTick.toEpochMilli() - instant.toEpochMilli())
     }
 
-    private fun hasBodySensorsPermission(): Boolean =
-        checkSelfPermission(Manifest.permission.BODY_SENSORS) == PackageManager.PERMISSION_GRANTED
+    /** The permission that gates heart rate on this device: READ_HEART_RATE from API 36, BODY_SENSORS below. */
+    private fun heartRatePermission(): String = heartRatePermissionForSdk(Build.VERSION.SDK_INT)
+
+    private fun hasHeartRatePermission(): Boolean =
+        checkSelfPermission(heartRatePermission()) == PackageManager.PERMISSION_GRANTED
 
     private fun bodySensorsPermissionAction(): HeartRatePermissionAction = heartRateResumeAction(
-        granted = hasBodySensorsPermission(),
-        requestedBefore = permissionPreferences.getBoolean(REQUESTED_BODY_SENSORS, false),
-        shouldShowRationale = shouldShowRequestPermissionRationale(Manifest.permission.BODY_SENSORS),
+        granted = hasHeartRatePermission(),
+        requestedBefore = permissionPreferences.getBoolean(heartRateRequestedKey(heartRatePermission()), false),
+        shouldShowRationale = shouldShowRequestPermissionRationale(heartRatePermission()),
     )
 
     private fun settingsCaptionAction(): HeartRatePermissionAction = heartRatePermissionAction(
-        granted = hasBodySensorsPermission(),
-        requestedBefore = permissionPreferences.getBoolean(REQUESTED_BODY_SENSORS, false),
-        shouldShowRationale = shouldShowRequestPermissionRationale(Manifest.permission.BODY_SENSORS),
+        granted = hasHeartRatePermission(),
+        requestedBefore = permissionPreferences.getBoolean(heartRateRequestedKey(heartRatePermission()), false),
+        shouldShowRationale = shouldShowRequestPermissionRationale(heartRatePermission()),
     )
 
     private fun launchBodySensorsPrompt() {
-        if (permissionRequestInFlight || promptedThisOpen || hasBodySensorsPermission()) return
+        if (permissionRequestInFlight || promptedThisOpen || hasHeartRatePermission()) return
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             permissionPromptDeferred = true
             return
@@ -279,8 +282,9 @@ class WatchActivity : ComponentActivity() {
         val recoveryCheck = Runnable { recoverUndeliveredPermissionRequest(generation) }
         permissionRecoveryCheck = recoveryCheck
         clockHandler.postDelayed(recoveryCheck, PERMISSION_REQUEST_TIMEOUT_MS)
-        permissionPreferences.edit().putBoolean(REQUESTED_BODY_SENSORS, true).apply()
-        requestBodySensors.launch(Manifest.permission.BODY_SENSORS)
+        val permission = heartRatePermission()
+        permissionPreferences.edit().putBoolean(heartRateRequestedKey(permission), true).apply()
+        requestBodySensors.launch(permission)
     }
 
     private fun expireStalePermissionRequest() {
@@ -331,7 +335,7 @@ class WatchActivity : ComponentActivity() {
 
     private fun startHeartRate() {
         val session = dataListener ?: return
-        if (heartRateCallback != null || permissionRequestInFlight || !hasBodySensorsPermission()) return
+        if (heartRateCallback != null || permissionRequestInFlight || !hasHeartRatePermission()) return
 
         val capabilities = measureClient.getCapabilitiesAsync()
         capabilities.addListener({
@@ -341,7 +345,7 @@ class WatchActivity : ComponentActivity() {
             } catch (_: ExecutionException) {
                 false
             }
-            if (supported && hasBodySensorsPermission()) registerHeartRate()
+            if (supported && hasHeartRatePermission()) registerHeartRate()
         }, mainExecutor)
     }
 
@@ -371,7 +375,6 @@ class WatchActivity : ComponentActivity() {
 
     private companion object {
         val TODAY_URI: Uri = Uri.parse("wear://*/tabs/today")
-        const val REQUESTED_BODY_SENSORS = "requested_body_sensors"
     }
 }
 
