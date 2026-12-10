@@ -2319,13 +2319,36 @@ class HealthConnectService {
     }
   }
 
-  /// Per-window Dart timeout of the chunked day-reader: a 2-hour
-  /// slice of even the densest Fitbit day is a fraction of the
-  /// 6-hour chunk that blew the single-day read's shared native
-  /// deadline, so 12 s per window is generous headroom — and a
-  /// window that cannot land in 12 s is retried smaller instead
-  /// of taking the whole day down with it.
-  static const Duration chunkedWindowTimeout = Duration(seconds: 12);
+  /// Per-window Dart timeout of the chunked day-reader.
+  ///
+  /// Heart today-truncation fix (Dec 8, 2026) — ALIGNED to the
+  /// bounds beneath it. This timeout used to be 12 s, on the
+  /// theory that a window that cannot land in 12 s should be
+  /// retried smaller. The theory ignored the stack below: the
+  /// range core bounds its channel call at [readTimeout]
+  /// (30 s, [_readHrSamplesRangeCore]) and the native read
+  /// itself paginates to a 25 s deadline
+  /// (HealthConnectBridgePlugin.readHrSamplesRange). A
+  /// Dart-side `.timeout` does NOT cancel the native call —
+  /// the plugin's engine-scope coroutine runs to its own
+  /// deadline regardless — so every window abandoned at 12 s
+  /// left a zombie native read competing with every window
+  /// behind it, and the reader's sequential discipline
+  /// existed only on paper. On the founder's dense days those
+  /// zombies are why later slices crawled: slices timed out
+  /// BECAUSE earlier slices were still running natively.
+  ///
+  /// At 30 s — the service's own per-read bound, which sits
+  /// past the native 25 s deadline by the codebase's
+  /// established pattern — this timeout is the LONGEST bound
+  /// in the stack and never pre-empts the core's own terminal
+  /// outcome: each window settles through the core (data,
+  /// partial, or the core's READ_TIMEOUT at its bound)
+  /// before the next window starts, so at most one native
+  /// range read is ever in flight from this reader. A window
+  /// that cannot land is still retried smaller — by the
+  /// reader, once the window has actually settled.
+  static const Duration chunkedWindowTimeout = Duration(seconds: 30);
 
   /// Whole-load budget of the chunked day-reader: after this the
   /// reader stops starting windows and finalizes with what
@@ -2348,7 +2371,8 @@ class HealthConnectService {
   /// shared deadline exists to starve:
   ///
   /// - each window call carries a per-window Dart timeout of
-  ///   [windowTimeout] (12 s in production);
+  ///   [windowTimeout] (30 s in production — aligned past the
+  ///   native 25 s deadline, see [chunkedWindowTimeout]);
   /// - a window that errors, partials, or times out retries ONCE
   ///   as two 1-hour half-windows (same per-call timeout); a
   ///   half that still fails marks its hour missing — the landed
@@ -2381,7 +2405,12 @@ class HealthConnectService {
   /// (at most 24 slices + 48 halves of bounded calls). The
   /// one-time fill of a finished day uses this mode: the
   /// day never changes, so a fill that stops early would
-  /// freeze a subset as the day's truth. The outcome's
+  /// freeze a subset as the day's truth. The Heart screen's
+  /// TODAY load uses it too (Dec 8, 2026): a budgeted today
+  /// read landed slice 0 only and its terminal apply froze
+  /// the subset as the day — today never FINALIZES from a
+  /// screen load, but its read no longer finalizes on
+  /// unattempted slices either. The outcome's
   /// `budgetExhausted` reports whether a budgeted read was
   /// in fact stopped early — some part of the range never
   /// attempted — as opposed to attempted everywhere with
@@ -2762,10 +2791,18 @@ class HealthConnectService {
 
   Future<double?> _readDouble(String method, Map<String, Object> args) async {
     try {
-      final v =
-          await _channel.invokeMethod<dynamic>(method, args);
+      // VITALS scope revision (Dec 9, 2026): the double scalar
+      // reads (respiratory rate, oxygen saturation, HRV) carry
+      // the same [readTimeout] bound as _readInt — an unbounded
+      // scalar read could hang its caller forever. A timeout
+      // degrades to the same honest null as a failed read.
+      final v = await _channel
+          .invokeMethod<dynamic>(method, args)
+          .timeout(readTimeout);
       if (v is num) return v.toDouble();
       if (v is String) return double.tryParse(v);
+      return null;
+    } on TimeoutException {
       return null;
     } on PlatformException catch (e) {
       _notePlatformError(e);
@@ -2778,7 +2815,17 @@ class HealthConnectService {
 
   Future<int?> _readInt(String method, Map<String, Object> args) async {
     try {
-      return await _channel.invokeMethod<int>(method, args);
+      // PACKAGE VITALS (Dec 9, 2026) — scalar reads carry the
+      // service-wide [readTimeout] like every other read path: an
+      // unbounded scalar read could hang its caller forever (the
+      // Home vitals load waited on it). A timeout degrades to the
+      // same honest null as a failed read; the native one-shot
+      // query settles on its own.
+      return await _channel
+          .invokeMethod<int>(method, args)
+          .timeout(readTimeout);
+    } on TimeoutException {
+      return null;
     } on PlatformException catch (e) {
       _notePlatformError(e);
       return null;

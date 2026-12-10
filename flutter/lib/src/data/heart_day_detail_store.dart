@@ -153,14 +153,21 @@ class HeartDayDetail {
   /// serves it with zero Health Connect calls and no writer
   /// replaces it. summaryOnly verdicts are final by the
   /// cache package's rule; a detail verdict is final only
-  /// when its fetch attempted the whole day.
+  /// when its fetch attempted the whole day AND landed it
+  /// whole — a partial fetch (windows missing) leaves the
+  /// day refillable even when the whole range was attempted
+  /// (VERA-HEART revision, Dec 9, 2026: attemptedWholeRange
+  /// is true for an answered-but-missing slice, so finality
+  /// must also require the landed-whole evidence).
   bool get isFinal =>
-      verdict == HeartDayVerdict.summaryOnly || readComplete;
+      verdict == HeartDayVerdict.summaryOnly ||
+      (readComplete && !partial);
 
   /// A detail verdict a later completed fetch may replace:
-  /// its source read was stopped early, so the bundle is a
-  /// subset standing in for the day, not the day's truth.
-  bool get needsRefill => isDetail && !readComplete;
+  /// its source read was stopped early or landed partial,
+  /// so the bundle is a subset standing in for the day, not
+  /// the day's truth.
+  bool get needsRefill => isDetail && !isFinal;
 
   /// The renderable day for a detail verdict: the stored
   /// values carried on an empty sample list (the chart paints
@@ -268,6 +275,7 @@ class HeartDayDetailStore {
     _knownDates.clear();
     _ownerEmail = null;
     _warmed = false;
+    _pendingWarm = null;
     _writeChain = Future.value();
     _clock = DateTime.now;
   }
@@ -297,9 +305,13 @@ class HeartDayDetailStore {
   final Set<String> _knownDates = {};
   String? _ownerEmail;
   bool _warmed = false;
+  Future<void>? _pendingWarm;
   Future<void> _writeChain = Future.value();
 
   bool get isWarmed => _warmed;
+
+  /// A warm can still be loading the index after isWarmed becomes true.
+  Future<void>? get pendingWarm => _pendingWarm;
   String? get ownerEmail => _ownerEmail;
 
   static String? _normEmail(String? email) {
@@ -545,6 +557,16 @@ class HeartDayDetailStore {
   Future<void> warmFromDisk({String? currentEmail}) async {
     if (_warmed) return;
     _warmed = true;
+    final pending = _loadIndex(currentEmail);
+    _pendingWarm = pending;
+    try {
+      await pending;
+    } finally {
+      if (identical(_pendingWarm, pending)) _pendingWarm = null;
+    }
+  }
+
+  Future<void> _loadIndex(String? currentEmail) async {
     final email = _normEmail(currentEmail);
     try {
       final raw = await _readIndexFile();
@@ -597,9 +619,12 @@ class HeartDayDetailStore {
 
   /// Cache-parity owner guard: a different signed-in account
   /// drops every bundle in memory and on disk.
-  Future<void> clearIfOwnerMismatch(String? currentEmail) async {
+  /// Returns true when a wipe happened (owner-gate revision:
+  /// callers that seeded UI state before the claim need to
+  /// know their seed's source is gone).
+  Future<bool> clearIfOwnerMismatch(String? currentEmail) async {
     final email = _normEmail(currentEmail);
-    if (email == null) return;
+    if (email == null) return false;
     if (_ownerEmail != null && _ownerEmail != email) {
       final dates = _knownDates.toList();
       _days.clear();
@@ -609,7 +634,9 @@ class HeartDayDetailStore {
         unawaited(_deleteDayFile(d));
       }
       await _persistIndex(const []);
+      return true;
     }
+    return false;
   }
 
   /// Binds the store to [email] when unbound (the

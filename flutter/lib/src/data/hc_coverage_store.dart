@@ -61,6 +61,7 @@ class HcCoverageStore {
   void debugReset() => _resetMemory();
 
   void _resetMemory() {
+    _generation++;
     _marks.clear();
     _ownerEmail = null;
     _lastPass = null;
@@ -116,11 +117,7 @@ class HcCoverageStore {
 
   // ── Warm / owner binding (sibling-store contract) ───────────
 
-  /// An in-flight warm, shared by concurrent callers: the
-  /// capture pass starts its warm without blocking its first
-  /// read on the storage round trip, and the mark/persist paths
-  /// join the SAME attempt through [_ensureWarmed] instead of
-  /// issuing a second read.
+  /// Concurrent bootstrap and capture callers share one disk read.
   Future<void>? _warmInFlight;
 
   /// Cold-start warm from the disk blob. Never throws — a
@@ -182,7 +179,7 @@ class HcCoverageStore {
       _warmed = true;
       _ownerEmail = expected;
       try {
-        await _delete(storageKey);
+        await _chainDisk(() => _delete(storageKey));
       } catch (_) {}
       return;
     }
@@ -211,23 +208,114 @@ class HcCoverageStore {
     _warmed = true;
   }
 
+  /// Coverage generation (RESUME round 3, Dec 9, 2026 —
+  /// VERA-RESUME2 finding 3): bumped on every memory reset
+  /// ([clear], an owner-mismatch drop, [debugReset]). A disk
+  /// read pinned to an older generation belongs to a dead
+  /// session and is dropped whole — even when the store was
+  /// re-bound to the SAME account in between.
+  int _generation = 0;
+
+  /// PACKAGE RESUME round 3 (Dec 9, 2026): a generation-
+  /// pinned, read-only snapshot of the DISK blob's coverage
+  /// marks (the background isolate's capture marks land there
+  /// while the app is away). Nothing is applied here — the
+  /// resume chain (`adoptBackgroundCaptureFromDisk`) adopts
+  /// marks through [adoptMarks], and only for the (day, type)
+  /// pairs whose history values the foreground actually
+  /// adopted or already agreed with.
+  ///
+  /// The owner AND the generation are captured at entry and
+  /// re-validated after the (bounded, 2 s) read: a read that
+  /// lands after a [clear] — even one followed by a
+  /// same-account [bindToAccount] — or after an owner change
+  /// returns null. Null on any failure. Never throws.
+  Future<HcCoverageDiskMarks?> readMarksFromDisk() async {
+    if (!_warmed || _ownerEmail == null) return null;
+    final ownerAtEntry = _ownerEmail;
+    final generationAtEntry = _generation;
+    final String? raw;
+    try {
+      raw = await _read(storageKey)
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {
+      return null;
+    }
+    if (_generation != generationAtEntry || _ownerEmail != ownerAtEntry) {
+      return null;
+    }
+    if (raw == null || raw.isEmpty) return null;
+    final Map<String, dynamic> map;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return null;
+      map = decoded;
+    } catch (_) {
+      return null;
+    }
+    final blobOwner = _normalizeEmail(map['ownerEmail']?.toString());
+    if (blobOwner == null || blobOwner != ownerAtEntry) return null;
+    final marksRaw = map['marks'];
+    if (marksRaw is! Map) return null;
+    final marks = <String, Map<String, int>>{};
+    for (final dayEntry in marksRaw.entries) {
+      final date = dayEntry.key.toString();
+      final perTypeRaw = dayEntry.value;
+      if (perTypeRaw is! Map) continue;
+      for (final typeEntry in perTypeRaw.entries) {
+        final type = typeEntry.key.toString();
+        if (!kHcCoverageTypes.contains(type)) continue;
+        final ms = typeEntry.value;
+        if (ms is! num) continue;
+        (marks[date] ??= {})[type] = ms.toInt();
+      }
+    }
+    return HcCoverageDiskMarks._(ownerAtEntry!, generationAtEntry, marks);
+  }
+
+  /// Adopts [snapshot]'s marks into memory, per (day, type)
+  /// taking the LATER mark, but ONLY for pairs [certified]
+  /// accepts (the resume chain passes the history adoption's
+  /// certification: a mark is never adopted for a field whose
+  /// disk value the foreground refused or never adopted —
+  /// VERA-RESUME2 findings 1–2). Synchronous; re-validates the
+  /// snapshot's owner and generation pin against the store
+  /// first, so a snapshot from a dead session applies nothing.
+  /// Marks only move forward. Memory only (the next mark
+  /// persist carries them; the disk blob already holds them).
+  /// Returns true when any mark advanced.
+  bool adoptMarks(
+    HcCoverageDiskMarks snapshot, {
+    required bool Function(String date, String type) certified,
+  }) {
+    if (!_warmed ||
+        _ownerEmail == null ||
+        snapshot._owner != _ownerEmail ||
+        snapshot._generation != _generation) {
+      return false;
+    }
+    var changed = false;
+    for (final dayEntry in snapshot._marks.entries) {
+      final date = dayEntry.key;
+      for (final typeEntry in dayEntry.value.entries) {
+        final type = typeEntry.key;
+        final ms = typeEntry.value;
+        final current = _marks[date]?[type];
+        if (current != null && ms <= current) continue;
+        if (!certified(date, type)) continue;
+        (_marks[date] ??= {})[type] = ms;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   Future<void> _ensureWarmed() async {
     if (!_warmed) await warmFromDisk();
   }
 
-  /// The mark/record paths' warm gate: fail-open, never
-  /// blocking. Marking is best-effort by design (an unmarked
-  /// day simply stays due and is re-read next pass), so a
-  /// capture must never wait on a warm whose storage read is
-  /// slow — or, in a wedged-channel environment, never lands
-  /// at all. Marks applied over an unloaded blob would be
-  /// clobbered by the warm's load (and must never persist
-  /// over it, H1-04), so an unwarmed store SKIPS the mark
-  /// entirely. Warming is owned by the bootstrap, the
-  /// background runner's warm seam, and the pass head, which
-  /// starts (but does not await) a warm on every pass — on a
-  /// real device the warm lands long before the first leg
-  /// finishes reading, so marks apply from the first pass.
+  /// An unwarmed store skips best-effort marks so the next pass can
+  /// retry without overwriting the existing disk snapshot.
   bool get _readyToMark => _warmed;
 
   /// Ownership enforcement — the sibling-store contract.
@@ -248,14 +336,40 @@ class HcCoverageStore {
     return true;
   }
 
+  // A pre-clear snapshot must reach disk before the clear's delete.
+  Future<void> _diskChain = Future<void>.value();
+
+  /// Ops submitted to [_diskChain] that have not finished yet.
+  int _diskOpsPending = 0;
+
+  Future<void> _chainDisk(Future<void> Function() operation) {
+    Future<void> body() async {
+      try {
+        await operation();
+      } catch (_) {
+      } finally {
+        _diskOpsPending--;
+      }
+    }
+
+    // CI regressions fix (Dec 10, 2026) — see
+    // HealthHistoryStore._chainDisk: an idle chain starts in the
+    // caller's zone, never off a completed tail retained from an
+    // earlier zone. Pending ops still serialize in submission order.
+    final run = _diskOpsPending == 0
+        ? Future<void>.microtask(body)
+        : _diskChain.then((_) => body());
+    _diskOpsPending++;
+    _diskChain = run;
+    return run;
+  }
+
   /// Wipes memory + disk (logout / account-deletion hook).
   /// Never throws.
   Future<void> clear() async {
     _resetMemory();
     _warmed = true; // memory is authoritative-empty until next write
-    try {
-      await _delete(storageKey);
-    } catch (_) {}
+    await _chainDisk(() => _delete(storageKey));
   }
 
   /// Persists the current memory state. Never throws. Gated on
@@ -267,21 +381,19 @@ class HcCoverageStore {
     if (!_warmed) return;
     try {
       final dates = _marks.keys.toList()..sort();
-      await _write(
-        storageKey,
-        jsonEncode({
-          'ownerEmail': _ownerEmail,
-          'marks': {
-            for (final d in dates)
-              d: {
-                for (final e in (_marks[d]!.entries.toList()
-                      ..sort((a, b) => a.key.compareTo(b.key))))
-                  e.key: e.value,
-              },
-          },
-          if (_lastPass != null) 'lastPass': _lastPass!.toJson(),
-        }),
-      );
+      final payload = jsonEncode({
+        'ownerEmail': _ownerEmail,
+        'marks': {
+          for (final d in dates)
+            d: {
+              for (final e in (_marks[d]!.entries.toList()
+                    ..sort((a, b) => a.key.compareTo(b.key))))
+                e.key: e.value,
+            },
+        },
+        if (_lastPass != null) 'lastPass': _lastPass!.toJson(),
+      });
+      await _chainDisk(() => _write(storageKey, payload));
     } catch (_) {
       // Memory stays; disk just won't have this refresh.
     }
@@ -335,4 +447,18 @@ class HcCoverageStore {
     _lastPass = diagnostics;
     await persist();
   }
+}
+
+/// A generation-pinned snapshot of the DISK coverage marks
+/// ([HcCoverageStore.readMarksFromDisk]); applied only through
+/// [HcCoverageStore.adoptMarks], which re-validates the pin.
+class HcCoverageDiskMarks {
+  HcCoverageDiskMarks._(this._owner, this._generation, this._marks);
+
+  final String _owner;
+  final int _generation;
+  final Map<String, Map<String, int>> _marks;
+
+  /// The disk mark for one (day, type), or null.
+  int? markFor(String date, String type) => _marks[date]?[type];
 }

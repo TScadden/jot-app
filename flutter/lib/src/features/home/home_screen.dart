@@ -590,42 +590,52 @@ class _HomeScreenState extends State<HomeScreen>
     await startChain();
   }
 
-  /// The background half of [_loadDailyScore]: the snapshot →
-  /// compute → re-read chain exactly as this load always ran it,
-  /// repainting through [paintFrom] when it lands.
+  /// Repaints once the scalar phase lands. The full-capture continuation
+  /// retains the snapshot-first ordering for write-once score computation.
   Future<void> _refreshDailyScoreChain({
     required HealthHistoryStore store,
     required String today,
     required void Function(Map<String, DailyBiometrics>) paintFrom,
   }) async {
-    try {
-      // SNAPSHOT-FIRST (founder amendment, Oct 20, 2026; TODAY
-      // RULE in daily_score.dart): before computing anything,
-      // await a Health Connect capture — the snapshot — so a new
-      // score is never computed from stale store state when
-      // fresher data is obtainable. The capture stays under its
-      // normal rules (NON-forced, 6h throttle; only the score
-      // refresh button forces one): when it is throttled or
-      // skipped, this load scores from the store exactly as the
-      // last completed capture left it. The capture's own
-      // post-capture engine run is the only automatic run that
-      // may score today, and only when today is complete.
-      final snapshot = widget.dailyScoreSnapshotCapture ??
-          HealthHistorySync.withDeps(store: store, scoreSync: _scoreSync)
-              .capture;
-      await snapshot(force: false);
-      // Home's OWN compute run is still cut off BEFORE today — it
-      // backfills past days (day-boundary fallback) but never
-      // scores today itself.
-      await DailyScoreEngine(store: store, scoreSync: _scoreSync)
-          .computeMissingScores(beforeDate: today);
+    Future<void> repaint() async {
       final all = await store.readAll();
-      if (!mounted) return;
-      paintFrom(all);
-    } catch (_) {
-      // The circle keeps whatever is painted (the stored score,
-      // or its building state) — never a fake number.
+      if (mounted) paintFrom(all);
     }
+
+    Future<void> finish(Future<bool> snapshot,
+        {Future<void>? scalarPaint}) async {
+      try {
+        await snapshot;
+        // Home backfills past days only. The capture's post-walk
+        // engine run is the only automatic path that can score today.
+        await DailyScoreEngine(store: store, scoreSync: _scoreSync)
+            .computeMissingScores(beforeDate: today);
+        await scalarPaint;
+        await repaint();
+      } catch (_) {
+        // The circle keeps its last painted state.
+      }
+    }
+
+    final injectedCapture = widget.dailyScoreSnapshotCapture;
+    if (injectedCapture != null) {
+      await finish(Future.sync(() => injectedCapture(force: false)));
+      return;
+    }
+
+    final capture =
+        HealthHistorySync.withDeps(store: store, scoreSync: _scoreSync)
+            .captureForScoreRepaint();
+    final scalarPaint = capture.scalarLegs.then((landed) async {
+      if (!landed) return;
+      try {
+        await repaint();
+      } catch (_) {
+        // The full-capture continuation can still repaint.
+      }
+    });
+    unawaited(finish(capture.complete, scalarPaint: scalarPaint));
+    await scalarPaint;
   }
 
   Future<void> _openDailyScore() async {
@@ -1361,6 +1371,42 @@ class _HomeScreenState extends State<HomeScreen>
     // and swaps in silently when it differs.
     final cached = HomeDataCache.instance.snapshot;
     if (cached.vitalsLoaded) _vitals = cached.vitals;
+    // PACKAGE VITALS (Dec 9, 2026) — first-open-of-the-day seed:
+    // HomeDataCache vitals are date-bound, so the day's first open
+    // painted "--" for sleep until the live read landed. Last
+    // night's sleep is settled data the history store already
+    // holds; seed the pill from it (memory-only peek, no disk, no
+    // Health Connect). The live load replaces the seed when it
+    // lands. The zero rule applies (0 = failed read, never seed).
+    if (_vitals?.sleepMinutes == null) {
+      final store = widget.healthHistoryStore ?? HealthHistoryStore.instance;
+      // Owner gate (VERA-VITALS revision): the seed serves
+      // only the session's own rows — a store bound to a
+      // different account (or to any account, when this
+      // session's account is unknown) never seeds this
+      // screen. The restore claims the store for the session
+      // account before the shell mounts; this gate is the
+      // display-side half of that discipline.
+      final storeOwner = store.ownerEmail;
+      final sessionEmail = widget.email?.trim().toLowerCase();
+      final seedAllowed = storeOwner == null || storeOwner == sessionEmail;
+      final now = DateTime.now();
+      String two(int v) => v.toString().padLeft(2, '0');
+      final stored = seedAllowed
+          ? store
+              .peekDay('${now.year}-${two(now.month)}-${two(now.day)}')
+              ?.sleepMinutes
+          : null;
+      if (stored != null && stored > 0) {
+        _vitals = TodayVitals(
+          heartRate: _vitals?.heartRate,
+          activeCalories: _vitals?.activeCalories,
+          sleepMinutes: stored,
+          logCountToday: _vitals?.logCountToday ?? 0,
+          coreReadWedged: _vitals?.coreReadWedged ?? false,
+        );
+      }
+    }
     if (cached.streakLoaded) {
       _currentStreak = cached.currentStreak;
       _bestStreak = cached.bestStreak;
@@ -2671,7 +2717,10 @@ class _HomeScreenState extends State<HomeScreen>
     // off this same snapshot (no second probe, no global
     // verdict): a missing or wedged permission degrades only its
     // own type in the strip.
-    final vitals = await _healthRepo.loadTodayVitals(snapshot: snapshot);
+    // VERA-OWNERATOMIC V2 — the session account owner-qualifies
+    // the repository's history-store sleep fallback.
+    final vitals = await _healthRepo.loadTodayVitals(
+        snapshot: snapshot, sessionEmail: widget.email);
     // §3.2 — Home's wedged state: the snapshot's stale-wedged
     // probe evidence, or this load's own core-read wedge
     // evidence.
@@ -4533,6 +4582,7 @@ class _HomeScreenState extends State<HomeScreen>
                     StaggeredEntrance(
                       index: 2,
                       child: TodaySummaryCard(
+                        account: (email: widget.email),
                         // Celebration-delay fix (Nov 23, 2026):
                         // the card shares Home's resolved backend
                         // (one sync-pull session — the pull caches
@@ -4608,6 +4658,9 @@ class _HomeScreenState extends State<HomeScreen>
               index: 4,
               child: WeeklySnapshotCard(
                 loadData: (metric) => _healthRepo.loadSnapshot(metric),
+                // WSNAP: store-first paint (no HC wait on cold open).
+                localData: (metric) =>
+                    _healthRepo.peekLocalSnapshot(metric),
               ),
             ),
             // Clearance so the last content never hides behind the

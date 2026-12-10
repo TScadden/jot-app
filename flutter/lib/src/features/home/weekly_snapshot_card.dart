@@ -47,15 +47,37 @@ import 'package:tabs_lab/src/theme/notel_glass.dart';
 /// empty state may appear only when a load completes with no data, or
 /// after [emptyStateDelay] (30 s) passes with nothing loaded; data that
 /// arrives after the delay still swaps in when its load completes.
+///
+/// PACKAGE WSNAP (Dec 9, 2026, AUDIT-MILES F1) — store-first paint:
+/// - On a session-cache miss (every cold open — the cache is
+///   memory-only) the card paints SYNCHRONOUSLY from [localData]
+///   (production: `HealthRepository.peekLocalSnapshot`, the warmed
+///   HealthHistoryStore's memory) and refreshes behind that paint,
+///   exactly like a cache hit — no spinner, no HC wait.
+/// - A load that completes after this card unmounts still lands in
+///   [WeeklySnapshotCache] (only the newest load per metric writes),
+///   so the next mount paints it instantly.
+/// - The empty state shows only when the data is genuinely empty: a
+///   failed or slow refresh never replaces a painted week with it.
 class WeeklySnapshotCard extends StatefulWidget {
   final Future<WeeklySnapshotMetricData> Function(SnapshotMetric)? loadData;
+
+  /// Synchronous local data for a metric (WSNAP store-first paint),
+  /// consulted on a session-cache miss. Null result (or null
+  /// callback) = nothing local → the normal foreground loading flow.
+  final WeeklySnapshotMetricData? Function(SnapshotMetric)? localData;
 
   /// The app-session result cache this card reads/writes. Null (the
   /// production path) uses the shared [WeeklySnapshotCache.instance];
   /// tests inject a fresh instance so entries never leak across cases.
   final WeeklySnapshotCache? cache;
 
-  const WeeklySnapshotCard({super.key, this.loadData, this.cache});
+  const WeeklySnapshotCard({
+    super.key,
+    this.loadData,
+    this.localData,
+    this.cache,
+  });
 
   @override
   State<WeeklySnapshotCard> createState() => _WeeklySnapshotCardState();
@@ -83,6 +105,12 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
 
   /// Guards against stale loads when the user switches metrics quickly.
   int _loadGeneration = 0;
+
+  /// WSNAP — the newest load generation started per metric. A load
+  /// writes [_cache] only while it is still its metric's newest, so
+  /// an older superseded load can never overwrite a newer result —
+  /// including after this State is disposed.
+  final Map<SnapshotMetric, int> _latestLoadFor = {};
 
   /// True while a load for the current metric is in flight.
   bool _loadInFlight = false;
@@ -112,13 +140,37 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     // no loading state, and revalidate in the background. A miss —
     // including an entry stamped for a previous day/week — runs the
     // normal foreground flow, unchanged.
-    final cached = widget.loadData == null ? null : _cache.lookup(_selected);
+    //
+    // WSNAP: a miss now falls back to the local store paint
+    // ([_paintableNow]); only when neither has data does the card
+    // run the foreground loading flow.
+    final cached = _paintableNow(_selected);
     if (cached == null) {
       _reload();
     } else {
       _loaded = cached;
       _scheduleRevalidation(_selected);
     }
+  }
+
+  /// WSNAP — the data [m] can paint with NO wait: the session cache
+  /// entry, else the synchronous local store snapshot. Null when
+  /// neither holds a non-empty week (or no loader is wired).
+  WeeklySnapshotMetricData? _paintableNow(SnapshotMetric m) {
+    if (widget.loadData == null) return null;
+    final cached = _cache.lookup(m);
+    if (cached != null && !cached.isEmpty) return cached;
+    WeeklySnapshotMetricData? local;
+    try {
+      local = widget.localData?.call(m);
+    } catch (_) {
+      local = null;
+    }
+    if (local != null && !local.isEmpty) return local;
+    // An honest cached empty still paints instantly (no 30 s
+    // wait for a genuinely empty week) — it just never
+    // shadows local data (VERA-WSNAP revision).
+    return cached;
   }
 
   @override
@@ -148,6 +200,15 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     final loader = widget.loadData;
     if (loader == null) return;
     final generation = ++_loadGeneration;
+    _latestLoadFor[metric] = generation;
+    // VERA-WSNAP revision — the cache fences this load's
+    // eventual write: the session generation and the
+    // per-metric load token are captured NOW; if the session
+    // turns over or a newer load for this metric starts
+    // (including from a successor card State) before this
+    // load lands, the cache drops its result.
+    final cacheGeneration = _cache.generation;
+    final loadToken = _cache.beginLoad(metric);
     _emptyTimer?.cancel();
     _revalidateTimer?.cancel();
     if (!background) {
@@ -166,22 +227,68 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     } catch (_) {
       if (!mounted || generation != _loadGeneration) return;
       _emptyTimer?.cancel();
-      // A throwing loader is a bug — fall back to the native empty
-      // state rather than leaving stale data on screen (foreground),
-      // or keep the cached data (background). Either way the failure
-      // is not cached.
+      // VERA-FENCE (Dec 9, 2026): the session turned over
+      // while this load was in flight — its failure belongs
+      // to the dead session; re-sync to the live cache
+      // instead of painting the empty state.
+      if (_cache.generation != cacheGeneration) {
+        setState(() {
+          _loaded = _cache.lookup(metric);
+          _loadInFlight = false;
+        });
+        return;
+      }
+      // A throwing loader is a bug. Background: keep the painted
+      // data. Foreground (WSNAP): keep a painted non-empty week too —
+      // the empty state is for genuinely empty data, never for a
+      // failed refresh; with nothing painted, fall back to the
+      // native empty state as before. The failure is never cached.
       if (background) return;
+      final painted = _loaded;
       setState(() {
-        _loaded = emptyMetricData(metric);
+        if (painted == null || painted.isEmpty) {
+          _loaded = emptyMetricData(metric);
+        }
         _loadInFlight = false;
       });
       return;
     }
+    // WSNAP: cache BEFORE the mounted/generation guards — a load
+    // that lands after the card unmounted (tab switch) or after the
+    // user moved to another metric is still this metric's freshest
+    // result, so the next mount / switch-back paints it instantly.
+    // Only the metric's newest load writes (see [_latestLoadFor]),
+    // and the cache's own session/token fences (VERA-WSNAP
+    // revision) drop writes from dead sessions and superseded
+    // loads across card States.
+    //
+    // VERA-WSNAP revision — an empty result never replaces a
+    // painted week and is never cached over one: a refresh that
+    // found HC unavailable returns the honest empty, but the
+    // week already painted (backed by the local store) is the
+    // better truth until a non-empty result lands.
+    final painted = _loaded;
+    final keepPainted =
+        data.isEmpty && painted != null && !painted.isEmpty;
+    if (!keepPainted && _latestLoadFor[metric] == generation) {
+      _cache.store(metric, data,
+          generation: cacheGeneration, loadToken: loadToken);
+    }
     if (!mounted || generation != _loadGeneration) return;
     _emptyTimer?.cancel();
-    _cache.store(metric, data);
+    // VERA-FENCE (Dec 9, 2026): the cache fence dropped this
+    // load's write because the session turned over mid-load;
+    // the card must not paint what the fence rejected. Fall
+    // back to whatever the live session's cache holds.
+    if (_cache.generation != cacheGeneration) {
+      setState(() {
+        _loaded = _cache.lookup(metric);
+        _loadInFlight = false;
+      });
+      return;
+    }
     setState(() {
-      _loaded = data;
+      if (!keepPainted) _loaded = data;
       _loadInFlight = false;
     });
   }
@@ -199,7 +306,7 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
   }
 
   void _selectMetric(SnapshotMetric m) {
-    final cached = widget.loadData == null ? null : _cache.lookup(m);
+    final cached = _paintableNow(m);
     setState(() {
       _selected = m;
       _selectedPoint = null; // native resets the tapped point on switch

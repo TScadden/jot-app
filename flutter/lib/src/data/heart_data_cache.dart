@@ -102,6 +102,14 @@ class HeartDataCache {
   String? _ownerEmail;
   String? get ownerEmail => _ownerEmail;
 
+  /// VERA-COLDOPEN2 revision (Dec 9, 2026): the REQUIRED
+  /// owner, mirroring HealthHistoryStore — set by
+  /// [bindToAccount] and [clearIfOwnerMismatch], consulted
+  /// by every warm, so an unbound warm can never adopt a
+  /// different account's cached day once an account is
+  /// known. Cleared by [clear].
+  String? _requiredOwner;
+
   static String? _normalizeEmail(String? email) {
     final e = email?.trim().toLowerCase();
     return (e == null || e.isEmpty) ? null : e;
@@ -109,7 +117,10 @@ class HeartDataCache {
 
   void bindToAccount(String? email) {
     final normalized = _normalizeEmail(email);
-    if (normalized != null) _ownerEmail = normalized;
+    if (normalized != null) {
+      _ownerEmail = normalized;
+      _requiredOwner = normalized;
+    }
   }
 
   /// Ownership enforcement — same contract as HomeDataCache: a cache
@@ -118,14 +129,24 @@ class HeartDataCache {
   Future<bool> clearIfOwnerMismatch(String? email) async {
     final expected = _normalizeEmail(email);
     if (expected == null) return false;
+    _requiredOwner = expected;
     final hasData = _byDate.isNotEmpty;
     if (_ownerEmail == expected) return false;
     if (_ownerEmail == null && !hasData) {
       _ownerEmail = expected;
       return false;
     }
-    await clear();
+    // VERA-OWNERATOMIC A2 (Dec 10, 2026): a claim wipe is not
+    // a logout. [clear] nulls the requirement; re-assert it
+    // (and the owner) right after clear()'s synchronous reset —
+    // before its disk delete is awaited. This cache has no
+    // warmed latch, so without the requirement a later
+    // unbound warm would re-adopt a foreign blob whose delete
+    // failed.
+    final wipe = clear();
+    _requiredOwner = expected;
     _ownerEmail = expected;
+    await wipe;
     return true;
   }
 
@@ -168,8 +189,17 @@ class HeartDataCache {
   /// re-stamped. This guard lives here, not only in callers, so
   /// every apply caller is protected. A clean empty apply on a date
   /// with nothing (or only an empty series) cached is unchanged.
+  ///
+  /// [mergeOverCached] (Dec 8, 2026) extends that protection to
+  /// NON-empty partial overwrites: the stored series becomes the
+  /// per-timestamp union of the cached and incoming series, so a
+  /// thinner partial can never replace a fuller cached series.
+  /// The Heart screen passes it for today's terminal apply only.
   HeartDayData apply(String dateStr, List<HrSample> raw,
-      {DateTime? now, String? ownerEmail, bool succeeded = true}) {
+      {DateTime? now,
+      String? ownerEmail,
+      bool succeeded = true,
+      bool mergeOverCached = false}) {
     final valid = validHrSamples(raw);
     final cachedSeries = _byDate[dateStr];
     if (valid.isEmpty && cachedSeries != null && cachedSeries.isNotEmpty) {
@@ -184,12 +214,34 @@ class HeartDataCache {
       // in the cache, not in callers remembering to skip persist().
       return HeartDayData.fromSamples(valid);
     }
-    _byDate[dateStr] = valid;
+    // Heart today-truncation fix (Dec 8, 2026) — union-merge
+    // applies: with [mergeOverCached] the stored series is the
+    // per-timestamp union of the cached series and the incoming
+    // one, the incoming sample winning per timestamp — the same
+    // merge the Heart screen's progress path and the day-series
+    // store's mergeDay already perform. The B-01 guard above
+    // refuses only EMPTY overwrites; tonight a NON-empty
+    // slice-0 partial replaced a fuller cached today wholesale
+    // and the screen rendered the subset as the day. The
+    // screen's terminal apply passes this for today only;
+    // every other caller keeps replace semantics (Home's
+    // write-through applies clean — complete — reads, where
+    // replace is the correct verdict).
+    var stored = valid;
+    if (mergeOverCached && cachedSeries != null && cachedSeries.isNotEmpty) {
+      final byTime = <int, HrSample>{
+        for (final s in cachedSeries) s.timeMs: s,
+        for (final s in valid) s.timeMs: s,
+      };
+      stored = byTime.values.toList()
+        ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
+    }
+    _byDate[dateStr] = stored;
     _diskDateStr = dateStr;
     _lastSyncAt = now ?? DateTime.now();
     _fetchedAtByDate[dateStr] = _lastSyncAt!;
     bindToAccount(ownerEmail);
-    return HeartDayData.fromSamples(valid);
+    return HeartDayData.fromSamples(stored);
   }
 
   /// Persists the most recently applied date's series + sync time.
@@ -228,7 +280,7 @@ class HeartDataCache {
     } catch (_) {
       return;
     }
-    final expected = _normalizeEmail(currentEmail);
+    final expected = _normalizeEmail(currentEmail) ?? _requiredOwner;
     if (expected != null) {
       final rawOwner = map['ownerEmail'];
       final blobOwner = rawOwner is String ? _normalizeEmail(rawOwner) : null;
@@ -274,6 +326,7 @@ class HeartDataCache {
   /// Wipes memory + disk (logout / account-deletion hook). Never throws.
   Future<void> clear() async {
     _resetMemory();
+    _requiredOwner = null;
     try {
       await _delete(storageKey);
     } catch (_) {}

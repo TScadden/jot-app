@@ -2838,7 +2838,7 @@ void main() {
       final store = FakeSessionStore()
         ..token = 'fake-access'
         ..refreshToken = 'fake-refresh'
-        ..email = 'a@x.com';
+        ..email = 'b@x.com';
       await tester.pumpWidget(MaterialApp(
         home: AppFlow(
           authApi: AuthApiClient(
@@ -2862,9 +2862,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 550));
       await tester.pump();
       expect(find.byType(HomeScreen), findsOneWidget);
-      // The seeded subtitle belongs to the cached blob; the card's
-      // own session-email read cannot produce it in this harness,
-      // and the account-bound snapshot rule refuses it regardless.
+      // Home knows the active account before the first frame. The
+      // previous account's cached subtitle must stay hidden.
       expect(find.text('1 item remaining'), findsNothing);
 
       // The backend wrapper clears the session store BEFORE firing
