@@ -146,3 +146,25 @@ internal fun permissionRequestExpired(inFlight: Boolean, launchedAtMs: Long, now
  * with launches) may clear the outstanding attempt's state or be acted on.
  */
 internal fun permissionRequestsSettled(launches: Int, results: Int): Boolean = results >= launches
+
+/**
+ * Whether a delivered permission result settles the outstanding attempt at this
+ * trigger. A delivery settles immediately only when it balances the books; a
+ * delivery against a newer outstanding attempt is ambiguous (it may be the newer
+ * attempt's own result after an older one was lost), so it is deferred: at resume
+ * or expiry, any pending result settles, because by then the current attempt's
+ * dialog has left the front and the outcome is attributable to it. Settling
+ * derives the outcome from the live grant state, never from the delivered value,
+ * so an ambiguous delivery can neither clear a newer attempt's watchdog early
+ * nor substitute its content.
+ */
+internal fun permissionResultSettles(
+    triggerIsDelivery: Boolean,
+    launches: Int,
+    results: Int,
+    resultPending: Boolean,
+): Boolean = if (triggerIsDelivery) {
+    resultPending && permissionRequestsSettled(launches, results)
+} else {
+    resultPending
+}

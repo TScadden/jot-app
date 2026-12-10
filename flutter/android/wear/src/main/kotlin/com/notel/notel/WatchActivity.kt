@@ -80,6 +80,7 @@ class WatchActivity : ComponentActivity() {
     private var permissionDenied by mutableStateOf(false)
     private var permissionLaunches = 0
     private var permissionResults = 0
+    private var permissionResultPending = false
     private var permissionRequestInFlight = false
     private var permissionRequestLaunchedAtMs = 0L
     private var permissionRecoveryAttemptedThisOpen = false
@@ -92,23 +93,26 @@ class WatchActivity : ComponentActivity() {
     private var dataReadId = 0L
     private var heartRateCallback: MeasureCallback? = null
 
-    private val requestBodySensors = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+    private val requestBodySensors = registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
         permissionResults++
-        if (!permissionRequestsSettled(permissionLaunches, permissionResults)) {
-            // A stale delivery against a newer outstanding attempt: counted, otherwise
-            // ignored. The outstanding attempt keeps its watchdog and its own result
-            // will carry the current truth when it balances the books.
-            return@registerForActivityResult
+        permissionResultPending = true
+        if (permissionResultSettles(triggerIsDelivery = true, permissionLaunches, permissionResults, permissionResultPending)) {
+            settlePermissionResult()
         }
+    }
+
+    private fun settlePermissionResult() {
+        permissionResultPending = false
+        permissionResults = permissionLaunches   // retire any deficit: lost results are superseded
         permissionRecoveryCheck?.let { clockHandler.removeCallbacks(it) }
         permissionRecoveryCheck = null
         permissionRequestLaunchedAtMs = 0L
         permissionRequestInFlight = false
-        if (it) {
+        if (hasBodySensorsPermission()) {
             permissionDenied = false
             if (dataListener != null) startHeartRate()
         } else {
-            // Denied with rationale still REQUEST_PROMPT: caption stays off, the next open prompts again.
+            // Denied: caption only if the live state is the terminal mapping outcome.
             permissionDenied = settingsCaptionAction() == HeartRatePermissionAction.SHOW_SETTINGS_CAPTION
         }
     }
@@ -143,6 +147,9 @@ class WatchActivity : ComponentActivity() {
     }
 
     override fun onResume() {
+        if (permissionResultSettles(triggerIsDelivery = false, permissionLaunches, permissionResults, permissionResultPending)) {
+            settlePermissionResult()
+        }
         expireStalePermissionRequest()
         super.onResume()
         val listener = object : DataClient.OnDataChangedListener {
@@ -263,6 +270,11 @@ class WatchActivity : ComponentActivity() {
         if (generation != permissionRequestGeneration) return
         if (!permissionRequestExpired(permissionRequestInFlight, permissionRequestLaunchedAtMs, SystemClock.uptimeMillis())) return
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+
+        if (permissionResultSettles(triggerIsDelivery = false, permissionLaunches, permissionResults, permissionResultPending)) {
+            settlePermissionResult()
+            return
+        }
 
         permissionRequestInFlight = false
         permissionRequestLaunchedAtMs = 0L
