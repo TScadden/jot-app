@@ -471,7 +471,7 @@ jobs:
           # injected above into flutter/android/gradle.properties are
           # project properties for the whole android build, :wear
           # included, and wear/build.gradle.kts fails closed without
-          # them). Wear version stays code 1100259 / name 1.0 by design.
+          # them). Wear version stays code 1100261 / name 1.0 by design.
           ./gradlew :wear:bundleRelease
 
       - name: Verify Wear AAB (package, version, watch feature, fingerprint)
@@ -525,7 +525,7 @@ jobs:
           WVC="$($BT dump manifest --bundle="$WEAR_AAB_PATH" --xpath="/manifest/@android:versionCode" | tr -d '[:space:]')"
           WVN="$($BT dump manifest --bundle="$WEAR_AAB_PATH" --xpath="/manifest/@android:versionName" | tr -d '[:space:]')"
           check "package" "$WPKG" "$PACKAGE_NAME"
-          check "versionCode" "$WVC" "1100259"
+          check "versionCode" "$WVC" "1100261"
           check "versionName" "$WVN" "1.0"
           if grep -q 'android.hardware.type.watch' "$RUNNER_TEMP/wear-manifest.xml"; then
             echo "PASS: wear watch feature present"
