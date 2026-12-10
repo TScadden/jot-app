@@ -110,3 +110,23 @@ internal fun heartRatePermissionAction(
     !requestedBefore || shouldShowRationale -> HeartRatePermissionAction.REQUEST_PROMPT
     else -> HeartRatePermissionAction.SHOW_SETTINGS_CAPTION
 }
+
+/**
+ * Whether the recorded requested-before flag proves the user has actually decided. The
+ * shipped build wrote the legacy flag BEFORE launching, including launches whose dialog
+ * never appeared and which resolved with no user decision and no rationale, so the flag
+ * alone proves nothing. It becomes proof once this flow has received a result for a
+ * request it launched ([resultDelivered]).
+ */
+internal fun heartRateRequestedBefore(recordedRequested: Boolean, resultDelivered: Boolean): Boolean =
+    recordedRequested && resultDelivered
+
+internal const val PERMISSION_REQUEST_TIMEOUT_MS = 30_000L
+
+/**
+ * A permission request whose result has not arrived within
+ * [PERMISSION_REQUEST_TIMEOUT_MS] is treated as undelivered: the pending state must not
+ * wedge the flow for the life of the activity.
+ */
+internal fun permissionRequestExpired(inFlight: Boolean, launchedAtMs: Long, nowMs: Long): Boolean =
+    inFlight && launchedAtMs > 0L && nowMs - launchedAtMs >= PERMISSION_REQUEST_TIMEOUT_MS
