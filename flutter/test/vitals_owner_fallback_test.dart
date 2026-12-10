@@ -12,6 +12,14 @@
 //      failed live sleep → no sleep.
 //  (g) control: an UNOWNED store with today's row still fills
 //      a failed live read for a resolved-null session.
+//  (h) known session B, store bound to A, failed live sleep →
+//      no sleep (foreign owner; VP-V4's sink, standalone).
+//  (i) same-owner session (case/space-normalized) still gets
+//      the fallback on a failed read (VP-V3 with identity).
+//  (j) same-owner session, wedged sleep read → the fallback at
+//      the read bound (VP-V2 with identity).
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/hc_availability.dart';
@@ -47,6 +55,7 @@ String _today() {
 }
 
 const _a = 'a@example.test';
+const _b = 'b@example.test';
 const _channel =
     MethodChannel('com.notel.notel.playground.flutter/health_connect');
 
@@ -142,5 +151,53 @@ void main() {
     _mockFailedSleep();
     final v = await _repo().loadTodayVitals(snapshot: _snap());
     expect(v.sleepMinutes, 446);
+  });
+
+  testWidgets('(h) known session B: a store bound to A never fills the '
+      'failed sleep read', (tester) async {
+    await _store(_a, 420);
+    _mockFailedSleep();
+    final v =
+        await _repo().loadTodayVitals(snapshot: _snap(), sessionEmail: _b);
+    expect(v.sleepMinutes, isNull,
+        reason: "A's sleep reached B's vitals through the fallback");
+  });
+
+  testWidgets('(i) same-owner session still gets the fallback on a failed '
+      'read', (tester) async {
+    await _store(_b, 446);
+    _mockFailedSleep();
+    final v = await _repo()
+        .loadTodayVitals(snapshot: _snap(), sessionEmail: ' B@Example.test ');
+    expect(v.sleepMinutes, 446);
+  });
+
+  testWidgets('(j) same-owner session: a wedged sleep read falls back at '
+      'the read bound', (tester) async {
+    await _store(_b, 446);
+    final wedged = Completer<Object?>();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_channel, (call) async {
+      switch (call.method) {
+        case 'readHeartRateSamples':
+          return <Object>[];
+        case 'readActiveCalories':
+          return 210;
+        case 'readSleepMinutes':
+          return wedged.future;
+        default:
+          return null;
+      }
+    });
+    TodayVitals? v;
+    unawaited(_repo()
+        .loadTodayVitals(snapshot: _snap(), sessionEmail: _b)
+        .then((x) => v = x));
+    await tester
+        .pump(HealthConnectService.readTimeout - const Duration(seconds: 1));
+    expect(v, isNull);
+    await tester.pump(const Duration(seconds: 2));
+    expect(v, isNotNull);
+    expect(v!.sleepMinutes, 446);
   });
 }

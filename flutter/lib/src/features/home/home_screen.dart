@@ -2707,7 +2707,10 @@ class _HomeScreenState extends State<HomeScreen>
     // off this same snapshot (no second probe, no global
     // verdict): a missing or wedged permission degrades only its
     // own type in the strip.
-    final vitals = await _healthRepo.loadTodayVitals(snapshot: snapshot);
+    // VERA-OWNERATOMIC V2 — the session account owner-qualifies
+    // the repository's history-store sleep fallback.
+    final vitals = await _healthRepo.loadTodayVitals(
+        snapshot: snapshot, sessionEmail: widget.email);
     // §3.2 — Home's wedged state: the snapshot's stale-wedged
     // probe evidence, or this load's own core-read wedge
     // evidence.
