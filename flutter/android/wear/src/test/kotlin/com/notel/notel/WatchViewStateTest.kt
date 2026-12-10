@@ -273,13 +273,13 @@ class WatchViewStateTest {
         assertTrue(
             permissionResultSettles(
                 triggerIsDelivery = true, launches = 1, results = 1, resultPending = true,
-                deliveredAtMs = 0L, attemptStoppedAtMs = 0L,
+                deliveredAtMs = 0L, launchedAtMs = 500L, attemptStoppedAtMs = 0L,
             ),
         )
         assertTrue(
             permissionResultSettles(
                 triggerIsDelivery = true, launches = 2, results = 2, resultPending = true,
-                deliveredAtMs = 0L, attemptStoppedAtMs = 0L,
+                deliveredAtMs = 0L, launchedAtMs = 500L, attemptStoppedAtMs = 0L,
             ),
         )
     }
@@ -289,7 +289,7 @@ class WatchViewStateTest {
         assertFalse(
             permissionResultSettles(
                 triggerIsDelivery = true, launches = 2, results = 1, resultPending = true,
-                deliveredAtMs = 0L, attemptStoppedAtMs = 0L,
+                deliveredAtMs = 0L, launchedAtMs = 500L, attemptStoppedAtMs = 0L,
             ),
         )
     }
@@ -300,13 +300,13 @@ class WatchViewStateTest {
         assertTrue(
             permissionResultSettles(
                 triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
-                deliveredAtMs = 2_000L, attemptStoppedAtMs = 1_000L,
+                deliveredAtMs = 2_000L, launchedAtMs = 500L, attemptStoppedAtMs = 1_000L,
             ),
         )
         assertTrue(
             permissionResultSettles(
                 triggerIsDelivery = false, launches = 3, results = 1, resultPending = true,
-                deliveredAtMs = 2_000L, attemptStoppedAtMs = 1_000L,
+                deliveredAtMs = 2_000L, launchedAtMs = 500L, attemptStoppedAtMs = 1_000L,
             ),
         )
     }
@@ -316,13 +316,13 @@ class WatchViewStateTest {
         assertFalse(
             permissionResultSettles(
                 triggerIsDelivery = false, launches = 1, results = 0, resultPending = false,
-                deliveredAtMs = 2_000L, attemptStoppedAtMs = 1_000L,
+                deliveredAtMs = 2_000L, launchedAtMs = 500L, attemptStoppedAtMs = 1_000L,
             ),
         )
         assertFalse(
             permissionResultSettles(
                 triggerIsDelivery = true, launches = 1, results = 1, resultPending = false,
-                deliveredAtMs = 2_000L, attemptStoppedAtMs = 1_000L,
+                deliveredAtMs = 2_000L, launchedAtMs = 500L, attemptStoppedAtMs = 1_000L,
             ),
         )
     }
@@ -335,7 +335,7 @@ class WatchViewStateTest {
         assertFalse(
             permissionResultSettles(
                 triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
-                deliveredAtMs = 900L, attemptStoppedAtMs = 1_000L,
+                deliveredAtMs = 900L, launchedAtMs = 500L, attemptStoppedAtMs = 1_000L,
             ),
         )
     }
@@ -345,7 +345,7 @@ class WatchViewStateTest {
         assertTrue(
             permissionResultSettles(
                 triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
-                deliveredAtMs = 1_500L, attemptStoppedAtMs = 1_000L,
+                deliveredAtMs = 1_500L, launchedAtMs = 500L, attemptStoppedAtMs = 1_000L,
             ),
         )
     }
@@ -355,23 +355,50 @@ class WatchViewStateTest {
         assertTrue(
             permissionResultSettles(
                 triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
-                deliveredAtMs = 1_000L, attemptStoppedAtMs = 1_000L,
+                deliveredAtMs = 1_000L, launchedAtMs = 500L, attemptStoppedAtMs = 1_000L,
             ),
         )
     }
 
     @Test
-    fun `W13 missing watermarks never attribute`() {
+    fun `W13 a missing delivery stamp never attributes`() {
         assertFalse(
             permissionResultSettles(
                 triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
-                deliveredAtMs = 0L, attemptStoppedAtMs = 1_000L,
+                deliveredAtMs = 0L, launchedAtMs = 500L, attemptStoppedAtMs = 1_000L,
             ),
         )
+    }
+
+    @Test
+    fun `W14 a no-dialog terminal result settles at resume`() {
+        // The OS answers a terminal (USER_FIXED) request without a dialog, so the
+        // activity never stops for the attempt: the genuine result arrives after
+        // the launch with the stop watermark still zero.
+        assertTrue(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
+                deliveredAtMs = 2_000L, launchedAtMs = 1_500L, attemptStoppedAtMs = 0L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W14 a result delivered before the current launch never settles`() {
         assertFalse(
             permissionResultSettles(
                 triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
-                deliveredAtMs = 1_500L, attemptStoppedAtMs = 0L,
+                deliveredAtMs = 1_200L, launchedAtMs = 1_500L, attemptStoppedAtMs = 0L,
+            ),
+        )
+    }
+
+    @Test
+    fun `W14 a pre-stop delivery stays rejected after the current launch`() {
+        assertFalse(
+            permissionResultSettles(
+                triggerIsDelivery = false, launches = 2, results = 1, resultPending = true,
+                deliveredAtMs = 1_800L, launchedAtMs = 1_500L, attemptStoppedAtMs = 2_000L,
             ),
         )
     }
