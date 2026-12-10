@@ -1046,8 +1046,16 @@ class HealthHistoryStore {
       _ownerEmail = expected;
       return false;
     }
-    await clear();
+    // VERA-OWNERATOMIC A2 (Dec 10, 2026): a claim wipe is not
+    // a logout. [clear] nulls the requirement; re-assert it
+    // (and the owner) right after clear()'s synchronous reset —
+    // before its disk delete is awaited — so no warm deciding
+    // during or after the wipe (a failed delete leaves the
+    // foreign blob on disk) can adopt it unrequired.
+    final wipe = clear();
+    _requiredOwner = expected;
     _ownerEmail = expected;
+    await wipe;
     return true;
   }
 
@@ -1077,9 +1085,24 @@ class HealthHistoryStore {
   /// unwarmed, binds nothing, and [persist] stays gated off — so a
   /// transient failure can never be mistaken for an empty blob and
   /// overwritten. The next [_ensureWarmed] retries the read.
+  ///
+  /// VERA-OWNERATOMIC A1 (Dec 10, 2026): a BOUND call
+  /// ([currentEmail] non-null) sets the required owner
+  /// synchronously, before it starts or joins a warm, so an
+  /// in-flight warm it joins decides against that account at
+  /// its decision time (one shared read, nothing foreign
+  /// adopted). A bound joiner then re-decides once the joined
+  /// warm completes, covering a warm that had already decided
+  /// before the join; the barrier never drops a bound
+  /// caller's owner.
   Future<void> warmFromDisk({String? currentEmail}) {
+    final bound = _normalizeEmail(currentEmail);
+    if (bound != null) _requiredOwner = bound;
     final inFlight = _warmInFlight;
-    if (inFlight != null) return inFlight;
+    if (inFlight != null) {
+      if (bound == null) return inFlight;
+      return _joinBound(inFlight, bound);
+    }
     late final Future<void> future;
     future = _warmFromDiskImpl(currentEmail: currentEmail)
         .whenComplete(() {
@@ -1087,6 +1110,14 @@ class HealthHistoryStore {
     });
     _warmInFlight = future;
     return future;
+  }
+
+  Future<void> _joinBound(Future<void> inFlight, String bound) async {
+    await inFlight;
+    // A failed shared read leaves the store unwarmed with the
+    // requirement set; the next warm decides against it, so
+    // only a completed warm needs re-deciding (no extra read).
+    if (_warmed) await clearIfOwnerMismatch(bound);
   }
 
   Future<void> _warmFromDiskImpl({String? currentEmail}) async {

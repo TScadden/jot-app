@@ -136,8 +136,17 @@ class HeartDataCache {
       _ownerEmail = expected;
       return false;
     }
-    await clear();
+    // VERA-OWNERATOMIC A2 (Dec 10, 2026): a claim wipe is not
+    // a logout. [clear] nulls the requirement; re-assert it
+    // (and the owner) right after clear()'s synchronous reset —
+    // before its disk delete is awaited. This cache has no
+    // warmed latch, so without the requirement a later
+    // unbound warm would re-adopt a foreign blob whose delete
+    // failed.
+    final wipe = clear();
+    _requiredOwner = expected;
     _ownerEmail = expected;
+    await wipe;
     return true;
   }
 
