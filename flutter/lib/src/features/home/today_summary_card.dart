@@ -549,6 +549,19 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
   Future<void> _openSheet() async {
     if (_sheetOpen) return;
     _sheetOpen = true;
+    // Reconcile against writes made OUTSIDE this card (Dec 10,
+    // 2026 founder report): the plan is otherwise computed only
+    // at mount and after this card's own plan-row actions, so an
+    // archive on the Medications screen (or a Habits-screen edit)
+    // never reached the sheet — the founder archived a medication
+    // and it stayed in Today's Plan, count included, until a
+    // restart. Fire the same reconciling reload the action-chain
+    // drain uses; when it lands, the sheet rebuilds off the
+    // card's setState via [_sheetTick]. Cheap when nothing
+    // changed: the reload's pull is served from the epoch+TTL
+    // cache, and only an actual profile push (which moves the
+    // epoch) costs a refetch.
+    unawaited(_load(includeTrends: false));
     // Analytics (Nov 28, 2026): the Daily Summary sheet opens —
     // this is the sheet's ONLY open path (card tap and the
     // notification-tap signal both delegate here).
