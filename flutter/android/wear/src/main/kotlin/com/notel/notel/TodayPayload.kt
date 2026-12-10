@@ -97,7 +97,7 @@ internal data class HeartRateState(val text: String, val permissionDenied: Boole
 internal enum class HeartRatePermissionAction { LIVE, REQUEST_PROMPT, SHOW_SETTINGS_CAPTION }
 
 /**
- * BODY_SENSORS flow: prompt unless the system has stopped offering the dialog. A prior request only
+ * Heart-rate permission flow: prompt unless the system has stopped offering the dialog. A prior request only
  * becomes terminal (Settings caption) once the system reports no rationale, i.e. the user denied twice
  * or chose "don't ask again".
  */
@@ -172,3 +172,29 @@ internal fun permissionResultSettles(
     resultPending && deliveredAtMs > 0L && deliveredAtMs >= launchedAtMs &&
         (attemptStoppedAtMs == 0L || deliveredAtMs >= attemptStoppedAtMs)
 }
+
+internal const val HEART_RATE_PERMISSION_BODY_SENSORS = "android.permission.BODY_SENSORS"
+internal const val HEART_RATE_PERMISSION_READ_HEART_RATE = "android.permission.health.READ_HEART_RATE"
+
+/**
+ * The runtime permission that gates heart rate on a device at [sdkInt]. Android 16 (API 36)
+ * replaced BODY_SENSORS with the granular health permission for apps targeting 36, and Health
+ * Services' HEART_RATE_BPM requires READ_HEART_RATE there; on API 35 and below BODY_SENSORS
+ * remains the gate. (Android 16 behavior changes; Health Services "Declare appropriate
+ * permissions" migration steps.)
+ */
+internal fun heartRatePermissionForSdk(sdkInt: Int): String =
+    if (sdkInt >= 36) HEART_RATE_PERMISSION_READ_HEART_RATE else HEART_RATE_PERMISSION_BODY_SENSORS
+
+/**
+ * SharedPreferences key recording that [permission] has been requested. Tracked per permission:
+ * a legacy BODY_SENSORS attempt (which on API 36 could resolve without any dialog ever being
+ * presented) must not mark READ_HEART_RATE as requested, or the state mapping would open on
+ * the Settings caption and never present the new permission's dialog.
+ */
+internal fun heartRateRequestedKey(permission: String): String =
+    if (permission == HEART_RATE_PERMISSION_READ_HEART_RATE) {
+        "requested_read_heart_rate"
+    } else {
+        "requested_body_sensors"
+    }
