@@ -81,7 +81,7 @@
 	<key>NSHealthShareUsageDescription</key>
 	<string>Tabs reads your heart rate, resting heart rate, heart rate variability, sleep, steps, and energy from Apple Health so it can show your own daily values together, calculate your Daily Score and Sleep Need from your own recent history, and let you log how you feel alongside them. Tabs reads this data only. It does not write health data to Apple Health.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Tabs uses the camera only when you tap Scan medication, to read a medication's barcode or take a photo of its label so the name and dose can be filled in for you to confirm. Label photos are read on your device and are not uploaded or kept; for a barcode, only the barcode number is sent to look up the medication.</string>
+	<string>Tabs uses the camera only when you tap Scan medication, to read a barcode or photograph a medication label so the name and dose can be filled in for you to confirm. Label photos are read on your device, not uploaded or kept. For a barcode, only the number is sent to look up the medication.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Tabs adds an image to your photo library only when you choose Save Image from the share sheet for a badge or streak card you are sharing. Tabs does not read your photos.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
