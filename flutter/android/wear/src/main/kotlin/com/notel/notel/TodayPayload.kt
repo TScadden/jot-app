@@ -149,14 +149,14 @@ internal fun permissionRequestsSettled(launches: Int, results: Int): Boolean = r
 
 /**
  * Whether a delivered permission result settles the outstanding attempt at this
- * trigger. A delivery settles immediately only when it balances the books; a
- * delivery against a newer outstanding attempt is ambiguous (it may be the newer
- * attempt's own result after an older one was lost), so it is deferred: at resume
- * or expiry, a pending result must also be attributable to the current attempt:
- * delivered at or after its stop watermark. A predecessor's late delivery lands
- * before that watermark and cannot settle, cancel the watchdog, or produce a
- * caption for an attempt whose own result never arrived. Settling derives the
- * outcome from the live grant state, never from the delivered value.
+ * trigger. A balancing delivery settles immediately. A pending result is attributable
+ * to the current attempt when delivered at or after its launch and either the attempt
+ * never stopped the activity (a terminal request is answered without a dialog, so no
+ * stop watermark exists) or the delivery is at or after the stop watermark. An
+ * attributable result can settle while resumed, at resume, or at expiry. A predecessor's
+ * late delivery lands before the stop watermark and cannot settle, cancel the watchdog,
+ * or produce a caption for an attempt whose own result never arrived. Settling derives
+ * the outcome from the live grant state, never from the delivered value.
  */
 internal fun permissionResultSettles(
     triggerIsDelivery: Boolean,
@@ -164,10 +164,11 @@ internal fun permissionResultSettles(
     results: Int,
     resultPending: Boolean,
     deliveredAtMs: Long,
+    launchedAtMs: Long,
     attemptStoppedAtMs: Long,
 ): Boolean = if (triggerIsDelivery) {
     resultPending && permissionRequestsSettled(launches, results)
 } else {
-    resultPending && deliveredAtMs > 0L && attemptStoppedAtMs > 0L &&
-        deliveredAtMs >= attemptStoppedAtMs
+    resultPending && deliveredAtMs > 0L && deliveredAtMs >= launchedAtMs &&
+        (attemptStoppedAtMs == 0L || deliveredAtMs >= attemptStoppedAtMs)
 }

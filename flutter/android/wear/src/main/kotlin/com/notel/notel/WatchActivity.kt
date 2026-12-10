@@ -99,15 +99,26 @@ class WatchActivity : ComponentActivity() {
         permissionResults++
         permissionResultPending = true
         permissionResultDeliveredAtMs = SystemClock.uptimeMillis()
-        if (permissionResultSettles(
-                triggerIsDelivery = true,
+        val delivered = permissionResultSettles(
+            triggerIsDelivery = true,
+            permissionLaunches,
+            permissionResults,
+            permissionResultPending,
+            deliveredAtMs = permissionResultDeliveredAtMs,
+            launchedAtMs = permissionRequestLaunchedAtMs,
+            attemptStoppedAtMs = permissionAttemptStoppedAtMs,
+        )
+        val attributableWhileResumed = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            permissionResultSettles(
+                triggerIsDelivery = false,
                 permissionLaunches,
                 permissionResults,
                 permissionResultPending,
                 deliveredAtMs = permissionResultDeliveredAtMs,
+                launchedAtMs = permissionRequestLaunchedAtMs,
                 attemptStoppedAtMs = permissionAttemptStoppedAtMs,
             )
-        ) {
+        if (delivered || attributableWhileResumed) {
             settlePermissionResult()
         }
     }
@@ -166,6 +177,7 @@ class WatchActivity : ComponentActivity() {
                 permissionResults,
                 permissionResultPending,
                 deliveredAtMs = permissionResultDeliveredAtMs,
+                launchedAtMs = permissionRequestLaunchedAtMs,
                 attemptStoppedAtMs = permissionAttemptStoppedAtMs,
             )
         ) {
@@ -302,6 +314,7 @@ class WatchActivity : ComponentActivity() {
                 permissionResults,
                 permissionResultPending,
                 deliveredAtMs = permissionResultDeliveredAtMs,
+                launchedAtMs = permissionRequestLaunchedAtMs,
                 attemptStoppedAtMs = permissionAttemptStoppedAtMs,
             )
         ) {
