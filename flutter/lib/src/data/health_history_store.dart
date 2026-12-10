@@ -905,12 +905,33 @@ class HealthHistoryStore {
   /// pre-clear write always lands before the delete.
   Future<void> _diskChain = Future<void>.value();
 
+  /// Ops submitted to [_diskChain] that have not finished yet.
+  int _diskOpsPending = 0;
+
   Future<void> _chainDisk(Future<void> Function() op) {
-    final run = _diskChain.then((_) async {
+    Future<void> body() async {
       try {
         await op();
-      } catch (_) {}
-    });
+      } catch (_) {
+      } finally {
+        _diskOpsPending--;
+      }
+    }
+
+    // CI regressions fix (Dec 10, 2026): an IDLE chain starts the
+    // op from a fresh microtask in the CALLER's zone instead of
+    // hanging it off the retained, already-completed tail future.
+    // A completed future delivers its listeners through the zone
+    // it was created in, so a tail left behind by an earlier zone
+    // (a previous widget test's fake clock, or setUp's real zone
+    // seen from inside one) parked every later write and delete
+    // forever. Ordering is unchanged: an op submitted while any
+    // op is pending still waits behind it, in submission order;
+    // an idle start runs one microtask later, as before.
+    final run = _diskOpsPending == 0
+        ? Future<void>.microtask(body)
+        : _diskChain.then((_) => body());
+    _diskOpsPending++;
     _diskChain = run;
     return run;
   }
