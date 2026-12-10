@@ -99,16 +99,30 @@ Future<_Disk> _store(String? owner, int sleep) async {
   return disk;
 }
 
+void _testVitals(
+  String description,
+  Future<void> Function(WidgetTester) body,
+) {
+  testWidgets(description, (tester) async {
+    try {
+      await body(tester);
+    } finally {
+      // Capture can enqueue history writes while the widget clock is active.
+      // Drain the store's disk chain before leaving that clock.
+      await HealthHistoryStore.instance.clear();
+    }
+  });
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  tearDown(() async {
+  tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_channel, null);
-    await HealthHistoryStore.instance.clear();
   });
 
-  testWidgets('(e) resolved-null session: a standing unbound adoption of '
+  _testVitals('(e) resolved-null session: a standing unbound adoption of '
       'A\'s blob never fills the failed sleep read', (tester) async {
     final disk = await _store(_a, 420);
     final store = HealthHistoryStore.instance;
@@ -131,7 +145,7 @@ void main() {
     expect(v.activeCalories, 210);
   });
 
-  testWidgets('(f) resolved-null session: a store bound to A never fills '
+  _testVitals('(f) resolved-null session: a store bound to A never fills '
       'the failed sleep read', (tester) async {
     await _store(_a, 420);
     expect(HealthHistoryStore.instance.ownerEmail, _a);
@@ -142,7 +156,7 @@ void main() {
             'to a resolved-null session');
   });
 
-  testWidgets('(g) control: an unowned store still fills a failed sleep '
+  _testVitals('(g) control: an unowned store still fills a failed sleep '
       'read (standing H1-04 contract)', (tester) async {
     await _store(null, 446);
     expect(HealthHistoryStore.instance.ownerEmail, isNull);
@@ -151,7 +165,7 @@ void main() {
     expect(v.sleepMinutes, 446);
   });
 
-  testWidgets('(h) known session B: a store bound to A never fills the '
+  _testVitals('(h) known session B: a store bound to A never fills the '
       'failed sleep read', (tester) async {
     await _store(_a, 420);
     _mockFailedSleep();
@@ -161,7 +175,7 @@ void main() {
         reason: "A's sleep reached B's vitals through the fallback");
   });
 
-  testWidgets('(i) same-owner session still gets the fallback on a failed '
+  _testVitals('(i) same-owner session still gets the fallback on a failed '
       'read', (tester) async {
     await _store(_b, 446);
     _mockFailedSleep();
@@ -170,7 +184,7 @@ void main() {
     expect(v.sleepMinutes, 446);
   });
 
-  testWidgets('(j) same-owner session: a wedged sleep read falls back at '
+  _testVitals('(j) same-owner session: a wedged sleep read falls back at '
       'the read bound', (tester) async {
     await _store(_b, 446);
     final wedged = Completer<Object?>();
