@@ -63,7 +63,8 @@ class _FailedStreakRepository extends HealthRepository {
   _FailedStreakRepository() : super();
 
   @override
-  Future<TodayVitals> loadTodayVitals({required HcAvailability snapshot}) async =>
+  Future<TodayVitals> loadTodayVitals(
+      {required HcAvailability snapshot, String? sessionEmail}) async =>
       const TodayVitals(
         heartRate: 75,
         activeCalories: 460,

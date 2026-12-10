@@ -142,8 +142,12 @@ class HealthRepository {
   /// not attempted keeps its null (the native empty state); the
   /// log count still comes from the backend when logged in.
   /// Never throws.
+  ///
+  /// [sessionEmail] is the session account the caller holds
+  /// (null when the session's account is unresolved). It
+  /// owner-qualifies the history-store sleep fallback below.
   Future<TodayVitals> loadTodayVitals(
-      {required HcAvailability snapshot}) async {
+      {required HcAvailability snapshot, String? sessionEmail}) async {
     // Round 60 — every source here is independent, so they run in
     // PARALLEL (measured at base: the log-count pull, then the HR,
     // calories, and sleep bridge reads ran one after another —
@@ -265,9 +269,27 @@ class HealthRepository {
       // or timed out, the store value fills the pill instead of
       // blanking it; a live value always wins. The zero rule
       // applies to the store value too (0 = failed read).
-      if (sleepMinutes == null) {
+      // VITALS scope revision (VERA-VITALS): the fallback
+      // answers an ATTEMPTED read only — when the sleep gate
+      // was closed the slot was prefilled null without any
+      // read, and serving the retained value there would
+      // present retained sleep with the sleep grant closed.
+      // VERA-OWNERATOMIC V2 (Dec 10, 2026): the fallback is
+      // owner-qualified exactly as Home's first-paint seed is —
+      // it serves only an unowned store (the standing H1-04
+      // contract) or one owned by the caller's session account.
+      // A store bound to a different account, or to any account
+      // when the session's account is unresolved, never fills
+      // the pill: a failed read must not copy another account's
+      // sleep into the strip and HomeDataCache.
+      if (sleepMinutes == null && sleepAttempt) {
+        final store = HealthHistoryStore.instance;
+        final storeOwner = store.ownerEmail;
+        final session = sessionEmail?.trim().toLowerCase();
+        final fallbackAllowed = storeOwner == null ||
+            (session != null && session.isNotEmpty && storeOwner == session);
         final stored =
-            HealthHistoryStore.instance.peekDay(today)?.sleepMinutes;
+            fallbackAllowed ? store.peekDay(today)?.sleepMinutes : null;
         if (stored != null && stored > 0) sleepMinutes = stored;
       }
     } catch (_) {

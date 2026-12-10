@@ -86,7 +86,7 @@ class _GatedVitalsRepo extends HealthRepository {
 
   @override
   Future<TodayVitals> loadTodayVitals(
-          {required HcAvailability snapshot}) =>
+          {required HcAvailability snapshot, String? sessionEmail}) =>
       vitalsGate.future;
 
   @override

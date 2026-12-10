@@ -2733,10 +2733,18 @@ class HealthConnectService {
 
   Future<double?> _readDouble(String method, Map<String, Object> args) async {
     try {
-      final v =
-          await _channel.invokeMethod<dynamic>(method, args);
+      // VITALS scope revision (Dec 9, 2026): the double scalar
+      // reads (respiratory rate, oxygen saturation, HRV) carry
+      // the same [readTimeout] bound as _readInt — an unbounded
+      // scalar read could hang its caller forever. A timeout
+      // degrades to the same honest null as a failed read.
+      final v = await _channel
+          .invokeMethod<dynamic>(method, args)
+          .timeout(readTimeout);
       if (v is num) return v.toDouble();
       if (v is String) return double.tryParse(v);
+      return null;
+    } on TimeoutException {
       return null;
     } on PlatformException catch (e) {
       _notePlatformError(e);
