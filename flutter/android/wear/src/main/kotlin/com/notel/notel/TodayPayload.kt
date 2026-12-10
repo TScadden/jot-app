@@ -55,6 +55,7 @@ internal data class WatchViewState(
 ) {
     val scoreText: String get() = score?.toString() ?: EMPTY_METRIC
     val spikesText: String get() = spikes?.toString() ?: EMPTY_METRIC
+    val scoreLabel: String get() = "Daily Score $scoreText"
 
     fun staleClock(now: ZonedDateTime): String? {
         val zone = generatedUtcOffsetMinutes?.let { ZoneOffset.ofTotalSeconds(it * 60) } ?: now.zone
@@ -79,6 +80,27 @@ internal data class WatchViewState(
             )
         }
     }
+}
+
+internal enum class WatchCaption { AS_OF, NOT_SYNCED_TODAY, PERMISSION_DENIED, NOTE_SAVED }
+
+// The caption lines under the vitals, in display order. The unpaired
+// resting face (NO_PAYLOAD) carries none: the "Open Tabs on your
+// phone" line was trimmed so that state shows the vitals only. Paired
+// states keep their ruled captions, and the transient permission and
+// note captions ride along in every payload state.
+internal fun faceCaptions(
+    state: WatchViewState,
+    heartRate: HeartRateState,
+    noteQueued: Boolean,
+): List<WatchCaption> = buildList {
+    when (state.status) {
+        PayloadStatus.STALE_TODAY -> add(WatchCaption.AS_OF)
+        PayloadStatus.WRONG_DAY -> add(WatchCaption.NOT_SYNCED_TODAY)
+        PayloadStatus.LIVE, PayloadStatus.NO_PAYLOAD -> Unit
+    }
+    if (heartRate.permissionDenied) add(WatchCaption.PERMISSION_DENIED)
+    if (noteQueued) add(WatchCaption.NOTE_SAVED)
 }
 
 internal fun ringSweepDegrees(score: Int?): Float? =
