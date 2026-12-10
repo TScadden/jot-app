@@ -278,14 +278,15 @@ void main() {
           find.byKey(const ValueKey('membership_compare_table')),
           findsOneWidget);
       expect(find.text('Compare'), findsOneWidget);
-      expect(find.text('Daily tracking, streaks & gems'), findsOneWidget);
-      // Dec 9, 2026 (founder): the compare table's rows are the
-      // verified six Premium gates + the both-tiers row; the
-      // feature tiles and the old unverified rows are gone (see
-      // paywall_tier_table_test.dart).
+      // Dec 9, 2026 (free-tier audit): the compare table's rows
+      // are the nine headline free pillars + ten Premium rows;
+      // the old combined both-tiers row and the feature tiles are
+      // gone (full row set pinned in paywall_tier_table_test.dart).
+      expect(find.text('Daily tracking'), findsOneWidget);
+      expect(find.text('Daily tracking, streaks & gems'), findsNothing);
       expect(find.text('AI Coach'), findsOneWidget);
       expect(find.text('Clinician report'), findsOneWidget);
-      expect(find.text('Progress reports'), findsNothing);
+      expect(find.text('Progress reports'), findsOneWidget);
       expect(find.text('AI Clinical Advocate'), findsNothing);
       expect(find.text('Smart Tiles & Trends'), findsNothing);
       expect(find.text('Use free account for now'), findsOneWidget);

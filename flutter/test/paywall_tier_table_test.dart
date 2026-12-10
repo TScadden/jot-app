@@ -9,23 +9,36 @@ import 'package:tabs_lab/src/features/onboarding/membership_onboarding_screen.da
 /// included-features tiles on both paywall surfaces — the two
 /// feature rows on the onboarding paywall and the six-tile
 /// access grid on Settings → Membership. The rows are the TRUE
-/// entitlement split: the six Membership grid names, each mark
-/// traced to the feature's own gate in code, plus the one
-/// both-tiers row. Per-row evidence lives in the package
-/// handoff (~/workspace/build-paywall-table/HANDOFF.md).
+/// entitlement split per the Dec 9, 2026 free-tier audit
+/// (FREE-TIER.md): nine headline free pillars (both tiers) and
+/// ten Premium-only rows. The 'Clinician report' row carries an
+/// open flag (its premium check is not invoked on the current
+/// head) pending a founder/Juno ruling — kept as shipped.
 class _FakeBackend extends TabsBackend {
   @override
   Future<bool> fetchIsUnlimited() async => false;
 }
 
 const _expectedRows = <(String, bool, bool)>[
-  ('Daily tracking, streaks & gems', true, true),
+  ('Daily tracking', true, true),
+  ('Daily Score', true, true),
+  ('Heart tracking', true, true),
+  ('Sleep tracking', true, true),
+  ('Labs records', true, true),
+  ('Streaks, gems & Badges', true, true),
+  ('Medications & Med Scan', true, true),
+  ('Progress reports', true, true),
+  ('Wrapped', true, true),
   ('AI Coach', false, true),
   ('AI suggestions', false, true),
   ('AI connections', false, true),
   ('Patterns', false, true),
   ('Medication timeline', false, true),
   ('Clinician report', false, true),
+  ('Tips and Tricks', false, true),
+  ('Weekly report automation', false, true),
+  ('Appointment Prep automation', false, true),
+  ('Share data with friends', false, true),
 ];
 
 void main() {
@@ -35,9 +48,14 @@ void main() {
 
   testWidgets('table renders a check or a dash in every cell',
       (tester) async {
+    // Test harness only: 19 rows outgrow the default 800x600
+    // surface, so the table sits in a scroll view here (the real
+    // paywall surfaces scroll).
     await tester.pumpWidget(
       const MaterialApp(
-        home: Scaffold(body: TierCompareTable()),
+        home: Scaffold(
+          body: SingleChildScrollView(child: TierCompareTable()),
+        ),
       ),
     );
     for (final row in _expectedRows) {
@@ -53,9 +71,10 @@ void main() {
         );
       }
     }
-    // 8 checks total: the both-tiers row twice, plus one in the
-    // Premium column of each of the six Premium rows.
-    expect(find.byIcon(Icons.check), findsNWidgets(8));
+    // 28 checks total: each of the nine both-tiers rows twice,
+    // plus one in the Premium column of each of the ten Premium
+    // rows (9 x 2 + 10 x 1).
+    expect(find.byIcon(Icons.check), findsNWidgets(28));
   });
 
   testWidgets('onboarding paywall: table in, feature tiles out',
@@ -82,11 +101,12 @@ void main() {
         reason: row.$1,
       );
     }
-    // The old included-features tiles are gone, and so are the
-    // old unverified table rows.
+    // The old included-features tiles are gone, and so is the
+    // old combined both-tiers row. 'Progress reports' is now a
+    // real (both-tiers) row, covered by the loop above.
     expect(find.text('AI Clinical Advocate'), findsNothing);
     expect(find.text('Smart Tiles & Trends'), findsNothing);
-    expect(find.text('Progress reports'), findsNothing);
+    expect(find.text('Daily tracking, streaks & gems'), findsNothing);
     // The rest of the surface is untouched.
     expect(find.text('Unlock Tabs Premium'), findsOneWidget);
     expect(find.text('Use free account for now'), findsOneWidget);
