@@ -339,12 +339,27 @@ class HcCoverageStore {
   // A pre-clear snapshot must reach disk before the clear's delete.
   Future<void> _diskChain = Future<void>.value();
 
+  /// Ops submitted to [_diskChain] that have not finished yet.
+  int _diskOpsPending = 0;
+
   Future<void> _chainDisk(Future<void> Function() operation) {
-    final run = _diskChain.then((_) async {
+    Future<void> body() async {
       try {
         await operation();
-      } catch (_) {}
-    });
+      } catch (_) {
+      } finally {
+        _diskOpsPending--;
+      }
+    }
+
+    // CI regressions fix (Dec 10, 2026) — see
+    // HealthHistoryStore._chainDisk: an idle chain starts in the
+    // caller's zone, never off a completed tail retained from an
+    // earlier zone. Pending ops still serialize in submission order.
+    final run = _diskOpsPending == 0
+        ? Future<void>.microtask(body)
+        : _diskChain.then((_) => body());
+    _diskOpsPending++;
     _diskChain = run;
     return run;
   }

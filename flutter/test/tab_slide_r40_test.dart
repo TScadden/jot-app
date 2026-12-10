@@ -5,6 +5,8 @@ import 'package:tabs_lab/src/features/shell/nav_dock_solid.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
 
+import 'test_helpers.dart';
+
 /// Round 40 — direction-aware dock tab transitions.
 ///
 /// Spec: tapping a tab to the RIGHT of the current tab slides the new
@@ -33,6 +35,14 @@ import 'package:tabs_lab/src/theme/slide_page_route.dart';
 /// home weather icon repeats forever, so pumpAndSettle never settles
 /// while Home is visible).
 void main() {
+  // CI regressions fix (Dec 10, 2026): the Heart tab's availability
+  // probe gets its answers (see mockHcPersistedGrantUnset) so its
+  // bounded probe settles instead of pending past teardown.
+  setUp(() {
+    mockHealthConnectUnavailable();
+    mockHcPersistedGrantUnset();
+  });
+
   const homeKey = ValueKey('home_screen');
   const toolsKey = ValueKey('tools_screen');
   const heartKey = ValueKey('heart_screen');
