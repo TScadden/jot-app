@@ -249,4 +249,22 @@ class WatchViewStateTest {
             heartRateResumeAction(granted = false, requestedBefore = false, shouldShowRationale = true),
         )
     }
+
+    @Test
+    fun `W11 no launches are settled`() {
+        assertTrue(permissionRequestsSettled(launches = 0, results = 0))
+    }
+
+    @Test
+    fun `W11 an outstanding launch is not settled`() {
+        assertFalse(permissionRequestsSettled(launches = 1, results = 0))
+        assertFalse(permissionRequestsSettled(launches = 2, results = 1))
+    }
+
+    @Test
+    fun `W11 balanced or over-delivered books are settled`() {
+        assertTrue(permissionRequestsSettled(launches = 1, results = 1))
+        assertTrue(permissionRequestsSettled(launches = 2, results = 2))
+        assertTrue(permissionRequestsSettled(launches = 1, results = 2))
+    }
 }
