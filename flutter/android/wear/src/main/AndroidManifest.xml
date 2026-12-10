@@ -2,7 +2,8 @@
     <uses-feature android:name="android.hardware.type.watch" android:required="true" />
     <uses-permission android:name="android.permission.BODY_SENSORS" />
 
-    <application android:label="@string/tabs_app_name" android:theme="@style/TabsWatchTheme">
+    <application android:label="@string/tabs_app_name" android:theme="@style/TabsWatchTheme"
+        android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round">
         <meta-data android:name="com.google.android.wearable.standalone" android:value="false" />
         <service android:name=".WatchNoteEvents" android:exported="true">
             <intent-filter>
