@@ -1652,7 +1652,7 @@ class HealthHistorySync {
             final row = byDate[dateStr];
             if (row != null) {
               try {
-                await _store.mergeRefresh([row]);
+                await _store.mergeRefresh([row], obtainedAtMs: nowMs);
               } catch (_) {}
             }
           }
@@ -1777,7 +1777,11 @@ class HealthHistorySync {
       );
       captureRowCounts['spikes'] = spikeSummaryDaysFilled;
 
-      await _store.mergeRefresh(byDate.values);
+      // RESUME round 4: the capture's merge stamps each landed
+      // value's write-time with the capture's read time — the
+      // same time its coverage marks carry — including legs
+      // that land data but mark nothing (partial / failed).
+      await _store.mergeRefresh(byDate.values, obtainedAtMs: nowMs);
       // A failed read leaves a visible trace even though the
       // capture itself still completes (merge + throttle stamp
       // unchanged): the diagnostics record is on the store.

@@ -886,19 +886,30 @@ class HealthHistoryQueries {
     //    re-applies the zero rule; a failed store write never
     //    breaks a reader (the store keeps memory regardless).
     if (fresh.isNotEmpty) {
+      // RESUME round 4: the merge stamps each landed value's
+      // write-time with the union's clock (taken after its HC
+      // reads resolved), so the resume adoption can never
+      // replace it with a disk read not proven newer.
+      final obtainedAtMs = checkNow.millisecondsSinceEpoch;
       if (awaitStoreRefresh) {
         try {
           await store.mergeRefresh(fresh.values,
-              stamp: sessionStamp, guardRow: finalityGuard);
+              stamp: sessionStamp,
+              obtainedAtMs: obtainedAtMs,
+              guardRow: finalityGuard);
         } catch (_) {}
       } else {
         // WSNAP: the memory merge lands synchronously when the
         // store is warm (persist scheduled, never awaited); on a
         // cold store it starts unawaited. Never thrown past here.
         if (!store.applyRefreshMergeNow(fresh.values,
-            stamp: sessionStamp, guardRow: finalityGuard)) {
+            stamp: sessionStamp,
+            obtainedAtMs: obtainedAtMs,
+            guardRow: finalityGuard)) {
           unawaited(Future.sync(() => store.mergeRefresh(fresh.values,
-                  stamp: sessionStamp, guardRow: finalityGuard))
+                  stamp: sessionStamp,
+                  obtainedAtMs: obtainedAtMs,
+                  guardRow: finalityGuard))
               .then<void>((_) {}, onError: (Object _) {}));
         }
       }
