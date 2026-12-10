@@ -727,7 +727,8 @@ class _HeartScreenState extends State<HeartScreen> {
     required HcReadOutcome<List<HrSample>> Function() onDeadline,
   }) {
     final completer = Completer<HcReadOutcome<List<HrSample>>>();
-    final timer = Timer(_completionLoadDeadline, () {
+    late final Timer timer;
+    timer = Timer(_completionLoadDeadline, () {
       _loadDeadlineTimers.remove(timer);
       if (!completer.isCompleted) completer.complete(onDeadline());
     });
