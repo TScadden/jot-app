@@ -153,7 +153,7 @@ internal fun permissionRequestsSettled(launches: Int, results: Int): Boolean = r
  * to the current attempt when delivered at or after its launch and either the attempt
  * never stopped the activity (a terminal request is answered without a dialog, so no
  * stop watermark exists) or the delivery is at or after the stop watermark. An
- * attributable result can settle while resumed, at resume, or at expiry. A predecessor's
+ * attributable result settles at resume or at expiry. A predecessor's
  * late delivery lands before the stop watermark and cannot settle, cancel the watchdog,
  * or produce a caption for an attempt whose own result never arrived. Settling derives
  * the outcome from the live grant state, never from the delivered value.
