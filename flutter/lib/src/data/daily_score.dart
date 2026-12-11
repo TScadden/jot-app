@@ -128,6 +128,20 @@
 /// never run the engine (the Sleep screen's Sleep Need estimate,
 /// the union reader in `health_history_queries.dart`) persist no
 /// scores and need no cutoff.
+///
+/// PROVISIONAL CARVE-OUT (founder decision, Dec 10, 2026): the
+/// TODAY RULE gains exactly one exception. At or past
+/// [dailyScoreProvisionalCutoffHour] local on the gated date,
+/// the post-capture run may score an incomplete today from the
+/// components present (weights renormalized, as past days
+/// renormalize), flagged PROVISIONAL in the score metadata.
+/// A provisional today stays re-scorable by automatic runs —
+/// through the store's provisional-only overwrite path, never
+/// [HealthHistoryStore.replaceScore] — until a run finds it
+/// complete (it finalizes and queues for sync) or the day ends
+/// (the first post-day run finalizes it as it stands).
+/// Provisional computations are never queued for sync. Every
+/// other day's write-once protection is unchanged.
 library;
 
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
@@ -196,6 +210,41 @@ const double baselineAnchorScore = 70;
 /// a v2-era row and a v3-era row differ ONLY through the need
 /// the sleep component divided by.
 const int dailyScoreAlgorithmVersion = 3;
+
+/// Morning cutoff for provisional today scoring (founder
+/// decision, Dec 10, 2026 — founder-adjustable): at or past
+/// this LOCAL hour on the gated date, an incomplete today may
+/// score from the components present, flagged provisional (see
+/// [DailyScoreEngine.computeMissingScores]). Before it, an
+/// incomplete today stays pending, exactly as the TODAY RULE
+/// has always required.
+const int dailyScoreProvisionalCutoffHour = 10;
+
+/// The Daily Score's three components, in the fixed order the
+/// vocabulary names them (sleep, HRV, resting heart rate).
+enum DailyScoreComponent { sleep, hrv, restingHr }
+
+/// The components [date]'s computation is still waiting on:
+/// those whose component score is null in the day's computation
+/// (a component whose value landed but whose counting rule is
+/// not yet met is still waited on). When NO component is
+/// available — including a day with no store row at all — all
+/// three are missing. Pure over [days], like [computeDailyScore].
+List<DailyScoreComponent> missingScoreComponents(
+  Map<String, DailyBiometrics> days,
+  String date,
+) {
+  final computation = computeDailyScore(days, date);
+  if (computation == null) {
+    return DailyScoreComponent.values;
+  }
+  return [
+    if (computation.sleepScore == null) DailyScoreComponent.sleep,
+    if (computation.hrvScore == null) DailyScoreComponent.hrv,
+    if (computation.restingHrScore == null)
+      DailyScoreComponent.restingHr,
+  ];
+}
 
 /// Sync source for a score written by an automatic path (the
 /// engine's write-once first scoring). Server contract value.
@@ -579,9 +628,14 @@ String? persistedScoreHrvSeries(DailyBiometrics row, DailyScoreMeta? meta) {
 /// inputs now exist, skipping any day already scored — write-once
 /// for automatic runs, enforced again inside
 /// [HealthHistoryStore.persistScore]. The engine NEVER rewrites a
-/// scored day and NEVER calls [HealthHistoryStore.replaceScore]:
-/// re-scoring a scored day is the refresh button's job alone, via
-/// `DailyScoreRefresher`. Which days a run may score is bounded by
+/// FINAL scored day and NEVER calls
+/// [HealthHistoryStore.replaceScore]: re-scoring a final day is
+/// the refresh button's job alone, via `DailyScoreRefresher`.
+/// The one exception is a PROVISIONAL row (Dec 10, 2026
+/// carve-out, see the file header): the engine updates or
+/// finalizes it through
+/// [HealthHistoryStore.replaceProvisionalScore], which refuses
+/// any non-provisional row. Which days a run may score is bounded by
 /// the caller's `beforeDate` cutoff (see the TODAY RULE in the
 /// file header).
 class DailyScoreEngine {
@@ -636,15 +690,137 @@ class DailyScoreEngine {
     try {
       final days = await store.readAll();
       var written = 0;
+
+      // Finalizes a PROVISIONAL row through
+      // [HealthHistoryStore.replaceProvisionalScore] and queues
+      // the final computation for sync. One computedAt stamps
+      // both the store metadata and the sync payload, exactly
+      // as the write-once path below has always done.
+      Future<bool> finalizeProvisional(
+        String date,
+        DailyScoreComputation computation,
+      ) async {
+        final computedAt = _now().millisecondsSinceEpoch;
+        final ok = await store.replaceProvisionalScore(
+          date,
+          dailyScore: computation.dailyScore,
+          scoreSleep: computation.sleepScoreRounded,
+          scoreHrv: computation.hrvScoreRounded,
+          scoreRestingHr: computation.restingHrScoreRounded,
+          scoreSource: dailyScoreSourceAuto,
+          scoreComputedAt: computedAt,
+          scoreAlgorithmVersion: dailyScoreAlgorithmVersion,
+          scoreHrvSeries: computation.hrvSeries,
+          scoreProvisional: false,
+        );
+        if (!ok) return false;
+        // Sync hook: queue the JUST-PERSISTED computation for
+        // upload. Fire-and-forget by design (see [scoreSync]);
+        // a queue/flush failure leaves the record queued for
+        // the next trigger and never reaches this run.
+        scoreSync?.queueComputation(
+          computation,
+          source: dailyScoreSourceAuto,
+          computedAt: computedAt,
+        );
+        return true;
+      }
+
       for (final date in days.keys) {
         if (beforeDate != null && date.compareTo(beforeDate) >= 0) {
           continue; // cutoff: this run must not score these days
         }
-        if (days[date]!.dailyScore != null) continue; // write-once
+        final row = days[date]!;
+        final standingProvisional = row.dailyScore != null &&
+            store.scoreMetaFor(date)?.provisional == true;
+        if (row.dailyScore != null && !standingProvisional) {
+          continue; // write-once: a FINAL score never rewrites
+        }
         final computation = computeDailyScore(days, date);
         if (computation == null) continue;
+
+        if (standingProvisional) {
+          // Provisional rows are the ONE re-scorable shape
+          // (founder decision, Dec 10, 2026), and only through
+          // [HealthHistoryStore.replaceProvisionalScore], which
+          // itself refuses any non-provisional row.
+          if (date != completeOnlyDate) {
+            // Past date: the day-boundary fallback applied to a
+            // provisional row — the first post-day run finalizes
+            // it from the store as it stands.
+            if (await finalizeProvisional(date, computation)) {
+              written++;
+            }
+            continue;
+          }
+          // Today, still provisional: a complete recompute
+          // finalizes; an incomplete one updates the provisional
+          // ONLY when the component set or a component value
+          // changed. A provisional row is re-scorable at any
+          // hour — the cutoff governs CREATING one, never
+          // updating one.
+          if (computation.hasAllComponents) {
+            if (await finalizeProvisional(date, computation)) {
+              written++;
+            }
+          } else if (computation.dailyScore != row.dailyScore ||
+              computation.sleepScoreRounded != row.scoreSleep ||
+              computation.hrvScoreRounded != row.scoreHrv ||
+              computation.restingHrScoreRounded != row.scoreRestingHr) {
+            final ok = await store.replaceProvisionalScore(
+              date,
+              dailyScore: computation.dailyScore,
+              scoreSleep: computation.sleepScoreRounded,
+              scoreHrv: computation.hrvScoreRounded,
+              scoreRestingHr: computation.restingHrScoreRounded,
+              scoreSource: dailyScoreSourceAuto,
+              scoreComputedAt: _now().millisecondsSinceEpoch,
+              scoreAlgorithmVersion: dailyScoreAlgorithmVersion,
+              scoreHrvSeries: computation.hrvSeries,
+              scoreProvisional: true,
+            );
+            // Provisional computations are NOT queued for sync.
+            if (ok) written++;
+          }
+          continue;
+        }
+
         if (date == completeOnlyDate && !computation.hasAllComponents) {
-          continue; // gate: today stays pending until complete
+          // The TODAY gate, with the Dec 10, 2026 cutoff
+          // carve-out: before the cutoff the incomplete day
+          // stays pending (unchanged); at or past it, today
+          // scores provisionally from the components present
+          // (the computation is non-null, so at least one
+          // component is available — no number from nothing).
+          // The cutoff is read on the gated date itself: the
+          // engine clock's local date must BE the gated date
+          // and its local hour at or past the cutoff hour.
+          final now = _now();
+          final gatedToday = '${now.year.toString().padLeft(4, '0')}-'
+              '${now.month.toString().padLeft(2, '0')}-'
+              '${now.day.toString().padLeft(2, '0')}';
+          if (gatedToday != date ||
+              now.hour < dailyScoreProvisionalCutoffHour) {
+            continue; // gate: today stays pending until complete
+          }
+          final computedAt = _now().millisecondsSinceEpoch;
+          final ok = await store.persistScore(
+            date,
+            dailyScore: computation.dailyScore,
+            scoreSleep: computation.sleepScoreRounded,
+            scoreHrv: computation.hrvScoreRounded,
+            scoreRestingHr: computation.restingHrScoreRounded,
+            scoreSource: dailyScoreSourceAuto,
+            scoreComputedAt: computedAt,
+            scoreAlgorithmVersion: dailyScoreAlgorithmVersion,
+            scoreHrvSeries: computation.hrvSeries,
+            scoreProvisional: true,
+          );
+          // Provisional computations are NOT queued for sync:
+          // a provisional never reaches the server, so no server
+          // record can strand a provisional number as final.
+          if (ok) written++;
+          continue;
         }
         // One computedAt for the whole persist: the store's
         // score metadata and the sync payload must carry the

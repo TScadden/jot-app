@@ -244,6 +244,10 @@ class DailyScoreRefresher {
       scoreComputedAt: computedAt,
       scoreAlgorithmVersion: dailyScoreAlgorithmVersion,
       scoreHrvSeries: computation.hrvSeries,
+      // A manual refresh score is FINAL (Dec 10, 2026): passing
+      // false restamps the metadata without the provisional
+      // flag, so refreshing a provisional day clears the flag.
+      scoreProvisional: false,
     );
     if (!replaced) {
       // The day is not in the store (any more) — nothing was

@@ -1266,8 +1266,41 @@ class HealthHistorySync {
         put(r.date, hr: r.bpm);
       }
       await finishScalarLeg('restingHr', restingHrWindowDays, clean: hrClean);
-      final sleepOutcome = await boundedRead(
-          _hc.readSleepHistoryWithOutcome(sleepWindowDays));
+      // Daily Score morning fix (Dec 10, 2026): the sleep leg
+      // reads the SESSIONS shape — the per-day totals are
+      // summarized from the same sessions (identical values and
+      // partial semantics; the totals core is itself expressed
+      // on the sessions core), and the sessions are retained for
+      // the HRV legs' night-shaped attribution below. A FAILED
+      // sessions read yields no sessions: the leg falls back to
+      // the totals read and attribution degrades to pure
+      // calendar for this capture — safe, and the next clean
+      // capture re-derives the window.
+      final sleepSessionsOutcome = await boundedRead(
+          _hc.readSleepSessionRawsWithOutcome(sleepWindowDays));
+      final HcReadOutcome<List<({String date, int mins, int deep})>>
+          sleepOutcome;
+      List<SleepSessionRaw> sleepSessions = const [];
+      if (sleepSessionsOutcome.errorCode != null &&
+          sleepSessionsOutcome.errorCode!.isNotEmpty) {
+        sleepOutcome = await boundedRead(
+            _hc.readSleepHistoryWithOutcome(sleepWindowDays));
+      } else {
+        sleepSessions = sleepSessionsOutcome.value;
+        sleepOutcome = HcReadOutcome(
+          value: summarizeSleepSessions(sleepSessions),
+          errorCode: sleepSessionsOutcome.errorCode,
+          errorDetails: sleepSessionsOutcome.errorDetails,
+          partialCode: sleepSessionsOutcome.partialCode,
+          windowsTotal: sleepSessionsOutcome.windowsTotal,
+          windowsLanded: sleepSessionsOutcome.windowsLanded,
+          windowsMissing: sleepSessionsOutcome.windowsMissing,
+          elapsedMs: sleepSessionsOutcome.elapsedMs,
+          coveredThroughMs: sleepSessionsOutcome.coveredThroughMs,
+          budgetExhausted: sleepSessionsOutcome.budgetExhausted,
+          windowUnanswered: sleepSessionsOutcome.windowUnanswered,
+        );
+      }
       noteRead('sleep', sleepOutcome);
       captureRowCounts['sleep'] = sleepOutcome.value.length;
       // Snapshot the sleep leg's cleanliness NOW, from its own
@@ -1371,12 +1404,33 @@ class HealthHistorySync {
             captureHadPartial = true;
           }
         }
-        final dailySdnn = attributeDailySdnn(sdnnOutcome.value, sdnnDates);
+        final dailySdnn = attributeDailySdnn(sdnnOutcome.value, sdnnDates,
+            sessions: sleepSessions);
         captureRowCounts['hrv'] = dailySdnn.length;
         for (final entry in dailySdnn.entries) {
           put(entry.key, sdnn: entry.value);
         }
         await finishScalarLeg('hrv', sdnnWindowDays, clean: sdnnClean);
+        // Becomes-empty clear (morning fix, Dec 10, 2026): on a
+        // FULLY CLEAN SDNN leg, a window date holding a stored
+        // SDNN value the new attribution derives nothing for
+        // keeps that stale value forever under the never-shrink
+        // merge — the same samples double-counted in two days.
+        // Clear exactly those fields (see
+        // [HealthHistoryStore.clearHrvFieldsForDates]).
+        if (sdnnClean && _store.stampIsCurrent(stamp)) {
+          final stored = await _store.readAll();
+          final emptied = <String>{
+            for (final d in sdnnDates)
+              if (stored[d]?.hrvSdnnMs != null &&
+                  !dailySdnn.containsKey(d))
+                d,
+          };
+          if (emptied.isNotEmpty) {
+            await _store.clearHrvFieldsForDates(emptied,
+                sdnn: true, stamp: stamp);
+          }
+        }
       } else {
         // ── Android: RMSSD (unchanged) ──────────────────────────
         // ONE range read of raw samples; day attribution + the
@@ -1423,13 +1477,37 @@ class HealthHistorySync {
             hrvOutcome.errorCode == null && hrvOutcome.partialCode == null &&
             (hrvOutcome.windowsMissing ?? 0) == 0;
         hrvSampleCount = hrvSamples.length;
-        final dailyHrv = attributeDailyHrv(hrvSamples, hrvDates);
+        final dailyHrv =
+            attributeDailyHrv(hrvSamples, hrvDates, sessions: sleepSessions);
         captureRowCounts['hrv'] = dailyHrv.length;
         hrvDayCount = dailyHrv.length;
         for (final entry in dailyHrv.entries) {
           put(entry.key, hrv: entry.value);
         }
         await finishScalarLeg('hrv', hrvWindowDays, clean: hrvClean);
+        // Becomes-empty clear (morning fix, Dec 10, 2026): on a
+        // FULLY CLEAN RMSSD leg (hrvReadClean — no error, no
+        // partial, no missing windows), a window date holding a
+        // stored RMSSD value the new attribution derives nothing
+        // for would keep that stale calendar-attributed value
+        // forever under the never-shrink merge — the same
+        // samples double-counted in two days' values. Clear
+        // exactly those fields (see
+        // [HealthHistoryStore.clearHrvFieldsForDates]). No
+        // non-clean read may clear.
+        if (hrvReadClean && _store.stampIsCurrent(stamp)) {
+          final stored = await _store.readAll();
+          final emptied = <String>{
+            for (final d in hrvDates)
+              if (stored[d]?.hrvRmssdMs != null &&
+                  !dailyHrv.containsKey(d))
+                d,
+          };
+          if (emptied.isNotEmpty) {
+            await _store.clearHrvFieldsForDates(emptied,
+                sdnn: false, stamp: stamp);
+          }
+        }
       }
 
       final calOutcome = await boundedRead(

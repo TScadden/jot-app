@@ -491,6 +491,12 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
     final isToday = row.date == historyDateStr(DateTime.now());
     final band =
         isToday && row.dailyScore != null ? bandForScore(row.dailyScore!) : null;
+    // Morning fix (Dec 10, 2026): today's provisional marker in
+    // the verdict-chip slot (Juno ruling — marker only; the
+    // plain-words line lives on the detail).
+    final isProvisional = isToday &&
+        row.dailyScore != null &&
+        (_store.scoreMetaFor(row.date)?.provisional ?? false);
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Material(
@@ -547,6 +553,27 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
                           fontSize: 12,
                           fontWeight: FontWeight.bold,
                           color: band.color,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  if (isProvisional) ...[
+                    Container(
+                      key: const ValueKey(
+                          'daily_score_today_provisional_chip'),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: NotelColors.surfaceHigh,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        provisionalMarker,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: NotelColors.textSecondary,
                         ),
                       ),
                     ),
@@ -703,6 +730,11 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
   DailyBiometrics? _row;
   DailyBiometrics? _previousScored;
   DailyScoreComputation? _computation;
+
+  /// The full store map from the last load (morning fix,
+  /// Dec 10, 2026): today's pending presentation derives its
+  /// missing-component names from it via [missingScoreComponents].
+  Map<String, DailyBiometrics> _allDays = const {};
   bool _loaded = false;
 
   /// The app-scoped refresh owner: in-flight state and outcomes
@@ -908,6 +940,7 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
       setState(() {
         _row = row;
         _previousScored = previous;
+        _allDays = all;
         _computation =
             row == null ? null : computeDailyScore(all, widget.date);
         _loaded = true;
@@ -1071,12 +1104,13 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
       padding: const EdgeInsets.all(16),
       children: [
         Text(
+          // Morning fix (Dec 10, 2026, Juno ruling): today's
+          // pending presentation names the components it waits
+          // on, byte-exact. Past unscored days keep the plain
+          // line.
           isToday
-              ? 'Today\'s score is waiting for today\'s health data. '
-                  'Tabs can score today once sleep, HRV, and resting '
-                  'heart rate are all available and counted. You can '
-                  'also tap refresh to score it now from the data '
-                  'already stored.'
+              ? scoreScreenWaitingOnLine(
+                  missingScoreComponents(_allDays, widget.date))
               : 'No score stored for this day.',
           style: TextStyle(
               fontSize: 13, color: NotelColors.textSecondary),
@@ -1127,6 +1161,13 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
     final delta = prev == null ? null : row.dailyScore! - prev.dailyScore!;
     final prevDate = prev == null ? null : formatScoreDateShort(prev.date);
     final isToday = widget.date == historyDateStr(DateTime.now());
+    // Morning fix (Dec 10, 2026): today's provisional state
+    // reads from the store's score metadata. Past days never
+    // render it (a past provisional is finalized by the first
+    // post-day engine run, and the marker is today-only by
+    // Juno's ruling regardless).
+    final isProvisional = isToday &&
+        (widget.store.scoreMetaFor(widget.date)?.provisional ?? false);
     final c = _computation;
     final sleepChip =
         row.scoreSleep == null ? null : sleepChipForScore(row.scoreSleep!);
@@ -1185,6 +1226,29 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
                   ),
                 ),
               ),
+              // Juno ruling (Dec 10, 2026): today's provisional
+              // marker, with its plain-words line under it.
+              if (isProvisional) ...[
+                const SizedBox(height: 8),
+                Text(
+                  provisionalMarker,
+                  key: const ValueKey(
+                      'daily_score_today_provisional_marker'),
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: NotelColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  provisionalChangeLine,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: NotelColors.textSecondary,
+                  ),
+                ),
+              ],
               if (delta != null && prevDate != null) ...[
                 const SizedBox(height: 8),
                 Text(

@@ -1097,16 +1097,19 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
       }
       // Redesign: the bare face renders the pending state as its
-      // '--' null number; the pairing's visible 'Waiting' text is
-      // gone, and the pending state reaches assistive tech via
-      // the semantics label instead.
+      // '--' null number; the pairing's visible 'Waiting' chip
+      // text is gone. Since the Dec 10, 2026 morning fix the
+      // pending state names its missing components instead: the
+      // visible line under the face and the semantics label both
+      // carry "Waiting on HRV and resting heart rate" (this seed
+      // has sleep only) — the exact-text 'Waiting' finds nothing.
       expect(find.byType(DailyScoreCircle), findsNothing);
       expect(find.byType(DailyScoreFace), findsOneWidget);
       expect(find.text('Waiting'), findsNothing);
       expect(find.text('Building'), findsNothing);
       expect(
-        find.bySemanticsLabel(
-            RegExp(r"^Daily Score, waiting for today's health data")),
+        find.bySemanticsLabel(RegExp(
+            r'^Daily Score, Waiting on HRV and resting heart rate')),
         findsOneWidget,
       );
       expect((await store.readAll())[todayStr]!.dailyScore, isNull);
@@ -1126,11 +1129,8 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       expect(
-          find.text('Today\'s score is waiting for today\'s health '
-              'data. Tabs can score today once sleep, HRV, and '
-              'resting heart rate are all available and counted. You '
-              'can also tap refresh to score it now from the data '
-              'already stored.'),
+          find.text('The score for today is waiting on HRV and '
+              'resting heart rate.'),
           findsOneWidget);
       expect(find.text('No score stored for this day.'), findsNothing);
       expect(find.byKey(const ValueKey('daily-score-refresh')),

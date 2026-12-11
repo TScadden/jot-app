@@ -1078,6 +1078,7 @@ class HealthConnectService {
   static final Object _sdnnOutcomeZoneKey = Object();
   static final Object _restingHrOutcomeZoneKey = Object();
   static final Object _sleepOutcomeZoneKey = Object();
+  static final Object _sleepSessionsOutcomeZoneKey = Object();
   static final Object _hrvOutcomeZoneKey = Object();
   static final Object _caloriesOutcomeZoneKey = Object();
   static final Object _spikesOutcomeZoneKey = Object();
@@ -1836,6 +1837,48 @@ class HealthConnectService {
 
   Future<HcReadOutcome<List<({String date, int mins, int deep})>>>
       _readSleepHistoryCore(int days) async {
+    // Re-expressed on the sessions core (Daily Score morning
+    // fix, Dec 10, 2026): the totals are the sessions core's
+    // sessions summarized — same parsing, same partial
+    // semantics, byte-identical behavior.
+    final outcome = await _readSleepSessionsCore(days);
+    return HcReadOutcome(
+      value: summarizeSleepSessions(outcome.value),
+      errorCode: outcome.errorCode,
+      errorDetails: outcome.errorDetails,
+      partialCode: outcome.partialCode,
+      windowsTotal: outcome.windowsTotal,
+      windowsLanded: outcome.windowsLanded,
+      windowsMissing: outcome.windowsMissing,
+      elapsedMs: outcome.elapsedMs,
+      coveredThroughMs: outcome.coveredThroughMs,
+      budgetExhausted: outcome.budgetExhausted,
+      windowUnanswered: outcome.windowUnanswered,
+    );
+  }
+
+  /// Raw sleep sessions over the last [days] days, kept
+  /// per-session ([SleepSessionRaw]) — the sessions-returning
+  /// sibling of [readSleepHistory] over the SAME bridge payload
+  /// and the same core, for the capture's night-shaped HRV
+  /// attribution (Daily Score morning fix, Dec 10, 2026): the
+  /// HRV legs need the session windows the totals discard.
+  /// Fail-closed: empty when unreadable.
+  Future<List<SleepSessionRaw>> readSleepSessionRaws(int days) async =>
+      (await readSleepSessionRawsWithOutcome(days)).value;
+
+  /// Outcome-carrying variant of [readSleepSessionRaws], through
+  /// the same [_outcomeOf] machinery as every other history read
+  /// (its own zone key, like every other read).
+  Future<HcReadOutcome<List<SleepSessionRaw>>>
+      readSleepSessionRawsWithOutcome(int days) => _outcomeOf(
+            _sleepSessionsOutcomeZoneKey,
+            () => readSleepSessionRaws(days),
+            () => _readSleepSessionsCore(days),
+          );
+
+  Future<HcReadOutcome<List<SleepSessionRaw>>> _readSleepSessionsCore(
+      int days) async {
     try {
       final raw = await _channel
           .invokeMethod<dynamic>('readSleepHistory', {'days': days})
@@ -1865,7 +1908,7 @@ class HealthConnectService {
         if (session != null) sessions.add(session);
       }
       return HcReadOutcome(
-          value: summarizeSleepSessions(sessions),
+          value: sessions,
           errorDetails: partialDetails,
           partialCode: partialCode);
     } on PlatformException catch (e) {
@@ -3053,12 +3096,44 @@ const int lateNapHour = 17;
   return (napMinutesByDate: minutes, lateNapDates: late);
 }
 
+/// The wake date a timestamp attributes to under the
+/// night-shaped rule (Daily Score morning fix, Dec 10, 2026):
+/// when [t] falls inside a sleep session's window
+/// (`startMs <= t < endMs`), the sample belongs to that
+/// session's [SleepSessionRaw.date] — the same bridge-attributed
+/// wake/end date the sleep totals key to. A sample inside
+/// multiple sessions attributes to the session with the greatest
+/// `endMs` (tie: greatest `startMs`). A sample inside no session
+/// keeps its own local calendar date.
+String _hrvAttributedDate(
+  int t,
+  Iterable<SleepSessionRaw> sessions,
+  String Function(DateTime) dateStr,
+) {
+  SleepSessionRaw? best;
+  for (final s in sessions) {
+    if (t < s.startMs || t >= s.endMs) continue;
+    if (best == null ||
+        s.endMs > best.endMs ||
+        (s.endMs == best.endMs && s.startMs > best.startMs)) {
+      best = s;
+    }
+  }
+  if (best != null) return best.date;
+  return dateStr(DateTime.fromMillisecondsSinceEpoch(t));
+}
+
 /// R71 — attribute raw HRV samples to local calendar days and
 /// reduce each day to its daily RMSSD value (the native
 /// `readHeartRateVariability` daily rule, moved into Dart where it
 /// is testable):
 /// - a sample belongs to the LOCAL calendar date of its timestamp
-///   (`DateTime.fromMillisecondsSinceEpoch`);
+///   (`DateTime.fromMillisecondsSinceEpoch`) — unless it falls
+///   inside a sleep session in [sessions], in which case it
+///   attributes to that session's wake date (night-shaped
+///   attribution, Daily Score morning fix, Dec 10, 2026; see
+///   [_hrvAttributedDate]). The default empty [sessions] is the
+///   pre-fix behavior exactly;
 /// - samples with `ms <= 0` are failed reads (founder zero rule)
 ///   and are dropped;
 /// - only dates in [dates] are kept;
@@ -3069,8 +3144,9 @@ const int lateNapHour = 17;
 /// usable sample are absent, never zero-filled.
 Map<String, double> attributeDailyHrv(
   Iterable<({int t, double ms, int tier})> samples,
-  Set<String> dates,
-) {
+  Set<String> dates, {
+  Iterable<SleepSessionRaw> sessions = const [],
+}) {
   String dateStr(DateTime d) =>
       '${d.year.toString().padLeft(4, '0')}-'
       '${d.month.toString().padLeft(2, '0')}-'
@@ -3080,7 +3156,7 @@ Map<String, double> attributeDailyHrv(
   final byDate = <String, Map<int, (double, int)>>{};
   for (final s in samples) {
     if (s.ms <= 0) continue;
-    final date = dateStr(DateTime.fromMillisecondsSinceEpoch(s.t));
+    final date = _hrvAttributedDate(s.t, sessions, dateStr);
     if (!dates.contains(date)) continue;
     final tiers = byDate.putIfAbsent(date, () => {});
     final prev = tiers[s.tier];
@@ -3107,10 +3183,15 @@ Map<String, double> attributeDailyHrv(
 /// rule) and are dropped; only dates in [dates] are kept; days with
 /// no usable sample are absent, never zero-filled. No conversion
 /// between SDNN and RMSSD is applied anywhere in this reduction.
+/// Like [attributeDailyHrv], a sample inside a sleep session in
+/// [sessions] attributes to that session's wake date (night-shaped
+/// attribution, Daily Score morning fix, Dec 10, 2026); the default
+/// empty [sessions] is the pre-fix behavior exactly.
 Map<String, double> attributeDailySdnn(
   Iterable<HrvSdnnSample> samples,
-  Set<String> dates,
-) {
+  Set<String> dates, {
+  Iterable<SleepSessionRaw> sessions = const [],
+}) {
   String dateStr(DateTime d) =>
       '${d.year.toString().padLeft(4, '0')}-'
       '${d.month.toString().padLeft(2, '0')}-'
@@ -3120,7 +3201,7 @@ Map<String, double> attributeDailySdnn(
   final byDate = <String, (double, int)>{};
   for (final s in samples) {
     if (s.ms <= 0) continue;
-    final date = dateStr(DateTime.fromMillisecondsSinceEpoch(s.t));
+    final date = _hrvAttributedDate(s.t, sessions, dateStr);
     if (!dates.contains(date)) continue;
     final prev = byDate[date];
     byDate[date] = prev == null ? (s.ms, 1) : (prev.$1 + s.ms, prev.$2 + 1);

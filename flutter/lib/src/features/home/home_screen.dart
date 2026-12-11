@@ -533,6 +533,18 @@ class _HomeScreenState extends State<HomeScreen>
   /// while the baseline itself is still building.
   bool _todayScorePending = false;
 
+  /// The components today's pending score waits on (morning
+  /// fix, Dec 10, 2026), in the vocabulary's fixed order; the
+  /// header line under the score face names them (Juno ruling).
+  /// Empty unless [_todayScorePending].
+  List<DailyScoreComponent> _todayMissing = const [];
+
+  /// True when today's standing score is PROVISIONAL (morning
+  /// fix, Dec 10, 2026): the number shows in the face and the
+  /// header line under it reads "Provisional". Never true at
+  /// the same time as [_todayScorePending].
+  bool _todayScoreProvisional = false;
+
   Future<void> _loadDailyScore() async {
     final store = widget.healthHistoryStore ?? HealthHistoryStore.instance;
     final today = historyDateStr(DateTime.now());
@@ -547,10 +559,32 @@ class _HomeScreenState extends State<HomeScreen>
       final pending = score == null &&
           (all.values.any((r) => r.dailyScore != null) ||
               computeDailyScore(all, today) != null);
-      if (score != _todayScore || pending != _todayScorePending) {
+      // Morning fix (Dec 10, 2026): the provisional flag rides
+      // the store's score metadata for today, and the pending
+      // line names the components the computation waits on.
+      final provisional =
+          score != null && (store.scoreMetaFor(today)?.provisional ?? false);
+      final missing = pending
+          ? missingScoreComponents(all, today)
+          : const <DailyScoreComponent>[];
+      var missingChanged = missing.length != _todayMissing.length;
+      if (!missingChanged) {
+        for (var i = 0; i < missing.length; i++) {
+          if (missing[i] != _todayMissing[i]) {
+            missingChanged = true;
+            break;
+          }
+        }
+      }
+      if (score != _todayScore ||
+          pending != _todayScorePending ||
+          provisional != _todayScoreProvisional ||
+          missingChanged) {
         setState(() {
           _todayScore = score;
           _todayScorePending = pending;
+          _todayScoreProvisional = provisional;
+          _todayMissing = missing;
         });
       }
     }
@@ -4376,30 +4410,68 @@ class _HomeScreenState extends State<HomeScreen>
                     ),
                     SizedBox(
                       width: 62,
-                      child: Semantics(
-                        button: true,
-                        label: _todayScore == null
-                            ? (_todayScorePending
-                                ? 'Daily Score, waiting for today\'s health data'
-                                : 'Daily Score, building baseline')
-                            : 'Daily Score $_todayScore, '
-                                '${bandForScore(_todayScore!).label}',
-                        child: InkWell(
-                          onTap: () => unawaited(_openDailyScore()),
-                          borderRadius: BorderRadius.circular(12),
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(
-                                minWidth: 48, minHeight: 48),
-                            child: Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 4),
-                              child: DailyScoreFace(
-                                score: _todayScore,
-                                size: 54,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Semantics(
+                            button: true,
+                            label: _todayScore == null
+                                ? (_todayScorePending
+                                    ? 'Daily Score, '
+                                        '${homeWaitingOnLine(_todayMissing)}'
+                                    : 'Daily Score, building baseline')
+                                : 'Daily Score $_todayScore, '
+                                    '${bandForScore(_todayScore!).label}',
+                            child: InkWell(
+                              onTap: () => unawaited(_openDailyScore()),
+                              borderRadius: BorderRadius.circular(12),
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                    minWidth: 48, minHeight: 48),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 4),
+                                  child: DailyScoreFace(
+                                    score: _todayScore,
+                                    size: 54,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                        ),
+                          // Morning fix (Dec 10, 2026, Juno
+                          // ruling): under the face, centered,
+                          // wrapping to a second centered line
+                          // when needed — the pending line naming
+                          // what today waits on, or the one-word
+                          // Provisional line. The two never show
+                          // at once; the building-baseline state
+                          // shows neither.
+                          if (_todayScorePending &&
+                              _todayMissing.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              homeWaitingOnLine(_todayMissing),
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                color: NotelColors.textSecondary,
+                              ),
+                            ),
+                          ] else if (_todayScoreProvisional) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              provisionalMarker,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                color: NotelColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                       ],
