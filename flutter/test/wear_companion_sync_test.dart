@@ -482,7 +482,12 @@ void main() {
       detailFile = jsonEncode({...detail, 'ownerEmail': 'other@example.com'});
       await sync.pushToday();
 
-      expect(sent, [4, null]);
+      // The foreign-owned bundle's 4 is never re-served. The
+      // second push's 9 is the account's OWN captured count from
+      // the history row (the HOTFIX wear-push-spikes capture
+      // source) — a different value from a different store, so
+      // the foreign bundle provably supplied nothing.
+      expect(sent, [4, 9]);
       expect(detailDates, [today, today]);
     });
 
@@ -605,7 +610,13 @@ void main() {
 
       await seriesSync.pushToday();
 
-      expect(sent, [null]);
+      // The foreign series holds a 2-spike day; the payload's 9
+      // is the session account's own captured count from the
+      // history row (the HOTFIX wear-push-spikes capture
+      // source). 9 ≠ 2 is the proof the foreign series supplied
+      // nothing — before the capture source existed this push
+      // sent null.
+      expect(sent, [9]);
     });
 
     test('S4 the background push carries the series fallback too',
@@ -656,7 +667,10 @@ void main() {
         'date': today,
         'score': null,
         'scoreComputedAtMs': null,
-        'spikes': null,
+        // The history row's captured count (9) rides the
+        // HOTFIX wear-push-spikes capture source — before it,
+        // this push carried null here.
+        'spikes': 9,
         'generatedAtMs': now.millisecondsSinceEpoch,
         'generatedUtcOffsetMinutes': now.timeZoneOffset.inMinutes,
         'dayState': 'pending',

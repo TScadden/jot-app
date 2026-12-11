@@ -30,6 +30,26 @@ const String wearDayStateFinalNoData = 'finalNoData';
 /// mark-read rule: a failed or partial read marks nothing).
 const List<String> _scoreCoverageTypes = ['sleep', 'hrv', 'restingHr'];
 
+/// Push outcome codes (HOTFIX wear-push-spikes, Dec 10, 2026) —
+/// recorded on the history store's capture diagnostics under
+/// the `wearPush` key after every push (see
+/// [HealthHistoryStore.recordWearPushOutcome]) and rendered by
+/// the Developer Terminal heart diagnostics card. The first
+/// three name the source that supplied the spike count; the
+/// rest name the exact branch that yielded none, so a founder
+/// screenshot convicts the branch instead of the push failing
+/// silently, as every one of its failure paths did before this
+/// record existed. Codes only — no account identifier ever
+/// rides in the record.
+const String wearPushOutcomeDetail = 'detail';
+const String wearPushOutcomeSeries = 'series';
+const String wearPushOutcomeCapture = 'capture';
+const String wearPushOutcomeNoneSession = 'none-session';
+const String wearPushOutcomeNoneOwner = 'none-owner';
+const String wearPushOutcomeNoneUnserved = 'none-unserved';
+const String wearPushOutcomeNoData = 'none-nodata';
+const String wearPushOutcomePutFailed = 'put-failed';
+
 /// Epoch ms of the local start of [date] ("yyyy-mm-dd"), in the
 /// clock basis of [basis] (UTC iff [basis] is UTC — the
 /// hc_coverage.dart `_dayStart` convention). Null when malformed.
@@ -190,12 +210,25 @@ class WearTodayPayload {
 /// A detail verdict's stored card always wins — it is the day's
 /// examined verdict, computed from the same derivation at
 /// finalize time.
+///
+/// [captureSpikes] is the HOTFIX wear-push-spikes third source
+/// (Dec 10, 2026): today's spike count as stored on the history
+/// row by the capture walk's spike-summary leg, which computes
+/// it from the walk's own samples (computeDailyHrSpikeSummary —
+/// the same ≥100 bpm / 5-minute segmentation the Heart card's
+/// derivation runs). Consulted only when neither the detail
+/// verdict nor the series supplied a count: the series store
+/// can yield nothing on a device whose phone demonstrably holds
+/// the day (a binding wedged under another account, a day file
+/// the store will not serve), and the captured count is the
+/// phone's own landed evidence for the day.
 WearTodayPayload buildWearTodayPayload({
   required DailyBiometrics? scoreRow,
   DailyScoreMeta? scoreMeta,
   required HeartDayDetail? dayDetail,
   Map<String, int>? coverageMarks,
   int? seriesSpikes,
+  int? captureSpikes,
   required DateTime now,
 }) {
   // Pull-before-score gate (founder data rule, Dec 9, 2026): an
@@ -213,12 +246,15 @@ WearTodayPayload buildWearTodayPayload({
   final date = tabsDayFormat(now.toLocal());
   // A detail verdict's card is the examined count; anything else
   // (no bundle, or a summary-only verdict, which carries no
-  // spikes card) falls back to the series-derived count, and
-  // then to whatever the bundle holds (the summary-only zero
-  // default) exactly as before the fallback existed.
+  // spikes card) falls back to the series-derived count, then
+  // to the capture walk's stored count, and then to whatever
+  // the bundle holds (the summary-only zero default) exactly as
+  // before the fallback existed.
   final spikes = (dayDetail != null && dayDetail.isDetail)
       ? dayDetail.spikesCard.spikeCount
-      : (seriesSpikes ?? dayDetail?.spikesCard.spikeCount);
+      : (seriesSpikes ??
+          captureSpikes ??
+          dayDetail?.spikesCard.spikeCount);
   return WearTodayPayload(
     date: date,
     score: score,
@@ -271,40 +307,76 @@ class WearCompanionSync {
       _seriesStoreOverride ?? HeartDaySeriesStore.instance;
 
   Future<void> pushToday() async {
+    // HOTFIX wear-push-spikes (Dec 10, 2026): every push records
+    // its outcome (the wearPushOutcome* codes) on the history
+    // store's diagnostics, in the finally below — including the
+    // branches that send nothing. Before this record existed,
+    // every failure path in this method was silent by design,
+    // and a founder-visible defect (the watch reading "Spikes
+    // ––" while the phone held the day) could not be convicted
+    // from the device.
+    var outcome = wearPushOutcomeNoData;
+    int? outcomeSpikes;
     try {
       final now = _now().toLocal();
       final date = tabsDayFormat(now);
       final email = await _currentEmail();
+      if (email == null || email.isEmpty) {
+        // The session email is unreadable (the cold-start push
+        // can fire before the session restore lands): a push
+        // that cannot establish whose data it would send SKIPS
+        // the send entirely. The shipped behavior sent a fresh
+        // all-null payload anyway, overwriting the watch's last
+        // good payload and resetting its freshness clock with
+        // empties. Skipping leaves the watch its previous
+        // payload, which stales honestly; the next trigger
+        // (the app-open capture settling, a resume, the
+        // background run) sends the real one.
+        outcome = wearPushOutcomeNoneSession;
+        return;
+      }
       DailyBiometrics? scoreRow;
       DailyScoreMeta? scoreMeta;
       HeartDayDetail? dayDetail;
       Map<String, int>? coverageMarks;
       int? seriesSpikes;
-      if (email != null && email.isNotEmpty) {
-        dayDetail = await _detailStore.readDay(date, forOwner: email);
-        // FOUNDER-WATCH-SPIKES fallback (Dec 10, 2026): when no
-        // detail bundle exists for today, derive the spike count
-        // from the persisted day series instead (see
-        // _todaySeriesSpikes). A detail verdict needs no fallback
-        // — its stored card is the examined count.
-        if (dayDetail == null || !dayDetail.isDetail) {
-          seriesSpikes = await _todaySeriesSpikes(date, email);
-        }
-        final row = await _historyStore.readDay(date);
-        if (_historyStore.ownerEmail == email) {
-          scoreRow = row;
-          scoreMeta = _historyStore.scoreMetaFor(date);
-        }
-        // Day-state evidence (schema v2): today's per-type
-        // coverage marks, read only when the coverage store is
-        // bound to this same account — a foreign or unowned
-        // snapshot must never settle the day. An unwarmed store
-        // yields an empty snapshot, which honestly reads as
-        // "not yet pulled" (PENDING).
-        if (_coverage.ownerEmail == email) {
-          coverageMarks = _coverage.marks[date];
-        }
-        if (await _currentEmail() != email) return;
+      String? seriesBlockedBy;
+      int? captureSpikes;
+      dayDetail = await _detailStore.readDay(date, forOwner: email);
+      // FOUNDER-WATCH-SPIKES fallback (Dec 10, 2026): when no
+      // detail bundle exists for today, derive the spike count
+      // from the persisted day series instead (see
+      // _todaySeriesSpikes). A detail verdict needs no fallback
+      // — its stored card is the examined count.
+      if (dayDetail == null || !dayDetail.isDetail) {
+        final series = await _todaySeriesSpikes(date, email);
+        seriesSpikes = series.count;
+        seriesBlockedBy = series.blockedBy;
+      }
+      final row = await _historyStore.readDay(date);
+      if (_historyStore.ownerEmail == email) {
+        scoreRow = row;
+        scoreMeta = _historyStore.scoreMetaFor(date);
+        // HOTFIX third source: the capture walk's stored count
+        // for today, under the same owner check as the score —
+        // the phone's landed capture evidence for the day when
+        // both heart stores yielded nothing.
+        captureSpikes = row?.spikeCount;
+      }
+      // Day-state evidence (schema v2): today's per-type
+      // coverage marks, read only when the coverage store is
+      // bound to this same account — a foreign or unowned
+      // snapshot must never settle the day. An unwarmed store
+      // yields an empty snapshot, which honestly reads as
+      // "not yet pulled" (PENDING).
+      if (_coverage.ownerEmail == email) {
+        coverageMarks = _coverage.marks[date];
+      }
+      if (await _currentEmail() != email) {
+        // The session changed under the push: nothing this push
+        // gathered may land on the watch.
+        outcome = wearPushOutcomeNoneSession;
+        return;
       }
       final payload = buildWearTodayPayload(
         scoreRow: scoreRow,
@@ -312,12 +384,42 @@ class WearCompanionSync {
         dayDetail: dayDetail,
         coverageMarks: coverageMarks,
         seriesSpikes: seriesSpikes,
+        captureSpikes: captureSpikes,
         now: now,
       );
-      await _channel.invokeMethod<void>('putToday', jsonEncode(payload));
+      if (payload.spikes != null) {
+        outcome = (dayDetail != null && dayDetail.isDetail)
+            ? wearPushOutcomeDetail
+            : (seriesSpikes != null
+                ? wearPushOutcomeSeries
+                : wearPushOutcomeCapture);
+        outcomeSpikes = payload.spikes;
+      } else {
+        outcome = seriesBlockedBy ?? wearPushOutcomeNoData;
+      }
+      try {
+        await _channel.invokeMethod<void>('putToday', jsonEncode(payload));
+      } catch (_) {
+        // The bridge put failed: nothing landed on the watch.
+        // The swallow stays (a push must never crash the app);
+        // the outcome record below is what makes it visible.
+        outcome = wearPushOutcomePutFailed;
+        outcomeSpikes = null;
+        rethrow;
+      }
     } catch (error) {
       if (kDebugMode) {
         debugPrint('Wear companion sync failed (${error.runtimeType})');
+      }
+    } finally {
+      try {
+        await _historyStore.recordWearPushOutcome(
+          outcomeCode: outcome,
+          spikeCount: outcomeSpikes,
+          atMs: _now().millisecondsSinceEpoch,
+        );
+      } catch (_) {
+        // The record is best-effort; it never fails the push.
       }
     }
   }
@@ -339,15 +441,52 @@ class WearCompanionSync {
   /// bound to that same account. Any failure — no series, a
   /// wedged store — yields null: the face keeps its honest "––"
   /// rather than a count the phone cannot vouch for.
-  Future<int?> _todaySeriesSpikes(String date, String email) async {
+  ///
+  /// HOTFIX wear-push-spikes (Dec 10, 2026): the warm above is a
+  /// no-op once the store stands warmed, so a store warmed
+  /// earlier in the process under a DIFFERENT account's context
+  /// (an early warm before the session settled, an account
+  /// switch) stood bound to that account for the life of the
+  /// process and this read yielded null forever — even for a
+  /// series this same process's Heart screen had just persisted.
+  /// The binding is now RE-DECIDED against the session account
+  /// through the store's own B3 API ([HeartDaySeriesStore
+  /// .clearIfOwnerMismatch]): foreign data is wiped, never
+  /// served, and the binding heals, so the next capture or Heart
+  /// load re-persists under the session account and later pushes
+  /// read it. The branch that blocked the read is reported back
+  /// (`blockedBy`) for the push outcome record: `none-owner`
+  /// when the binding had to be re-decided, `none-unserved`
+  /// when the store claims the day (index or memory) but does
+  /// not serve it (a day file stamped for another account is
+  /// deleted on read, per B3).
+  Future<({int? count, String? blockedBy})> _todaySeriesSpikes(
+      String date, String email) async {
     try {
       await _seriesStore.warmFromDisk(currentEmail: email);
-      if (_seriesStore.ownerEmail != email) return null;
+      String? blockedBy;
+      if (_seriesStore.ownerEmail != email) {
+        await _seriesStore.clearIfOwnerMismatch(email);
+        blockedBy = wearPushOutcomeNoneOwner;
+      }
+      if (_seriesStore.ownerEmail != email) {
+        return (count: null, blockedBy: blockedBy);
+      }
+      final claimed = _seriesStore.hasDay(date);
       final series = await _seriesStore.readDay(date);
-      if (series == null) return null;
-      return HeartDayData.fromSamples(series.samples).spikesCard.spikeCount;
+      if (series == null) {
+        return (
+          count: null,
+          blockedBy: blockedBy ??
+              (claimed ? wearPushOutcomeNoneUnserved : null),
+        );
+      }
+      return (
+        count: HeartDayData.fromSamples(series.samples).spikesCard.spikeCount,
+        blockedBy: null,
+      );
     } catch (_) {
-      return null;
+      return (count: null, blockedBy: null);
     }
   }
 
