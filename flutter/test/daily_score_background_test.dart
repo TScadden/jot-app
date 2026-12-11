@@ -232,8 +232,17 @@ void main() {
       ]);
       await DailyScoreEngine(store: store).computeMissingScores();
       _fillWindows(hc, todayComplete: false);
-      final outcome =
-          await _runner(store: store, hc: hc, notifier: notifier).run();
+      // This test pins the PRE-CUTOFF pending state, so its
+      // capture clock is 07:00: the shared _now (09:00) is past
+      // the provisional cutoff since the founder moved it to
+      // 08:00 (Dec 11, 2026), and the post-capture engine now
+      // reads the capture's own clock — at 09:00 this sleep-only
+      // today would score provisionally, by design.
+      final earlySync = HealthHistorySync.withDeps(
+          hc: hc, store: store, now: () => DateTime(2026, 10, 20, 7));
+      final outcome = await _runner(
+              store: store, hc: hc, notifier: notifier, sync: earlySync)
+          .run();
       expect(outcome.captureRan, isTrue);
       expect((await store.readAll())[_today]!.dailyScore, isNull);
       expect(outcome.newlyScoredDates, isEmpty);

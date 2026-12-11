@@ -142,6 +142,20 @@
 /// (the first post-day run finalizes it as it stands).
 /// Provisional computations are never queued for sync. Every
 /// other day's write-once protection is unchanged.
+///
+/// STARVATION FIX (founder direction, Dec 11, 2026): the
+/// carve-out originally fired only inside the post-capture run,
+/// which B-02 skips ENTIRELY on a capture with any partial leg —
+/// and on a real device some leg (the spike walk, the HR
+/// samples read) is partial on effectively every capture, so
+/// the provisional starved past the cutoff indefinitely
+/// (diagnosis: sync-speed-audit/
+/// FOUNDER-SCORE-PROVISIONAL-STARVED.md). A partial capture now
+/// still evaluates TODAY alone (the engine's `onlyDate`
+/// restriction): B-02's skip keeps its full force for past
+/// days, whose write-once rows must never lock from incomplete
+/// chunks, while today — re-scorable by design — is created,
+/// updated, or finalized from whatever the merged store holds.
 library;
 
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
@@ -212,13 +226,15 @@ const double baselineAnchorScore = 70;
 const int dailyScoreAlgorithmVersion = 3;
 
 /// Morning cutoff for provisional today scoring (founder
-/// decision, Dec 10, 2026 — founder-adjustable): at or past
-/// this LOCAL hour on the gated date, an incomplete today may
-/// score from the components present, flagged provisional (see
-/// [DailyScoreEngine.computeMissingScores]). Before it, an
-/// incomplete today stays pending, exactly as the TODAY RULE
-/// has always required.
-const int dailyScoreProvisionalCutoffHour = 10;
+/// decision, Dec 10, 2026 — founder-adjustable; moved 10 → 8
+/// by founder direction, Dec 11, 2026: "score whatever we have
+/// at 8am and then if we get the rest later it will rescore"):
+/// at or past this LOCAL hour on the gated date, an incomplete
+/// today may score from the components present, flagged
+/// provisional (see [DailyScoreEngine.computeMissingScores]).
+/// Before it, an incomplete today stays pending, exactly as
+/// the TODAY RULE has always required.
+const int dailyScoreProvisionalCutoffHour = 8;
 
 /// The Daily Score's three components, in the fixed order the
 /// vocabulary names them (sleep, HRV, resting heart rate).
@@ -683,9 +699,18 @@ class DailyScoreEngine {
   /// gated day are past the day boundary by definition of the
   /// caller naming its own today, and score under the fallback:
   /// whatever the store holds.
+  ///
+  /// [onlyDate] restricts the run to that ONE day (Dec 11, 2026
+  /// starvation fix): the post-capture run passes it — with
+  /// [completeOnlyDate] naming the same day — on a capture where
+  /// a partial leg bars the full run under B-02, so today alone
+  /// is still evaluated (created, updated, or finalized through
+  /// the provisional carve-out) while every past day keeps
+  /// B-02's full protection.
   Future<int> computeMissingScores({
     String? beforeDate,
     String? completeOnlyDate,
+    String? onlyDate,
   }) async {
     try {
       final days = await store.readAll();
@@ -727,6 +752,9 @@ class DailyScoreEngine {
       }
 
       for (final date in days.keys) {
+        if (onlyDate != null && date != onlyDate) {
+          continue; // restricted run: this day only (Dec 11, 2026)
+        }
         if (beforeDate != null && date.compareTo(beforeDate) >= 0) {
           continue; // cutoff: this run must not score these days
         }
