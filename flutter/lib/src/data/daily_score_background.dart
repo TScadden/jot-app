@@ -84,6 +84,7 @@ import 'package:workmanager/workmanager.dart';
 
 import 'appointment_prep_background.dart';
 import 'correlation_refresh.dart';
+import 'wear_companion_sync.dart';
 import 'daily_score.dart';
 import 'hc_coverage_store.dart';
 import 'weekly_report_background.dart';
@@ -303,40 +304,62 @@ void dailyScoreBackgroundDispatcher() {
         await TabsDayBoundary.instance.load();
       } catch (_) {}
       await DailyScoreBackgroundRunner.production().run();
-      // Phase 1, item 5 (spec §6): the correlation refresh
-      // piggybacks on this completion — after capture/scoring
-      // settle — never on a new timer and never on screen open.
-      // Failure-guarded: a correlation failure must never fail
-      // the background task.
-      try {
-        await CorrelationRefresher.production().refreshIfStale();
-      } catch (_) {}
-      // Background Generation package (2026-11-24): the weekly
-      // report check piggybacks on this same dispatcher (the
-      // CorrelationRefresher precedent — NO new task
-      // registration). Each wake re-projects weeklyDueWeek; the
-      // first wake after Sunday 21:00 local generates the
-      // just-closed week under the background grant. The runner
-      // never throws by construction; the guard is belt-and-braces
-      // so a weekly failure can never fail the background task.
-      try {
-        await WeeklyReportBackgroundRunner.production().run();
-      } catch (_) {}
-      // Appointment Prep Automation (Package B, Dec 2026): the
-      // appointment-prep due check piggybacks on this same
-      // dispatcher — NO new task registration. Each wake
-      // re-projects the armed entries' due window (day-before
-      // 09:00 local through the appointment day); the first
-      // wake inside the window generates the prepared report
-      // under the per-entry claim. The runner never throws by
-      // construction; the guard is belt-and-braces so an
-      // appointment-prep failure can never fail the task.
-      try {
-        await AppointmentPrepBackgroundRunner.production().run();
-      } catch (_) {}
+      await runDailyScoreBackgroundPiggybacks();
     }
     return true;
   });
+}
+
+/// The dispatcher's post-run piggybacks, in order, each with its
+/// own failure guard: a piggyback failure must never fail the
+/// background task, and must never skip the piggybacks after it.
+/// Extracted from [dailyScoreBackgroundDispatcher] (WATCH V2,
+/// Dec 9, 2026) so the chain is unit-testable through the
+/// injectable seams below — production passes nothing and gets
+/// the real singletons, exactly as the dispatcher always ran them.
+///
+/// - correlation: Phase 1, item 5 (spec §6) — after
+///   capture/scoring settle, never on a new timer and never on
+///   screen open.
+/// - weekly: Background Generation package (2026-11-24) — the
+///   weekly report check on this same dispatcher (NO new task
+///   registration); the first wake after Sunday 21:00 local
+///   generates the just-closed week under the background grant.
+/// - appointmentPrep: Appointment Prep Automation (Package B,
+///   Dec 2026) — the due check on this same dispatcher (NO new
+///   task registration); the first wake inside an armed entry's
+///   due window generates its prepared report under its claim.
+/// - wearPush: WATCH V2 (WS1) — after capture/scoring settle, the
+///   wear companion push runs from THIS isolate
+///   ([WearCompanionSync.pushTodayFromBackground] warms its
+///   stores owner-bound first), so a score the background run
+///   just computed reaches the watch without the app opening.
+///   pushToday's internal failure isolation is preserved: a
+///   channel error in the background engine is swallowed, never
+///   a task failure, never a user-facing error.
+@visibleForTesting
+Future<void> runDailyScoreBackgroundPiggybacks({
+  Future<void> Function()? correlation,
+  Future<void> Function()? weekly,
+  Future<void> Function()? appointmentPrep,
+  Future<void> Function()? wearPush,
+}) async {
+  try {
+    await (correlation ??
+        () => CorrelationRefresher.production().refreshIfStale())();
+  } catch (_) {}
+  try {
+    await (weekly ??
+        () => WeeklyReportBackgroundRunner.production().run())();
+  } catch (_) {}
+  try {
+    await (appointmentPrep ??
+        () => AppointmentPrepBackgroundRunner.production().run())();
+  } catch (_) {}
+  try {
+    await (wearPush ??
+        () => WearCompanionSync.instance.pushTodayFromBackground())();
+  } catch (_) {}
 }
 
 /// What one background run did — returned for tests and diagnostics;

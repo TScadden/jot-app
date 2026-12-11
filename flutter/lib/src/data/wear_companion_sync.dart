@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'hc_coverage.dart';
+import 'hc_coverage_store.dart';
 import 'health_history_store.dart';
 import 'heart_day_detail_store.dart';
 import 'session_store.dart';
@@ -13,9 +15,129 @@ import 'quick_log_models.dart';
 import 'tabs_backend.dart';
 import 'tabs_day.dart';
 
+/// Day-state values (payload schema v2, WATCH V2, Dec 9, 2026) —
+/// the `dayState` JSON/DataMap strings. The watch reads v1 and v2
+/// payloads during the transition; v1 payloads carry no dayState.
+const String wearDayStatePending = 'pending';
+const String wearDayStateFinalData = 'finalData';
+const String wearDayStateFinalNoData = 'finalNoData';
+
+/// The coverage types a Daily Score is computed from — the pull
+/// for a day is complete only when every one of these legs has a
+/// successful-read mark for that day (hc_coverage.dart's
+/// mark-read rule: a failed or partial read marks nothing).
+const List<String> _scoreCoverageTypes = ['sleep', 'hrv', 'restingHr'];
+
+/// Epoch ms of the local start of [date] ("yyyy-mm-dd"), in the
+/// clock basis of [basis] (UTC iff [basis] is UTC — the
+/// hc_coverage.dart `_dayStart` convention). Null when malformed.
+int? _wearDayStartMs(String date, DateTime basis) {
+  final parts = date.split('-');
+  if (parts.length != 3) return null;
+  final y = int.tryParse(parts[0]);
+  final m = int.tryParse(parts[1]);
+  final d = int.tryParse(parts[2]);
+  if (y == null || m == null || d == null) return null;
+  return (basis.isUtc ? DateTime.utc(y, m, d) : DateTime(y, m, d))
+      .millisecondsSinceEpoch;
+}
+
+/// PULL-BEFORE-SCORE GATE (founder data rule, Dec 9, 2026 — hard
+/// requirement): a day's Daily Score may be carried only when the
+/// phone-side record proves the score was computed AFTER a Health
+/// Connect pull of that day. The proof is the provenance stamp
+/// the local compute paths record in [DailyScoreMeta.pulledAtMs]
+/// (the capture stamp in force at compute time — see
+/// health_history_store.dart): the pull must exist, must not
+/// postdate the computation, and must have landed on or after the
+/// scored day's start (a pull from before the day began cannot
+/// have pulled that day's data). Legacy scores (no meta, or a
+/// meta with no pull stamp — including every hydrated/server
+/// record, whose computation followed no local pull) fail the
+/// gate: their score ships as null, never as a vouched number.
+bool wearScoreProvenanceOk({
+  required String date,
+  required DailyScoreMeta? meta,
+  required DateTime basis,
+}) {
+  if (meta == null) return false;
+  final pull = meta.pulledAtMs;
+  if (pull == null) return false;
+  if (pull > meta.computedAt) return false;
+  final start = _wearDayStartMs(date, basis);
+  if (start != null && pull < start) return false;
+  return true;
+}
+
+/// DAY-STATE derivation (payload schema v2) — pure, from
+/// phone-side evidence only:
+///
+/// - PENDING: the day's inputs are still arriving or not yet
+///   pulled. No completed pull covers the day (any score-relevant
+///   coverage type unmarked), or — for a past day — its final
+///   re-read has not landed (the hc_coverage PAST_DAY_FINAL rule:
+///   a successful read at/after day end + 24 h), or today has data
+///   but its score is not yet complete.
+/// - FINAL_WITH_DATA: the day's pull is complete and the day has
+///   data. For TODAY this requires the complete score to stand:
+///   all three component subscores present behind a
+///   provenance-proven score. That is exactly the provisionally
+///   scored today case — a manual refresh after a real (forced)
+///   pull, before day close: the refresh's score STANDS under
+///   write-once (automatic paths never rewrite it), so once it is
+///   complete it maps here; a partial provisional score (a
+///   component still missing) stays PENDING. For a PAST day,
+///   finality is the coverage closure above and data presence is
+///   enough (a past day may legitimately hold data with no score
+///   — e.g. too little baseline history).
+/// - FINAL_NO_DATA: the pull is complete (past day: closed; today:
+///   every score-relevant type marked by a pull that ran today)
+///   and the day genuinely has nothing recorded — settled empty,
+///   never to be rendered as still-waiting.
+String deriveWearDayState({
+  required String date,
+  required DailyBiometrics? scoreRow,
+  required bool hasGatedScore,
+  required HeartDayDetail? dayDetail,
+  Map<String, int>? coverageMarks,
+  required DateTime now,
+}) {
+  final basis = now.toLocal();
+  final today = tabsDayFormat(basis);
+  final hasData = (scoreRow?.hasAnyValue ?? false) ||
+      (dayDetail?.isDetail ?? false);
+  if (date.compareTo(today) > 0) return wearDayStatePending;
+  if (date.compareTo(today) < 0) {
+    // Past day: the app's existing finalization semantics — the
+    // coverage PAST_DAY_FINAL closure (hc_coverage.dart). The
+    // heart detail's isFinal is heart-only evidence and does not
+    // close the score's day on its own.
+    final threshold = hcFinalThresholdMs(date, basis);
+    final closed = threshold != null &&
+        _scoreCoverageTypes
+            .every((t) => (coverageMarks?[t] ?? -1) >= threshold);
+    if (!closed) return wearDayStatePending;
+    return hasData ? wearDayStateFinalData : wearDayStateFinalNoData;
+  }
+  // Today: coverage marks for today's date are only ever written
+  // by pulls that ran today (capture windows end at the pull's
+  // own today), so a full mark set IS today's completed pull.
+  final pullComplete =
+      _scoreCoverageTypes.every((t) => coverageMarks?[t] != null);
+  if (!pullComplete) return wearDayStatePending;
+  final completeScore = hasGatedScore &&
+      scoreRow != null &&
+      scoreRow.scoreSleep != null &&
+      scoreRow.scoreHrv != null &&
+      scoreRow.scoreRestingHr != null;
+  if (completeScore) return wearDayStateFinalData;
+  if (!hasData) return wearDayStateFinalNoData;
+  return wearDayStatePending;
+}
+
 @immutable
 class WearTodayPayload {
-  final int v = 1;
+  final int v = 2;
   final String date;
   final int? score;
   final int? scoreComputedAtMs;
@@ -23,12 +145,18 @@ class WearTodayPayload {
   final int generatedAtMs;
   final int? generatedUtcOffsetMinutes;
 
+  /// Schema v2 addition: [wearDayStatePending] /
+  /// [wearDayStateFinalData] / [wearDayStateFinalNoData]. Every
+  /// v1 key above is unchanged in name, type, and meaning.
+  final String dayState;
+
   const WearTodayPayload({
     required this.date,
     required this.score,
     required this.scoreComputedAtMs,
     required this.spikes,
     required this.generatedAtMs,
+    required this.dayState,
     this.generatedUtcOffsetMinutes,
   });
 
@@ -41,24 +169,49 @@ class WearTodayPayload {
     'generatedAtMs': generatedAtMs,
     if (generatedUtcOffsetMinutes != null)
       'generatedUtcOffsetMinutes': generatedUtcOffsetMinutes,
+    'dayState': dayState,
   };
 }
 
 /// [scoreRow], [scoreMeta], and [dayDetail] belong to the local date of [now].
+/// [coverageMarks] is that day's per-type coverage map from
+/// [HcCoverageStore] (type → last successful read ms), when the
+/// caller could read it.
 WearTodayPayload buildWearTodayPayload({
   required DailyBiometrics? scoreRow,
   DailyScoreMeta? scoreMeta,
   required HeartDayDetail? dayDetail,
+  Map<String, int>? coverageMarks,
   required DateTime now,
 }) {
-  final score = scoreRow?.dailyScore;
+  // Pull-before-score gate (founder data rule, Dec 9, 2026): an
+  // unproven score ships as null WITH its stamp nulled — the
+  // watch must never see a score/stamp pair the phone cannot
+  // vouch was computed from that day's pull.
+  final rawScore = scoreRow?.dailyScore;
+  final proven = rawScore != null &&
+      wearScoreProvenanceOk(
+        date: scoreRow!.date,
+        meta: scoreMeta,
+        basis: now,
+      );
+  final score = proven ? rawScore : null;
+  final date = tabsDayFormat(now.toLocal());
   return WearTodayPayload(
-    date: tabsDayFormat(now.toLocal()),
+    date: date,
     score: score,
-    scoreComputedAtMs: score == null ? null : scoreMeta?.computedAt,
+    scoreComputedAtMs: proven ? scoreMeta?.computedAt : null,
     spikes: dayDetail?.spikesCard.spikeCount,
     generatedAtMs: now.millisecondsSinceEpoch,
     generatedUtcOffsetMinutes: now.toLocal().timeZoneOffset.inMinutes,
+    dayState: deriveWearDayState(
+      date: date,
+      scoreRow: scoreRow,
+      hasGatedScore: proven,
+      dayDetail: dayDetail,
+      coverageMarks: coverageMarks,
+      now: now,
+    ),
   );
 }
 
@@ -77,13 +230,18 @@ class WearCompanionSync {
   final HeartDayDetailStore _detailStore;
   final SessionStore _sessionStore;
   final DateTime Function() _now;
+  final HcCoverageStore? _coverageStoreOverride;
 
   WearCompanionSync(
     this._historyStore,
     this._detailStore,
     this._sessionStore, [
     this._now = DateTime.now,
+    this._coverageStoreOverride,
   ]);
+
+  HcCoverageStore get _coverage =>
+      _coverageStoreOverride ?? HcCoverageStore.instance;
 
   Future<void> pushToday() async {
     try {
@@ -93,6 +251,7 @@ class WearCompanionSync {
       DailyBiometrics? scoreRow;
       DailyScoreMeta? scoreMeta;
       HeartDayDetail? dayDetail;
+      Map<String, int>? coverageMarks;
       if (email != null && email.isNotEmpty) {
         dayDetail = await _detailStore.readDay(date, forOwner: email);
         final row = await _historyStore.readDay(date);
@@ -100,12 +259,22 @@ class WearCompanionSync {
           scoreRow = row;
           scoreMeta = _historyStore.scoreMetaFor(date);
         }
+        // Day-state evidence (schema v2): today's per-type
+        // coverage marks, read only when the coverage store is
+        // bound to this same account — a foreign or unowned
+        // snapshot must never settle the day. An unwarmed store
+        // yields an empty snapshot, which honestly reads as
+        // "not yet pulled" (PENDING).
+        if (_coverage.ownerEmail == email) {
+          coverageMarks = _coverage.marks[date];
+        }
         if (await _currentEmail() != email) return;
       }
       final payload = buildWearTodayPayload(
         scoreRow: scoreRow,
         scoreMeta: scoreMeta,
         dayDetail: dayDetail,
+        coverageMarks: coverageMarks,
         now: now,
       );
       await _channel.invokeMethod<void>('putToday', jsonEncode(payload));
@@ -114,6 +283,38 @@ class WearCompanionSync {
         debugPrint('Wear companion sync failed (${error.runtimeType})');
       }
     }
+  }
+
+  /// Background-isolate push (WATCH V2, WS1): the entry the
+  /// daily-score background dispatcher piggybacks after a run
+  /// settles. The background isolate starts with FRESH store
+  /// instances, so — mirroring the background runner's warming
+  /// discipline — every store [pushToday] reads is first warmed
+  /// OWNER-BOUND in this isolate: the history store (score +
+  /// score meta), the heart day detail store (today's spikes —
+  /// its readDay serves from disk, but the warm binds the owner
+  /// so the in-memory path is account-checked too), and the
+  /// coverage store (the day-state marks). Each warm is
+  /// individually guarded, and [pushToday]'s own failure
+  /// isolation is preserved untouched: a channel error in the
+  /// background engine is swallowed exactly as in the foreground,
+  /// and nothing here ever throws or surfaces a user-facing error.
+  Future<void> pushTodayFromBackground() async {
+    try {
+      final email = await _currentEmail();
+      if (email != null && email.isNotEmpty) {
+        try {
+          await _historyStore.warmFromDisk(currentEmail: email);
+        } catch (_) {}
+        try {
+          await _detailStore.warmFromDisk(currentEmail: email);
+        } catch (_) {}
+        try {
+          await _coverage.warmFromDisk(currentEmail: email);
+        } catch (_) {}
+      }
+    } catch (_) {}
+    await pushToday();
   }
 
   Future<void>? _noteDrain;

@@ -29,8 +29,6 @@ import androidx.health.services.client.data.DataTypeAvailability
 import androidx.health.services.client.data.DeltaDataType
 import com.google.android.gms.wearable.DataClient
 import com.google.android.gms.wearable.DataEventBuffer
-import com.google.android.gms.wearable.DataItem
-import com.google.android.gms.wearable.DataMapItem
 import com.google.android.gms.wearable.Wearable
 import java.time.Instant
 import java.time.ZonedDateTime
@@ -222,7 +220,7 @@ class WatchActivity : ComponentActivity() {
         dataClient.getDataItems(TODAY_URI, DataClient.FILTER_LITERAL).addOnSuccessListener { items ->
             try {
                 if (readId == dataReadId) {
-                    payload = items.mapNotNull { it.todayPayload() }.maxByOrNull { it.generatedAtMs }
+                    payload = items.mapNotNull { it.toTodayPayload() }.maxByOrNull { it.generatedAtMs }
                     updateClock()
                 }
             } finally {
@@ -376,21 +374,4 @@ class WatchActivity : ComponentActivity() {
     private companion object {
         val TODAY_URI: Uri = Uri.parse("wear://*/tabs/today")
     }
-}
-
-private fun DataItem.todayPayload(): TodayPayload? {
-    val data = try {
-        DataMapItem.fromDataItem(this).dataMap
-    } catch (_: IllegalArgumentException) {
-        return null
-    }
-    // Read optional keys only when present. DataMap primitive getters otherwise return zero.
-    return TodayPayload.parse(buildMap {
-        put("v", data.getInt("v"))
-        put("date", data.getString("date"))
-        if (data.containsKey("generatedAtMs")) put("generatedAtMs", data.getLong("generatedAtMs"))
-        if (data.containsKey("score")) put("score", data.getInt("score"))
-        if (data.containsKey("spikes")) put("spikes", data.getInt("spikes"))
-        if (data.containsKey("scoreComputedAtMs")) put("scoreComputedAtMs", data.getLong("scoreComputedAtMs"))
-    })
 }

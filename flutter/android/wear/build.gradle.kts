@@ -96,6 +96,8 @@ dependencies {
     implementation("androidx.wear.compose:compose-material:1.6.2")
     implementation("androidx.wear.compose:compose-foundation:1.6.2")
     implementation("androidx.health:health-services-client:1.1.0")
+    // Complication data source (ScoreComplicationService) + update requester.
+    implementation("androidx.wear.watchface:watchface-complications-data-source-ktx:1.2.1")
     implementation("com.google.android.gms:play-services-wearable:18.2.0")
     implementation("androidx.work:work-runtime:2.11.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest:1.9.2")

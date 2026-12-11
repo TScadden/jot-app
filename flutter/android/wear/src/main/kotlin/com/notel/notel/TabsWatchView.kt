@@ -115,6 +115,7 @@ internal fun TabsWatchView(
         val scale = minOf(maxWidth, maxHeight).value / 192f * captionFit
         ScoreGauge(
             sweep = ringSweepDegrees(state.score),
+            settled = state.scoreArcMode == ScoreArcMode.SETTLED_TRACK,
             label = state.scoreLabel,
             labelTextSizePx = with(LocalDensity.current) { (11.5.sp * scale).toPx() },
             modifier = Modifier.fillMaxSize(),
@@ -167,7 +168,7 @@ internal fun TabsWatchView(
 }
 
 @Composable
-private fun ScoreGauge(sweep: Float?, label: String, labelTextSizePx: Float, modifier: Modifier) {
+private fun ScoreGauge(sweep: Float?, settled: Boolean, label: String, labelTextSizePx: Float, modifier: Modifier) {
     val labelPaint = remember {
         Paint().apply {
             isAntiAlias = true
@@ -211,8 +212,14 @@ private fun ScoreGauge(sweep: Float?, label: String, labelTextSizePx: Float, mod
             false, accentTopLeft, accentBounds, style = accent,
         )
         // Track, then the gradient fill growing from the left end.
+        // A settled-empty day (finalNoData) draws the track solid pale
+        // instead of the pending violet — visually closed, no number,
+        // no new words (ported from the v2 ScoreArc settled treatment;
+        // v2's resting dot is omitted: it never rendered in v2's own
+        // geometry).
+        val trackColor = if (settled) Color.White.copy(alpha = 0.45f) else Violet.copy(alpha = 0.20f)
         drawArc(
-            Violet.copy(alpha = 0.20f), GAUGE_END_DEGREES, SCORE_ARC_DEGREES,
+            trackColor, GAUGE_END_DEGREES, SCORE_ARC_DEGREES,
             false, topLeft, bounds, style = stroke,
         )
         if (sweep != null && sweep > 0f) {

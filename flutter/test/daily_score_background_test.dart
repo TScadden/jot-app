@@ -815,4 +815,43 @@ void main() {
       expect(w.recorded, ['UNKNOWN']);
     });
   });
+
+  group('background wear push piggyback (WATCH V2, WS1)', () {
+    test('dispatcher piggybacks invoke the wear push after the '
+        'existing piggybacks complete', () async {
+      final order = <String>[];
+      await runDailyScoreBackgroundPiggybacks(
+        correlation: () async => order.add('correlation'),
+        weekly: () async => order.add('weekly'),
+        appointmentPrep: () async => order.add('appointmentPrep'),
+        wearPush: () async => order.add('wearPush'),
+      );
+      expect(order, ['correlation', 'weekly', 'appointmentPrep', 'wearPush']);
+    });
+
+    test('a throwing wear push never propagates and never fails '
+        'the background task', () async {
+      await expectLater(
+        runDailyScoreBackgroundPiggybacks(
+          correlation: () async {},
+          weekly: () async {},
+          appointmentPrep: () async {},
+          wearPush: () async => throw StateError('channel dead'),
+        ),
+        completes,
+      );
+    });
+
+    test('a throwing earlier piggyback does not skip the wear push',
+        () async {
+      var pushed = false;
+      await runDailyScoreBackgroundPiggybacks(
+        correlation: () async => throw StateError('corr failed'),
+        weekly: () async {},
+        appointmentPrep: () async {},
+        wearPush: () async => pushed = true,
+      );
+      expect(pushed, isTrue);
+    });
+  });
 }
