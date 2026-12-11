@@ -1276,8 +1276,17 @@ class HealthHistorySync {
       // the totals read and attribution degrades to pure
       // calendar for this capture — safe, and the next clean
       // capture re-derives the window.
-      final sleepSessionsOutcome = await boundedRead(
-          _hc.readSleepSessionRawsWithOutcome(sleepWindowDays));
+      // A sessions read that THROWS (a channel with no binding
+      // in a test fake, say) degrades exactly like a failed one:
+      // the fallback below keys off the error outcome.
+      HcReadOutcome<List<SleepSessionRaw>> sleepSessionsOutcome;
+      try {
+        sleepSessionsOutcome = await boundedRead(
+            _hc.readSleepSessionRawsWithOutcome(sleepWindowDays));
+      } catch (_) {
+        sleepSessionsOutcome = HcReadOutcome(
+            value: const [], errorCode: 'SLEEP_SESSIONS_READ_FAILED');
+      }
       final HcReadOutcome<List<({String date, int mins, int deep})>>
           sleepOutcome;
       List<SleepSessionRaw> sleepSessions = const [];
@@ -1412,17 +1421,29 @@ class HealthHistorySync {
         }
         await finishScalarLeg('hrv', sdnnWindowDays, clean: sdnnClean);
         // Becomes-empty clear (morning fix, Dec 10, 2026): on a
-        // FULLY CLEAN SDNN leg, a window date holding a stored
-        // SDNN value the new attribution derives nothing for
-        // keeps that stale value forever under the never-shrink
-        // merge — the same samples double-counted in two days.
-        // Clear exactly those fields (see
-        // [HealthHistoryStore.clearHrvFieldsForDates]).
+        // FULLY CLEAN SDNN leg, a window date whose samples ALL
+        // MOVE to a wake date under the new attribution derives
+        // no entry, and the never-shrink merge would keep its
+        // stale calendar value forever — the same samples
+        // double-counted in two days' values. Clear exactly
+        // those fields (see
+        // [HealthHistoryStore.clearHrvFieldsForDates]). A date
+        // is "moved" only when THIS leg's samples under calendar
+        // attribution derive a value for it but under session
+        // attribution derive none: a date whose samples simply
+        // were not returned (aged out of Health Connect
+        // retention) derives under NEITHER rule and is never
+        // cleared — its stored value is the only copy, and
+        // erasing it is exactly what the never-shrink store
+        // exists to prevent.
         if (sdnnClean && _store.stampIsCurrent(stamp)) {
+          final calendarSdnn =
+              attributeDailySdnn(sdnnOutcome.value, sdnnDates);
           final stored = await _store.readAll();
           final emptied = <String>{
             for (final d in sdnnDates)
               if (stored[d]?.hrvSdnnMs != null &&
+                  calendarSdnn.containsKey(d) &&
                   !dailySdnn.containsKey(d))
                 d,
           };
@@ -1487,19 +1508,29 @@ class HealthHistorySync {
         await finishScalarLeg('hrv', hrvWindowDays, clean: hrvClean);
         // Becomes-empty clear (morning fix, Dec 10, 2026): on a
         // FULLY CLEAN RMSSD leg (hrvReadClean — no error, no
-        // partial, no missing windows), a window date holding a
-        // stored RMSSD value the new attribution derives nothing
-        // for would keep that stale calendar-attributed value
-        // forever under the never-shrink merge — the same
-        // samples double-counted in two days' values. Clear
-        // exactly those fields (see
+        // partial, no missing windows), a window date whose
+        // samples ALL MOVE to a wake date under the new
+        // attribution derives no entry, and the never-shrink
+        // merge would keep its stale calendar-attributed value
+        // forever — the same samples double-counted in two days'
+        // values. Clear exactly those fields (see
         // [HealthHistoryStore.clearHrvFieldsForDates]). No
-        // non-clean read may clear.
+        // non-clean read may clear. A date counts as "moved"
+        // only when THIS leg's samples under calendar
+        // attribution derive a value for it but under session
+        // attribution derive none: a date whose samples simply
+        // were not returned (aged out of Health Connect
+        // retention) derives under NEITHER rule and is never
+        // cleared — its stored value is the only copy, and
+        // erasing it is exactly what the never-shrink store
+        // exists to prevent.
         if (hrvReadClean && _store.stampIsCurrent(stamp)) {
+          final calendarHrv = attributeDailyHrv(hrvSamples, hrvDates);
           final stored = await _store.readAll();
           final emptied = <String>{
             for (final d in hrvDates)
               if (stored[d]?.hrvRmssdMs != null &&
+                  calendarHrv.containsKey(d) &&
                   !dailyHrv.containsKey(d))
                 d,
           };

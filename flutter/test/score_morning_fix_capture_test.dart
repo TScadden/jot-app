@@ -106,6 +106,11 @@ void main() {
       final store = await _runCapture(_CaptureHc(), seed: const [
         DailyBiometrics(
             date: '2026-12-09', hrvRmssdMs: 55, sleepMinutes: 400),
+        // A stored value whose samples this leg does NOT return
+        // at all (aged out of Health Connect retention): its
+        // samples moved nowhere, so it must NOT be cleared —
+        // the stored value is the only copy.
+        DailyBiometrics(date: '2026-12-08', hrvRmssdMs: 44),
       ]);
       final days = await store.readAll();
       // Attributed by the sleep session: Dec 10 carries the value.
@@ -117,6 +122,8 @@ void main() {
       expect(days['2026-12-10']!.sleepMinutes, 420);
       // The clear touched nothing else on Dec 9.
       expect(days['2026-12-09']!.sleepMinutes, 400);
+      // The unreturned Dec 8 value survives the clean leg.
+      expect(days['2026-12-08']!.hrvRmssdMs, 44.0);
     });
 
     test('partial HRV read: NO clear (stale value survives)', () async {
