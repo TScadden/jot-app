@@ -15,12 +15,18 @@ import 'package:tabs_lab/src/features/splash/splash_screen.dart';
 
 import 'test_helpers.dart';
 
-/// COLDOPEN package item 1 (Dec 9, 2026; AUDIT-MILES F2) — the
-/// opening splash ends when the session restore has resolved AND
-/// the landing stage (Home on a restored session) has painted its
-/// first frame, held for a short minimum, and never later than
-/// the shipped 3900ms dismissal. Founder: "open the app and boom
-/// have the graph data already loaded in."
+/// Opening splash dismissal timeline. Originally (Dec 1, 2026,
+/// commit fc9cda97): a fixed 3900ms dismissal — the splash runs
+/// its full authored choreography (bloom, glide, ECG trace,
+/// spin-return, fade-out; see SplashScreen), then the 550ms exit
+/// sweep slides the emptied stage up and off. COLDOPEN (Dec 9,
+/// 2026, commit 50f5a482) replaced that with a 600ms minimum +
+/// landing-frame rule, which cut the choreography off at ~600ms
+/// on every normal cold start. FOUNDER DECISION (Dec 11, 2026):
+/// "We had it perfect before but then something got messed up
+/// and now it looks weird. I want it how it looked before." —
+/// the fixed full-duration dismissal is restored; these pins
+/// encode the restored timeline (gone at 3900 + 550 = 4450ms).
 ///
 /// Method label (honest, launch_perf_r60_test.dart's rule): fake-
 /// clock widget tests. They prove ORDER and fake-clock landing
@@ -98,9 +104,9 @@ void main() {
   });
 
   testWidgets(
-      'restored session: the splash is gone once Home has painted '
-      '(min 600ms + 550ms sweep), not at the fixed 3900+550ms',
-      (tester) async {
+      'restored session: the splash plays its full 3900ms timeline '
+      'and is gone after the 550ms sweep (3900+550ms), however fast '
+      'Home paints underneath', (tester) async {
     await tester.pumpWidget(_app(
       session: _seededStore(),
       onboarding: _fakeOnboardingStore(<String, String>{}),
@@ -108,16 +114,18 @@ void main() {
     final goneAt = await _splashGoneAt(tester, 5000);
     expect(find.byType(HomeScreen), findsOneWidget);
     expect(goneAt, isNotNull);
-    // Minimum display (600ms) + exit sweep (550ms) = 1150ms; a
-    // pump step of slack. Pre-fix this lands at ~4450ms.
-    expect(goneAt!, lessThanOrEqualTo(1250),
-        reason: 'splash held past Home painting (gone at ${goneAt}ms)');
-    // The minimum holds: never before 600ms + the sweep.
-    expect(goneAt, greaterThanOrEqualTo(1150));
+    // Fixed dismissal (3900ms) + exit sweep (550ms) = 4450ms; a
+    // pump step of slack. The Dec 9 COLDOPEN rule landed this at
+    // ~1150-1250ms and cut the choreography off mid-bloom.
+    expect(goneAt!, lessThanOrEqualTo(4500),
+        reason: 'splash held past the fixed dismissal (gone at ${goneAt}ms)');
+    // The full timeline holds: never before 3900ms + the sweep.
+    expect(goneAt, greaterThanOrEqualTo(4450));
   });
 
-  testWidgets('the minimum display holds even when Home paints at once',
-      (tester) async {
+  testWidgets(
+      'the full timeline holds even when Home paints at once: the '
+      'splash is still up mid-choreography', (tester) async {
     await tester.pumpWidget(_app(
       session: _seededStore(),
       onboarding: _fakeOnboardingStore(<String, String>{}),
@@ -127,12 +135,19 @@ void main() {
     // 500ms in: Home is up underneath, the splash still shows.
     expect(find.byType(HomeScreen), findsOneWidget);
     expect(find.byType(SplashScreen), findsOneWidget);
+    // 2000ms in, stepped in 50ms frames so any exit sweep would
+    // progress: the ECG trace beat (1100-2300ms) is playing; the
+    // splash is still up. Under COLDOPEN it was gone by ~1250ms.
+    for (var i = 0; i < 30; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.byType(SplashScreen), findsOneWidget);
     await _splashGoneAt(tester, 5000);
   });
 
   testWidgets(
-      'no stored session: the splash ends once Welcome has painted '
-      'behind a resolved restore', (tester) async {
+      'no stored session: the splash still runs the fixed 3900ms '
+      'dismissal (+550ms sweep) over Welcome', (tester) async {
     await tester.pumpWidget(_app(
       session: FakeSessionStore(),
       onboarding: _fakeOnboardingStore(<String, String>{}),
@@ -140,24 +155,26 @@ void main() {
     final goneAt = await _splashGoneAt(tester, 5000);
     expect(find.byType(WelcomeScreen), findsOneWidget);
     expect(goneAt, isNotNull);
-    expect(goneAt!, lessThanOrEqualTo(1250));
+    expect(goneAt!, lessThanOrEqualTo(4500));
+    expect(goneAt, greaterThanOrEqualTo(4450));
   });
 
   testWidgets(
-      'hard cap: a restore that never resolves never holds the splash '
-      'past the shipped 3900ms dismissal (+550ms sweep)', (tester) async {
+      'a restore that never resolves never holds the splash past '
+      'the fixed 3900ms dismissal (+550ms sweep)', (tester) async {
     final gate = Completer<void>();
     await tester.pumpWidget(_app(
       session: _seededStore(),
       onboarding: _gatedOnboardingStore(gate),
     ));
-    // Unresolved restore: still up just before the cap.
+    // Unresolved restore: still up just before the dismissal.
     await tester.pump(const Duration(milliseconds: 3850));
     expect(find.byType(SplashScreen), findsOneWidget);
-    // Cap (3900) + sweep (550) + slack: gone, exactly as today.
+    // Dismissal (3900) + sweep (550) + slack: gone — the fixed
+    // timer does not wait on the restore at all.
     final goneAt = await _splashGoneAt(tester, 900);
     expect(goneAt, isNotNull,
-        reason: 'the cap must dismiss an unresolved restore');
+        reason: 'the fixed dismissal must fire on an unresolved restore');
     expect(3850 + goneAt!, lessThanOrEqualTo(4500));
     gate.complete();
     await tester.pump(const Duration(milliseconds: 100));
