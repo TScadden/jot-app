@@ -798,7 +798,15 @@ void main() {
       await store.mergeRefresh([
         DailyBiometrics(date: today, sleepMinutes: 420),
       ]);
-      final written = await DailyScoreEngine(store: store)
+      // Morning fix (Dec 10, 2026): this test pins the gate
+      // BEFORE the 10:00 provisional cutoff, so its engine clock
+      // is pinned to 08:00 local — with the real (evening) clock
+      // the same run now scores today provisionally, by design.
+      final morning = DateTime.now();
+      final written = await DailyScoreEngine(
+              store: store,
+              now: () =>
+                  DateTime(morning.year, morning.month, morning.day, 8))
           .computeMissingScores(completeOnlyDate: today);
       expect(written, greaterThan(0)); // past days still scored
       final row = (await store.readAll())[today]!;
@@ -853,7 +861,14 @@ void main() {
       await store.mergeRefresh([
         DailyBiometrics(date: today, sleepMinutes: 420),
       ]);
-      await DailyScoreEngine(store: store)
+      // Pre-cutoff engine clock (Dec 10, 2026 morning fix): the
+      // fallback half of this test is unchanged, and today must
+      // stay pending — after 10:00 it would score provisionally.
+      final morning = DateTime.now();
+      await DailyScoreEngine(
+              store: store,
+              now: () =>
+                  DateTime(morning.year, morning.month, morning.day, 8))
           .computeMissingScores(completeOnlyDate: today);
       final all = await store.readAll();
       // Yesterday scored sleep-only (480 of 480 need → 100), its
@@ -1056,8 +1071,13 @@ void main() {
         DailyBiometrics(date: todayStr, sleepMinutes: 420),
       ]);
       // Past days score (plain run, past dates only matter here);
-      // today stays unscored — the gate's pending state.
-      await DailyScoreEngine(store: store)
+      // today stays unscored — the gate's pending state. The
+      // engine clock is pinned pre-cutoff (08:00 local): after
+      // the Dec 10, 2026 morning fix, an evening gated run would
+      // score this sleep-only today provisionally instead.
+      await DailyScoreEngine(
+              store: store,
+              now: () => DateTime(now.year, now.month, now.day, 8))
           .computeMissingScores(completeOnlyDate: todayStr);
       assert((await store.readAll())[todayStr]!.dailyScore == null);
       return store;
