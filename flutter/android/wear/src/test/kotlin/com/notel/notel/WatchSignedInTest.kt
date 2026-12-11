@@ -102,7 +102,7 @@ class WatchSignedInTest {
             begun,
         )
         assertEquals(
-            "https://api.jottracker.com/watch/pair?t=CODE-abc",
+            "https://api.jottracker.com/watch/approve?t=CODE-abc",
             pairingQrContent(start.code),
         )
         // The ruled expiry line renders the server lifetime: 10 minutes.

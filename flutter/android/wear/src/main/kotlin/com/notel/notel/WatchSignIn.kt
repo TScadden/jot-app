@@ -61,7 +61,7 @@ internal enum class PairingPollEvent { NotPairing, Pending, Approved, Denied, Ex
 
 /** The QR's content: the server-hosted approval page for this code. */
 internal fun pairingQrContent(code: String): String =
-    "https://api.jottracker.com/watch/pair?t=$code"
+    "https://api.jottracker.com/watch/approve?t=$code"
 
 /** The pairing code lifetime the expiry line renders, from the server
  *  response (Juno ruling, placeholders): never hardcoded in copy. */
