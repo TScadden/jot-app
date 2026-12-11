@@ -799,14 +799,15 @@ void main() {
         DailyBiometrics(date: today, sleepMinutes: 420),
       ]);
       // Morning fix (Dec 10, 2026): this test pins the gate
-      // BEFORE the 10:00 provisional cutoff, so its engine clock
-      // is pinned to 08:00 local — with the real (evening) clock
+      // BEFORE the provisional cutoff, so its engine clock
+      // is pinned to 07:00 local — with the real (evening) clock
       // the same run now scores today provisionally, by design.
+      // (The cutoff itself moved 10:00 → 08:00 on Dec 11, 2026.)
       final morning = DateTime.now();
       final written = await DailyScoreEngine(
               store: store,
               now: () =>
-                  DateTime(morning.year, morning.month, morning.day, 8))
+                  DateTime(morning.year, morning.month, morning.day, 7))
           .computeMissingScores(completeOnlyDate: today);
       expect(written, greaterThan(0)); // past days still scored
       final row = (await store.readAll())[today]!;
@@ -861,14 +862,15 @@ void main() {
       await store.mergeRefresh([
         DailyBiometrics(date: today, sleepMinutes: 420),
       ]);
-      // Pre-cutoff engine clock (Dec 10, 2026 morning fix): the
+      // Pre-cutoff engine clock (Dec 10, 2026 morning fix; the
+      // cutoff moved to 08:00 on Dec 11, 2026): the
       // fallback half of this test is unchanged, and today must
-      // stay pending — after 10:00 it would score provisionally.
+      // stay pending — after 08:00 it would score provisionally.
       final morning = DateTime.now();
       await DailyScoreEngine(
               store: store,
               now: () =>
-                  DateTime(morning.year, morning.month, morning.day, 8))
+                  DateTime(morning.year, morning.month, morning.day, 7))
           .computeMissingScores(completeOnlyDate: today);
       final all = await store.readAll();
       // Yesterday scored sleep-only (480 of 480 need → 100), its
@@ -908,7 +910,11 @@ void main() {
         () async {
       final fake = _FakeStore();
       final store = _fakeStore(fake);
-      var now = DateTime(2026, 10, 20, 8);
+      // 07:00 — BEFORE the provisional cutoff (08:00 since
+      // Dec 11, 2026; the post-capture engine now reads the
+      // capture's own clock, so the staged hour is the gate's
+      // hour): a sleep-only today stays pending here.
+      var now = DateTime(2026, 10, 20, 7);
       const today = '2026-10-20';
       await store.mergeRefresh([
         for (final d in _priorDates(today, 28))
@@ -1072,12 +1078,13 @@ void main() {
       ]);
       // Past days score (plain run, past dates only matter here);
       // today stays unscored — the gate's pending state. The
-      // engine clock is pinned pre-cutoff (08:00 local): after
+      // engine clock is pinned pre-cutoff (07:00 local; the
+      // cutoff moved to 08:00 on Dec 11, 2026): after
       // the Dec 10, 2026 morning fix, an evening gated run would
       // score this sleep-only today provisionally instead.
       await DailyScoreEngine(
               store: store,
-              now: () => DateTime(now.year, now.month, now.day, 8))
+              now: () => DateTime(now.year, now.month, now.day, 7))
           .computeMissingScores(completeOnlyDate: todayStr);
       assert((await store.readAll())[todayStr]!.dailyScore == null);
       return store;

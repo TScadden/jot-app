@@ -12,10 +12,11 @@ import 'package:tabs_lab/src/features/home/daily_score_vocabulary.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
 
 /// Daily Score morning fix (founder-directed Dec 10, 2026):
-/// night-shaped HRV attribution, the 10:00 provisional cutoff,
-/// and Juno's named pending / provisional strings. Fail-first
-/// suite for the package in ~/workspace/sync-speed-audit/
-/// SCORE-FIX-PACKAGE.md.
+/// night-shaped HRV attribution, the provisional cutoff
+/// (10:00 as shipped; moved to 08:00 by founder direction,
+/// Dec 11, 2026), and Juno's named pending / provisional
+/// strings. Fail-first suite for the package in
+/// ~/workspace/sync-speed-audit/SCORE-FIX-PACKAGE.md.
 
 class _FakeStore {
   final Map<String, String> values = {};
@@ -198,24 +199,26 @@ void main() {
   });
 
   group('Part 2 — cutoff, provisional, finalize', () {
-    test('no-HRV today: scoreless before 10:00, provisional at '
-        '10:00 renormalized, final when HRV lands', () async {
+    test('no-HRV today: scoreless before 08:00, provisional at '
+        '08:00 renormalized, final when HRV lands', () async {
       final fake = _FakeStore();
       final store = await _seededStore(fake, todayRows: const [
         DailyBiometrics(date: _today, sleepMinutes: 480, restingHrBpm: 60),
       ]);
 
-      // 09:00 — before the cutoff: no score.
+      // 07:00 — before the cutoff: no score. (The cutoff was
+      // 10:00 as shipped Dec 10, 2026; the founder moved it to
+      // 08:00 on Dec 11, 2026.)
       var engine = DailyScoreEngine(
-          store: store, now: () => DateTime(2026, 12, 10, 9, 0));
+          store: store, now: () => DateTime(2026, 12, 10, 7, 0));
       await engine.computeMissingScores(completeOnlyDate: _today);
       var days = await store.readAll();
       expect(days[_today]!.dailyScore, isNull);
 
-      // 10:00 — at the cutoff: provisional, renormalized over
+      // 08:00 — at the cutoff: provisional, renormalized over
       // sleep + resting HR (HRV absent).
       engine = DailyScoreEngine(
-          store: store, now: () => DateTime(2026, 12, 10, 10, 0));
+          store: store, now: () => DateTime(2026, 12, 10, 8, 0));
       await engine.computeMissingScores(completeOnlyDate: _today);
       days = await store.readAll();
       final row = days[_today]!;

@@ -1185,8 +1185,11 @@ class HealthHistorySync {
       // capture is not a clean capture: it must not complete
       // the HRV backfill, must not clear the affected metric's
       // recorded failure, and must not run the post-capture
-      // score compute (write-once scores would lock past days
-      // without the components the failed chunks held).
+      // score compute for PAST days (write-once scores would
+      // lock them without the components the failed chunks
+      // held). Since Dec 11, 2026 it no longer bars the
+      // today-only evaluation — today is re-scorable by
+      // design; see the compute trigger at the capture tail.
       var captureHadPartial = false;
       void noteRead(String metric, HcReadOutcome<dynamic> outcome) {
         // PR-3: the leg's evidence for the shared derivation is
@@ -2001,18 +2004,38 @@ class HealthHistorySync {
       // pending for a later capture to retry. Past days in the
       // same run score under the day-boundary fallback.
       //
-      // B-02: the run is skipped ENTIRELY on a capture where any
+      // B-02: the full run is skipped on a capture where any
       // leg was partial. Past days carry no completeness gate
       // (only today does), so scoring after a partial capture
       // would write-once-lock past days whose sleep/HRV is
       // missing BECAUSE a chunk failed. The merged partial data
       // stays in the store; the next clean capture scores those
       // days exactly as a clean capture always did.
+      //
+      // Dec 11, 2026 (founder; diagnosis FOUNDER-SCORE-
+      // PROVISIONAL-STARVED): the skip starved the provisional
+      // carve-out — some leg (the spike walk, the HR samples
+      // read) is partial on effectively every real capture, so
+      // the gated run never fired and today sat at "--" hours
+      // past the cutoff. Today is re-scorable by design (a
+      // provisional cannot freeze), so a partial capture now
+      // runs a TODAY-ONLY evaluation instead of none: past days
+      // keep B-02's full protection, and today is created,
+      // updated, or finalized from whatever the merged store
+      // holds. The engine takes the capture's own clock, so the
+      // gated-date comparison reads the same time the capture
+      // merged under (production: DateTime.now, unchanged).
       if (!_store.stampIsCurrent(stamp)) return false;
       if (!captureHadPartial) {
-        await DailyScoreEngine(store: _store, scoreSync: _scoreSync)
+        await DailyScoreEngine(store: _store, scoreSync: _scoreSync, now: _now)
             .computeMissingScores(
           completeOnlyDate: _historyDateStr(now),
+        );
+      } else {
+        await DailyScoreEngine(store: _store, scoreSync: _scoreSync, now: _now)
+            .computeMissingScores(
+          completeOnlyDate: _historyDateStr(now),
+          onlyDate: _historyDateStr(now),
         );
       }
       // Daily biometrics server sync (MCP spike-data package):
