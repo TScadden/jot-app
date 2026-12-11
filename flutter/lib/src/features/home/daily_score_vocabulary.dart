@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/data/daily_score.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// R70 Daily Score — ALL user-visible score vocabulary, centralized
@@ -109,3 +110,46 @@ ScoreChip restingHrChipForDeviation(double devPercent) {
   if (devPercent < -chipNormalDeadbandPercent) return _chipBelowInfo;
   return _chipNormal;
 }
+
+// ── Named pending + provisional (Juno ruling, Dec 10, 2026) ────
+//
+// Byte-exact per ~/workspace/build-score-morning-fix/JUNO-RULING.md.
+// The component names are the app's own, always in the fixed
+// order sleep, HRV, resting heart rate; lists compose ONLY by
+// Juno's joining rule: one missing = the name alone; two =
+// "{A} and {B}"; three = "{A}, {B} and {C}". No short forms.
+
+/// The app's name for one score component (Juno's fixed names).
+String scoreComponentName(DailyScoreComponent component) =>
+    switch (component) {
+      DailyScoreComponent.sleep => 'sleep',
+      DailyScoreComponent.hrv => 'HRV',
+      DailyScoreComponent.restingHr => 'resting heart rate',
+    };
+
+/// Juno's joining rule for a missing-component list, composed
+/// from [scoreComponentName] in the order given (callers pass
+/// the fixed component order — see [missingScoreComponents]).
+String joinMissingComponents(List<DailyScoreComponent> missing) {
+  final names = [for (final c in missing) scoreComponentName(c)];
+  if (names.length <= 1) return names.join();
+  if (names.length == 2) return '${names[0]} and ${names[1]}';
+  return '${names[0]}, ${names[1]} and ${names[2]}';
+}
+
+/// Home pending line (Juno strings 1–7): set under the score
+/// face while today is pending; the face keeps `--`.
+String homeWaitingOnLine(List<DailyScoreComponent> missing) =>
+    'Waiting on ${joinMissingComponents(missing)}';
+
+/// Score screen pending line (Juno strings 8–14).
+String scoreScreenWaitingOnLine(List<DailyScoreComponent> missing) =>
+    'The score for today is waiting on ${joinMissingComponents(missing)}.';
+
+/// Provisional marker (Juno string 15): the score screen marker
+/// and the line under the Home circle while today is provisional.
+const String provisionalMarker = 'Provisional';
+
+/// Score screen line set with the provisional marker
+/// (Juno string 16).
+const String provisionalChangeLine = 'This score can still change.';

@@ -1266,8 +1266,24 @@ class HealthHistorySync {
         put(r.date, hr: r.bpm);
       }
       await finishScalarLeg('restingHr', restingHrWindowDays, clean: hrClean);
+      // Daily Score morning fix (Dec 10, 2026): the sleep leg
+      // keeps its ONE totals read (identical call, identical
+      // behavior), and the read's outcome now also carries the
+      // parsed sleep SESSIONS as a sidecar
+      // ([HcReadOutcome.sleepSessions]) — the totals core is
+      // expressed on the sessions core over the same bridge
+      // payload, so the sessions are the very sessions the
+      // totals were summarized from. The HRV legs below consume
+      // them for night-shaped attribution. An outcome without
+      // the sidecar (a failed read, or a totals read supplied
+      // by an override that never runs the core) yields no
+      // sessions and attribution degrades to pure calendar for
+      // this capture — safe, and the next clean capture
+      // re-derives the window.
       final sleepOutcome = await boundedRead(
           _hc.readSleepHistoryWithOutcome(sleepWindowDays));
+      final List<SleepSessionRaw> sleepSessions =
+          sleepOutcome.sleepSessions ?? const [];
       noteRead('sleep', sleepOutcome);
       captureRowCounts['sleep'] = sleepOutcome.value.length;
       // Snapshot the sleep leg's cleanliness NOW, from its own
@@ -1371,12 +1387,45 @@ class HealthHistorySync {
             captureHadPartial = true;
           }
         }
-        final dailySdnn = attributeDailySdnn(sdnnOutcome.value, sdnnDates);
+        final dailySdnn = attributeDailySdnn(sdnnOutcome.value, sdnnDates,
+            sessions: sleepSessions);
         captureRowCounts['hrv'] = dailySdnn.length;
         for (final entry in dailySdnn.entries) {
           put(entry.key, sdnn: entry.value);
         }
         await finishScalarLeg('hrv', sdnnWindowDays, clean: sdnnClean);
+        // Becomes-empty clear (morning fix, Dec 10, 2026): on a
+        // FULLY CLEAN SDNN leg, a window date whose samples ALL
+        // MOVE to a wake date under the new attribution derives
+        // no entry, and the never-shrink merge would keep its
+        // stale calendar value forever — the same samples
+        // double-counted in two days' values. Clear exactly
+        // those fields (see
+        // [HealthHistoryStore.clearHrvFieldsForDates]). A date
+        // is "moved" only when THIS leg's samples under calendar
+        // attribution derive a value for it but under session
+        // attribution derive none: a date whose samples simply
+        // were not returned (aged out of Health Connect
+        // retention) derives under NEITHER rule and is never
+        // cleared — its stored value is the only copy, and
+        // erasing it is exactly what the never-shrink store
+        // exists to prevent.
+        if (sdnnClean && _store.stampIsCurrent(stamp)) {
+          final calendarSdnn =
+              attributeDailySdnn(sdnnOutcome.value, sdnnDates);
+          final stored = await _store.readAll();
+          final emptied = <String>{
+            for (final d in sdnnDates)
+              if (stored[d]?.hrvSdnnMs != null &&
+                  calendarSdnn.containsKey(d) &&
+                  !dailySdnn.containsKey(d))
+                d,
+          };
+          if (emptied.isNotEmpty) {
+            await _store.clearHrvFieldsForDates(emptied,
+                sdnn: true, stamp: stamp);
+          }
+        }
       } else {
         // ── Android: RMSSD (unchanged) ──────────────────────────
         // ONE range read of raw samples; day attribution + the
@@ -1423,13 +1472,47 @@ class HealthHistorySync {
             hrvOutcome.errorCode == null && hrvOutcome.partialCode == null &&
             (hrvOutcome.windowsMissing ?? 0) == 0;
         hrvSampleCount = hrvSamples.length;
-        final dailyHrv = attributeDailyHrv(hrvSamples, hrvDates);
+        final dailyHrv =
+            attributeDailyHrv(hrvSamples, hrvDates, sessions: sleepSessions);
         captureRowCounts['hrv'] = dailyHrv.length;
         hrvDayCount = dailyHrv.length;
         for (final entry in dailyHrv.entries) {
           put(entry.key, hrv: entry.value);
         }
         await finishScalarLeg('hrv', hrvWindowDays, clean: hrvClean);
+        // Becomes-empty clear (morning fix, Dec 10, 2026): on a
+        // FULLY CLEAN RMSSD leg (hrvReadClean — no error, no
+        // partial, no missing windows), a window date whose
+        // samples ALL MOVE to a wake date under the new
+        // attribution derives no entry, and the never-shrink
+        // merge would keep its stale calendar-attributed value
+        // forever — the same samples double-counted in two days'
+        // values. Clear exactly those fields (see
+        // [HealthHistoryStore.clearHrvFieldsForDates]). No
+        // non-clean read may clear. A date counts as "moved"
+        // only when THIS leg's samples under calendar
+        // attribution derive a value for it but under session
+        // attribution derive none: a date whose samples simply
+        // were not returned (aged out of Health Connect
+        // retention) derives under NEITHER rule and is never
+        // cleared — its stored value is the only copy, and
+        // erasing it is exactly what the never-shrink store
+        // exists to prevent.
+        if (hrvReadClean && _store.stampIsCurrent(stamp)) {
+          final calendarHrv = attributeDailyHrv(hrvSamples, hrvDates);
+          final stored = await _store.readAll();
+          final emptied = <String>{
+            for (final d in hrvDates)
+              if (stored[d]?.hrvRmssdMs != null &&
+                  calendarHrv.containsKey(d) &&
+                  !dailyHrv.containsKey(d))
+                d,
+          };
+          if (emptied.isNotEmpty) {
+            await _store.clearHrvFieldsForDates(emptied,
+                sdnn: false, stamp: stamp);
+          }
+        }
       }
 
       final calOutcome = await boundedRead(

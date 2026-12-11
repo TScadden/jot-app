@@ -610,12 +610,23 @@ class DailyScoreMeta {
   /// their computation did not follow THIS phone's pull.
   final int? pulledAtMs;
 
+  /// Provisional flag (Daily Score morning fix, Dec 10, 2026):
+  /// true only for a score the engine wrote for TODAY after the
+  /// morning cutoff from an incomplete component set — a real
+  /// number that can still change when the missing component
+  /// lands. The JSON key is written ONLY when true; absent or
+  /// unrecognized on read = false, so every legacy row is final.
+  /// A provisional score is never queued for sync: it exists
+  /// only in this local sidecar until it finalizes.
+  final bool provisional;
+
   const DailyScoreMeta({
     required this.source,
     required this.computedAt,
     required this.algorithmVersion,
     this.hrvSeries,
     this.pulledAtMs,
+    this.provisional = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -624,6 +635,7 @@ class DailyScoreMeta {
         'algorithmVersion': algorithmVersion,
         if (hrvSeries != null) 'hrvSeries': hrvSeries,
         if (pulledAtMs != null) 'pulledAtMs': pulledAtMs,
+        if (provisional) 'provisional': true,
       };
 
   static DailyScoreMeta? fromJson(dynamic raw) {
@@ -645,6 +657,7 @@ class DailyScoreMeta {
       algorithmVersion: version is num ? version.toInt() : 1,
       hrvSeries: (series == 'rmssd' || series == 'sdnn') ? series : null,
       pulledAtMs: pulled is num ? pulled.toInt() : null,
+      provisional: raw['provisional'] == true,
     );
   }
 
@@ -655,16 +668,18 @@ class DailyScoreMeta {
       other.computedAt == computedAt &&
       other.algorithmVersion == algorithmVersion &&
       other.hrvSeries == hrvSeries &&
-      other.pulledAtMs == pulledAtMs;
+      other.pulledAtMs == pulledAtMs &&
+      other.provisional == provisional;
 
   @override
-  int get hashCode =>
-      Object.hash(source, computedAt, algorithmVersion, hrvSeries, pulledAtMs);
+  int get hashCode => Object.hash(source, computedAt, algorithmVersion,
+      hrvSeries, pulledAtMs, provisional);
 
   @override
   String toString() => 'DailyScoreMeta($source @ $computedAt, '
       'v$algorithmVersion${hrvSeries != null ? ', $hrvSeries' : ''}'
-      '${pulledAtMs != null ? ', pull@$pulledAtMs' : ''})';
+      '${pulledAtMs != null ? ', pull@$pulledAtMs' : ''}'
+      '${provisional ? ', provisional' : ''})';
 }
 
 /// One server Daily Score record, translated for hydration (see
@@ -2209,11 +2224,14 @@ class HealthHistoryStore {
 
   // ── Daily Score write paths ────────────────────────────────────
   //
-  // Exactly two LOCAL methods may write the score fields:
+  // Exactly three LOCAL methods may write the score fields:
   // [persistScore] (write-once, the engine's first scoring of a
-  // day) and [replaceScore] (the user-initiated refresh overwrite
-  // — see its doc; nothing automatic may call it). Server sync
-  // adds a third, [applyHydratedScores] below, which writes only
+  // day), [replaceScore] (the user-initiated refresh overwrite
+  // — see its doc; nothing automatic may call it), and
+  // [replaceProvisionalScore] (the engine's provisional-only
+  // overwrite, Dec 10, 2026 — it can only ever touch a row whose
+  // standing score is flagged provisional). Server sync adds a
+  // fourth, [applyHydratedScores] below, which writes only
   // under its documented conflict rule and never recomputes.
 
   /// Write-once score persistence: sets the four score fields on
@@ -2236,6 +2254,7 @@ class HealthHistoryStore {
     int? scoreAlgorithmVersion,
     String? scoreHrvSeries,
     int? scorePullAtMs,
+    bool scoreProvisional = false,
   }) async {
     await _ensureWarmed();
     final existing = _days[date];
@@ -2258,6 +2277,54 @@ class HealthHistoryStore {
         algorithmVersion: scoreAlgorithmVersion ?? 1,
         hrvSeries: scoreHrvSeries,
         pulledAtMs: scorePullAtMs,
+        provisional: scoreProvisional,
+      );
+    }
+    await persist();
+    return true;
+  }
+
+  /// The engine's ONLY overwrite path (Daily Score morning fix,
+  /// Dec 10, 2026): replaces the four score fields on [date]
+  /// exactly like [replaceScore], but writes ONLY when the
+  /// standing score's metadata marks it provisional
+  /// ([DailyScoreMeta.provisional]). Returns false — writing
+  /// nothing — when the day is not in the store, holds no score,
+  /// or holds a FINAL score. A final score can therefore never
+  /// be rewritten through this path; the engine's provisional
+  /// update/finalize flow is its only caller, and the
+  /// user-initiated refresh keeps its own path ([replaceScore]),
+  /// which the engine must still never call.
+  Future<bool> replaceProvisionalScore(
+    String date, {
+    required int dailyScore,
+    int? scoreSleep,
+    int? scoreHrv,
+    int? scoreRestingHr,
+    String? scoreSource,
+    int? scoreComputedAt,
+    int? scoreAlgorithmVersion,
+    String? scoreHrvSeries,
+    bool scoreProvisional = false,
+  }) async {
+    await _ensureWarmed();
+    final existing = _days[date];
+    if (existing == null || existing.dailyScore == null) return false;
+    if (_scoreMeta[date]?.provisional != true) return false;
+    _days[date] = existing.withScores(
+      dailyScore: dailyScore,
+      scoreSleep: scoreSleep,
+      scoreHrv: scoreHrv,
+      scoreRestingHr: scoreRestingHr,
+    );
+    if (scoreSource != null && scoreComputedAt != null) {
+      _scoreMeta[date] = DailyScoreMeta(
+        source: scoreSource,
+        computedAt: scoreComputedAt,
+        algorithmVersion:
+            scoreAlgorithmVersion ?? _scoreMeta[date]?.algorithmVersion ?? 1,
+        hrvSeries: scoreHrvSeries,
+        provisional: scoreProvisional,
       );
     }
     await persist();
@@ -2292,6 +2359,7 @@ class HealthHistoryStore {
     int? scoreAlgorithmVersion,
     String? scoreHrvSeries,
     int? scorePullAtMs,
+    bool scoreProvisional = false,
   }) async {
     await _ensureWarmed();
     final existing = _days[date];
@@ -2334,10 +2402,71 @@ class HealthHistoryStore {
         // Same restamp rule for the pull provenance (WATCH V2):
         // the stamp describes THIS computation's pull.
         pulledAtMs: scorePullAtMs,
+        // A manual refresh score is final: the refresher passes
+        // false (the default), so refreshing a provisional day
+        // clears the flag by this restamp.
+        provisional: scoreProvisional,
       );
     }
     await persist();
     return true;
+  }
+
+  /// Scoped HRV clear (Daily Score morning fix, Dec 10, 2026):
+  /// sets ONE HRV series field ([sdnn] selects `hrvSdnnMs`,
+  /// otherwise `hrvRmssdMs`) to null — absent, never 0 — on
+  /// exactly the given [dates], and persists. Every other field
+  /// and date is untouched, and score fields are never touched.
+  ///
+  /// This is the becomes-empty half of the night-shaped HRV
+  /// attribution migration: on a FULLY CLEAN HRV capture leg the
+  /// leg re-derives its whole window from raw samples, and a
+  /// window date whose samples all moved to a wake date derives
+  /// no value — the never-shrink merge would keep its stale
+  /// calendar-attributed value forever, double-counting the same
+  /// samples in two days' values. The capture calls this ONLY
+  /// for a fully clean leg of that series, with the leg's own
+  /// window dates; no other caller and no non-clean read may
+  /// clear. Ownership-fenced exactly like [mergeCaptureLeg]:
+  /// a stale [stamp] clears nothing. Returns how many fields
+  /// were actually cleared.
+  Future<int> clearHrvFieldsForDates(
+    Iterable<String> dates, {
+    required bool sdnn,
+    required HealthHistoryStoreStamp stamp,
+  }) async {
+    await _ensureWarmed();
+    if (!_warmed || !stampIsCurrent(stamp)) return 0;
+    var cleared = 0;
+    for (final date in dates) {
+      final existing = _days[date];
+      if (existing == null) continue;
+      if (sdnn ? existing.hrvSdnnMs == null : existing.hrvRmssdMs == null) {
+        continue;
+      }
+      _days[date] = DailyBiometrics(
+        date: existing.date,
+        restingHrBpm: existing.restingHrBpm,
+        sleepMinutes: existing.sleepMinutes,
+        deepSleepMinutes: existing.deepSleepMinutes,
+        spikeCount: existing.spikeCount,
+        caloriesKcal: existing.caloriesKcal,
+        hrvRmssdMs: sdnn ? existing.hrvRmssdMs : null,
+        hrvSdnnMs: sdnn ? null : existing.hrvSdnnMs,
+        maxHrBpm: existing.maxHrBpm,
+        maxHrAtMs: existing.maxHrAtMs,
+        minutesOver100: existing.minutesOver100,
+        minutesOver120: existing.minutesOver120,
+        spikeEvents: existing.spikeEvents,
+        dailyScore: existing.dailyScore,
+        scoreSleep: existing.scoreSleep,
+        scoreHrv: existing.scoreHrv,
+        scoreRestingHr: existing.scoreRestingHr,
+      );
+      cleared++;
+    }
+    if (cleared > 0) await persist();
+    return cleared;
   }
 
   // ── Daily Score hydration (server sync) ────────────────────────
