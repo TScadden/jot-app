@@ -40,9 +40,15 @@ class _CaptureHc extends HealthConnectService {
   Future<List<({String date, int bpm})>> readRestingHrHistory(
       int days) async => const [];
 
+  /// Models the production totals core's outcome shape: the
+  /// totals summarized from the sessions, with the sessions
+  /// riding the outcome's sidecar.
   @override
-  Future<List<SleepSessionRaw>> readSleepSessionRaws(int days) async =>
-      [_session];
+  Future<HcReadOutcome<List<({String date, int mins, int deep})>>>
+      readSleepHistoryWithOutcome(int days) async => HcReadOutcome(
+            value: summarizeSleepSessions([_session]),
+            sleepSessions: [_session],
+          );
 
   @override
   Future<List<({int t, double ms, int tier})>> readHrvSamples(

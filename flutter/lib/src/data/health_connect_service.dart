@@ -1078,7 +1078,6 @@ class HealthConnectService {
   static final Object _sdnnOutcomeZoneKey = Object();
   static final Object _restingHrOutcomeZoneKey = Object();
   static final Object _sleepOutcomeZoneKey = Object();
-  static final Object _sleepSessionsOutcomeZoneKey = Object();
   static final Object _hrvOutcomeZoneKey = Object();
   static final Object _caloriesOutcomeZoneKey = Object();
   static final Object _spikesOutcomeZoneKey = Object();
@@ -1840,7 +1839,9 @@ class HealthConnectService {
     // Re-expressed on the sessions core (Daily Score morning
     // fix, Dec 10, 2026): the totals are the sessions core's
     // sessions summarized — same parsing, same partial
-    // semantics, byte-identical behavior.
+    // semantics, byte-identical behavior — and the sessions
+    // ride the outcome as its [HcReadOutcome.sleepSessions]
+    // sidecar for the capture's night-shaped HRV attribution.
     final outcome = await _readSleepSessionsCore(days);
     return HcReadOutcome(
       value: summarizeSleepSessions(outcome.value),
@@ -1854,29 +1855,14 @@ class HealthConnectService {
       coveredThroughMs: outcome.coveredThroughMs,
       budgetExhausted: outcome.budgetExhausted,
       windowUnanswered: outcome.windowUnanswered,
+      sleepSessions: outcome.value,
     );
   }
 
-  /// Raw sleep sessions over the last [days] days, kept
-  /// per-session ([SleepSessionRaw]) — the sessions-returning
-  /// sibling of [readSleepHistory] over the SAME bridge payload
-  /// and the same core, for the capture's night-shaped HRV
-  /// attribution (Daily Score morning fix, Dec 10, 2026): the
-  /// HRV legs need the session windows the totals discard.
-  /// Fail-closed: empty when unreadable.
-  Future<List<SleepSessionRaw>> readSleepSessionRaws(int days) async =>
-      (await readSleepSessionRawsWithOutcome(days)).value;
-
-  /// Outcome-carrying variant of [readSleepSessionRaws], through
-  /// the same [_outcomeOf] machinery as every other history read
-  /// (its own zone key, like every other read).
-  Future<HcReadOutcome<List<SleepSessionRaw>>>
-      readSleepSessionRawsWithOutcome(int days) => _outcomeOf(
-            _sleepSessionsOutcomeZoneKey,
-            () => readSleepSessionRaws(days),
-            () => _readSleepSessionsCore(days),
-          );
-
+  /// The single bridge implementation behind the sleep history
+  /// read: parses the `readSleepHistory` payload into raw
+  /// sessions. [_readSleepHistoryCore] summarizes them into the
+  /// per-day totals every existing consumer reads.
   Future<HcReadOutcome<List<SleepSessionRaw>>> _readSleepSessionsCore(
       int days) async {
     try {
@@ -3344,6 +3330,17 @@ class HcReadOutcome<T> {
   /// (Juno Ruling 3 stands).
   final bool windowUnanswered;
 
+  /// Sleep sessions sidecar (Daily Score morning fix,
+  /// Dec 10, 2026): set ONLY by the sleep history totals read —
+  /// the parsed [SleepSessionRaw]s its totals were summarized
+  /// from, carried on the SAME outcome so the capture's HRV
+  /// legs can attribute night-shaped without a second bridge
+  /// read. Null on every other read and on any sleep outcome
+  /// that did not run the core (a subclass override's slot
+  /// reconstruction, a failed read): consumers treat null as
+  /// "no sessions known" and degrade to calendar attribution.
+  final List<SleepSessionRaw>? sleepSessions;
+
   const HcReadOutcome({
     required this.value,
     this.errorCode,
@@ -3356,6 +3353,7 @@ class HcReadOutcome<T> {
     this.coveredThroughMs,
     this.budgetExhausted = false,
     this.windowUnanswered = false,
+    this.sleepSessions,
   });
 
   /// The truncation fix's ship marker, carried on every

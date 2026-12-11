@@ -1267,49 +1267,23 @@ class HealthHistorySync {
       }
       await finishScalarLeg('restingHr', restingHrWindowDays, clean: hrClean);
       // Daily Score morning fix (Dec 10, 2026): the sleep leg
-      // reads the SESSIONS shape — the per-day totals are
-      // summarized from the same sessions (identical values and
-      // partial semantics; the totals core is itself expressed
-      // on the sessions core), and the sessions are retained for
-      // the HRV legs' night-shaped attribution below. A FAILED
-      // sessions read yields no sessions: the leg falls back to
-      // the totals read and attribution degrades to pure
-      // calendar for this capture — safe, and the next clean
-      // capture re-derives the window.
-      // A sessions read that THROWS (a channel with no binding
-      // in a test fake, say) degrades exactly like a failed one:
-      // the fallback below keys off the error outcome.
-      HcReadOutcome<List<SleepSessionRaw>> sleepSessionsOutcome;
-      try {
-        sleepSessionsOutcome = await boundedRead(
-            _hc.readSleepSessionRawsWithOutcome(sleepWindowDays));
-      } catch (_) {
-        sleepSessionsOutcome = HcReadOutcome(
-            value: const [], errorCode: 'SLEEP_SESSIONS_READ_FAILED');
-      }
-      final HcReadOutcome<List<({String date, int mins, int deep})>>
-          sleepOutcome;
-      List<SleepSessionRaw> sleepSessions = const [];
-      if (sleepSessionsOutcome.errorCode != null &&
-          sleepSessionsOutcome.errorCode!.isNotEmpty) {
-        sleepOutcome = await boundedRead(
-            _hc.readSleepHistoryWithOutcome(sleepWindowDays));
-      } else {
-        sleepSessions = sleepSessionsOutcome.value;
-        sleepOutcome = HcReadOutcome(
-          value: summarizeSleepSessions(sleepSessions),
-          errorCode: sleepSessionsOutcome.errorCode,
-          errorDetails: sleepSessionsOutcome.errorDetails,
-          partialCode: sleepSessionsOutcome.partialCode,
-          windowsTotal: sleepSessionsOutcome.windowsTotal,
-          windowsLanded: sleepSessionsOutcome.windowsLanded,
-          windowsMissing: sleepSessionsOutcome.windowsMissing,
-          elapsedMs: sleepSessionsOutcome.elapsedMs,
-          coveredThroughMs: sleepSessionsOutcome.coveredThroughMs,
-          budgetExhausted: sleepSessionsOutcome.budgetExhausted,
-          windowUnanswered: sleepSessionsOutcome.windowUnanswered,
-        );
-      }
+      // keeps its ONE totals read (identical call, identical
+      // behavior), and the read's outcome now also carries the
+      // parsed sleep SESSIONS as a sidecar
+      // ([HcReadOutcome.sleepSessions]) — the totals core is
+      // expressed on the sessions core over the same bridge
+      // payload, so the sessions are the very sessions the
+      // totals were summarized from. The HRV legs below consume
+      // them for night-shaped attribution. An outcome without
+      // the sidecar (a failed read, or a totals read supplied
+      // by an override that never runs the core) yields no
+      // sessions and attribution degrades to pure calendar for
+      // this capture — safe, and the next clean capture
+      // re-derives the window.
+      final sleepOutcome = await boundedRead(
+          _hc.readSleepHistoryWithOutcome(sleepWindowDays));
+      final List<SleepSessionRaw> sleepSessions =
+          sleepOutcome.sleepSessions ?? const [];
       noteRead('sleep', sleepOutcome);
       captureRowCounts['sleep'] = sleepOutcome.value.length;
       // Snapshot the sleep leg's cleanliness NOW, from its own
