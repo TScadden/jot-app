@@ -39,7 +39,7 @@ dependencies:
   # fingerprint key (DECISIONS decision 3). Already resolved in
   # the lock as a transitive dep; promoted to direct, no version
   # change.
-  crypto: ^3.0.3
+  crypto: ^3.0.8
   # Runs tool (Nov 29, 2026) — GPX/TCX parsing in
   # lib/src/data/run_file_parser.dart. Already resolved in the
   # lock as a transitive dep; promoted to direct, no version
@@ -57,7 +57,7 @@ dependencies:
   # flutter_timezone supplies the device's IANA zone so daily
   # schedules land on local wall-clock times; timezone is the data
   # library flutter_local_notifications builds TZDateTime from.
-  flutter_local_notifications: ^19.5.0
+  flutter_local_notifications: ^23.0.4
   # Daily Score background scoring (founder amendment #2, Oct 20,
   # 2026): periodic WorkManager task running the snapshot + gated
   # scoring pipeline with the app closed. Platform-deferred
@@ -82,15 +82,15 @@ dependencies:
   healthkit_bridge:
     path: plugins/healthkit_bridge
   flutter_timezone: ^4.1.1
-  timezone: ^0.10.1
+  timezone: ^0.11.2
   flutter_secure_storage: ^11.2.0
   # Round 50 — home-screen widget bridge (Android AppWidget data
   # sync; the widget itself is native RemoteViews under android/).
   # 0.9.x line: current stable compatible with the project SDK /
   # Flutter 3.47 toolchain (resolves 0.9.4; requires Flutter
   # >=3.38.1, Dart >=3.10).
-  home_widget: ^0.9.0
-  geolocator: ^14.1.1
+  home_widget: ^0.10.0
+  geolocator: ^14.2.0
   url_launcher: ^6.3.1
   # Round 66 — Progress Reports PDF: pure-Dart PDF generation (pdf)
   # and the system share sheet (printing's Printing.sharePdf), plus
@@ -105,13 +105,13 @@ dependencies:
   # (ZLibDecoder.decodeLazy) that the resolved archive 3.6.1 (per
   # pubspec.lock) does not provide — the app fails to compile. Pin
   # image to the last line that compiles against archive 3.6.1.
-  image: 4.3.0
+  image: 4.11.0
   # Takeover Phase 2 — Google Play Billing for Tabs Premium
   # (lib/src/data/billing_*). in_app_purchase_android is a direct
   # dependency because the Play store implementation reads
   # GooglePlayProductDetails / queryPastPurchases from it.
   in_app_purchase: ^3.3.1
-  in_app_purchase_android: ^0.5.4
+  in_app_purchase_android: ^0.5.5
   # RevenueCat — iOS subscription management (App Store parity for
   # Tabs Premium; see lib/src/data/revenuecat_service.dart).
   # purchases_flutter is RevenueCat's official Flutter SDK. It
