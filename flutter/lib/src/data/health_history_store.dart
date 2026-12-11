@@ -840,6 +840,8 @@ class HealthHistoryStore {
     _ownerEmail = null;
     _lastCaptureMs = null;
     _captureDiagnostics.clear();
+    _wearPushSentDate = null;
+    _wearPushSentSpikes = null;
     _sleepTotalsRuleVersion = 1;
     _hrvBackfillComplete = false;
     _spikeBackfillComplete = false;
@@ -1145,6 +1147,29 @@ class HealthHistoryStore {
   Map<String, CaptureDiagnostic> get lastCaptureDiagnostics =>
       Map.unmodifiable(_captureDiagnostics);
 
+  /// HOTFIX wear-push-spikes-regression (Dec 11, 2026): the
+  /// no-regression floor — the (date, spike count) of the last
+  /// wear payload that was SENT carrying a count, persisted in
+  /// the blob (`wearPushLastSent`) alongside the outcome record
+  /// so every isolate honors it. The watch's stored payload is
+  /// replaced WHOLE by each send, so a later push whose sources
+  /// all yield null for a floored date would erase a count the
+  /// watch already holds; the push checks this floor and skips
+  /// instead (see wear_companion_sync.dart pushToday). Written
+  /// only by [recordWearPushOutcome] when a counted send lands;
+  /// cleared with the rest of memory on an account rebind.
+  String? _wearPushSentDate;
+  int? _wearPushSentSpikes;
+
+  /// The last sent (date, spikes) pair, or null when no counted
+  /// payload has been sent (or the record was cleared).
+  ({String date, int spikes})? get wearPushSentFloor {
+    final date = _wearPushSentDate;
+    final spikes = _wearPushSentSpikes;
+    if (date == null || spikes == null) return null;
+    return (date: date, spikes: spikes);
+  }
+
   // ── Account binding (sibling-cache contract) ───────────────────
 
   String? _ownerEmail;
@@ -1398,6 +1423,18 @@ class HealthHistoryStore {
         for (final entry in diag.entries) {
           final d = CaptureDiagnostic.fromJson(entry.value);
           if (d != null) _captureDiagnostics[entry.key.toString()] = d;
+        }
+      }
+      // No-regression floor (HOTFIX wear-push-spikes-regression):
+      // absent on every pre-fix blob → no floor, the implicit
+      // state until the first counted send lands.
+      final sentFloor = map['wearPushLastSent'];
+      if (sentFloor is Map) {
+        final fd = sentFloor['date'];
+        final fs = sentFloor['spikes'];
+        if (fd is String && fs is num) {
+          _wearPushSentDate = fd;
+          _wearPushSentSpikes = fs.toInt();
         }
       }
       // Score metadata sidecar: absent on every pre-sync blob
@@ -1784,6 +1821,11 @@ class HealthHistoryStore {
               for (final e in _captureDiagnostics.entries)
                 e.key: e.value.toJson(),
             },
+          if (_wearPushSentDate != null && _wearPushSentSpikes != null)
+            'wearPushLastSent': {
+              'date': _wearPushSentDate,
+              'spikes': _wearPushSentSpikes,
+            },
           'days': {for (final d in dates) d: _days[d]!.toJson()},
           if (_scoreMeta.isNotEmpty)
             'scoreMeta': {
@@ -2013,24 +2055,131 @@ class HealthHistoryStore {
   /// failure paths did before this record existed. Rewritten on
   /// every push, never stacked. Persists only when the entry
   /// changed. Never throws (goes through [persist]).
+  ///
+  /// HOTFIX wear-push-spikes-regression (Dec 11, 2026): the
+  /// record is ISOLATE-GLOBAL. The push runs in two isolates
+  /// (foreground and the WorkManager background isolate), each
+  /// holding its own store instance over the one on-disk blob;
+  /// the shipped writer persisted this instance's whole
+  /// diagnostics map from its own memory, so whichever isolate
+  /// persisted last clobbered the other's record — and the
+  /// foreground card, reading the foreground instance's memory,
+  /// never saw a background push at all (FOUNDER-SPIKES-
+  /// WATCHSIDE §1). The write is now read-modify-write: the
+  /// on-disk wear-push state is adopted first (see
+  /// [_adoptWearPushDiskState]), and the entry kept is the one
+  /// with the LATER [atMs] — the record names the true last
+  /// push, whichever isolate recorded it. A record stamped
+  /// older than the disk's never regresses it.
+  ///
+  /// [sentDate]/[sentSpikes] carry the no-regression floor
+  /// update: the caller passes them ONLY when a payload
+  /// carrying a count actually landed, and the floor moves in
+  /// the same persist as the outcome entry.
   Future<void> recordWearPushOutcome({
     required String outcomeCode,
     int? spikeCount,
     required int atMs,
+    String? sentDate,
+    int? sentSpikes,
   }) async {
     try {
       await _ensureWarmed();
+      await _adoptWearPushDiskState();
+      var changed = false;
       final next = CaptureDiagnostic(
         errorCode: outcomeCode,
         sampleCount: spikeCount,
         atMs: atMs,
       );
-      if (_captureDiagnostics['wearPush'] != next) {
-        _captureDiagnostics['wearPush'] = next;
-        await persist();
+      final held = _captureDiagnostics['wearPush'];
+      if (held == null || next.atMs >= held.atMs) {
+        if (held != next) {
+          _captureDiagnostics['wearPush'] = next;
+          changed = true;
+        }
       }
+      if (sentDate != null && sentSpikes != null) {
+        if (_wearPushSentDate != sentDate ||
+            _wearPushSentSpikes != sentSpikes) {
+          _wearPushSentDate = sentDate;
+          _wearPushSentSpikes = sentSpikes;
+          changed = true;
+        }
+      }
+      if (changed) await persist();
     } catch (_) {
       // A diagnostics write must never fail the push it records.
+    }
+  }
+
+  /// HOTFIX wear-push-spikes-regression (Dec 11, 2026): adopt
+  /// the on-disk wear-push outcome and last-sent floor into
+  /// memory — the diagnostics card's read path, called when the
+  /// card refreshes, so a push recorded by the BACKGROUND
+  /// isolate renders on the foreground card. Memory-only: the
+  /// disk already holds the record, and a later persist from
+  /// this store carries the adopted state forward. Never
+  /// throws.
+  Future<void> adoptWearPushOutcomeFromDisk() async {
+    try {
+      await _ensureWarmed();
+      await _adoptWearPushDiskState();
+    } catch (_) {
+      // A diagnostics read must never fail the surface it feeds.
+    }
+  }
+
+  /// The cross-isolate merge for the wear-push state: reads the
+  /// on-disk blob's `wearPush` diagnostics entry and
+  /// `wearPushLastSent` floor and adopts each into memory when
+  /// the disk's state is the newer one — the entry with the
+  /// later atMs wins; the floor is adopted when memory holds
+  /// none or the disk's floor is for a later date (a same-date
+  /// disk floor never overrides a floor this process set from
+  /// its own landed send). Days and score metadata are NOT
+  /// touched here — that adoption is [adoptFromDisk]'s separate,
+  /// provenance-gated path. A blob owned by a different account
+  /// yields nothing (the [adoptFromDisk] owner discipline).
+  /// Bounded and never throws: any failure leaves memory as it
+  /// stands.
+  Future<void> _adoptWearPushDiskState() async {
+    try {
+      final raw = await _read(storageKey)
+          .timeout(const Duration(seconds: 2));
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final blobOwner = _normalizeEmail(decoded['ownerEmail']?.toString());
+      if (blobOwner != null &&
+          _ownerEmail != null &&
+          blobOwner != _ownerEmail) {
+        return;
+      }
+      final diag = decoded['lastCaptureDiagnostics'];
+      if (diag is Map) {
+        final entry = CaptureDiagnostic.fromJson(diag['wearPush']);
+        if (entry != null) {
+          final held = _captureDiagnostics['wearPush'];
+          if (held == null || entry.atMs > held.atMs) {
+            _captureDiagnostics['wearPush'] = entry;
+          }
+        }
+      }
+      final floor = decoded['wearPushLastSent'];
+      if (floor is Map) {
+        final fd = floor['date'];
+        final fs = floor['spikes'];
+        if (fd is String && fs is num) {
+          final heldDate = _wearPushSentDate;
+          if (heldDate == null || fd.compareTo(heldDate) > 0) {
+            _wearPushSentDate = fd;
+            _wearPushSentSpikes = fs.toInt();
+          }
+        }
+      }
+    } catch (_) {
+      // Best-effort merge; memory stands as it was.
     }
   }
 

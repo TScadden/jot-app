@@ -83,11 +83,20 @@ class _HeartReadDiagnosticsCardState
 
   /// Read-only surface: unbound warms just load the blobs as-is
   /// so the last recorded outcomes can render.
+  ///
+  /// HOTFIX wear-push-spikes-regression (Dec 11, 2026): the warm
+  /// alone is not enough for the wear-push record — a warm is a
+  /// no-op once the store stands warmed, so a push recorded by
+  /// the BACKGROUND isolate after this process warmed never
+  /// reached the card (FOUNDER-SPIKES-WATCHSIDE §1). The refresh
+  /// therefore also adopts the on-disk wear-push outcome, so the
+  /// card renders the true last push from any isolate.
   Future<void> _refresh() async {
     if (_loading) return;
     setState(() => _loading = true);
     try {
       await widget._history.warmFromDisk();
+      await widget._history.adoptWearPushOutcomeFromDisk();
       await widget._coverage.warmFromDisk();
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -97,10 +106,11 @@ class _HeartReadDiagnosticsCardState
   DateTime get _now => widget.clock?.call() ?? DateTime.now();
 
   /// The Juno-ruled plain phrase for a recorded watch-push
-  /// outcome code (HOTFIX-JUNO-RULING, Dec 10, 2026). An
-  /// unrecognized code renders as itself — this card is a
-  /// developer surface, and a future code must stay visible
-  /// rather than collapse into a wrong phrase.
+  /// outcome code (HOTFIX-JUNO-RULING, Dec 10, 2026; the
+  /// `none-regression` phrase from HOTFIX2-JUNO-RULING,
+  /// Dec 11, 2026). An unrecognized code renders as itself —
+  /// this card is a developer surface, and a future code must
+  /// stay visible rather than collapse into a wrong phrase.
   static String _wearPushSourcePhrase(String? code) => switch (code) {
         wearPushOutcomeDetail => 'detail bundle',
         wearPushOutcomeSeries => 'day series',
@@ -109,6 +119,7 @@ class _HeartReadDiagnosticsCardState
         wearPushOutcomeNoneOwner => 'none, series owner mismatch',
         wearPushOutcomeNoneUnserved => 'none, series not served',
         wearPushOutcomeNoData => 'none, no data',
+        wearPushOutcomeNoneRegression => 'none, count already sent',
         wearPushOutcomePutFailed => 'send failed',
         _ => code ?? 'unknown',
       };

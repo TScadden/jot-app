@@ -48,6 +48,7 @@ const String wearPushOutcomeNoneSession = 'none-session';
 const String wearPushOutcomeNoneOwner = 'none-owner';
 const String wearPushOutcomeNoneUnserved = 'none-unserved';
 const String wearPushOutcomeNoData = 'none-nodata';
+const String wearPushOutcomeNoneRegression = 'none-regression';
 const String wearPushOutcomePutFailed = 'put-failed';
 
 /// Epoch ms of the local start of [date] ("yyyy-mm-dd"), in the
@@ -317,6 +318,12 @@ class WearCompanionSync {
     // from the device.
     var outcome = wearPushOutcomeNoData;
     int? outcomeSpikes;
+    // HOTFIX wear-push-spikes-regression (Dec 11, 2026): the
+    // no-regression floor update, set only when a payload
+    // carrying a count actually lands (below) and passed to
+    // the outcome record in the finally.
+    String? sentFloorDate;
+    int? sentFloorSpikes;
     try {
       final now = _now().toLocal();
       final date = tabsDayFormat(now);
@@ -397,6 +404,28 @@ class WearCompanionSync {
       } else {
         outcome = seriesBlockedBy ?? wearPushOutcomeNoData;
       }
+      if (payload.spikes == null) {
+        // HOTFIX wear-push-spikes-regression (Dec 11, 2026):
+        // the no-regression floor. Every source yielded nothing
+        // for today — but if the last payload SENT for this same
+        // date carried a count, sending this one would erase
+        // that count on the watch: each put replaces the watch's
+        // stored item whole, spikes key and all (the bridge's
+        // absent-key rule). That is the Dec 11 founder defect: a
+        // background push built null in its own isolate hours
+        // after the foreground's counted send and wiped the
+        // face. The send is SKIPPED whole (the none-session
+        // precedent — the watch keeps its last good payload and
+        // stales honestly) and the branch records its own
+        // outcome. A counted send for the date proceeds normally
+        // and re-floors; a new date starts with no floor.
+        final floor = _historyStore.wearPushSentFloor;
+        if (floor != null && floor.date == date) {
+          outcome = wearPushOutcomeNoneRegression;
+          outcomeSpikes = null;
+          return;
+        }
+      }
       try {
         await _channel.invokeMethod<void>('putToday', jsonEncode(payload));
       } catch (_) {
@@ -406,6 +435,11 @@ class WearCompanionSync {
         outcome = wearPushOutcomePutFailed;
         outcomeSpikes = null;
         rethrow;
+      }
+      if (payload.spikes != null) {
+        // The counted send landed: it becomes the date's floor.
+        sentFloorDate = date;
+        sentFloorSpikes = payload.spikes;
       }
     } catch (error) {
       if (kDebugMode) {
@@ -417,6 +451,8 @@ class WearCompanionSync {
           outcomeCode: outcome,
           spikeCount: outcomeSpikes,
           atMs: _now().millisecondsSinceEpoch,
+          sentDate: sentFloorDate,
+          sentSpikes: sentFloorSpikes,
         );
       } catch (_) {
         // The record is best-effort; it never fails the push.
