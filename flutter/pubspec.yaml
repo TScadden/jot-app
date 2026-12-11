@@ -57,7 +57,7 @@ dependencies:
   # flutter_timezone supplies the device's IANA zone so daily
   # schedules land on local wall-clock times; timezone is the data
   # library flutter_local_notifications builds TZDateTime from.
-  flutter_local_notifications: ^19.5.0
+  flutter_local_notifications: ^20.1.0
   # Daily Score background scoring (founder amendment #2, Oct 20,
   # 2026): periodic WorkManager task running the snapshot + gated
   # scoring pipeline with the app closed. Platform-deferred
