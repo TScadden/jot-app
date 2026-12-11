@@ -4,6 +4,10 @@
          BODY_SENSORS caps at 35; the granular health permission gates heart rate from 36 on. -->
     <uses-permission android:name="android.permission.BODY_SENSORS" android:maxSdkVersion="35" />
     <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
+    <!-- Signed-in watch (PKG-4): the watch talks to the Tabs server
+         itself (pairing, summary fetch, note post) on its own
+         connectivity. No new health permission. -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application android:label="@string/tabs_app_name" android:theme="@style/TabsWatchTheme"
         android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round">

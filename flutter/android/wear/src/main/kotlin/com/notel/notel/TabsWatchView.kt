@@ -42,7 +42,7 @@ import androidx.wear.compose.material.Text
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-private val Navy = Color(0xFF080E1A)
+internal val Navy = Color(0xFF080E1A)
 private val Violet = Color(0xFF7C6EFF)
 private val MutedWhite = Color.White.copy(alpha = 0.7f)
 private val ClockWhite = Color.White.copy(alpha = 0.85f)
@@ -91,6 +91,8 @@ internal fun TabsWatchView(
     heartRate: HeartRateState,
     noteQueued: Boolean,
     onDictate: () -> Unit,
+    noteCount: Int = if (noteQueued) 1 else 0,
+    signedIn: Boolean = false,
 ) {
     val clockFormat = if (DateFormat.is24HourFormat(LocalContext.current)) Clock24Hour else Clock12Hour
     BoxWithConstraints(
@@ -100,11 +102,13 @@ internal fun TabsWatchView(
     ) {
         // Shrink the stack when the long captions need extra lines, so
         // the captions stay inside the gauge's bowl.
-        val captions = faceCaptions(state, heartRate, noteQueued)
+        val captions = faceCaptions(state, heartRate, noteCount, signedIn)
         val captionLines = captions.sumOf { caption ->
             when (caption) {
-                WatchCaption.AS_OF, WatchCaption.NOT_SYNCED_TODAY -> 1
-                WatchCaption.PERMISSION_DENIED, WatchCaption.NOTE_SAVED -> 2
+                WatchCaption.AS_OF, WatchCaption.NOT_SYNCED_TODAY,
+                WatchCaption.SERVER_AS_OF, WatchCaption.NOTE_QUEUED_COUNT -> 1
+                WatchCaption.PERMISSION_DENIED, WatchCaption.NOTE_SAVED,
+                WatchCaption.REFRESH_FAILED -> 2
             }
         }
         val captionFit = when {
@@ -160,6 +164,15 @@ internal fun TabsWatchView(
                             Caption(stringResource(R.string.heart_rate_permission_denied), scale)
                         WatchCaption.NOTE_SAVED ->
                             Caption(stringResource(R.string.note_queued), scale)
+                        WatchCaption.SERVER_AS_OF -> state.asOfLine?.let {
+                            Caption(it, scale)
+                        }
+                        WatchCaption.REFRESH_FAILED -> state.refreshFailedLine?.let {
+                            Caption(it, scale)
+                        }
+                        WatchCaption.NOTE_QUEUED_COUNT -> queuedNotesLine(noteCount)?.let {
+                            Caption(it, scale)
+                        }
                     }
                 }
             }

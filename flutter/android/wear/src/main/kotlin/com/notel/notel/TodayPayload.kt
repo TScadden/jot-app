@@ -95,6 +95,12 @@ internal data class WatchViewState(
     val staleSince: Instant? = null,
     val generatedUtcOffsetMinutes: Int? = null,
     val dayState: DayState = DayState.PENDING,
+    /** Server path only (PKG-4): the Juno §3.3 as-of line, precomputed
+     *  from the summary's serverAsOfMs. Null on the DataItem path. */
+    val asOfLine: String? = null,
+    /** Server path only: the Juno §3.5 line that replaces the as-of
+     *  line after a failed refresh. Null unless the last fetch failed. */
+    val refreshFailedLine: String? = null,
 ) {
     val scoreText: String get() = score?.toString() ?: EMPTY_METRIC
     val spikesText: String get() = spikes?.toString() ?: EMPTY_METRIC
@@ -140,10 +146,44 @@ internal data class WatchViewState(
                 dayState = payload.dayState,
             )
         }
+
+        /**
+         * The server path (PKG-4): the persisted summary is the render
+         * source while signed in. The score rule is the founder's, same
+         * as the payload path: only FINAL_DATA surfaces a number (a
+         * proven provisional today score carries finalData from the
+         * server, per PKG-1). Staleness is not a status here: the
+         * as-of line names when the data is from, in every state.
+         */
+        fun fromSummary(summary: WatchSummary, now: ZonedDateTime, lastFetchFailed: Boolean): WatchViewState {
+            val visibleScore = summary.scoreValue.takeIf { summary.dayState == DayState.FINAL_DATA }
+            return WatchViewState(
+                status = PayloadStatus.LIVE,
+                score = visibleScore,
+                spikes = summary.spikes,
+                dayState = summary.dayState,
+                asOfLine = asOfLine(summary.serverAsOfMs, now.zone, now.toLocalDate()),
+                refreshFailedLine = if (lastFetchFailed) {
+                    refreshFailedLine(summary.serverAsOfMs, now.zone)
+                } else {
+                    null
+                },
+            )
+        }
     }
 }
 
-internal enum class WatchCaption { AS_OF, NOT_SYNCED_TODAY, PERMISSION_DENIED, NOTE_SAVED }
+internal enum class WatchCaption {
+    AS_OF, NOT_SYNCED_TODAY, PERMISSION_DENIED, NOTE_SAVED,
+    /** Server path (PKG-4): the Juno §3.3 as-of line. */
+    SERVER_AS_OF,
+    /** Server path: the Juno §3.5 failed-refresh line; replaces the
+     *  as-of line while the persisted data stays on the face. */
+    REFRESH_FAILED,
+    /** Signed in: the Juno §3.4 queued-notes count. The legacy
+     *  NOTE_SAVED caption is retired for signed-in watches (§3.4). */
+    NOTE_QUEUED_COUNT,
+}
 
 // The caption lines under the vitals, in display order. The unpaired
 // resting face (NO_PAYLOAD) carries none: the "Open Tabs on your
@@ -154,14 +194,40 @@ internal fun faceCaptions(
     state: WatchViewState,
     heartRate: HeartRateState,
     noteQueued: Boolean,
+): List<WatchCaption> = faceCaptions(
+    state, heartRate,
+    noteCount = if (noteQueued) 1 else 0,
+    signedIn = false,
+)
+
+/**
+ * PKG-4: the caption set with the server path's lines. A state built
+ * from a summary carries its as-of (or failed-refresh) line and takes
+ * that caption instead of the DataItem path's status captions; a
+ * signed-in watch shows the queued-notes count and never the legacy
+ * "sends when your phone connects" caption.
+ */
+internal fun faceCaptions(
+    state: WatchViewState,
+    heartRate: HeartRateState,
+    noteCount: Int,
+    signedIn: Boolean,
 ): List<WatchCaption> = buildList {
-    when (state.status) {
-        PayloadStatus.STALE_TODAY -> add(WatchCaption.AS_OF)
-        PayloadStatus.WRONG_DAY -> add(WatchCaption.NOT_SYNCED_TODAY)
-        PayloadStatus.LIVE, PayloadStatus.NO_PAYLOAD -> Unit
+    when {
+        state.refreshFailedLine != null -> add(WatchCaption.REFRESH_FAILED)
+        state.asOfLine != null -> add(WatchCaption.SERVER_AS_OF)
+        else -> when (state.status) {
+            PayloadStatus.STALE_TODAY -> add(WatchCaption.AS_OF)
+            PayloadStatus.WRONG_DAY -> add(WatchCaption.NOT_SYNCED_TODAY)
+            PayloadStatus.LIVE, PayloadStatus.NO_PAYLOAD -> Unit
+        }
     }
     if (heartRate.permissionDenied) add(WatchCaption.PERMISSION_DENIED)
-    if (noteQueued) add(WatchCaption.NOTE_SAVED)
+    if (signedIn) {
+        if (noteCount > 0) add(WatchCaption.NOTE_QUEUED_COUNT)
+    } else if (noteCount > 0) {
+        add(WatchCaption.NOTE_SAVED)
+    }
 }
 
 internal fun ringSweepDegrees(score: Int?): Float? =
@@ -177,6 +243,35 @@ internal fun complicationScoreText(payload: TodayPayload?, today: LocalDate): St
     if (payload == null || payload.date != today) return EMPTY_METRIC
     if (payload.dayState != DayState.FINAL_DATA) return EMPTY_METRIC
     return payload.score?.toString() ?: EMPTY_METRIC
+}
+
+/**
+ * The complication's server mapping (PKG-4, PLAN §4): final and
+ * provisional show the score, matching the face; pending and
+ * finalNoData show the placeholder. A summary for another date never
+ * presents as today's — the complication has no room for an as-of
+ * line, so the placeholder is the only honest render.
+ */
+internal fun complicationServerScoreText(summary: WatchSummary?, today: LocalDate): String {
+    if (summary == null || summary.date != today) return EMPTY_METRIC
+    if (summary.dayState == DayState.FINAL_NO_DATA) return EMPTY_METRIC
+    return when (summary.scoreState) {
+        "final", "provisional" -> summary.scoreValue?.toString() ?: EMPTY_METRIC
+        else -> EMPTY_METRIC
+    }
+}
+
+/** Signed in, the persisted server summary is the complication's
+ *  source; signed out, the shipped DataItem mapping, byte-identical. */
+internal fun complicationTextPrecedence(
+    signedIn: Boolean,
+    summary: WatchSummary?,
+    payload: TodayPayload?,
+    today: LocalDate,
+): String = if (signedIn) {
+    complicationServerScoreText(summary, today)
+} else {
+    complicationScoreText(payload, today)
 }
 
 internal data class HeartRateState(val text: String, val permissionDenied: Boolean) {
