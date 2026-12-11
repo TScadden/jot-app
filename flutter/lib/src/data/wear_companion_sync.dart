@@ -7,7 +7,9 @@ import 'package:flutter/services.dart';
 import 'hc_coverage.dart';
 import 'hc_coverage_store.dart';
 import 'health_history_store.dart';
+import 'heart_data.dart';
 import 'heart_day_detail_store.dart';
+import 'heart_day_series_store.dart';
 import 'session_store.dart';
 import 'log_entry_outbox.dart';
 import 'quick_log_cache.dart';
@@ -177,11 +179,23 @@ class WearTodayPayload {
 /// [coverageMarks] is that day's per-type coverage map from
 /// [HcCoverageStore] (type → last successful read ms), when the
 /// caller could read it.
+///
+/// [seriesSpikes] is the FOUNDER-WATCH-SPIKES fallback (Dec 10,
+/// 2026): the spike count derived from today's persisted day
+/// series, consulted only when [dayDetail] carries no detail
+/// verdict. No code path writes a detail bundle for the CURRENT
+/// day (the Heart screen finalizes past days only; the backfill
+/// walks past days only), so without the fallback today's spikes
+/// shipped null on every push and the face always read "––".
+/// A detail verdict's stored card always wins — it is the day's
+/// examined verdict, computed from the same derivation at
+/// finalize time.
 WearTodayPayload buildWearTodayPayload({
   required DailyBiometrics? scoreRow,
   DailyScoreMeta? scoreMeta,
   required HeartDayDetail? dayDetail,
   Map<String, int>? coverageMarks,
+  int? seriesSpikes,
   required DateTime now,
 }) {
   // Pull-before-score gate (founder data rule, Dec 9, 2026): an
@@ -197,11 +211,19 @@ WearTodayPayload buildWearTodayPayload({
       );
   final score = proven ? rawScore : null;
   final date = tabsDayFormat(now.toLocal());
+  // A detail verdict's card is the examined count; anything else
+  // (no bundle, or a summary-only verdict, which carries no
+  // spikes card) falls back to the series-derived count, and
+  // then to whatever the bundle holds (the summary-only zero
+  // default) exactly as before the fallback existed.
+  final spikes = (dayDetail != null && dayDetail.isDetail)
+      ? dayDetail.spikesCard.spikeCount
+      : (seriesSpikes ?? dayDetail?.spikesCard.spikeCount);
   return WearTodayPayload(
     date: date,
     score: score,
     scoreComputedAtMs: proven ? scoreMeta?.computedAt : null,
-    spikes: dayDetail?.spikesCard.spikeCount,
+    spikes: spikes,
     generatedAtMs: now.millisecondsSinceEpoch,
     generatedUtcOffsetMinutes: now.toLocal().timeZoneOffset.inMinutes,
     dayState: deriveWearDayState(
@@ -231,6 +253,7 @@ class WearCompanionSync {
   final SessionStore _sessionStore;
   final DateTime Function() _now;
   final HcCoverageStore? _coverageStoreOverride;
+  final HeartDaySeriesStore? _seriesStoreOverride;
 
   WearCompanionSync(
     this._historyStore,
@@ -238,10 +261,14 @@ class WearCompanionSync {
     this._sessionStore, [
     this._now = DateTime.now,
     this._coverageStoreOverride,
+    this._seriesStoreOverride,
   ]);
 
   HcCoverageStore get _coverage =>
       _coverageStoreOverride ?? HcCoverageStore.instance;
+
+  HeartDaySeriesStore get _seriesStore =>
+      _seriesStoreOverride ?? HeartDaySeriesStore.instance;
 
   Future<void> pushToday() async {
     try {
@@ -252,8 +279,17 @@ class WearCompanionSync {
       DailyScoreMeta? scoreMeta;
       HeartDayDetail? dayDetail;
       Map<String, int>? coverageMarks;
+      int? seriesSpikes;
       if (email != null && email.isNotEmpty) {
         dayDetail = await _detailStore.readDay(date, forOwner: email);
+        // FOUNDER-WATCH-SPIKES fallback (Dec 10, 2026): when no
+        // detail bundle exists for today, derive the spike count
+        // from the persisted day series instead (see
+        // _todaySeriesSpikes). A detail verdict needs no fallback
+        // — its stored card is the examined count.
+        if (dayDetail == null || !dayDetail.isDetail) {
+          seriesSpikes = await _todaySeriesSpikes(date, email);
+        }
         final row = await _historyStore.readDay(date);
         if (_historyStore.ownerEmail == email) {
           scoreRow = row;
@@ -275,6 +311,7 @@ class WearCompanionSync {
         scoreMeta: scoreMeta,
         dayDetail: dayDetail,
         coverageMarks: coverageMarks,
+        seriesSpikes: seriesSpikes,
         now: now,
       );
       await _channel.invokeMethod<void>('putToday', jsonEncode(payload));
@@ -282,6 +319,35 @@ class WearCompanionSync {
       if (kDebugMode) {
         debugPrint('Wear companion sync failed (${error.runtimeType})');
       }
+    }
+  }
+
+  /// FOUNDER-WATCH-SPIKES fallback (Dec 10, 2026): the spike
+  /// count for [date] derived from the day-series store's
+  /// persisted series — the series the Heart screen persists on
+  /// every landed load, including today's. The derivation is the
+  /// bundle writer's own: [HeartDayDetail.fromSamples] stores
+  /// `HeartDayData.fromSamples(samples).spikesCard`, and this
+  /// reads the same value from the same samples, so the fallback
+  /// count is exactly the count a bundle computed from this
+  /// series would carry.
+  ///
+  /// Owner discipline matches the detail store's: the series
+  /// store is first warmed OWNER-BOUND with the session account
+  /// (its B3 rule wipes a foreign account's files, never serves
+  /// them), and the count is read only when the store stands
+  /// bound to that same account. Any failure — no series, a
+  /// wedged store — yields null: the face keeps its honest "––"
+  /// rather than a count the phone cannot vouch for.
+  Future<int?> _todaySeriesSpikes(String date, String email) async {
+    try {
+      await _seriesStore.warmFromDisk(currentEmail: email);
+      if (_seriesStore.ownerEmail != email) return null;
+      final series = await _seriesStore.readDay(date);
+      if (series == null) return null;
+      return HeartDayData.fromSamples(series.samples).spikesCard.spikeCount;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -293,8 +359,9 @@ class WearCompanionSync {
   /// OWNER-BOUND in this isolate: the history store (score +
   /// score meta), the heart day detail store (today's spikes —
   /// its readDay serves from disk, but the warm binds the owner
-  /// so the in-memory path is account-checked too), and the
-  /// coverage store (the day-state marks). Each warm is
+  /// so the in-memory path is account-checked too), the day
+  /// series store (the FOUNDER-WATCH-SPIKES fallback source),
+  /// and the coverage store (the day-state marks). Each warm is
   /// individually guarded, and [pushToday]'s own failure
   /// isolation is preserved untouched: a channel error in the
   /// background engine is swallowed exactly as in the foreground,
@@ -308,6 +375,9 @@ class WearCompanionSync {
         } catch (_) {}
         try {
           await _detailStore.warmFromDisk(currentEmail: email);
+        } catch (_) {}
+        try {
+          await _seriesStore.warmFromDisk(currentEmail: email);
         } catch (_) {}
         try {
           await _coverage.warmFromDisk(currentEmail: email);

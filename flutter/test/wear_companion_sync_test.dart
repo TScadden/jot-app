@@ -5,9 +5,11 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/daily_score.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
+import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/heart_data.dart';
 import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
+import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/wear_companion_sync.dart';
 
@@ -82,6 +84,56 @@ void main() {
     expect(payload.score, isNull);
     expect(payload.scoreComputedAtMs, isNull);
     expect(payload.spikes, isNull);
+  });
+
+  // FOUNDER-WATCH-SPIKES fix (Dec 10, 2026): no code path writes
+  // a detail bundle for the current day, so the payload's spike
+  // count falls back to the count derived from today's persisted
+  // day series (the same HeartDayData.fromSamples derivation the
+  // bundle writer uses).
+  test('T1 falls back to the series-derived spike count when no '
+      'detail bundle exists', () {
+    final payload = buildWearTodayPayload(
+      scoreRow: const DailyBiometrics(date: today, spikeCount: 9),
+      dayDetail: null,
+      seriesSpikes: 7,
+      now: now,
+    );
+
+    expect(payload.spikes, 7);
+  });
+
+  test('T1 the detail bundle wins over the series fallback', () {
+    const detail = HeartDayDetail(
+      dateStr: today,
+      verdict: HeartDayVerdict.detail,
+      spikesCard: HeartSpikesCardSummary(
+        maxBpm: 146,
+        spikeCount: 4,
+        maxDelta: 52,
+        baselineP10: 94,
+      ),
+    );
+    final payload = buildWearTodayPayload(
+      scoreRow: const DailyBiometrics(date: today, spikeCount: 9),
+      dayDetail: detail,
+      seriesSpikes: 7,
+      now: now,
+    );
+
+    expect(payload.spikes, 4);
+  });
+
+  test('T1 a summary-only verdict carries no spikes card, so the '
+      'series fallback supplies the count', () {
+    final payload = buildWearTodayPayload(
+      scoreRow: const DailyBiometrics(date: today, spikeCount: 9),
+      dayDetail: HeartDayDetail.summaryOnly(dateStr: today, partial: false),
+      seriesSpikes: 7,
+      now: now,
+    );
+
+    expect(payload.spikes, 7);
   });
 
   test('T1 keeps a legacy score with no computation stamp', () {
@@ -432,6 +484,160 @@ void main() {
 
       expect(sent, [4, null]);
       expect(detailDates, [today, today]);
+    });
+
+    // --- FOUNDER-WATCH-SPIKES fix (Dec 10, 2026) ---
+    // Today's persisted day series (HeartDaySeriesStore) is the
+    // fallback spike source when no detail bundle exists for
+    // today — the shipped defect was that the bundle is never
+    // written for the current day, so spikes shipped null always.
+    HeartDaySeriesStore seriesStoreWith(Map<String, String> files) {
+      return HeartDaySeriesStore.testInstance()
+        ..debugSetIO(
+          readDay: (date) async => files[date],
+          writeDay: (date, json) async => files[date] = json,
+          deleteDay: (date) async => files.remove(date),
+          readIndex: () async => files['__index'],
+          writeIndex: (json) async => files['__index'] = json,
+        );
+    }
+
+    String seriesFile(String owner, List<HrSample> samples) => jsonEncode({
+      'ownerEmail': owner,
+      'date': today,
+      'coveredThroughMs':
+          DateTime(2026, 12, 7, 0, 30).millisecondsSinceEpoch,
+      'complete': false,
+      'samples': [
+        for (final s in samples) {'t': s.timeMs, 'bpm': s.bpm},
+      ],
+    });
+
+    Map<String, String> seriesFiles(String owner, List<HrSample> samples) => {
+      '__index': jsonEncode({
+        'ownerEmail': owner,
+        'days': [today],
+      }),
+      today: seriesFile(owner, samples),
+    };
+
+    // Two ≥100 clusters separated by more than the derivation's
+    // 5-minute event window: exactly 2 spikes.
+    List<HrSample> twoSpikeSamples() {
+      HrSample at(int minute, int bpm) => HrSample(
+        timeMs: DateTime(2026, 12, 7, 0, minute).millisecondsSinceEpoch,
+        bpm: bpm,
+      );
+      return [
+        at(0, 62), at(1, 64),
+        at(2, 148), at(3, 141), // first cluster
+        at(4, 63), at(12, 61),
+        at(13, 132), // second cluster
+        at(14, 60),
+      ];
+    }
+
+    WearCompanionSync syncWithSeries(HeartDaySeriesStore series) =>
+        WearCompanionSync(
+          historyStore,
+          detailStore,
+          SessionStore(),
+          () => now,
+          null,
+          series,
+        );
+
+    test('S1 pushToday derives today’s spikes from the persisted '
+        'series when no detail bundle exists', () async {
+      final samples = twoSpikeSamples();
+      // The derivation the bundle writer uses — the fallback must
+      // agree with it exactly.
+      expect(HeartDayData.fromSamples(samples).spikesCard.spikeCount, 2);
+      final seriesSync = syncWithSeries(
+        seriesStoreWith(seriesFiles(email, samples)),
+      );
+      final sent = <Object?>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final payload = jsonDecode(call.arguments as String) as Map;
+        sent.add(payload['spikes']);
+        return null;
+      });
+
+      await seriesSync.pushToday();
+
+      expect(sent, [2]);
+    });
+
+    test('S2 the detail bundle still wins over the series fallback '
+        'at push time', () async {
+      detailFile = jsonEncode({
+        'date': today,
+        'verdict': 'detail',
+        'cardCount': 4,
+        'ownerEmail': email,
+      });
+      final seriesSync = syncWithSeries(
+        seriesStoreWith(seriesFiles(email, twoSpikeSamples())),
+      );
+      final sent = <Object?>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final payload = jsonDecode(call.arguments as String) as Map;
+        sent.add(payload['spikes']);
+        return null;
+      });
+
+      await seriesSync.pushToday();
+
+      expect(sent, [4]);
+    });
+
+    test('S3 a series owned by another account never supplies '
+        'spikes', () async {
+      final seriesSync = syncWithSeries(
+        seriesStoreWith(seriesFiles('other@example.com', twoSpikeSamples())),
+      );
+      final sent = <Object?>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final payload = jsonDecode(call.arguments as String) as Map;
+        sent.add(payload['spikes']);
+        return null;
+      });
+
+      await seriesSync.pushToday();
+
+      expect(sent, [null]);
+    });
+
+    test('S4 the background push carries the series fallback too',
+        () async {
+      final coverage = HcCoverageStore.testInstance()
+        ..debugSetStore(
+          read: (_) async => jsonEncode({
+            'ownerEmail': email,
+            'marks': {today: pullMarks},
+          }),
+          write: (_, _) async {},
+          delete: (_) async {},
+        );
+      final bgSync = WearCompanionSync(
+        historyStore,
+        detailStore,
+        SessionStore(),
+        () => now,
+        coverage,
+        seriesStoreWith(seriesFiles(email, twoSpikeSamples())),
+      );
+      MethodCall? sent;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        sent = call;
+        return null;
+      });
+
+      await bgSync.pushTodayFromBackground();
+
+      expect(sent?.method, 'putToday');
+      final payload = jsonDecode(sent?.arguments as String) as Map;
+      expect(payload['spikes'], 2);
     });
 
     test('T3 swallows a platform error and only sends today’s data', () async {
