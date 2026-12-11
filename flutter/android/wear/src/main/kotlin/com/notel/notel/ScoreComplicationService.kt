@@ -28,7 +28,19 @@ class ScoreComplicationService : SuspendingComplicationDataSourceService() {
 
     override suspend fun onComplicationRequest(request: ComplicationRequest): ComplicationData? {
         if (request.complicationType != ComplicationType.SHORT_TEXT) return null
-        return shortText(complicationScoreText(readTodayPayload(), LocalDate.now()))
+        // PKG-4 precedence (PLAN §4): signed in, the persisted server
+        // summary is the source; signed out, the DataItem, exactly as
+        // shipped. Updates ride fetch completions and DataItem
+        // arrivals — still no polling of its own.
+        val today = LocalDate.now()
+        val signedInNow = EncryptedWatchTokenStore(applicationContext).read() != null
+        val summary = if (signedInNow) {
+            PrefsWatchSummaryStore(applicationContext).state().summary
+        } else {
+            null
+        }
+        val payload = if (signedInNow) null else readTodayPayload()
+        return shortText(complicationTextPrecedence(signedInNow, summary, payload, today))
     }
 
     override fun getPreviewData(type: ComplicationType): ComplicationData? {

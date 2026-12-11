@@ -31,16 +31,43 @@ import com.google.android.gms.wearable.DataClient
 import com.google.android.gms.wearable.DataEventBuffer
 import com.google.android.gms.wearable.Wearable
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZonedDateTime
 import java.time.temporal.ChronoUnit
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
 
 class WatchActivity : ComponentActivity() {
     private val noteStore by lazy { StoredWatchNotes(this) }
     private var noteQueued by mutableStateOf(false)
+    private var noteCount by mutableStateOf(0)
     private val noteListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-        noteQueued = noteStore.preferences.all.isNotEmpty()
+        noteCount = noteStore.preferences.all.size
+        noteQueued = noteCount > 0
     }
+
+    // PKG-4 (signed-in watch): the server session. All network work
+    // runs on this single background thread; results return through
+    // the main handler. The phone-push DataItem path below is
+    // untouched and remains the signed-out fallback.
+    private val serverApi by lazy { HttpWatchServerApi() }
+    private val tokenStore by lazy { EncryptedWatchTokenStore(this) }
+    private val summaryStore by lazy { PrefsWatchSummaryStore(this) }
+    private val pairingController by lazy {
+        PairingController(serverApi, tokenStore) { System.currentTimeMillis() }
+    }
+    private val summaryFetcher by lazy {
+        WatchSummaryFetcher(serverApi, tokenStore, summaryStore) { System.currentTimeMillis() }
+    }
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private var signedIn by mutableStateOf(false)
+    private var pairingUi by mutableStateOf<PairingUiState>(PairingUiState.Starting)
+    private var serverSummary by mutableStateOf<WatchSummary?>(null)
+    private var summaryFailed by mutableStateOf(false)
+    private var pairingActive = false
+    private var pairingStarting = false
+    private var pairingPollIntervalMs = 3_000L
+    private var pairingPoll: Runnable? = null
     private val dictate = { openDictation() }
     private val dictationResult = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == Activity.RESULT_OK) {
@@ -139,22 +166,43 @@ class WatchActivity : ComponentActivity() {
                 launchBodySensorsPrompt()
             }
         })
+        signedIn = pairingController.isSignedIn()
+        val persisted = summaryStore.state()
+        serverSummary = persisted.summary
+        summaryFailed = persisted.lastFetchFailed
         setContent {
-            TabsWatchView(
-                now = now,
-                state = WatchViewState.from(payload, now),
-                heartRate = HeartRateState.from(heartRate, permissionDenied),
-                noteQueued = noteQueued,
-                onDictate = dictate,
-            )
+            if (!signedIn) {
+                // The signed-out surface is the pairing screen, in full
+                // (Juno §3.1). The fallback DataItem payload keeps
+                // rendering on the complication while signed out.
+                PairingView(state = pairingUi, onNewCode = { beginPairing() }, onDictate = dictate)
+            } else if (shouldShowLoadFailed(true, serverSummary, summaryFailed)) {
+                LoadFailedView(onRetry = { refreshSummary() })
+            } else {
+                TabsWatchView(
+                    now = now,
+                    state = serverSummary?.let { WatchViewState.fromSummary(it, now, summaryFailed) }
+                        ?: WatchViewState.from(payload, now),
+                    heartRate = HeartRateState.from(heartRate, permissionDenied),
+                    noteQueued = noteQueued,
+                    onDictate = dictate,
+                    noteCount = noteCount,
+                    signedIn = true,
+                )
+            }
         }
     }
 
     override fun onStart() {
         super.onStart()
         noteStore.preferences.registerOnSharedPreferenceChangeListener(noteListener)
-        noteQueued = noteStore.preferences.all.isNotEmpty()
+        noteCount = noteStore.preferences.all.size
+        noteQueued = noteCount > 0
         WatchNoteWorker.schedule(this)
+        if (signedIn) {
+            WatchSummaryWorker.schedule(this)
+            refreshSummary()
+        }
         readToday()
     }
 
@@ -188,9 +236,17 @@ class WatchActivity : ComponentActivity() {
         promptOnResume = action == HeartRatePermissionAction.REQUEST_PROMPT ||
             (permissionPromptDeferred && action != HeartRatePermissionAction.LIVE)
         startHeartRate()
+        // PKG-4 fetch triggers: app open/resume (signed in), and the
+        // pairing surface with its poll while signed out.
+        if (signedIn) {
+            refreshSummary()
+        } else {
+            ensurePairing()
+        }
     }
 
     override fun onPause() {
+        stopPairingPoll()
         val listener = dataListener
         dataListener = null
         if (listener != null) dataClient.removeListener(listener)
@@ -213,6 +269,122 @@ class WatchActivity : ComponentActivity() {
             permissionRecoveryAttemptedThisOpen = false
         }
         super.onStop()
+    }
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else clockHandler.post(block)
+    }
+
+    /** Signed out: make sure a pairing attempt is live and polling.
+     *  An attempt already in flight just resumes its poll. */
+    private fun ensurePairing() {
+        if (signedIn) return
+        if (pairingActive) {
+            schedulePairingPoll()
+        } else {
+            beginPairing()
+        }
+    }
+
+    private fun beginPairing() {
+        if (pairingStarting || pairingActive) return
+        pairingStarting = true
+        pairingUi = PairingUiState.Starting
+        ioExecutor.execute {
+            val startedAtMs = System.currentTimeMillis()
+            when (val result = pairingController.beginPairing(Build.MODEL)) {
+                is PairingBeginResult.Started -> runOnMain {
+                    pairingStarting = false
+                    pairingActive = true
+                    pairingPollIntervalMs = result.pollIntervalMs
+                    pairingUi = PairingUiState.ShowingCode(
+                        result.code,
+                        pairingLifetimeMinutes(startedAtMs, result.expiresAtMs),
+                    )
+                    schedulePairingPoll()
+                }
+                PairingBeginResult.Failed -> runOnMain {
+                    pairingStarting = false
+                    // No ruled string covers a failed start; the surface
+                    // holds its title and instruction and retries quietly.
+                    if (!signedIn) {
+                        clockHandler.postDelayed({ if (!signedIn) beginPairing() }, PAIRING_START_RETRY_MS)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun schedulePairingPoll() {
+        stopPairingPoll()
+        if (!pairingActive) return
+        val poll = object : Runnable {
+            override fun run() {
+                // Polling lives only while the activity is resumed
+                // (dataListener is its marker); the next resume
+                // restarts the chain for the still-live attempt.
+                if (dataListener == null) {
+                    stopPairingPoll()
+                    return
+                }
+                ioExecutor.execute {
+                    val event = pairingController.poll()
+                    runOnMain {
+                        when (event) {
+                            PairingPollEvent.Pending, PairingPollEvent.Failed ->
+                                clockHandler.postDelayed(this, pairingPollIntervalMs)
+                            PairingPollEvent.Approved -> {
+                                pairingActive = false
+                                stopPairingPoll()
+                                signedIn = true
+                                WatchSummaryWorker.schedule(this@WatchActivity)
+                                refreshSummary()
+                            }
+                            PairingPollEvent.Denied -> {
+                                pairingActive = false
+                                stopPairingPoll()
+                                pairingUi = PairingUiState.Denied
+                            }
+                            PairingPollEvent.Expired -> {
+                                pairingActive = false
+                                stopPairingPoll()
+                                pairingUi = PairingUiState.Expired
+                            }
+                            PairingPollEvent.NotPairing -> stopPairingPoll()
+                        }
+                    }
+                }
+            }
+        }
+        pairingPoll = poll
+        clockHandler.postDelayed(poll, pairingPollIntervalMs)
+    }
+
+    private fun stopPairingPoll() {
+        pairingPoll?.let { clockHandler.removeCallbacks(it) }
+        pairingPoll = null
+    }
+
+    /** One summary refresh; the outcome lands back in the persisted
+     *  store state. A 401 drops to the pairing surface (Juno §3.2:
+     *  byte-identical to any other signed-out render). */
+    private fun refreshSummary() {
+        if (!pairingController.isSignedIn()) return
+        ioExecutor.execute {
+            val outcome = summaryFetcher.refresh(LocalDate.now())
+            runOnMain {
+                if (outcome == FetchOutcome.TOKEN_INVALID) {
+                    signedIn = false
+                    pairingActive = false
+                    beginPairing()
+                    return@runOnMain
+                }
+                val state = summaryStore.state()
+                serverSummary = state.summary
+                summaryFailed = state.lastFetchFailed
+                if (outcome == FetchOutcome.SUCCESS) pokeScoreComplication(this@WatchActivity)
+            }
+        }
     }
 
     private fun readToday() {
@@ -373,5 +545,6 @@ class WatchActivity : ComponentActivity() {
 
     private companion object {
         val TODAY_URI: Uri = Uri.parse("wear://*/tabs/today")
+        const val PAIRING_START_RETRY_MS = 15_000L
     }
 }

@@ -8,4 +8,18 @@
     <!-- PROPOSED complication label — pending Juno ruling (Dec 9, 2026). -->
     <string name="complication_score_label">SCORE</string>
     <string name="complication_score_description">SCORE</string>
+    <!-- Signed-in watch (PKG-4): Juno ruling Dec 11, 2026, byte-exact
+         (JUNO-RULING.md strings 1-7 and 36-38). The as-of, queued-notes,
+         and failed-refresh lines are composed in WatchAsOf.kt, where
+         the tests pin them byte-exact. -->
+    <string name="pairing_title">Sign in to Tabs</string>
+    <string name="pairing_scan">Scan this code with your phone to sign this watch in to your account.</string>
+    <string name="pairing_expires">This code expires in %1$d minutes.</string>
+    <string name="pairing_waiting">Waiting for you to approve on your phone.</string>
+    <string name="pairing_expired">This code expired.</string>
+    <string name="pairing_denied">This request was denied.</string>
+    <string name="pairing_new_code">Get a new code</string>
+    <string name="load_failed_title">Could not load your data.</string>
+    <string name="load_failed_body">Check your connection, then try again.</string>
+    <string name="try_again">Try again</string>
 </resources>
