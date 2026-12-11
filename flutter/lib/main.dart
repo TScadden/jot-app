@@ -656,8 +656,10 @@ class _TabsLabAppState extends State<TabsLabApp>
   }
 }
 
-/// The opening splash covers the landing stage during session restore,
-/// then reveals it with a 550 ms slide-up.
+/// Round 5 app flow: the opening splash runs its own 3900ms timeline
+/// (logo bloom, ECG trace, spin-return, fade-out — see SplashScreen),
+/// then a 550ms exit (slide-up, easeInCubic, no fade) reveals the
+/// welcome screen underneath.
 /// Welcome Register -> login screen in register mode;
 /// welcome Log In -> login screen in login mode; login back -> welcome.
 /// Login "Log In" performs REAL authentication against
@@ -740,19 +742,18 @@ enum _VerifyOrigin { register, login, restore, preAccountRegister }
 
 class _AppFlowState extends State<AppFlow>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
-  static const _splashMinimum = Duration(milliseconds: 600);
-  static const _splashCap = Duration(milliseconds: 3900);
+  // Opening splash replacement (Dec 1, 2026): the splash runs its
+  // own 3900ms internal timeline (see SplashScreen), then this exit
+  // sweep slides the emptied splash up and off. Restored Dec 11,
+  // 2026 by founder ruling: the Dec 9 COLDOPEN early dismissal
+  // (600ms minimum + landing frame) cut the choreography off and
+  // is reverted — dismissal is again the fixed 3900ms timer.
+  static const _splashDismissMs = 3900;
   static const _exitMs = 550;
 
   late final AnimationController _exitController;
   late final Animation<double> _exit;
   bool _splashVisible = true;
-  bool _splashMinimumElapsed = false;
-  bool _restoreResolved = false;
-  bool _landingFrameRendered = false;
-  bool _splashExiting = false;
-  Timer? _splashMinimumTimer;
-  Timer? _splashCapTimer;
   _FlowStage _stage = _FlowStage.welcome;
   bool _loginIsRegister = true;
   String? _loggedInEmail;
@@ -2454,10 +2455,7 @@ class _AppFlowState extends State<AppFlow>
     _migraineController = widget.migraineController ??
         MigraineController.production(backend: _tabsBackend);
     unawaited(_initMigraine());
-    unawaited(_restoreSession().whenComplete(() {
-      if (!mounted || _splashExiting) return;
-      setState(() => _restoreResolved = true);
-    }));
+    unawaited(_restoreSession());
     // Daily Score background scoring (founder amendment #2) —
     // register the periodic WorkManager task and arm the
     // score-ready notification tap routing. Both are best-effort
@@ -2495,34 +2493,29 @@ class _AppFlowState extends State<AppFlow>
       parent: _exitController,
       curve: Curves.easeInCubic,
     );
-    _splashMinimumTimer = Timer(_splashMinimum, () {
-      _splashMinimumElapsed = true;
-      _dismissSplashIfReady();
-    });
-    _splashCapTimer = Timer(_splashCap, _dismissSplash);
-  }
-
-  void _dismissSplashIfReady() {
-    if (_splashMinimumElapsed && _landingFrameRendered) _dismissSplash();
-  }
-
-  void _dismissSplash() {
-    if (!mounted || _splashExiting) return;
-    _splashExiting = true;
-    _splashMinimumTimer?.cancel();
-    _splashCapTimer?.cancel();
-
-    void finish() {
-      if (!mounted) return;
-      setState(() => _splashVisible = false);
-      _onOpeningFinished();
-    }
-
-    if (animationsDisabled(context)) {
-      finish();
-    } else {
-      _exitController.forward().whenComplete(finish);
-    }
+    // The splash's own 3900ms timeline runs first, then this exit
+    // sweep slides it up and off.
+    // Audit 6c (Oct 27, 2026) — reduced motion: skip the 550ms exit
+    // sweep entirely and remove the splash instantly at the same
+    // moment the sweep would have started (the central
+    // [animationsDisabled] gate; final state rendered instantly,
+    // matching StaggeredEntrance / SlidePageTransitionsBuilder).
+    Future.delayed(
+      const Duration(milliseconds: _splashDismissMs),
+      () {
+        if (!mounted) return;
+        if (animationsDisabled(context)) {
+          setState(() => _splashVisible = false);
+          _onOpeningFinished();
+          return;
+        }
+        _exitController.forward().whenComplete(() {
+          if (!mounted) return;
+          setState(() => _splashVisible = false);
+          _onOpeningFinished();
+        });
+      },
+    );
   }
 
   /// The opening has finished and the Home screen is up
@@ -2961,23 +2954,12 @@ class _AppFlowState extends State<AppFlow>
     if (TabsBackend.onSessionExpired == _onSessionExpired) {
       TabsBackend.onSessionExpired = null;
     }
-    _splashMinimumTimer?.cancel();
-    _splashCapTimer?.cancel();
     _exitController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_restoreResolved && !_landingFrameRendered && !_splashExiting) {
-      // This build contains the restore's chosen landing stage. Wait
-      // for its frame to finish before starting the exit sweep.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || _splashExiting) return;
-        _landingFrameRendered = true;
-        _dismissSplashIfReady();
-      });
-    }
     final screenHeight = MediaQuery.sizeOf(context).height;
     return Stack(
       children: [
@@ -3054,7 +3036,8 @@ class _AppFlowState extends State<AppFlow>
         if (_splashVisible && animationsDisabled(context))
           // Audit 6c — reduced motion: the splash renders plain, with
           // no exit-sweep Transform/Opacity wrappers applied; it is
-          // removed instantly when dismissal starts.
+          // removed instantly when the 3900ms dismissal lands
+          // (initState).
           const SplashScreen()
         else if (_splashVisible)
           AnimatedBuilder(
