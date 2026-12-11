@@ -15,8 +15,8 @@ import 'package:tabs_lab/src/data/medications.dart';
 ///   data, no key, nothing user-specific, nothing cached.
 /// - The label-photo path runs OCR fully ON-DEVICE
 ///   (google_mlkit_text_recognition, see med_scan_screen.dart).
-///   The image is never uploaded anywhere; this file's lookup
-///   service is only ever called with barcode digit strings.
+///   The image and recognized text stay on the phone. Only a
+///   printed NDC number can be sent to the same lookup service.
 /// - NOTHING here saves anything. Identification produces a
 ///   [MedScanProposal]; the confirm sheet (med_scan_confirm_sheet)
 ///   always precedes a save, and saves route through the exact
@@ -117,6 +117,10 @@ String? _segment(String digits, List<int> lengths) {
   return parts.join('-');
 }
 
+const _hyphenatedNdc =
+    r'(?:\d{5}-\d{4}-\d{1,2}|\d{4}-\d{4}-\d{2}|\d{5}-\d{3}-\d{2})';
+final _exactNdcPattern = RegExp('^$_hyphenatedNdc\$');
+
 /// The ordered openFDA queries to try for a scanned barcode
 /// value: for each candidate digit string, the three standard
 /// 10-digit NDC segmentations (5-4-1 — the configuration the
@@ -134,6 +138,12 @@ List<NdcQuery> ndcQueriesForBarcode(String rawValue) {
     if (!out.contains(q)) out.add(q);
   }
 
+  final trimmed = rawValue.trim();
+  // Try the supplied segment boundaries first within the
+  // package and product queries, before inferring other splits.
+  final exact = _exactNdcPattern.hasMatch(trimmed) ? trimmed : null;
+  add('package_ndc', exact);
+
   final candidates = ndcDigitCandidates(rawValue);
   const segmentations = [
     [5, 4, 1],
@@ -148,6 +158,9 @@ List<NdcQuery> ndcQueriesForBarcode(String rawValue) {
     } else if (digits.length == 11) {
       add('package_ndc', _segment(digits, const [5, 4, 2]));
     }
+  }
+  if (exact != null) {
+    add('product_ndc', exact.substring(0, exact.lastIndexOf('-')));
   }
   for (final digits in candidates) {
     if (digits.length == 10) {
@@ -363,6 +376,24 @@ DrugNameParts parseDrugDisplayName(String raw) {
 }
 
 // ── Label OCR parsing ────────────────────────────────────────────
+
+final _labelNdcPattern = RegExp(
+  '\\bNDC\\b\\s*[:#]?\\s*($_hyphenatedNdc)\\b(?!-)',
+  caseSensitive: false,
+);
+final _labelNdcDash = RegExp(r'\s*[-\u2010-\u2014\u2212]\s*');
+
+/// Gets the first explicitly labeled, hyphenated NDC before
+/// the name parser discards identifier lines as furniture.
+String? printedNdcFromLabelLines(List<String> lines) {
+  for (final line in lines) {
+    final match = _labelNdcPattern.firstMatch(
+      line.replaceAll(_labelNdcDash, '-'),
+    );
+    if (match != null) return match.group(1);
+  }
+  return null;
+}
 
 /// Words that mark an OCR line as label furniture, not a drug
 /// name: directions, pharmacy boilerplate, identifiers.
@@ -592,23 +623,30 @@ MedicationEntry? findConfidentMedicationMatch(
 
 // ── Lookup service (barcode → public drug data) ─────────────────
 
-/// Resolves a scanned barcode to a medication identity via
-/// openFDA drug/ndc, falling back to RxNorm RxNav for name
-/// normalization when openFDA misses. Public drug data only —
-/// the requests carry barcode digits and nothing else; no API
-/// key; nothing is cached. Every failure mode (404 no-result,
-/// 429 rate limit, timeout, malformed body) resolves to null,
-/// which the UI treats as "not identified" and routes to the
-/// photo/manual paths.
+enum DrugLookupOutcome { found, noMatch, transportFailure }
+
+class DrugLookupResult {
+  final DrugLookupOutcome outcome;
+  final MedScanProposal? proposal;
+
+  const DrugLookupResult.found(MedScanProposal this.proposal)
+    : outcome = DrugLookupOutcome.found;
+
+  const DrugLookupResult.noMatch()
+    : outcome = DrugLookupOutcome.noMatch,
+      proposal = null;
+
+  const DrugLookupResult.transportFailure()
+    : outcome = DrugLookupOutcome.transportFailure,
+      proposal = null;
+}
+
+/// Resolves a barcode or printed NDC via openFDA, with RxNorm
+/// as a fallback. Only NDC digits are sent and nothing is cached.
 class DrugLookupService {
   final http.Client _client;
 
-  /// Overall cap on one barcode lookup (Juno follow-up F3):
-  /// the per-request timeout alone lets a full candidate walk
-  /// of slow answers spin for minutes, so the whole lookup is
-  /// capped too — on expiry it resolves to null and the UI
-  /// lands on the §5 not-identified message. Injectable so
-  /// tests can use a short cap.
+  /// Caps the entire lookup in addition to the per-request limit.
   final Duration overallTimeout;
 
   DrugLookupService({
@@ -618,81 +656,108 @@ class DrugLookupService {
 
   static const Duration _timeout = Duration(seconds: 10);
 
-  Future<MedScanProposal?> lookupBarcode(String rawValue) {
-    return _lookupBarcode(rawValue)
-        .timeout(overallTimeout, onTimeout: () => null);
+  Future<DrugLookupResult> lookupBarcode(String rawValue) {
+    final queries = ndcQueriesForBarcode(rawValue);
+    if (queries.isEmpty) return Future.value(const DrugLookupResult.noMatch());
+    final fallbackNdc = ndcDigitCandidates(rawValue)
+        .where((digits) => digits.length == 10)
+        .firstOrNull;
+
+    var expired = false;
+    return _lookupBarcode(queries, fallbackNdc, () => expired).timeout(
+      overallTimeout,
+      onTimeout: () {
+        // An in-flight request may finish after the cap. The
+        // lookup must not start any more requests once it does.
+        expired = true;
+        return const DrugLookupResult.transportFailure();
+      },
+    );
   }
 
-  Future<MedScanProposal?> _lookupBarcode(String rawValue) async {
+  Future<DrugLookupResult> _lookupBarcode(
+    List<NdcQuery> queries,
+    String? fallbackNdc,
+    bool Function() expired,
+  ) async {
     var transportFailures = 0;
-    for (final query in ndcQueriesForBarcode(rawValue)) {
+    for (final query in queries) {
+      if (expired()) return const DrugLookupResult.transportFailure();
       try {
         final uri = Uri.https('api.fda.gov', '/drug/ndc.json', {
           'search': '${query.field}:"${query.value}"',
           'limit': '1',
         });
-        final resp = await _client.get(uri).timeout(_timeout);
-        if (resp.statusCode == 429) {
-          // Rate-limited: stop — hammering further only deepens
-          // the limit. The caller falls through to photo/manual.
-          return null;
+        final response = await _client.get(uri).timeout(_timeout);
+        if (response.statusCode == 429) {
+          return const DrugLookupResult.transportFailure();
         }
-        if (resp.statusCode != 200) continue; // 404 = no match
-        final decoded = jsonDecode(resp.body);
-        if (decoded is Map<String, dynamic>) {
-          final proposal = parseOpenFdaNdcResponse(decoded);
-          if (proposal != null) return proposal;
-        }
-      } on TimeoutException {
-        transportFailures++;
+        final json = _lookupJson(response);
+        if (json == null) continue;
+        final proposal = parseOpenFdaNdcResponse(json);
+        if (proposal != null) return DrugLookupResult.found(proposal);
       } catch (_) {
         transportFailures++;
+        if (transportFailures >= 3) break;
       }
-      if (transportFailures >= 3) break;
     }
-    return _rxNormFallback(rawValue);
+    if (expired()) return const DrugLookupResult.transportFailure();
+    final fallback = await _rxNormFallback(fallbackNdc, expired);
+    if (fallback.outcome == DrugLookupOutcome.noMatch && transportFailures > 0) {
+      return const DrugLookupResult.transportFailure();
+    }
+    return fallback;
   }
 
-  /// RxNorm fallback: NDC → RxCUI (ndcstatus) → the RxNorm
-  /// name (properties), parsed into name/dose/form. Best
-  /// effort; any failure resolves to null.
-  Future<MedScanProposal?> _rxNormFallback(String rawValue) async {
+  /// Only a 404 is a definitive miss at the HTTP layer.
+  /// Keep failed responses and malformed JSON out of no-match.
+  Map<String, dynamic>? _lookupJson(http.Response response) {
+    if (response.statusCode == 404) return null;
+    if (response.statusCode != 200) {
+      throw const FormatException('Drug lookup returned an unexpected status');
+    }
+    final json = jsonDecode(response.body);
+    if (json is! Map<String, dynamic>) {
+      throw const FormatException('Drug lookup returned invalid JSON');
+    }
+    return json;
+  }
+
+  /// RxNorm fallback: NDC → RxCUI (ndcstatus) → display name
+  /// (properties), parsed into name, dose and form.
+  Future<DrugLookupResult> _rxNormFallback(
+    String? ndc,
+    bool Function() expired,
+  ) async {
+    if (ndc == null) return const DrugLookupResult.noMatch();
     try {
-      final tenDigit = ndcDigitCandidates(rawValue)
-          .where((d) => d.length == 10)
-          .firstOrNull;
-      if (tenDigit == null) return null;
       final statusUri = Uri.https('rxnav.nlm.nih.gov', '/REST/ndcstatus.json', {
-        'ndc': tenDigit,
+        'ndc': ndc,
       });
-      final statusResp = await _client.get(statusUri).timeout(_timeout);
-      if (statusResp.statusCode != 200) return null;
-      final statusJson = jsonDecode(statusResp.body);
-      if (statusJson is! Map<String, dynamic>) return null;
-      final rxcui = parseRxNormRxcui(statusJson);
-      if (rxcui == null) return null;
+      final status = _lookupJson(await _client.get(statusUri).timeout(_timeout));
+      if (expired()) return const DrugLookupResult.transportFailure();
+      final rxcui = status == null ? null : parseRxNormRxcui(status);
+      if (rxcui == null) return const DrugLookupResult.noMatch();
+
       final propsUri = Uri.https(
         'rxnav.nlm.nih.gov',
         '/REST/rxcui/$rxcui/properties.json',
       );
-      final propsResp = await _client.get(propsUri).timeout(_timeout);
-      if (propsResp.statusCode != 200) return null;
-      final propsJson = jsonDecode(propsResp.body);
-      if (propsJson is! Map<String, dynamic>) return null;
-      final props = propsJson['properties'];
-      if (props is! Map) return null;
-      final rxName = '${props['name'] ?? ''}'.trim();
-      if (rxName.isEmpty) return null;
+      final properties = _lookupJson(
+        await _client.get(propsUri).timeout(_timeout),
+      )?['properties'];
+      if (properties is! Map) return const DrugLookupResult.noMatch();
+      final rxName = '${properties['name'] ?? ''}'.trim();
       final parts = parseDrugDisplayName(rxName);
-      if (parts.name == null) return null;
-      return MedScanProposal(
+      if (parts.name == null) return const DrugLookupResult.noMatch();
+      return DrugLookupResult.found(MedScanProposal(
         name: parts.name!,
         dose: parts.dose ?? '',
         form: parts.form,
         source: MedScanSource.barcode,
-      );
+      ));
     } catch (_) {
-      return null;
+      return const DrugLookupResult.transportFailure();
     }
   }
 }

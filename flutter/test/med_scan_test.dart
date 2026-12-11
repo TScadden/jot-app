@@ -251,10 +251,11 @@ void main() {
         }
         return http.Response('{"error":{"code":"NOT_FOUND"}}', 404);
       });
-      final proposal = await DrugLookupService(client: client)
+      final result = await DrugLookupService(client: client)
           .lookupBarcode('312345678905');
-      expect(proposal, isNotNull);
-      expect(proposal!.name, 'Ivabradine Hydrochloride');
+      expect(result.outcome, DrugLookupOutcome.found);
+      final proposal = result.proposal!;
+      expect(proposal.name, 'Ivabradine Hydrochloride');
       expect(proposal.dose, '5 mg');
       expect(requested.first.host, 'api.fda.gov');
     });
@@ -268,9 +269,9 @@ void main() {
         }
         return http.Response('{}', 404);
       });
-      final proposal = await DrugLookupService(client: client)
+      final result = await DrugLookupService(client: client)
           .lookupBarcode('312345678905');
-      expect(proposal, isNull);
+      expect(result.outcome, DrugLookupOutcome.transportFailure);
       expect(fdaRequests, 1);
     });
 
@@ -297,38 +298,38 @@ void main() {
         }
         return http.Response('{}', 404);
       });
-      final proposal = await DrugLookupService(client: client)
+      final result = await DrugLookupService(client: client)
           .lookupBarcode('312345678905');
-      expect(proposal, isNotNull);
-      expect(proposal!.name, 'Ivabradine');
+      expect(result.outcome, DrugLookupOutcome.found);
+      final proposal = result.proposal!;
+      expect(proposal.name, 'Ivabradine');
       expect(proposal.dose, '5 mg');
       expect(proposal.form, 'Tablet');
     });
 
-    test('total failure resolves to null, never throws', () async {
+    test('total failure resolves to a transport failure', () async {
       final client = MockClient((request) async {
         throw http.ClientException('offline');
       });
       expect(
-        await DrugLookupService(client: client).lookupBarcode('312345678905'),
-        isNull,
+        (await DrugLookupService(client: client).lookupBarcode('312345678905'))
+            .outcome,
+        DrugLookupOutcome.transportFailure,
       );
     });
 
     test('persistent transport failure terminates the walk (F3)', () async {
-      // Juno follow-up F3: a failing lookup must terminate
-      // into "not identified", never grind on — the openFDA
-      // walk stops after 3 transport failures instead of
-      // trying every NDC candidate, and each request carries
-      // the service's timeout.
+      // The openFDA walk stops after three transport failures,
+      // and each request carries the service's timeout.
       var fdaRequests = 0;
       final client = MockClient((request) async {
         if (request.url.host == 'api.fda.gov') fdaRequests++;
         throw http.ClientException('offline');
       });
       expect(
-        await DrugLookupService(client: client).lookupBarcode('312345678905'),
-        isNull,
+        (await DrugLookupService(client: client).lookupBarcode('312345678905'))
+            .outcome,
+        DrugLookupOutcome.transportFailure,
       );
       expect(fdaRequests, 3);
     });
@@ -365,8 +366,8 @@ void main() {
     const notIdentified =
         'We could not identify this medication. Add it manually — any text we could read is already filled in.';
 
-    testWidgets('barcode: busy string renders during the lookup; a failed '
-        'lookup lands on the §5 message', (tester) async {
+    testWidgets('barcode: busy string renders during lookup; a no-match '
+        'lands on the barcode message', (tester) async {
       final lookup = _GatedLookupService();
       await tester.pumpWidget(
         MaterialApp(
@@ -392,10 +393,12 @@ void main() {
             .semanticsLabel,
         'Looking up this barcode…',
       );
-      // The lookup fails (resolves null) → the §5 panel.
-      lookup.gate.complete(null);
+      lookup.gate.complete(const DrugLookupResult.noMatch());
       await tester.pumpAndSettle();
-      expect(find.text(notIdentified), findsOneWidget);
+      expect(
+        find.text(MedScanStrings.barcodeNotIdentifiedMessage),
+        findsOneWidget,
+      );
       expect(find.byType(CircularProgressIndicator), findsNothing);
     });
 
@@ -468,7 +471,10 @@ void main() {
         client: client,
         overallTimeout: const Duration(milliseconds: 200),
       );
-      expect(await service.lookupBarcode('312345678905'), isNull);
+      expect(
+        (await service.lookupBarcode('312345678905')).outcome,
+        DrugLookupOutcome.transportFailure,
+      );
     });
   });
 
@@ -829,10 +835,10 @@ class _SheetHarness extends StatelessWidget {
 
 /// A lookup service whose result the test controls.
 class _GatedLookupService extends DrugLookupService {
-  final Completer<MedScanProposal?> gate = Completer<MedScanProposal?>();
+  final gate = Completer<DrugLookupResult>();
 
   @override
-  Future<MedScanProposal?> lookupBarcode(String rawValue) => gate.future;
+  Future<DrugLookupResult> lookupBarcode(String rawValue) => gate.future;
 }
 
 /// An image picker that returns a fixed file without touching
