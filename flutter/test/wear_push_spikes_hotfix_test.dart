@@ -5,7 +5,6 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
-import 'package:tabs_lab/src/data/heart_data.dart';
 import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
@@ -173,6 +172,12 @@ void main() {
         expect(series.ownerEmail, email,
             reason: 'the push must re-decide the series binding '
                 'against the session account');
+        // And the blocked push must have recorded its branch —
+        // the diagnosability the shipped code lacked entirely.
+        expect(
+          historyStore.lastCaptureDiagnostics['wearPush']?.errorCode,
+          wearPushOutcomeNoneOwner,
+        );
         await series.writeDay(
           dateStr: today,
           samples: twoSpikeSamples(),
@@ -183,6 +188,14 @@ void main() {
         await series.pendingWrites;
         await sync.pushToday();
         expect(sentPayloads.last['spikes'], 2);
+        expect(
+          historyStore.lastCaptureDiagnostics['wearPush']?.errorCode,
+          wearPushOutcomeSeries,
+        );
+        expect(
+          historyStore.lastCaptureDiagnostics['wearPush']?.sampleCount,
+          2,
+        );
       }
     });
 
@@ -214,6 +227,12 @@ void main() {
       expect(sentPayloads, isEmpty,
           reason: 'no payload may be sent when the session email '
               'is unreadable');
+      // The skipped push still records its branch, so the next
+      // diagnostics screenshot names it instead of silence.
+      expect(
+        historyStore.lastCaptureDiagnostics['wearPush']?.errorCode,
+        wearPushOutcomeNoneSession,
+      );
     });
 
     test(
@@ -245,6 +264,10 @@ void main() {
       await sync.pushToday();
 
       expect(sentPayloads.single['spikes'], 2);
+      expect(
+        historyStore.lastCaptureDiagnostics['wearPush']?.errorCode,
+        wearPushOutcomeSeries,
+      );
     });
 
     test(
@@ -267,6 +290,14 @@ void main() {
       await sync.pushToday();
 
       expect(sentPayloads.single['spikes'], 9);
+      expect(
+        historyStore.lastCaptureDiagnostics['wearPush']?.errorCode,
+        wearPushOutcomeCapture,
+      );
+      expect(
+        historyStore.lastCaptureDiagnostics['wearPush']?.sampleCount,
+        9,
+      );
     });
 
     test(
@@ -293,6 +324,10 @@ void main() {
       await sync.pushToday();
 
       expect(sentPayloads.single['spikes'], 9);
+      expect(
+        historyStore.lastCaptureDiagnostics['wearPush']?.errorCode,
+        wearPushOutcomeCapture,
+      );
     });
   });
 }

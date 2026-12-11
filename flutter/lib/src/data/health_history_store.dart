@@ -1984,6 +1984,41 @@ class HealthHistoryStore {
     if (changed || merged.daysTouched > 0) await persist();
   }
 
+  /// HOTFIX wear-push-spikes (Dec 10, 2026) — the wear companion
+  /// push's own outcome record, under its OWN `wearPush` key in
+  /// the same diagnostics map (the `backgroundSchedule`
+  /// precedent: a coarse code in the entry's code slot, a count
+  /// in its count slot — codes and counts only, Juno §3.2). The
+  /// caller (wear_companion_sync.dart) passes the outcome code
+  /// naming which spike source supplied the count — or the exact
+  /// branch that yielded none — and the count itself when one
+  /// was sent, so the Developer Terminal heart diagnostics card
+  /// can convict the branch from a screenshot instead of the
+  /// push failing silently by design, as every one of its
+  /// failure paths did before this record existed. Rewritten on
+  /// every push, never stacked. Persists only when the entry
+  /// changed. Never throws (goes through [persist]).
+  Future<void> recordWearPushOutcome({
+    required String outcomeCode,
+    int? spikeCount,
+    required int atMs,
+  }) async {
+    try {
+      await _ensureWarmed();
+      final next = CaptureDiagnostic(
+        errorCode: outcomeCode,
+        sampleCount: spikeCount,
+        atMs: atMs,
+      );
+      if (_captureDiagnostics['wearPush'] != next) {
+        _captureDiagnostics['wearPush'] = next;
+        await persist();
+      }
+    } catch (_) {
+      // A diagnostics write must never fail the push it records.
+    }
+  }
+
   // ── Merges (merge-only, per-field, never-shrink) ───────────────
 
   /// Health Connect capture merge: a non-null incoming field

@@ -11,6 +11,7 @@ import 'package:tabs_lab/src/data/heart_data.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
 import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
+import 'package:tabs_lab/src/data/wear_companion_sync.dart';
 import 'package:tabs_lab/src/features/connections/connections_screen.dart';
 import 'package:tabs_lab/src/features/connections/health_connect_disclosure.dart';
 import 'package:tabs_lab/src/features/home/hc_repair_card.dart';
@@ -1468,6 +1469,17 @@ class _HeartScreenState extends State<HeartScreen> {
         }
       }
     });
+    // HOTFIX wear-push-spikes (Dec 10, 2026): a landed load of
+    // TODAY is a wear push trigger. This load just persisted
+    // today's series from the freshest read the phone has (the
+    // persist above), and until this trigger existed a Heart
+    // view sent nothing — the watch waited for the next start,
+    // resume, or background run to see the count this load
+    // already knows. Landed only: a failed load changed nothing
+    // the watch does not already have.
+    if (startedAsToday && countsAsSync) {
+      unawaited(WearCompanionSync.instance.pushToday());
+    }
   }
 
   /// Heart Instant Load (Dec 6, 2026) — persists a landed

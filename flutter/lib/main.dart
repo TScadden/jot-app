@@ -1893,6 +1893,21 @@ class _AppFlowState extends State<AppFlow>
 
   Future<bool> _triggerAppOpenCapture() {
     final capture = HealthHistorySync.instance.captureOnAppOpen();
+    // HOTFIX wear-push-spikes (Dec 10, 2026): a wear push when
+    // the app-open capture SETTLES. The launch push in main()
+    // fires before this capture runs, so it can only publish
+    // what the stores already held; this settle push is the
+    // first moment the just-captured day — its persisted series,
+    // its captured spike count — can reach the watch on a cold
+    // start. (The resume path keeps its own post-capture push:
+    // it adopts background-capture state before triggering,
+    // which this settle push does not replace.) The push fires
+    // even when a capture leg faults — the stores hold whatever
+    // landed, and pushToday isolates its own failures.
+    unawaited(capture.then(
+      (_) => WearCompanionSync.instance.pushToday(),
+      onError: (_) => WearCompanionSync.instance.pushToday(),
+    ));
     // Water intake (Dec 5, 2026): an app open is a push trigger for
     // changed day totals and a re-arm point for the reminder (SPEC
     // water_sync / water_reminders). Both are silent here.
