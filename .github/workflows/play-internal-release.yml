@@ -161,14 +161,14 @@ jobs:
           echo "Certificate verified — matches the upload key in Play Console."
 
       - name: Archive AAB as workflow artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app-release-${{ env.VERSION_CODE }}
           path: app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error
 
       - name: Archive debug APK as workflow artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app-debug-${{ env.VERSION_CODE }}
           path: app/build/outputs/apk/debug/app-debug.apk
@@ -232,7 +232,7 @@ jobs:
         run: ./gradlew assembleDebug -PtabsPlayground=true
 
       - name: Archive Tabs Lab debug APK as workflow artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tabs-lab-debug-${{ github.run_number }}
           path: app/build/outputs/apk/debug/app-debug.apk
