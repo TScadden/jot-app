@@ -4416,10 +4416,27 @@ class _HomeScreenState extends State<HomeScreen>
                           Semantics(
                             button: true,
                             label: _todayScore == null
-                                ? (_todayScorePending
+                                ? (_todayScorePending &&
+                                        _todayMissing.isNotEmpty
                                     ? 'Daily Score, '
                                         '${homeWaitingOnLine(_todayMissing)}'
-                                    : 'Daily Score, building baseline')
+                                    // F1 (Vera, Dec 10, 2026): a
+                                    // complete-but-unscored today is
+                                    // pending with an EMPTY missing
+                                    // list — never compose a Juno
+                                    // line from it. Fall back to the
+                                    // pre-fix generic pending label
+                                    // (pre-existing app copy, also
+                                    // DailyScoreCircle's pending
+                                    // label); the visible state
+                                    // shows no waiting line, so the
+                                    // surfaces agree. A non-pending
+                                    // null score keeps the building
+                                    // label.
+                                    : _todayScorePending
+                                        ? 'Daily Score, waiting for '
+                                            'today\'s health data'
+                                        : 'Daily Score, building baseline')
                                 : 'Daily Score $_todayScore, '
                                     '${bandForScore(_todayScore!).label}',
                             child: InkWell(

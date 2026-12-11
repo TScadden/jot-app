@@ -673,6 +673,81 @@ void main() {
           findsOneWidget);
     });
 
+    Future<HealthHistoryStore> seedCompleteUnscored(
+        _FakeStore fake) async {
+      final today = todayStr();
+      final store = _fakeStore(fake);
+      // Today holds ALL THREE components (with full priors) but
+      // NO stored score and no engine run: the complete-but-
+      // unscored state (F1). missingScoreComponents must be
+      // empty while a computation exists.
+      await store.mergeRefresh([
+        ..._priors(today),
+        DailyBiometrics(
+            date: today,
+            sleepMinutes: 480,
+            hrvRmssdMs: 50,
+            restingHrBpm: 60),
+      ]);
+      final days = await store.readAll();
+      assert(days[today]!.dailyScore == null);
+      assert(computeDailyScore(days, today) != null);
+      assert(missingScoreComponents(days, today).isEmpty);
+      return store;
+    }
+
+    testWidgets('F1 score screen: complete-but-unscored today '
+        'falls back to the pre-fix generic text, never a Juno '
+        'line composed from an empty missing list', (tester) async {
+      final store = await seedCompleteUnscored(_FakeStore());
+      await tester.pumpWidget(MaterialApp(
+        home: DailyScoreDayScreen(store: store, date: todayStr()),
+      ));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      // Pre-existing app copy only: the generic today text this
+      // package's named-pending presentation replaced (pre-fix
+      // _buildNoScore at c04b7f60), byte-exact.
+      expect(
+          find.text("Today's score is waiting for today's health "
+              'data. Tabs can score today once sleep, HRV, and '
+              'resting heart rate are all available and counted. '
+              'You can also tap refresh to score it now from the '
+              'data already stored.'),
+          findsOneWidget);
+      expect(find.text('The score for today is waiting on .'),
+          findsNothing);
+      expect(find.textContaining('waiting on .'), findsNothing);
+    });
+
+    testWidgets('F1 Home: complete-but-unscored today shows no '
+        'visible waiting line and its semantics label is the '
+        'pre-fix generic label, agreeing with the visible state',
+        (tester) async {
+      final store = await seedCompleteUnscored(_FakeStore());
+      await pumpHome(tester, store);
+      final semantics = tester.ensureSemantics();
+      await tester.pump(const Duration(milliseconds: 100));
+      // Visible: no Juno waiting line (and no other waiting text)
+      // under the face.
+      expect(find.textContaining('Waiting on'), findsNothing);
+      expect(find.text('Provisional'), findsNothing);
+      // Semantics: the pre-fix, non-composed pending label (the
+      // same label DailyScoreCircle's pending state carries) —
+      // never a Juno line composed from the empty list.
+      // (Prefix-anchored like daily_score_refresh_test: the
+      // semantics node merges the face's "--" into its label.)
+      expect(
+          find.bySemanticsLabel(
+              RegExp(r"^Daily Score, waiting for today's health data")),
+          findsOneWidget);
+      expect(
+          find.bySemanticsLabel(
+              RegExp(r'^Daily Score, Waiting on')),
+          findsNothing);
+      semantics.dispose();
+    });
+
     testWidgets('score screen provisional detail carries the '
         'marker and the change line', (tester) async {
       final store = await seedToday(_FakeStore(), provisional: true);

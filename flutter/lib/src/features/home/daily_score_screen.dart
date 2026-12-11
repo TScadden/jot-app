@@ -1100,18 +1100,32 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
   /// from a forced snapshot when any data exists for it.
   Widget _buildNoScore() {
     final isToday = widget.date == historyDateStr(DateTime.now());
+    // F1 (Vera, Dec 10, 2026): a complete-but-unscored today
+    // has an EMPTY missing list — never compose a Juno waiting
+    // line from it. That state falls back to the pre-fix generic
+    // today text below (pre-existing app copy, verbatim from
+    // before the named-pending change; no new string).
+    final missing = isToday
+        ? missingScoreComponents(_allDays, widget.date)
+        : const <DailyScoreComponent>[];
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
         Text(
           // Morning fix (Dec 10, 2026, Juno ruling): today's
           // pending presentation names the components it waits
-          // on, byte-exact. Past unscored days keep the plain
+          // on, byte-exact — only when at least one component is
+          // actually missing. Past unscored days keep the plain
           // line.
-          isToday
-              ? scoreScreenWaitingOnLine(
-                  missingScoreComponents(_allDays, widget.date))
-              : 'No score stored for this day.',
+          !isToday
+              ? 'No score stored for this day.'
+              : missing.isNotEmpty
+                  ? scoreScreenWaitingOnLine(missing)
+                  : 'Today\'s score is waiting for today\'s health '
+                      'data. Tabs can score today once sleep, HRV, '
+                      'and resting heart rate are all available and '
+                      'counted. You can also tap refresh to score '
+                      'it now from the data already stored.',
           style: TextStyle(
               fontSize: 13, color: NotelColors.textSecondary),
         ),
