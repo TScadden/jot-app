@@ -65,6 +65,7 @@ import 'package:tabs_lab/src/features/settings/streak_sim.dart';
 import 'package:tabs_lab/src/theme/app_background.dart';
 import 'package:tabs_lab/src/features/settings/progress_reports_page.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
+import 'package:tabs_lab/src/features/settings/sign_out_loading_screen.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/lab_black_colors.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -7943,128 +7944,113 @@ class _SettingsScreenState extends State<SettingsScreen>
   // ── Account dialogs (native :3944-4024) ──────────────────────────
 
   Future<void> _showLogoutDialog() async {
-    var loggingOut = false;
-    await showDialog<void>(
+    // Sign-out loading screen (founder design, Dec 11, 2026): the
+    // confirmation dialog only asks; it closes the moment the user
+    // confirms, and the chain itself runs behind the full-screen
+    // heartbeat loading route (see [_runSignOut]). The dialog's old
+    // in-dialog "Signing out..." spinner state (logout-sync, Nov 24,
+    // 2026) is superseded by that screen.
+    final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        // Logout-sync (Nov 24, 2026): while signing out, the
-        // dialog cannot be dismissed — neither the system back
-        // button nor a barrier tap may pop it into a silent
-        // half-state (the pre-fix dialog could be backed out of
-        // mid-chain, and every re-tap restarted the whole
-        // unbounded wait from zero). The wait itself is bounded
-        // (AccountActions), so the lockout lasts seconds at most.
-        builder: (ctx, setLocal) => PopScope(
-          canPop: !loggingOut,
-          child: AlertDialog(
-            backgroundColor: NotelColors.surface,
-            title: Text('Logout?',
-                style: TextStyle(
-                    color: NotelColors.textPrimary,
-                    fontWeight: FontWeight.bold)),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (loggingOut)
-                  // Real feedback from the first frame of the wait
-                  // (the pre-fix dialog's only feedback was a
-                  // one-time static text swap — no spinner — which
-                  // read as a dead button). Copy is Juno-signed in
-                  // JUNO-COPY.md (Nov 24, 2026): the working line
-                  // names only the sign-out itself, which completes
-                  // within seconds under every outcome.
-                  Row(
-                    children: [
-                      SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: NotelColors.primary,
-                        ),
-                      ),
-                      SizedBox(width: 12),
-                      Text(
-                        'Signing out...',
-                        style: TextStyle(color: NotelColors.textPrimary),
-                      ),
-                    ],
-                  )
-                else ...[
-                  // Idle body + note, Juno-signed verbatim in
-                  // JUNO-COPY.md (Nov 24, 2026): the body promises
-                  // only the sign-out itself; the note states the
-                  // bounded wait and the on-device retention
-                  // outcome for entries that have not synced yet.
-                  Text(
-                    "You'll be signed out of this account on this device.",
-                    style: TextStyle(color: NotelColors.textPrimary),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    "This only takes a few seconds. Anything that hasn't synced yet stays saved on this device and syncs the next time you sign in.",
-                    style: TextStyle(
-                        color: NotelColors.textSecondary, fontSize: 14),
-                  ),
-                ],
-              ],
+      builder: (ctx) => AlertDialog(
+        backgroundColor: NotelColors.surface,
+        title: Text('Logout?',
+            style: TextStyle(
+                color: NotelColors.textPrimary,
+                fontWeight: FontWeight.bold)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Idle body + note, Juno-signed verbatim in
+            // JUNO-COPY.md (Nov 24, 2026): the body promises
+            // only the sign-out itself; the note states the
+            // bounded wait and the on-device retention
+            // outcome for entries that have not synced yet.
+            Text(
+              "You'll be signed out of this account on this device.",
+              style: TextStyle(color: NotelColors.textPrimary),
             ),
-            actions: [
-              // Cancel disappears once signing out starts (it was
-              // merely disabled pre-fix, beside a dead-looking
-              // dialog); the bounded chain completes on its own.
-              if (!loggingOut)
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  child: Text('Cancel',
-                      style: TextStyle(color: NotelColors.textSecondary)),
-                ),
-              TextButton(
-                key: const ValueKey('confirm_logout'),
-                onPressed: loggingOut
-                    ? null
-                    : () async {
-                        setLocal(() => loggingOut = true);
-                        // Flush a Personal Context edit still inside
-                        // its 3 s debounce before the wipe, or the edit
-                        // would be lost on an immediate logout (R29b).
-                        // Bounded (logout-sync fix): the push is
-                        // best-effort before the wipe — its loss
-                        // semantics are R29b's (a profile push that
-                        // does not land is superseded by the next
-                        // session's state) — so a stalled push must
-                        // not hold sign-out hostage; on timeout the
-                        // logout proceeds without it.
-                        try {
-                          await _flushPendingContextEdit().timeout(
-                            const Duration(seconds: 2),
-                            onTimeout: () => false,
-                          );
-                        } catch (_) {
-                          // A failed flush never blocks logout.
-                        }
-                        try {
-                          await _actions.logout();
-                        } catch (_) {
-                          // AccountActions isolates every wipe step, so
-                          // this is only a last-resort guard: even an
-                          // unexpected wipe error must still complete
-                          // the flow and fire onLogout rather than
-                          // wedging this dialog in its logging-out
-                          // state (R29b Vera fix).
-                        }
-                        if (ctx.mounted) Navigator.of(ctx).pop();
-                        widget.onLogout?.call();
-                      },
-                child: const Text('Logout',
-                    style: TextStyle(color: NotelColors.primary)),
-              ),
-            ],
-          ),
+            const SizedBox(height: 8),
+            Text(
+              "This only takes a few seconds. Anything that hasn't synced yet stays saved on this device and syncs the next time you sign in.",
+              style: TextStyle(
+                  color: NotelColors.textSecondary, fontSize: 14),
+            ),
+          ],
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text('Cancel',
+                style: TextStyle(color: NotelColors.textSecondary)),
+          ),
+          TextButton(
+            key: const ValueKey('confirm_logout'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Logout',
+                style: TextStyle(color: NotelColors.primary)),
+          ),
+        ],
       ),
     );
+    if (confirmed != true || !mounted) return;
+    await _runSignOut();
+  }
+
+  /// Runs the sign-out chain behind [SignOutLoadingRoute] (founder
+  /// report, Dec 11, 2026: the tap ran the chain in silence and read
+  /// as broken). The chain itself is unchanged — Personal Context
+  /// flush (bounded), then [AccountActions.logout] (outbox flushes,
+  /// push-token DELETE, revoke, wipe), then [SettingsScreen.onLogout]
+  /// — only its feedback is new:
+  ///
+  /// - the loading route is pushed on the ROOT navigator before the
+  ///   first await, so the next frame already shows it, and it cannot
+  ///   be popped while the chain is in flight;
+  /// - success: onLogout fires (AppFlow swaps to its signed-out
+  ///   stage), then every route above the root is popped — Settings
+  ///   is itself a root-navigator push above AppFlow, so without this
+  ///   it stayed on screen over the signed-out stage;
+  /// - failure (anything thrown out of the chain): the loading screen
+  ///   stays and surfaces [signOutFailureMessage]. No onLogout, no
+  ///   navigation — the pre-change catch-all fired onLogout anyway
+  ///   (R29b), which the founder design replaces. AccountActions
+  ///   still isolates every leg internally, so ordinary leg errors
+  ///   (a throwing session clear, a failed revoke) never reach here
+  ///   and still complete the sign-out.
+  Future<void> _runSignOut() async {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final failure = ValueNotifier<String?>(null);
+    final route = SignOutLoadingRoute(failure: failure);
+    unawaited(route.popped.whenComplete(failure.dispose));
+    unawaited(navigator.push(route));
+    try {
+      // Flush a Personal Context edit still inside its 3 s
+      // debounce before the wipe, or the edit would be lost on an
+      // immediate logout (R29b). Bounded (logout-sync fix): the
+      // push is best-effort before the wipe — its loss semantics
+      // are R29b's (a profile push that does not land is
+      // superseded by the next session's state) — so a stalled
+      // push must not hold sign-out hostage; on timeout the
+      // logout proceeds without it.
+      try {
+        await _flushPendingContextEdit().timeout(
+          const Duration(seconds: 2),
+          onTimeout: () => false,
+        );
+      } catch (_) {
+        // A failed flush never blocks logout.
+      }
+      await _actions.logout();
+      widget.onLogout?.call();
+    } catch (_) {
+      if (route.isActive) failure.value = signOutFailureMessage;
+      return;
+    }
+    if (route.isActive) {
+      navigator.popUntil((r) => r.isFirst);
+    }
   }
 
   /// "Reset Account Status" dialog — founder fix (Oct 2026),
