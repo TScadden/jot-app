@@ -24,6 +24,18 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 /// Server int fields can arrive as JSON strings — every parser below
 /// is tolerant (num | String | bool | null), mirroring the existing
 /// helpers in `tabs_backend.dart`.
+/// The Membership screen's tier (founder taxonomy, corrected
+/// Dec 7, 2026 —
+/// decisions/2026-12-07-membership-tiers-corrected.md): three
+/// tiers. Dev (dev_access) is the top tier; Premium is premium
+/// standing, including admin-granted unlimited — the accounts
+/// the Dec 6 taxonomy called "Early access" are Premium
+/// accounts ("The early access is just a premium account.");
+/// there is no "admin account" tier and the admin listing
+/// produces no label of its own. Derivation of record:
+/// [SettingsProfileData.membershipTier].
+enum MembershipTier { premium, dev, free }
+
 class SettingsProfileData {
   final bool isUnlimited;
   final bool isAdmin;
@@ -37,6 +49,15 @@ class SettingsProfileData {
   /// `purchased_freezes`); the top level is also accepted so either
   /// serialization parses. Absent/false → no dev area, ever.
   final bool devAccess;
+
+  /// Labs availability (founder ruling, Dec 7, 2026 — Labs is for
+  /// every account): the pulled `labs_access` flag, split from
+  /// [devAccess]. Tri-state exactly like [googleConnected]: absent
+  /// (an older server) = unknown, and the Labs gate then falls back
+  /// to [devAccess]; present true/false decides on its own. The
+  /// server default is TRUE for every account; only an explicit
+  /// stored FALSE reads false here.
+  final bool? labsAccess;
   final String nickname;
   final String tag;
 
@@ -115,6 +136,7 @@ class SettingsProfileData {
     this.isUnlimited = false,
     this.isAdmin = false,
     this.devAccess = false,
+    this.labsAccess,
     this.googleConnected,
     this.appleConnected,
     this.nickname = '',
@@ -147,17 +169,23 @@ class SettingsProfileData {
     this.documents = const [],
   });
 
-  /// Native membership copy derivation (SettingsScreen.kt:634-651).
-  String get membershipTitle =>
-      isAdmin ? 'Admin Account' : (isUnlimited ? 'Tabs Premium' : 'No Active Membership');
-  String get membershipSubtitle => isAdmin
-      ? 'Developer Access · All Features Unlocked'
-      : (isUnlimited
-          ? 'Premium Access · All Features Unlocked'
-          : 'Subscribe to unlock all AI features');
-  String get membershipBadge =>
-      isAdmin ? 'ADMIN' : (isUnlimited ? 'ACTIVE' : 'INACTIVE');
-  String get membershipLevel => isUnlimited ? 'Unlimited' : 'Standard';
+  /// The Membership screen's tier for this account (founder
+  /// correction, Dec 7, 2026 —
+  /// decisions/2026-12-07-membership-tiers-corrected.md,
+  /// superseding the Dec 6 precedence). Precedence: `dev_access`
+  /// → [MembershipTier.dev] (the top tier — an account holding
+  /// dev_access is named Dev regardless of any other flag it
+  /// holds); else premium standing → [MembershipTier.premium];
+  /// else [MembershipTier.free]. [effectiveUnlimited] is the
+  /// screen's resolved unlimited verdict (the pull's
+  /// [isUnlimited] — which already folds in the admin grant,
+  /// see [fromPull] — OR'd with RevenueCat's iOS verdict where
+  /// the screen has one).
+  MembershipTier membershipTier({required bool effectiveUnlimited}) {
+    if (devAccess) return MembershipTier.dev;
+    if (effectiveUnlimited) return MembershipTier.premium;
+    return MembershipTier.free;
+  }
 
   List<Map<String, dynamic>> get eventCounters =>
       TabsBackend.decodeProfileList(eventCountersRaw);
@@ -213,6 +241,7 @@ class SettingsProfileData {
       googleConnected: googleConnected ?? this.googleConnected,
       appleConnected: appleConnected ?? this.appleConnected,
       devAccess: devAccess,
+      labsAccess: labsAccess,
       nickname: nickname ?? this.nickname,
       tag: tag ?? this.tag,
       avatarId: avatarId ?? this.avatarId,
@@ -273,6 +302,7 @@ class SettingsProfileData {
     return SettingsProfileData(
       isAdmin: isAdmin,
       devAccess: body['dev_access'] == true || p['dev_access'] == true,
+      labsAccess: _asNullableBool(body['labs_access'] ?? p['labs_access']),
       googleConnected: _asNullableBool(
           body['googleConnected'] ?? p['googleConnected']),
       appleConnected:

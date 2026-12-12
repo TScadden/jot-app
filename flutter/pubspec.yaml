@@ -48,6 +48,16 @@ dependencies:
   # Round 24 — Google sign-in (7.x, Credential Manager-based; see
   # lib/src/data/google_sign_in_service.dart).
   google_sign_in: ^7.2.0
+  # Apple Push Phase 1 (Dec 9, 2026): explicit floor on the iOS
+  # implementation package. 6.4.0 is the first release whose SPM
+  # manifest permits GoogleSignIn-iOS 10.x (9.0.0..<11.0.0); 6.3.x
+  # pins GoogleSignIn-iOS to 9.x (from: 9.0.0), whose
+  # GTMSessionFetcher range (3.3.0..<4.0.0) has no overlap with
+  # firebase-ios-sdk 13.x (4.0.0..<6.0.0), so SPM resolution
+  # failed and the iOS target could not compile. GoogleSignIn-iOS
+  # 10.x allows GTMSessionFetcher 3.3.0..<6.0.0, which overlaps.
+  # No Dart API change: google_sign_in stays on ^7.2.0.
+  google_sign_in_ios: ^6.4.0
   # Sign in with Apple (iOS; see
   # lib/src/data/apple_sign_in_service.dart). The plugin is inert on
   # Android — the Apple button never builds there.

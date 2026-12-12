@@ -644,10 +644,13 @@ void main() {
             'November 20, 2026'),
         findsOneWidget,
       );
-      // HARD CONSTRAINT (Juno flag 8): no recipient-side
-      // remove/end-share action anywhere.
+      // sharing-audit-fixes (a) supersedes the Juno flag 8
+      // absence: the recipient now has exactly ONE end action, the
+      // 'Remove' ruled as written by crew Juno (VERA-REVIEW
+      // section 2) — never the sharer's 'Stop sharing' copy and
+      // no other end-share wording.
       expect(find.text('Stop sharing'), findsNothing);
-      expect(find.textContaining('Remove'), findsNothing);
+      expect(find.text('Remove'), findsOneWidget);
       expect(find.textContaining('End share'), findsNothing);
     });
   });

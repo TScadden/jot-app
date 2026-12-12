@@ -6,7 +6,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/tabs_day.dart';
 import 'package:tabs_lab/src/data/water_models.dart';
 import 'package:tabs_lab/src/data/water_store.dart';
-import 'package:tabs_lab/src/data/water_strings.dart';
 import 'package:tabs_lab/src/features/tools/water_screen.dart';
 
 Future<WaterStore> _store({WaterUnit unit = WaterUnit.ml}) async {

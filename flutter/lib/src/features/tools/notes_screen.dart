@@ -6,6 +6,7 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/text_caps.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// Round 48 — Notes tool screen, FULL read/write port of native
 /// `ui/screen/NotesScreen.kt` + `NotesViewModel.kt`.
@@ -420,6 +421,7 @@ class _NotesScreenState extends State<NotesScreen> {
   void _showSaveError() {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        duration: kAppSnackBarDuration,
         content: Text(
             'Could not save that change. Check your connection and try again.')));
   }

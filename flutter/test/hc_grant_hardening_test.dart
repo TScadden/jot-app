@@ -8,6 +8,7 @@ import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart';
 import 'package:tabs_lab/src/data/health_repository.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
+import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/heart/heart_screen.dart';
 import 'package:tabs_lab/src/features/home/hc_repair_card.dart';
@@ -278,6 +279,7 @@ void main() {
           email: 'a@b.c',
           healthConnectService: hc,
           cache: HeartDataCache.instance,
+          seriesStore: HeartDaySeriesStore.testInstance(),
         ),
       ));
     }

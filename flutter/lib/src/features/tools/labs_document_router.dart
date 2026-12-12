@@ -11,6 +11,7 @@ import 'package:tabs_lab/src/features/tools/labs_import_flow.dart';
 import 'package:tabs_lab/src/features/tools/labs_report_detail_screen.dart';
 import 'package:tabs_lab/src/features/tools/labs_strings.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// Labs (DRAFT) — smart routing from the coach documents upload
 /// (SPEC "Smart routing", ACCEPTANCE D1–D4).
@@ -193,11 +194,12 @@ Future<void> runLabsRouting(
     // Declined / refused / failed: held out of documents AND Labs
     // (safe posture, OPEN POINT 2).
     messenger.showSnackBar(
-        const SnackBar(content: Text(LabsCopy.routedNotSaved)));
+        const SnackBar(duration: kAppSnackBarDuration, content: Text(LabsCopy.routedNotSaved)));
     return;
   }
   messenger.showSnackBar(SnackBar(
-    duration: const Duration(seconds: 8),
+    duration: kAppSnackBarDuration,
+    persist: false,
     content: const Text(LabsCopy.routedSaved),
     action: SnackBarAction(
       label: LabsCopy.undo,
@@ -205,10 +207,10 @@ Future<void> runLabsRouting(
         try {
           await labsApi.deleteReport(exit.reportId);
           messenger.showSnackBar(
-              const SnackBar(content: Text(LabsCopy.routedUndone)));
+              const SnackBar(duration: kAppSnackBarDuration, content: Text(LabsCopy.routedUndone)));
         } catch (_) {
           messenger.showSnackBar(
-              const SnackBar(content: Text(LabsCopy.deleteFailed)));
+              const SnackBar(duration: kAppSnackBarDuration, content: Text(LabsCopy.deleteFailed)));
         }
       },
     ),

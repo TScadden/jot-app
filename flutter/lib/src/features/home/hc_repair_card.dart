@@ -92,12 +92,41 @@ Future<HcRepairFlowResult> runHcRepairFlow(
   }
   // The request's own grant-state probe already ran inside
   // requestPermissions; re-probe so a surviving wedge is decided
-  // from a fresh snapshot, not assumed away.
-  final snapshot = await service.probeAvailability();
-  if (snapshot.staleWedged || snapshot.wedgedPermissions.isNotEmpty) {
+  // from fresh evidence, not assumed away.
+  var wedged = await _repairStillWedged(service);
+  if (wedged) {
+    // One bounded re-probe (Dad's field reports, Dec 6, 2026): a
+    // grant can still be propagating in the first instants after
+    // the permission UI closes, and a single instantaneous probe
+    // condemns that healing grant as still-wedged — in the field
+    // report, only an app restart (minutes of settling) cleared
+    // it. Give the grant seconds to settle INSIDE the flow before
+    // the still-wedged verdict sends the user to the second step.
+    await Future<void>.delayed(const Duration(seconds: 3));
+    wedged = await _repairStillWedged(service);
+  }
+  if (wedged) {
     return const HcRepairFlowResult(HcRepairOutcome.stillWedged);
   }
   return const HcRepairFlowResult(HcRepairOutcome.cleared);
+}
+
+/// The repair verdict (Dad's field reports, Dec 6, 2026): wedged
+/// when the availability snapshot reports the stale grant OR when
+/// the core-read probe finds a core type's read still
+/// SecurityException-blocked. The snapshot alone is NOT sufficient
+/// evidence: its wedge derivations key on the Steps probe, while
+/// the card is raised by ANY vitals core read (heart rate,
+/// calories, sleep) failing the same way — a Steps-only verdict
+/// certified repairs the host's reload immediately contradicted,
+/// returning the user to the same re-approve button.
+Future<bool> _repairStillWedged(HealthConnectService service) async {
+  final snapshot = await service.probeAvailability();
+  if (snapshot.staleWedged || snapshot.wedgedPermissions.isNotEmpty) {
+    return true;
+  }
+  final coreWedged = await service.probeCoreWedgePermissions();
+  return coreWedged.isNotEmpty;
 }
 
 /// The repair card itself. Stateless on purpose: the HOST owns

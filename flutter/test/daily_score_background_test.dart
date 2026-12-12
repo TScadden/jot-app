@@ -175,7 +175,12 @@ DailyScoreBackgroundRunner _runner({
         DailyScoreEngine(store: store).computeMissingScores(beforeDate: before),
     notifier: notifier,
     now: () => _now,
-    readSessionEmail: readSessionEmail,
+    // Periodic Background Sync (Dec 8, 2026): production always
+    // wires SessionStore.readEmail here, and these groups model a
+    // signed-in user's run — so the helper defaults to a session
+    // email. Tests of the no-session shapes (H1-04, FIX L) pass
+    // theirs explicitly.
+    readSessionEmail: readSessionEmail ?? () async => 'runner@example.com',
   );
 }
 
@@ -189,6 +194,14 @@ void main() {
     setUp(() {
       fake = _FakeStore();
       store = _fakeStore(fake);
+      // Periodic Background Sync (Dec 8, 2026): these groups model
+      // a SIGNED-IN user's run (the _runner helper now resolves a
+      // session email, as production wires it). A signed-in user's
+      // on-disk blob carries their owner stamp — the foreground
+      // binds the store at bootstrap — so the fixture binds too.
+      // Without the stamp, the H1-04 warm rightly drops a populated
+      // unowned blob in full when a session email is known.
+      store.bindToAccount('runner@example.com');
       hc = _BgFakeHc();
       notifier = _FakeNotifier();
     });
@@ -254,6 +267,7 @@ void main() {
             .computeMissingScores(beforeDate: before),
         notifier: notifier,
         now: () => _now,
+        readSessionEmail: () async => 'runner@example.com',
       );
       final outcome = await runner.run();
       expect(outcome.captureAttempted, isFalse);
@@ -350,6 +364,7 @@ void main() {
             .computeMissingScores(beforeDate: before),
         notifier: notifier,
         now: () => _now,
+        readSessionEmail: () async => 'runner@example.com',
       );
       final outcome = await runner.run();
       expect(outcome.channelAvailable, isTrue);
@@ -561,6 +576,83 @@ void main() {
       final blob = jsonDecode(fake.values[HealthHistoryStore.storageKey]!)
           as Map<String, dynamic>;
       expect(blob['ownerEmail'], 'bg@example.com');
+    });
+  });
+
+  // Periodic Background Sync (Dec 8, 2026, FIX L) — after an
+  // explicit logout or account deletion, AccountActions clears
+  // BOTH the session and this store, so a wake resolves no session
+  // email and warms an EMPTY ownerless store. Before FIX L that
+  // wake proceeded (the owner-unverified abort covers only
+  // populated-unowned state): probe → grant (an app-level grant
+  // survives logout) → capture → scoring → possibly a score
+  // notification, with no account signed in. The run now aborts
+  // as 'no-session' before any of that. The d2 shape above (no
+  // session email + a blob owned by a recorded owner → proceeds)
+  // is preserved by the same gate: it keys on the store carrying
+  // no recorded owner either.
+  group('no-session gate (Periodic Background Sync, FIX L)', () {
+    late _FakeStore fake;
+    late HealthHistoryStore store;
+    late _FakeNotifier notifier;
+
+    setUp(() {
+      fake = _FakeStore();
+      store = _fakeStore(fake);
+      notifier = _FakeNotifier();
+    });
+
+    test(
+        'no session email + empty ownerless store (the post-logout '
+        'shape): the run aborts as no-session — no probe-driven '
+        'capture, no scoring, no notification', () async {
+      var captureCalls = 0;
+      var scoreCalls = 0;
+      final runner = DailyScoreBackgroundRunner(
+        store: store,
+        hasBackgroundAccess: () async => true,
+        probeChannel: () async => true,
+        runCapture: () async {
+          captureCalls++;
+          return true;
+        },
+        scorePastDays: (before) async {
+          scoreCalls++;
+          return 0;
+        },
+        notifier: notifier,
+        now: () => _now,
+        readSessionEmail: () async => null, // session cleared
+      );
+      final outcome = await runner.run();
+      expect(outcome.skippedReason, 'no-session');
+      expect(outcome.captureAttempted, isFalse);
+      expect(captureCalls, 0);
+      expect(scoreCalls, 0);
+      expect(notifier.calls, isEmpty);
+      expect(await store.dayCount(), 0);
+    });
+
+    test(
+        'a resolved session email + empty store still runs (the '
+        'fresh-install first-capture shape is untouched)', () async {
+      var captureCalls = 0;
+      final runner = DailyScoreBackgroundRunner(
+        store: store,
+        hasBackgroundAccess: () async => true,
+        probeChannel: () async => true,
+        runCapture: () async {
+          captureCalls++;
+          return true;
+        },
+        scorePastDays: (before) async => 0,
+        notifier: notifier,
+        now: () => _now,
+        readSessionEmail: () async => 'runner@example.com',
+      );
+      final outcome = await runner.run();
+      expect(outcome.skippedReason, isNull);
+      expect(captureCalls, 1);
     });
   });
 

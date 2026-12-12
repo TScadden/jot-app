@@ -1,0 +1,497 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
+
+import 'health_data.dart';
+import 'heart_data.dart';
+
+/// Heart Instant Load package (Dec 6, 2026) — the local
+/// per-day raw heart-rate series store.
+///
+/// Why this exists (EVIDENCE.md in build-heart-instant-load):
+/// before this store, the only persisted raw HR series on the
+/// phone was HeartDataCache's single most-recent date. The
+/// capture's spike walk read every due day in full and then
+/// discarded the samples, so a Heart-screen open past the
+/// cache's 5-minute freshness window had nothing local to
+/// paint and bet the chart on 12 sequential full-day reads.
+///
+/// This store keeps, per day: the valid raw series (the exact
+/// samples the unchanged spike/summary math consumes), a read
+/// watermark ([HeartDaySeries.coveredThroughMs]: every sample
+/// with a timestamp before it is in hand), and a [complete]
+/// flag for finished days. One JSON file per day under the app
+/// support directory — never inside the health-history blob,
+/// so writing today's series never rewrites another day.
+///
+/// Zero rule: only valid samples (bpm > 0, see
+/// [validHrSamples]) are ever written; a 0 is a failed read
+/// and is dropped at the write boundary, so nothing downstream
+/// can chart one.
+class HeartDaySeries {
+  final String dateStr;
+
+  /// Valid samples only, ascending by time. May be empty (a
+  /// genuinely empty day read clean is real data).
+  final List<HrSample> samples;
+
+  /// Epoch ms. Every sample with `timeMs < coveredThroughMs`
+  /// for this day is in hand. For a finished day this is the
+  /// day end; for today it is the moment the last clean read
+  /// completed (capped at that moment — samples cannot exist
+  /// in the future, and later backfill inside the span is the
+  /// capture walk's full re-reads' job, unchanged).
+  final int coveredThroughMs;
+
+  /// True when the day is finished (before today) and was read
+  /// clean end to end. A complete day is never re-read.
+  final bool complete;
+
+  const HeartDaySeries({
+    required this.dateStr,
+    required this.samples,
+    required this.coveredThroughMs,
+    required this.complete,
+  });
+
+  bool get isEmpty => samples.isEmpty;
+  bool get isNotEmpty => samples.isNotEmpty;
+}
+
+class HeartDaySeriesStore {
+  static final HeartDaySeriesStore instance =
+      HeartDaySeriesStore._internal();
+
+  HeartDaySeriesStore._internal();
+
+  /// A fresh, non-singleton instance (the
+  /// HealthHistoryStore.testInstance pattern): tests inject one
+  /// so seeded series never leak across cases.
+  factory HeartDaySeriesStore.testInstance() =>
+      HeartDaySeriesStore._internal();
+
+  /// Days of series kept on disk, matching the history
+  /// store's spike-walk window.
+  static const int retentionDays = 180;
+
+  // --- Injectable IO (tests substitute an in-memory FS) ---
+  // Production defaults resolve the support directory lazily
+  // per call so a debugSetIO in tests never touches the disk.
+  Future<String?> Function(String dateStr) _readDayFile =
+      (dateStr) async {
+    final f = await _dayFile(dateStr);
+    if (f == null || !await f.exists()) return null;
+    return f.readAsString();
+  };
+  Future<void> Function(String dateStr, String json) _writeDayFile =
+      (dateStr, json) async {
+    final f = await _dayFile(dateStr);
+    if (f == null) return;
+    await f.parent.create(recursive: true);
+    await f.writeAsString(json, flush: true);
+  };
+  Future<void> Function(String dateStr) _deleteDayFile =
+      (dateStr) async {
+    final f = await _dayFile(dateStr);
+    if (f != null && await f.exists()) await f.delete();
+  };
+  Future<String?> Function() _readIndexFile = () async {
+    final f = await _indexFile();
+    if (f == null || !await f.exists()) return null;
+    return f.readAsString();
+  };
+  Future<void> Function(String json) _writeIndexFile = (json) async {
+    final f = await _indexFile();
+    if (f == null) return;
+    await f.parent.create(recursive: true);
+    await f.writeAsString(json, flush: true);
+  };
+
+  static Future<Directory?> _dir() async {
+    try {
+      final support = await getApplicationSupportDirectory();
+      return Directory('${support.path}/heart_day_series_v1');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<File?> _dayFile(String dateStr) async {
+    final d = await _dir();
+    return d == null ? null : File('${d.path}/$dateStr.json');
+  }
+
+  static Future<File?> _indexFile() async {
+    final d = await _dir();
+    return d == null ? null : File('${d.path}/index.json');
+  }
+
+  @visibleForTesting
+  void debugSetIO({
+    required Future<String?> Function(String dateStr) readDay,
+    required Future<void> Function(String dateStr, String json) writeDay,
+    required Future<void> Function(String dateStr) deleteDay,
+    required Future<String?> Function() readIndex,
+    required Future<void> Function(String json) writeIndex,
+  }) {
+    _readDayFile = readDay;
+    _writeDayFile = writeDay;
+    _deleteDayFile = deleteDay;
+    _readIndexFile = readIndex;
+    _writeIndexFile = writeIndex;
+  }
+
+  @visibleForTesting
+  void debugReset() {
+    _days.clear();
+    _knownDates.clear();
+    _ownerEmail = null;
+    _warmed = false;
+    _writeChain = Future.value();
+  }
+
+  final Map<String, HeartDaySeries> _days = {};
+
+  /// Every date believed to have a file on disk, loaded or
+  /// not. The index persists THIS set — persisting only the
+  /// memory-loaded days would drop unloaded days from the
+  /// index, and the owner-mismatch wipe (which iterates the
+  /// known set) would miss their files.
+  final Set<String> _knownDates = {};
+  String? _ownerEmail;
+  bool _warmed = false;
+  Future<void> _writeChain = Future.value();
+
+  bool get isWarmed => _warmed;
+  String? get ownerEmail => _ownerEmail;
+
+  static String? _normEmail(String? email) {
+    final e = email?.trim().toLowerCase();
+    return (e == null || e.isEmpty) ? null : e;
+  }
+
+  static String _dateStrOf(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-'
+      '${d.month.toString().padLeft(2, '0')}-'
+      '${d.day.toString().padLeft(2, '0')}';
+
+  /// The calendar day [days] before [d] — calendar
+  /// construction, never epoch stepping (a DST-transition day
+  /// is 23/25 hours long; Duration arithmetic lands on the
+  /// wrong date — ruling book §6, Vera F-2).
+  static DateTime _calendarDaysBefore(DateTime d, int days) =>
+      DateTime(d.year, d.month, d.day - days);
+
+  /// Synchronous memory snapshot for the first paint — no
+  /// warm, no disk (the HeartDataCache.peekDay contract).
+  HeartDaySeries? peekDay(String dateStr) => _days[dateStr];
+
+  /// True when a series for [dateStr] is held in memory or
+  /// recorded in the index (Heart History Cache, Dec 6,
+  /// 2026): the Heart screen's past-day resolution probes
+  /// disk only for index-known dates on an already-warmed
+  /// store, so a wedged storage layer can never gate a load.
+  bool hasDay(String dateStr) =>
+      _days.containsKey(dateStr) || _knownDates.contains(dateStr);
+
+  /// Memory, then disk. Returns null when the day has no
+  /// persisted series anywhere.
+  Future<HeartDaySeries?> readDay(String dateStr) async {
+    final mem = _days[dateStr];
+    if (mem != null) return mem;
+    try {
+      final raw = await _readDayFile(dateStr);
+      if (raw == null) return null;
+      final parsed = _parseDay(raw, dateStr);
+      if (parsed == null) return null;
+      // The day file carries its own owner stamp: even with
+      // the index lost, another account's series is never
+      // served (B3) — it is deleted on sight.
+      final fileOwner = _fileOwner(raw);
+      if (fileOwner != null &&
+          _ownerEmail != null &&
+          fileOwner != _ownerEmail) {
+        unawaited(_deleteDayFile(dateStr));
+        return null;
+      }
+      _days[dateStr] = parsed;
+      _knownDates.add(dateStr);
+      return parsed;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String? _fileOwner(String raw) {
+    try {
+      final map = jsonDecode(raw);
+      if (map is Map) return _normEmail(map['ownerEmail'] as String?);
+    } catch (_) {}
+    return null;
+  }
+
+  HeartDaySeries? _parseDay(String raw, String expectDate) {
+    try {
+      final map = jsonDecode(raw);
+      if (map is! Map) return null;
+      if (map['date'] != expectDate) return null;
+      final list = map['samples'];
+      if (list is! List) return null;
+      final samples = <HrSample>[];
+      for (final item in list) {
+        if (item is Map) {
+          final t = item['t'];
+          final b = item['bpm'];
+          if (t is num && b is num) {
+            samples.add(HrSample(timeMs: t.toInt(), bpm: b.toInt()));
+          }
+        }
+      }
+      return HeartDaySeries(
+        dateStr: expectDate,
+        // Stored series are valid-only by the write contract;
+        // re-filter on read so a hand-edited or legacy file can
+        // never smuggle a failed-read 0 into the chart.
+        samples: validHrSamples(samples),
+        coveredThroughMs: (map['coveredThroughMs'] as num?)?.toInt() ?? 0,
+        complete: map['complete'] == true,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _encodeDay(HeartDaySeries day, String? owner) => jsonEncode({
+        'ownerEmail': owner,
+        'date': day.dateStr,
+        'coveredThroughMs': day.coveredThroughMs,
+        'complete': day.complete,
+        'samples': [
+          for (final s in day.samples) {'t': s.timeMs, 'bpm': s.bpm}
+        ],
+      });
+
+  /// Loads the index and the paint-critical days (today,
+  /// yesterday) into memory; other days load lazily through
+  /// [readDay]. Owner enforcement mirrors the other health
+  /// stores: series recorded under a different account are
+  /// wiped, never served (ACCEPTANCE B3).
+  Future<void> warmFromDisk({String? currentEmail}) async {
+    if (_warmed) return;
+    _warmed = true;
+    final email = _normEmail(currentEmail);
+    try {
+      final raw = await _readIndexFile();
+      if (raw == null) {
+        if (email != null) _ownerEmail = email;
+        return;
+      }
+      final map = jsonDecode(raw);
+      if (map is! Map) return;
+      final storedOwner = _normEmail(map['ownerEmail'] as String?);
+      final dayList = <String>[
+        for (final d in (map['days'] as List? ?? const []))
+          if (d is String) d,
+      ];
+      if (email != null && storedOwner != null && storedOwner != email) {
+        // Another account's series: wipe files + memory.
+        for (final d in dayList) {
+          unawaited(_deleteDayFile(d));
+        }
+        _days.clear();
+        _knownDates.clear();
+        _ownerEmail = email;
+        await _persistIndex(const []);
+        return;
+      }
+      _ownerEmail = email ?? storedOwner;
+      final today = DateTime.now();
+      final keep = <String>[];
+      for (final d in dayList) {
+        if (_isPrunable(d, today)) {
+          unawaited(_deleteDayFile(d));
+        } else {
+          keep.add(d);
+        }
+      }
+      _knownDates
+        ..clear()
+        ..addAll(keep);
+      if (keep.length != dayList.length) {
+        await _persistIndex(keep);
+      }
+      final todayStr = _dateStrOf(today);
+      final yesterdayStr =
+          _dateStrOf(_calendarDaysBefore(today, 1));
+      for (final d in [todayStr, yesterdayStr]) {
+        if (keep.contains(d)) await readDay(d);
+      }
+    } catch (_) {
+      // A failed warm leaves memory empty; reads fall back to
+      // disk lazily and the screen keeps its other seeds.
+    }
+  }
+
+  /// Cache-parity owner guard (B3): a different signed-in
+  /// account drops every series in memory and on disk.
+  Future<void> clearIfOwnerMismatch(String? currentEmail) async {
+    final email = _normEmail(currentEmail);
+    if (email == null) return;
+    if (_ownerEmail != null && _ownerEmail != email) {
+      final dates = _knownDates.toList();
+      _days.clear();
+      _knownDates.clear();
+      _ownerEmail = email;
+      for (final d in dates) {
+        unawaited(_deleteDayFile(d));
+      }
+      await _persistIndex(const []);
+    }
+  }
+
+  /// Binds the store to [email] when unbound (the
+  /// HeartDataCache.bindToAccount contract).
+  void bindToAccount(String? email) {
+    final e = _normEmail(email);
+    if (e != null && _ownerEmail == null) _ownerEmail = e;
+  }
+
+  bool _isPrunable(String dateStr, DateTime today) {
+    final todayStr = _dateStrOf(today);
+    final yesterdayStr =
+        _dateStrOf(_calendarDaysBefore(today, 1));
+    if (dateStr == todayStr || dateStr == yesterdayStr) return false;
+    final cutoff =
+        _dateStrOf(_calendarDaysBefore(today, retentionDays));
+    return dateStr.compareTo(cutoff) < 0;
+  }
+
+  Future<void> _persistIndex(List<String> days) async {
+    try {
+      await _writeIndexFile(jsonEncode({
+        'format': heartInstantLoadMarker,
+        'ownerEmail': _ownerEmail,
+        'days': days,
+      }));
+    } catch (_) {
+      // Index loss is recoverable: day files remain readable
+      // by date through readDay.
+    }
+  }
+
+  Future<void> _persistDay(HeartDaySeries day) {
+    final task = _writeChain.then((_) async {
+      // A date pruned after this write was queued is no
+      // longer in the known set: skip the write, or the
+      // prune's delete would be undone by the resurrection.
+      if (!_knownDates.contains(day.dateStr)) return;
+      try {
+        await _writeDayFile(day.dateStr, _encodeDay(day, _ownerEmail));
+        await _persistIndex(_knownDates.toList()..sort());
+      } catch (_) {
+        // A failed persist loses only the speed-up; the read
+        // paths remain the fallback, exactly as before.
+      }
+    });
+    _writeChain = task;
+    return task;
+  }
+
+  /// The tail of the serialized disk-write chain. Writes are
+  /// fire-and-forget for callers (see [writeDay]); tests await
+  /// this to observe the disk state deterministically.
+  Future<void> get pendingWrites => _writeChain;
+
+  /// Replaces a day's series wholesale — the write after a
+  /// clean FULL read of the day (the capture walk, or the
+  /// screen's first full read of a series-less day). Samples
+  /// are valid-filtered and sorted here; the caller states the
+  /// coverage honestly via [coveredThroughMs] / [complete].
+  ///
+  /// The memory update is immediate; the disk persist is
+  /// QUEUED on the write chain and NOT awaited — a wedged or
+  /// slow storage layer must never block a capture or a load
+  /// on this store (the _init doctrine: a wedged store must
+  /// not reproduce the "nothing loads" failure). Tests observe
+  /// the disk through [pendingWrites].
+  Future<void> writeDay({
+    required String dateStr,
+    required Iterable<HrSample> samples,
+    required int coveredThroughMs,
+    required bool complete,
+    String? ownerEmail,
+  }) async {
+    bindToAccount(ownerEmail);
+    final day = HeartDaySeries(
+      dateStr: dateStr,
+      samples: validHrSamples(samples.toList()),
+      coveredThroughMs: coveredThroughMs,
+      complete: complete,
+    );
+    _days[dateStr] = day;
+    _knownDates.add(dateStr);
+    unawaited(_persistDay(day));
+    _prune(DateTime.now());
+  }
+
+  /// Merges [samples] into a day's series per timestamp
+  /// (incoming wins — the cache's B-01 merge rule) and,
+  /// when [coveredThroughMs] is non-null, advances the
+  /// watermark. Watermark contract: the caller passes a
+  /// coverage bound only for a span it read CLEAN and
+  /// CONTIGUOUS with the existing coverage (delta reads start
+  /// at or before the current watermark); the store enforces
+  /// monotonicity and never lets [complete] regress. A null
+  /// [coveredThroughMs] merges samples without moving the
+  /// watermark (a partial read's samples are real, its
+  /// coverage claim is not).
+  Future<void> mergeDay({
+    required String dateStr,
+    required Iterable<HrSample> samples,
+    int? coveredThroughMs,
+    bool complete = false,
+    String? ownerEmail,
+  }) async {
+    bindToAccount(ownerEmail);
+    final existing = await readDay(dateStr);
+    final byTime = <int, HrSample>{
+      if (existing != null)
+        for (final s in existing.samples) s.timeMs: s,
+      for (final s in validHrSamples(samples.toList())) s.timeMs: s,
+    };
+    final merged = byTime.values.toList()
+      ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
+    final existingWatermark = existing?.coveredThroughMs ?? 0;
+    final watermark = coveredThroughMs == null
+        ? existingWatermark
+        : (coveredThroughMs > existingWatermark
+            ? coveredThroughMs
+            : existingWatermark);
+    final day = HeartDaySeries(
+      dateStr: dateStr,
+      samples: merged,
+      coveredThroughMs: watermark,
+      complete: complete || (existing?.complete ?? false),
+    );
+    _days[dateStr] = day;
+    _knownDates.add(dateStr);
+    unawaited(_persistDay(day));
+  }
+
+  void _prune(DateTime today) {
+    final doomed = [
+      for (final d in _knownDates)
+        if (_isPrunable(d, today)) d,
+    ];
+    if (doomed.isEmpty) return;
+    for (final d in doomed) {
+      _days.remove(d);
+      _knownDates.remove(d);
+      unawaited(_deleteDayFile(d));
+    }
+    unawaited(_persistIndex(_knownDates.toList()..sort()));
+  }
+}

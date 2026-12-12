@@ -407,6 +407,19 @@ class LabReportSummary {
   String toString() => 'LabReportSummary($id)';
 }
 
+/// Total stored results across a set of report summaries — the
+/// Labs header total (build-labs-total-count, ACCEPTANCE §3/§4).
+/// One lab test = one stored result row: the server recomputes each
+/// report's `result_count` from its stored rows at every import, so
+/// this sum IS the stored-row total. Panels are groupings and are
+/// never added; unreadable rows, declined files, and duplicate
+/// imports contribute exactly what the stored rows say (zero,
+/// zero, and once respectively) — nothing is adjusted here. This
+/// is the ONLY implementation of the total; the header renders it
+/// from the same list instance as the report cards.
+int labTotalResultCount(List<LabReportSummary> reports) =>
+    reports.fold(0, (sum, r) => sum + r.resultCount);
+
 /// One stored report with its rows (GET /api/labs/reports/:id).
 class LabReportDetail {
   final LabReportSummary summary;

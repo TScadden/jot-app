@@ -166,6 +166,30 @@ class _HabitServer {
           if (failLog) return http.Response('{"error":"x"}', 500);
           return http.Response('{}', 200);
         }
+        // Dad's field reports (Dec 6, 2026): the Habits toggle
+        // mirrors the completion entry, so the fake serves the
+        // sync surface (pull carries the Goals & Habits category;
+        // entry posts/deletes succeed against an unmodelled
+        // store — this suite's subject is the habit-side write).
+        if (request.method == 'GET' && path == '/api/sync/pull') {
+          return http.Response(
+            jsonEncode({
+              'entries': <dynamic>[],
+              'categories': [
+                {'id': 4, 'name': 'Goals & Habits'},
+              ],
+              'profile': {'medications': '[]', 'reminders': '[]'},
+            }),
+            200,
+          );
+        }
+        if (request.method == 'POST' && path == '/api/sync/entries') {
+          return http.Response('{"success":true}', 200);
+        }
+        if (request.method == 'DELETE' &&
+            path.startsWith('/api/sync/entries/')) {
+          return http.Response('{"success":true}', 200);
+        }
         return http.Response('{}', 404);
       });
 }

@@ -191,6 +191,11 @@ void main() {
     await tester.tap(find.text('Customize'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
+    // Settings is one shared ListView: its scroll offset carries over
+    // into Customize (now taller than the test viewport), so reset
+    // to the top before any tap.
+    await tester.drag(find.byType(ListView).first, const Offset(0, 2000));
+    await tester.pump();
     expect(find.byKey(const ValueKey('nav_labels_toggle')), findsOneWidget);
     final switchFinder = find.descendant(
         of: find.byKey(const ValueKey('nav_labels_toggle')),

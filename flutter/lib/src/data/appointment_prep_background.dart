@@ -391,7 +391,7 @@ class AppointmentPrepExecutor {
                       isRawFallback: isRawFallback,
                       pdfTheme: pdfTheme),
               savePdf: defaultWeeklySavePdf,
-              saveToDownloads: defaultWeeklySaveToDownloads),
+              saveToDownloads: platformWeeklySaveToDownloads),
           request: identity);
       final ready = service.pendingShare;
       if (ready == null) return false;

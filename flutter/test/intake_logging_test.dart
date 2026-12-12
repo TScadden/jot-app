@@ -9,6 +9,7 @@ import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/water_store.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart'
     show feelingDayStart;
@@ -161,6 +162,7 @@ Future<void> _pumpUntil(
 void main() {
   late Map<String, String> disk;
   late Map<String, String> settingsDisk;
+  late Map<String, String> waterDisk;
   late bool diskWriteFails;
 
   SettingsStore settingsStore() => SettingsStore.withStorage(
@@ -169,7 +171,7 @@ void main() {
         delete: (key) async => settingsDisk.remove(key),
       );
 
-  setUp(() {
+  setUp(() async {
     TabsBackend.debugResetSharedCaches();
     disk = <String, String>{};
     settingsDisk = <String, String>{};
@@ -184,10 +186,27 @@ void main() {
       },
       delete: (key) async => disk.remove(key),
     );
+    // Home water gate (Dec 6, 2026): the Salt & water card renders
+    // only while a water goal is in effect. This suite exercises
+    // the card itself, so the harness represents tracking-on the
+    // way the app now defines it — a goal set on the WaterStore
+    // singleton, backed by an in-memory disk. Harness only; every
+    // assertion in this suite is unchanged.
+    waterDisk = <String, String>{};
+    final water = WaterStore.instance;
+    water.debugReset();
+    water.debugSetStore(
+      read: (key) async => waterDisk[key],
+      write: (key, value) async => waterDisk[key] = value,
+      delete: (key) async => waterDisk.remove(key),
+    );
+    await water.warmFromDisk(currentEmail: _owner);
+    await water.setGoal(2000);
   });
 
   tearDown(() {
     LogEntryOutbox.instance.debugReset();
+    WaterStore.instance.debugReset();
   });
 
   Future<void> pumpHome(

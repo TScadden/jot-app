@@ -58,6 +58,7 @@ import 'package:tabs_lab/src/data/push_token_service.dart';
 import 'package:tabs_lab/src/data/report_generation_service.dart';
 import 'package:tabs_lab/src/data/onboarding_store.dart';
 import 'package:tabs_lab/src/data/onboarding_sync_outbox.dart';
+import 'package:tabs_lab/src/data/labs_gate_verdict_store.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
@@ -65,6 +66,7 @@ import 'package:tabs_lab/src/data/tabs_day.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
+import 'package:tabs_lab/src/data/wear_companion_sync.dart';
 import 'package:tabs_lab/src/data/widget_sync.dart';
 import 'package:tabs_lab/src/features/auth/email_verification_screen.dart';
 import 'package:tabs_lab/src/features/auth/login_screen.dart';
@@ -310,8 +312,12 @@ Future<void> _bootstrap() async {
     hasSession: sessionEmail != null,
     snapshot: HomeDataCache.instance.snapshot,
   ));
+  DailyScoreRefreshOwner.instance.onRefreshed = () {
+    unawaited(WearCompanionSync.instance.pushToday());
+  };
   runApp(const TabsLabApp());
   LaunchTrace.instance.mark(LaunchTrace.runAppCalled);
+  unawaited(WearCompanionSync.instance.pushToday());
   WidgetsBinding.instance.addPostFrameCallback((_) {
     LaunchTrace.instance.mark(LaunchTrace.firstFrame);
   });
@@ -910,6 +916,13 @@ class _AppFlowState extends State<AppFlow>
     // silently undo it). The resolver also invalidates before
     // reading; this is the defense-in-depth half.
     _tabsBackend.invalidateSyncPull();
+    // Labs tile instant-paint (Dec 7, 2026): the persisted Labs
+    // DISPLAY verdict is account-bound like the pull cache above —
+    // it dies with the session so the next account never inherits
+    // this account's tile. (SessionStore.clear() deletes the key
+    // too; this is the same defense-in-depth pairing as the pull
+    // cache. Display only: clearing it can never lock anyone out.)
+    unawaited(LabsGateVerdictStore.shared.clear());
     setState(() {
       _loggedInEmail = null;
       _verifyOrigin = null;
@@ -1224,7 +1237,7 @@ class _AppFlowState extends State<AppFlow>
         // rebuild the reminder schedules once (see _kickFirstRunResync).
         _kickFirstRunResync();
         // App-open sync: a cold start landing home is an app open.
-        _triggerAppOpenCapture();
+        unawaited(_triggerAppOpenCapture());
         // R4: re-seed the Connected Apps identity flags from the
         // profile pull's server truth (restore has no auth
         // response to seed from).
@@ -1734,7 +1747,7 @@ class _AppFlowState extends State<AppFlow>
       _kickFirstRunResync();
       // App-open sync: signing in lands home — an app open for
       // this session.
-      _triggerAppOpenCapture();
+      unawaited(_triggerAppOpenCapture());
     }
   }
 
@@ -1835,8 +1848,8 @@ class _AppFlowState extends State<AppFlow>
     unawaited(_waterLogMirror?.reconcileNow().catchError((_) => null));
   }
 
-  void _triggerAppOpenCapture() {
-    unawaited(HealthHistorySync.instance.captureOnAppOpen());
+  Future<bool> _triggerAppOpenCapture() {
+    final capture = HealthHistorySync.instance.captureOnAppOpen();
     // Water intake (Dec 5, 2026): an app open is a push trigger for
     // changed day totals and a re-arm point for the reminder (SPEC
     // water_sync / water_reminders). Both are silent here.
@@ -1846,6 +1859,7 @@ class _AppFlowState extends State<AppFlow>
     // here (and only here), which is exactly the allowlist's
     // app_opened meaning. No-op unless the canary gate is open.
     Analytics.capture(AnalyticsEvent.appOpened);
+    return capture;
   }
 
   /// Optimistic-logging retry trigger: every home landing is a
@@ -1854,6 +1868,7 @@ class _AppFlowState extends State<AppFlow>
   /// single-flight and its failures stay visible as Not synced in
   /// History rather than surfacing here.
   void _retryPendingLogEntries() {
+    unawaited(WearCompanionSync.instance.drainPendingWatchNotes(_tabsBackend));
     unawaited(LogEntryOutbox.instance.flush(_tabsBackend));
     // Phase 1 item 6: a lean-test result that was built but never
     // staged (app killed at close) retries here with its persisted
@@ -2060,6 +2075,15 @@ class _AppFlowState extends State<AppFlow>
     unawaited(CosmeticsService.instance.clearIfOwnerMismatch(email));
       unawaited(BadgeService.instance.clearIfOwnerMismatch(email));
     unawaited(LogEntryOutbox.instance.clearIfOwnerMismatch(email));
+    // Register-path wipe coverage (Dec 7, 2026): same enforcement
+    // as login for the workout link/tombstone store and the
+    // local-only runs store. Neither re-checks its owner on write,
+    // so without these claims a previous account's links/runs stayed
+    // live here and this account's first run persisted under the
+    // previous owner — then the next cold start's owner-checked warm
+    // deleted it (test/register_owner_claims_test.dart).
+    unawaited(WorkoutSyncStore.instance.clearIfOwnerMismatch(email));
+    unawaited(RunStore.instance.clearIfOwnerMismatch(email));
     // R70 fix pass (Vera F1 / Juno C1) — same owner-mismatch
     // enforcement for the historical health store.
     unawaited(HealthHistoryStore.instance.clearIfOwnerMismatch(email));
@@ -2220,7 +2244,7 @@ class _AppFlowState extends State<AppFlow>
         } else {
           setState(() => _stage = _FlowStage.home);
           _kickFirstRunResync();
-          _triggerAppOpenCapture();
+          unawaited(_triggerAppOpenCapture());
         }
     }
   }
@@ -2266,7 +2290,7 @@ class _AppFlowState extends State<AppFlow>
     // also a first-run door (see _kickFirstRunResync).
     _kickFirstRunResync();
     // App-open sync: landing home from onboarding is an app open.
-    _triggerAppOpenCapture();
+    unawaited(_triggerAppOpenCapture());
     // Flow3: the notification ask moved from a flow step to a
     // one-time card over this first post-onboarding Home landing.
     unawaited(_maybeShowPostOnboardingNotificationCard());
@@ -2505,9 +2529,17 @@ class _AppFlowState extends State<AppFlow>
   // welcome/login/onboarding is stashed and delivered on the home
   // landing, never dropped and never pushed over the auth flow.
   LocalDailyScoreReadyNotifier? _scoreNotifier;
+  HealthConnectService? _healthWakeService;
   String? _pendingScoreTapDate;
 
   Future<void> _initScoreBackground() async {
+    final health = widget.healthConnectService ?? HealthConnectService();
+    if (health.isIOS) {
+      _healthWakeService = health;
+      health.onBackgroundHealthUpdate = (_) {
+        unawaited(_captureOnHealthWake());
+      };
+    }
     // HEART RIDER 3 (F5): register, then read the scheduled
     // state back and repair a missing/cancelled schedule —
     // one fire-and-forget unit, startup order unchanged.
@@ -2750,6 +2782,17 @@ class _AppFlowState extends State<AppFlow>
     }
   }
 
+  Future<void> _captureOnHealthWake() async {
+    // Match resume's Home/session gate and use its single-flight
+    // capture path. Landing Home already captures on cold starts.
+    if (!mounted || _stage != _FlowStage.home) return;
+    try {
+      await HealthHistorySync.instance.captureOnAppOpen();
+    } catch (_) {
+      // A native wake is opportunistic, like background registration.
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // Analytics (Nov 28, 2026): the app leaves the foreground —
@@ -2782,19 +2825,25 @@ class _AppFlowState extends State<AppFlow>
       // the shared single-flight. Resumes into welcome / login /
       // onboarding do not capture; those flows capture when they
       // land home.
-      if (_stage == _FlowStage.home) _triggerAppOpenCapture();
+      final capture = _stage == _FlowStage.home ? _triggerAppOpenCapture() : null;
       // Refresh keep-alive tap, live half: a tap delivered to
       // the running singleTop MainActivity (onNewIntent) while
       // the app was backgrounded is consumed on resume and
       // routed to the same day-detail destination as a
       // score-ready tap.
       unawaited(_consumeKeepAliveTap());
+      // Read the stored snapshot once the foreground health capture settles.
+      unawaited(() async {
+        await capture;
+        await WearCompanionSync.instance.pushToday();
+      }());
     }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _healthWakeService?.onBackgroundHealthUpdate = null;
     // Opening hold teardown (Dec 2, 2026): never leave the
     // shared generation service held by a dead flow. No replay —
     // parked outcomes stay parked for the next launch rather

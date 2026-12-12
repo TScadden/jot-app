@@ -6,9 +6,11 @@ import 'package:tabs_lab/src/data/habit_time.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/features/home/streak_flame.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// Round 18 — Habits tool screen (display).
 /// Round 47 — WRITE actions, porting native `HabitsScreen.kt`:
@@ -252,6 +254,12 @@ class HabitsScreen extends StatefulWidget {
 
 class _HabitsScreenState extends State<HabitsScreen> {
   late final TabsBackend _backend;
+
+  /// The loader that owns the completion-ENTRY write path, used
+  /// by [_toggleHabit] to mirror the entry Today's Plan reads
+  /// (Dad's field reports, Dec 6, 2026). Only its entry methods
+  /// are used; it shares this screen's backend.
+  late final TodaySummaryLoader _entryMirror;
   late final ReminderNotificationService _notifService;
   late final HabitTimeReminderSync _habitTimeSync;
   late final ReminderSync _habitDailySync;
@@ -274,6 +282,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
   void initState() {
     super.initState();
     _backend = widget.backend ?? TabsBackend();
+    _entryMirror = TodaySummaryLoader(backend: _backend);
     _notifService =
         widget.notificationService ?? LocalReminderNotificationService();
     _habitTimeSync = HabitTimeReminderSync(_notifService);
@@ -444,7 +453,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
   void _showError(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+        .showSnackBar(SnackBar(duration: kAppSnackBarDuration, content: Text(message)));
   }
 
   /// Native add: title (blank rejected, trimmed) → `POST /api/habits`
@@ -1084,6 +1093,28 @@ class _HabitsScreenState extends State<HabitsScreen> {
       );
       if (!mounted) return;
       if (!ok) {
+        setState(() => _habits = previous);
+        _showError(
+            'Could not update that habit. Check your connection and try again.');
+        return;
+      }
+      // Dad's field reports (Dec 6, 2026) — mirror the completion
+      // ENTRY Today's Plan derives habit completion from (the
+      // Round 41 entry-evidence rule; see
+      // TodaySummaryLoader.postHabitCompletionEntry). This
+      // screen's toggle used to write only the habit-side record
+      // above, so a check-off here left the habit standing open —
+      // then overdue — in Today's Plan, and un-checking left a
+      // standing entry the plan kept reading as done. One
+      // completion action, both records: a failed mirror reverts
+      // with the same error as a failed habit write (both writes
+      // are idempotent, so a retry converges), never a silent
+      // split between the surfaces.
+      final mirrored = wasChecked
+          ? await _entryMirror.deleteHabitCompletionEntry(habit.title)
+          : await _entryMirror.postHabitCompletionEntry(habit.title);
+      if (!mounted) return;
+      if (!mirrored) {
         setState(() => _habits = previous);
         _showError(
             'Could not update that habit. Check your connection and try again.');

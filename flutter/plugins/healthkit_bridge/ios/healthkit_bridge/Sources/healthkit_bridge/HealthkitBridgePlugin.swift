@@ -58,10 +58,207 @@ public class HealthkitBridgePlugin: NSObject, FlutterPlugin {
       binaryMessenger: registrar.messenger())
     let instance = HealthkitBridgePlugin()
     registrar.addMethodCallDelegate(instance, channel: channel)
+    #if canImport(HealthKit)
+    instance.backgroundChannel = channel
+    // Delivery survives termination, but the observer queries do not.
+    if UserDefaults.standard.bool(forKey: backgroundEnabledKey) {
+      instance.registerBackgroundObservers()
+    }
+    #endif
   }
 
   #if canImport(HealthKit)
   private let store = HKHealthStore()
+  private static let backgroundEnabledKey = "healthkit.bgDelivery.enabled"
+  private var backgroundChannel: FlutterMethodChannel?
+  private var backgroundObservers: [String: HKObserverQuery] = [:]
+  private var pendingUpdates: [String: [() -> Void]] = [:]
+  private var backgroundOperations: [(@escaping () -> Void) -> Void] = []
+
+  /// Quantity identifiers are already HealthKit raw values. The other
+  /// read types use the bridge's stable names in both storage and payloads.
+  private static func typeKey(for type: HKObjectType) -> String {
+    switch type.identifier {
+    case HKCategoryTypeIdentifier.sleepAnalysis.rawValue: return "sleepAnalysis"
+    case HKObjectType.workoutType().identifier: return "workout"
+    case HKCorrelationTypeIdentifier.bloodPressure.rawValue: return "bloodPressure"
+    default: return type.identifier
+    }
+  }
+
+  private static func anchorKey(for typeKey: String) -> String {
+    "healthkit.bgDelivery.anchor.\(typeKey)"
+  }
+
+  // All observer and delivery state is main-thread confined. Serialize
+  // start/stop through their HealthKit replies so a late enable cannot
+  // undo a subsequent disable, and repeated starts share one observer set.
+  private func enqueueBackgroundOperation(
+    _ operation: @escaping (@escaping () -> Void) -> Void
+  ) {
+    backgroundOperations.append(operation)
+    if backgroundOperations.count == 1 { runBackgroundOperation() }
+  }
+
+  private func runBackgroundOperation() {
+    guard let operation = backgroundOperations.first else { return }
+    operation {
+      self.backgroundOperations.removeFirst()
+      self.runBackgroundOperation()
+    }
+  }
+
+  private func startBackgroundDelivery(result: @escaping FlutterResult) {
+    enqueueBackgroundOperation { finish in
+      let group = DispatchGroup()
+      var successes: [String: Bool] = [:]
+      for type in Self.healthReadTypes {
+        let key = Self.typeKey(for: type)
+        group.enter()
+        self.store.enableBackgroundDelivery(for: type, frequency: key == "workout" ? .immediate : .hourly) {
+          success, error in
+          DispatchQueue.main.async {
+            successes[key] = success && error == nil
+            group.leave()
+          }
+        }
+      }
+      // This flag records the app's request, even when some types fail.
+      UserDefaults.standard.set(true, forKey: Self.backgroundEnabledKey)
+      group.notify(queue: .main) {
+        self.registerBackgroundObservers()
+        result(["enabled": true, "types": successes])
+        finish()
+      }
+    }
+  }
+
+  private func registerBackgroundObservers() {
+    guard backgroundObservers.isEmpty, HKHealthStore.isHealthDataAvailable() else { return }
+    for case let type as HKSampleType in Self.healthReadTypes {
+      let key = Self.typeKey(for: type)
+      let observer = HKObserverQuery(sampleType: type, predicate: nil) {
+        [weak self] query, completion, error in
+        DispatchQueue.main.async {
+          // HealthKit stops delivery after repeated missed completions.
+          // Each callback must be acknowledged exactly once, even on error
+          // or after stop has invalidated this observer.
+          guard let self = self, self.backgroundObservers[key] === query else {
+            completion()
+            return
+          }
+          guard error == nil else {
+            self.sendBackgroundUpdate(key: key, samples: [])
+            completion()
+            return
+          }
+          if self.pendingUpdates[key] != nil {
+            self.pendingUpdates[key]?.append(completion)
+          } else {
+            self.pendingUpdates[key] = []
+            self.readBackgroundDelta(type: type, observer: query, completions: [completion])
+          }
+        }
+      }
+      backgroundObservers[key] = observer
+      store.execute(observer)
+    }
+  }
+
+  private func readBackgroundDelta(
+    type: HKSampleType, observer: HKObserverQuery, completions: [() -> Void]
+  ) {
+    let key = Self.typeKey(for: type)
+    let anchorKey = Self.anchorKey(for: key)
+    let anchor = UserDefaults.standard.data(forKey: anchorKey).flatMap {
+      try? NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: $0)
+    }
+    // Only one anchored read per type can advance the cursor at a time.
+    // Wakes received during it are answered by the next read.
+    let delta = HKAnchoredObjectQuery(
+      type: type, predicate: nil, anchor: anchor, limit: HKObjectQueryNoLimit
+    ) { [weak self] _, samples, _, newAnchor, error in
+      DispatchQueue.main.async {
+        guard let self = self, self.backgroundObservers[key] === observer else {
+          completions.forEach { $0() }
+          return
+        }
+        if error == nil, let newAnchor = newAnchor,
+           let data = try? NSKeyedArchiver.archivedData(withRootObject: newAnchor, requiringSecureCoding: true) {
+          UserDefaults.standard.set(data, forKey: anchorKey)
+        }
+        self.sendBackgroundUpdate(key: key, samples: error == nil ? (samples ?? []) : [])
+        completions.forEach { $0() }
+        let pending = self.pendingUpdates.removeValue(forKey: key) ?? []
+        if !pending.isEmpty {
+          self.pendingUpdates[key] = []
+          self.readBackgroundDelta(type: type, observer: observer, completions: pending)
+        }
+      }
+    }
+    store.execute(delta)
+  }
+
+  private func sendBackgroundUpdate(key: String, samples: [HKSample]) {
+    let latestEndMs = samples.map(\.endDate).max().map {
+      Int($0.timeIntervalSince1970 * 1000)
+    }
+    // The event is a wake hint. Acknowledge HealthKit after dispatching
+    // it, without waiting for Dart or for the app's refresh to finish.
+    backgroundChannel?.invokeMethod("onBackgroundHealthUpdate", arguments: [
+      "type": key, "newSampleCount": samples.count, "latestEndMs": latestEndMs.map { $0 as Any } ?? NSNull(),
+    ])
+  }
+
+  private func stopBackgroundDelivery(result: @escaping FlutterResult) {
+    enqueueBackgroundOperation { finish in
+      self.store.disableAllBackgroundDelivery { _, _ in
+        DispatchQueue.main.async {
+          for observer in self.backgroundObservers.values { self.store.stop(observer) }
+          self.backgroundObservers.removeAll()
+          // An in-flight read acknowledges its own callbacks and checks
+          // observer identity before writing. A stopped cursor stays clear.
+          for pending in self.pendingUpdates.values { pending.forEach { $0() } }
+          self.pendingUpdates.removeAll()
+          UserDefaults.standard.removeObject(forKey: Self.backgroundEnabledKey)
+          for type in Self.healthReadTypes {
+            UserDefaults.standard.removeObject(forKey: Self.anchorKey(for: Self.typeKey(for: type)))
+          }
+          result(["enabled": false])
+          finish()
+        }
+      }
+    }
+  }
+
+  private func getEarliestAuthorizedSampleDate(result: @escaping FlutterResult) {
+    let unsupported: [String: Any] = ["supported": false, "earliestByType": [String: Int]()]
+    // This API ships in the iOS 27 SDK (Xcode 27 / Swift 6.4).
+    // Keep the bridge buildable against older Xcode toolchains, too.
+    #if compiler(>=6.4)
+    guard #available(iOS 27.0, *) else {
+      result(unsupported)
+      return
+    }
+    store.getEarliestAuthorizedSampleDate(for: Self.healthReadTypes) { dates, error in
+      DispatchQueue.main.async {
+        guard error == nil, let dates = dates else {
+          result(unsupported)
+          return
+        }
+        // HealthKit omits types with either full or denied read access.
+        // A returned date marks a limited window. Earlier data is unknown.
+        var earliestByType: [String: Int] = [:]
+        for (type, date) in dates {
+          earliestByType[Self.typeKey(for: type)] = Int(date.timeIntervalSince1970 * 1000)
+        }
+        result(["supported": true, "earliestByType": earliestByType])
+      }
+    }
+    #else
+    result(unsupported)
+    #endif
+  }
 
   /// The read-only HealthKit type set this bridge reads (and the
   /// set a later chunk's authorization request will ask for).
@@ -85,6 +282,20 @@ public class HealthkitBridgePlugin: NSObject, FlutterPlugin {
     if let bp = HKObjectType.correlationType(forIdentifier: .bloodPressure) {
       types.insert(bp)
     }
+    // Apple Push Phase 1: the Wrapped year distance total
+    // (readWrappedYearAggregates) sums these four distance types.
+    if let walkRun = HKObjectType.quantityType(forIdentifier: .distanceWalkingRunning) {
+      types.insert(walkRun)
+    }
+    if let cycling = HKObjectType.quantityType(forIdentifier: .distanceCycling) {
+      types.insert(cycling)
+    }
+    if let swimming = HKObjectType.quantityType(forIdentifier: .distanceSwimming) {
+      types.insert(swimming)
+    }
+    if let wheelchair = HKObjectType.quantityType(forIdentifier: .distanceWheelchair) {
+      types.insert(wheelchair)
+    }
     return types
   }
   #endif
@@ -102,6 +313,16 @@ public class HealthkitBridgePlugin: NSObject, FlutterPlugin {
       probeReadAccess(result: result)
     case "requestPermissions":
       requestPermissions(result: result)
+    case "startBackgroundDelivery":
+      startBackgroundDelivery(result: result)
+    case "stopBackgroundDelivery":
+      stopBackgroundDelivery(result: result)
+    case "getBackgroundDeliveryStatus":
+      // HealthKit exposes no system enablement query. As with read
+      // availability, report only what this app can establish itself.
+      result(["enabled": UserDefaults.standard.bool(forKey: Self.backgroundEnabledKey)])
+    case "getEarliestAuthorizedSampleDate":
+      getEarliestAuthorizedSampleDate(result: result)
     case "readHeartRateSamples":
       readHeartRateSamples(dateStr: argDateStr(call), result: result)
     case "readRestingHeartRate":
@@ -137,8 +358,15 @@ public class HealthkitBridgePlugin: NSObject, FlutterPlugin {
     case "readHrSamplesRange":
       readHrSamplesRange(startMs: argEpochMs(call, key: "startMs"),
                          endMs: argEpochMs(call, key: "endMs"), result: result)
+    case "readHrMinuteAggregates":
+      readHrMinuteAggregates(startMs: argEpochMs(call, key: "startMs"),
+                             endMs: argEpochMs(call, key: "endMs"), result: result)
     case "readExerciseSessions":
       readExerciseSessions(days: argDays(call, defaultDays: 30, maxDays: 400), result: result)
+    case "readExerciseSessionsRich":
+      readExerciseSessionsRich(days: argDays(call, defaultDays: 30, maxDays: 400), result: result)
+    case "readWrappedYearAggregates":
+      readWrappedYearAggregates(year: argYear(call), result: result)
     case "readSleepMinutes":
       readSleepMinutes(dateStr: argDateStr(call), result: result)
     case "readSleepStages":
@@ -180,6 +408,14 @@ public class HealthkitBridgePlugin: NSObject, FlutterPlugin {
   /// for the range reads); nil when absent or not a number.
   private func argEpochMs(_ call: FlutterMethodCall, key: String) -> Int64? {
     ((call.arguments as? [String: Any])?[key] as? NSNumber)?.int64Value
+  }
+
+  /// Calendar-year argument for readWrappedYearAggregates; the
+  /// current local year when absent, clamped to 2000...2100.
+  private func argYear(_ call: FlutterMethodCall) -> Int {
+    let raw = ((call.arguments as? [String: Any])?["year"] as? NSNumber)?.intValue
+      ?? Calendar.current.component(.year, from: Date())
+    return min(max(raw, 2000), 2100)
   }
 
   #if canImport(HealthKit)
@@ -313,6 +549,59 @@ public class HealthkitBridgePlugin: NSObject, FlutterPlugin {
       completion(out, nil)
     }
     store.execute(query)
+  }
+
+  /// Discrete statistics buckets over [start, end) via a statistics
+  /// collection anchored at the window start (the queryDailySums
+  /// pattern, generalized to any interval). DST rule: buckets are
+  /// Calendar-anchored (anchorDate + intervalComponents), never
+  /// fixed-second offsets from an epoch, so a repeated wall hour
+  /// (fall-back) yields distinct buckets and a skipped wall hour
+  /// (spring-forward) fabricates none. Every bucket HealthKit
+  /// enumerates is reported; callers apply the zero rule.
+  private func queryStatisticsCollection(
+    type: HKQuantityType,
+    options: HKStatisticsOptions,
+    start: Date,
+    end: Date,
+    interval: DateComponents,
+    completion: @escaping ([HKStatistics]?, Error?) -> Void
+  ) {
+    let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [.strictStartDate])
+    let query = HKStatisticsCollectionQuery(
+      quantityType: type, quantitySamplePredicate: predicate,
+      options: options, anchorDate: start, intervalComponents: interval)
+    query.initialResultsHandler = { _, collection, error in
+      if let error = error {
+        completion(nil, error)
+        return
+      }
+      guard let collection = collection else {
+        completion([], nil)
+        return
+      }
+      var out: [HKStatistics] = []
+      collection.enumerateStatistics(from: start, to: end) { statistics, _ in
+        out.append(statistics)
+      }
+      completion(out, nil)
+    }
+    store.execute(query)
+  }
+
+  /// The exception CLASS name only (the fail() details rule) — used
+  /// where an error travels inside a payload (`partialError`)
+  /// rather than as a FlutterError.
+  private func errorClass(_ error: Error) -> String {
+    String(describing: type(of: error))
+  }
+
+  /// HKErrorCode.errorNoData (raw 11): an HKStatisticsQuery over a
+  /// predicate with no samples answers this error rather than an
+  /// empty statistic. It is absence, not a failed read.
+  private func isNoDataError(_ error: Error) -> Bool {
+    let ns = error as NSError
+    return ns.domain == HKErrorDomain && ns.code == 11
   }
 
   private func quantitySamples(
@@ -951,6 +1240,67 @@ public class HealthkitBridgePlugin: NSObject, FlutterPlugin {
     }
   }
 
+  /// Heart Instant Load (Apple Push Phase 1) — the query-layer
+  /// 1-minute aggregate read over an explicit epoch-ms range
+  /// [startMs, endMs): the iOS analogue of the Kotlin
+  /// `aggregateGroupByDuration` (BPM_AVG / BPM_MIN / BPM_MAX per
+  /// minute). One HKStatisticsCollectionQuery with discrete
+  /// average/minimum/maximum, anchored at the window start with a
+  /// 1-minute Calendar interval — Calendar-anchored buckets, NEVER
+  /// fixed 60 s epoch offsets (DST rule: the repeated fall-back
+  /// hour yields distinct buckets; the skipped spring-forward hour
+  /// fabricates none). CHART-ONLY on the Dart side (HrMinuteBucket).
+  /// Biometric zero rule: a bucket ships only when avg, min and max
+  /// all exist and are > 0.
+  /// Dart shape: [{t: epochMs bucket start, avg: Double, min: Int,
+  /// max: Int}] sorted ascending (bare list, Kotlin contract).
+  /// Invalid range → HR_AGGREGATES_READ_FAILED / "invalid range"
+  /// (the readHrSamplesRange guard); query failure → same code,
+  /// error class in details.
+  private func readHrMinuteAggregates(startMs: Int64?, endMs: Int64?, result: @escaping FlutterResult) {
+    guard let startMs = startMs, let endMs = endMs, endMs > startMs else {
+      result(FlutterError(code: "HR_AGGREGATES_READ_FAILED",
+                          message: "Could not read heart rate aggregates.",
+                          details: "invalid range"))
+      return
+    }
+    guard let type = HKQuantityType.quantityType(forIdentifier: .heartRate) else {
+      fail(result, code: "HR_AGGREGATES_READ_FAILED",
+           message: "Could not read heart rate aggregates.", error: nil)
+      return
+    }
+    let start = Date(timeIntervalSince1970: Double(startMs) / 1000.0)
+    let end = Date(timeIntervalSince1970: Double(endMs) / 1000.0)
+    let unit = HKUnit.count().unitDivided(by: .minute())
+    let options: HKStatisticsOptions = [.discreteAverage, .discreteMin, .discreteMax]
+    queryStatisticsCollection(
+      type: type, options: options, start: start, end: end,
+      interval: DateComponents(minute: 1)
+    ) { stats, error in
+      if let error = error {
+        self.fail(result, code: "HR_AGGREGATES_READ_FAILED",
+                  message: "Could not read heart rate aggregates.", error: error)
+        return
+      }
+      var out: [[String: Any]] = []
+      for statistics in stats ?? [] {
+        guard
+          let avg = statistics.averageQuantity()?.doubleValue(for: unit),
+          let minBpm = statistics.minimumQuantity()?.doubleValue(for: unit),
+          let maxBpm = statistics.maximumQuantity()?.doubleValue(for: unit),
+          avg > 0, minBpm > 0, maxBpm > 0
+        else { continue }
+        let minInt = Int(minBpm.rounded())
+        let maxInt = Int(maxBpm.rounded())
+        if minInt <= 0 || maxInt <= 0 { continue }
+        out.append(["t": self.epochMs(statistics.startDate),
+                    "avg": avg, "min": minInt, "max": maxInt])
+      }
+      out.sort { ($0["t"] as? Int64 ?? 0) < ($1["t"] as? Int64 ?? 0) }
+      result(out)
+    }
+  }
+
   // MARK: - Exercise sessions
 
   /// Dart shape: [{startMs, endMs}] sorted ascending (Kotlin
@@ -970,6 +1320,527 @@ public class HealthkitBridgePlugin: NSObject, FlutterPlugin {
       }
       out.sort { ($0["startMs"] as? Int64 ?? 0) < ($1["startMs"] as? Int64 ?? 0) }
       result(out)
+    }
+  }
+
+  /// One quantity sample reduced to epoch-ms bounds + value, for
+  /// the per-session enrichment bucketing below.
+  private struct TimedValue {
+    let startMs: Int64
+    let endMs: Int64
+    let value: Double
+  }
+
+  private func timedValues(_ samples: [HKQuantitySample]?, unit: HKUnit) -> [TimedValue] {
+    (samples ?? [])
+      .map { TimedValue(startMs: epochMs($0.startDate), endMs: epochMs($0.endDate),
+                        value: $0.quantity.doubleValue(for: unit)) }
+      .sorted { $0.startMs < $1.startMs }
+  }
+
+  /// First index whose startMs >= key (values sorted by startMs).
+  private func lowerBound(_ values: [TimedValue], _ key: Int64) -> Int {
+    var lo = 0
+    var hi = values.count
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if values[mid].startMs < key { lo = mid + 1 } else { hi = mid }
+    }
+    return lo
+  }
+
+  /// Sum of the FULL value of every sample whose [start, end)
+  /// interval intersects [startMs, endMs) (Kotlin
+  /// computeEnrichmentFromRecords energy rule); nil when no sample
+  /// intersects. `maxDurMs` is the longest sample duration, which
+  /// bounds how far before startMs an intersecting sample can start.
+  private func intersectingSum(
+    _ values: [TimedValue], maxDurMs: Int64, startMs: Int64, endMs: Int64
+  ) -> Double? {
+    let lo = lowerBound(values, startMs - maxDurMs)
+    let hi = lowerBound(values, endMs)
+    var sum = 0.0
+    var any = false
+    if lo < hi {
+      for i in lo..<hi where values[i].endMs > startMs {
+        sum += values[i].value
+        any = true
+      }
+    }
+    return any ? sum : nil
+  }
+
+  /// HKWorkoutActivityType → Health Connect EXERCISE_TYPE_* int
+  /// (the Dart label table kWorkoutExerciseTypeLabels). Unmapped →
+  /// 0 (OTHER_WORKOUT, Dart label 'Workout') — always safe.
+  /// HealthKit has no ice-skating case (skatingSports stays 0), and
+  /// underwaterDiving (iOS 17+, above this plugin's iOS 15 floor) is
+  /// deliberately not referenced. Swimming splits on the workout's
+  /// HKMetadataKeySwimmingLocationType metadata (HKWorkout carries
+  /// no swimmingLocationType property; only the configuration does).
+  private func healthConnectExerciseType(_ type: HKWorkoutActivityType, workout: HKWorkout) -> Int {
+    switch type {
+    case .running: return 56
+    case .walking: return 79
+    case .cycling: return 8
+    case .swimming:
+      let location = (workout.metadata?[HKMetadataKeySwimmingLocationType] as? NSNumber)?.intValue
+      return location == HKWorkoutSwimmingLocationType.openWater.rawValue ? 73 : 74
+    case .functionalStrengthTraining: return 70
+    case .traditionalStrengthTraining: return 70
+    case .yoga: return 83
+    case .hiking: return 37
+    case .rowing: return 53
+    case .elliptical: return 25
+    case .stairClimbing: return 68
+    case .stairs: return 68
+    case .stepTraining: return 69
+    case .tennis: return 76
+    case .basketball: return 5
+    case .soccer: return 64
+    case .americanFootball: return 28
+    case .australianFootball: return 29
+    case .baseball: return 4
+    case .softball: return 65
+    case .volleyball: return 78
+    case .hockey: return 38
+    case .crossCountrySkiing: return 61
+    case .downhillSkiing: return 61
+    case .snowboarding: return 62
+    case .boxing: return 11
+    case .kickboxing: return 44
+    case .martialArts: return 44
+    case .wrestling: return 44
+    case .dance: return 16
+    case .cardioDance: return 16
+    case .pilates: return 48
+    case .barre: return 48
+    case .coreTraining: return 13
+    case .flexibility: return 71
+    case .highIntensityIntervalTraining: return 36
+    case .mixedMetabolicCardioTraining: return 36
+    case .badminton: return 2
+    case .tableTennis: return 75
+    case .squash: return 66
+    case .racquetball: return 50
+    case .cricket: return 14
+    case .golf: return 32
+    case .sailing: return 58
+    case .paddleSports: return 46
+    case .climbing: return 51
+    case .fencing: return 27
+    case .gymnastics: return 34
+    case .handball: return 35
+    case .rugby: return 55
+    case .wheelchairWalkPace: return 82
+    case .wheelchairRunPace: return 82
+    case .handCycling: return 82
+    // equestrianSports, crossTraining, mindAndBody, skatingSports
+    // and everything else: OTHER_WORKOUT.
+    default: return 0
+    }
+  }
+
+  /// Workout sync (Apple Push Phase 1) — the RICH exercise-session
+  /// read, the iOS sibling of the Kotlin `readExerciseSessionsRich`
+  /// (NATIVE.md §5). Window = historyWindow(days:) (the
+  /// readExerciseSessions window). Dart shape: a bare list sorted
+  /// ascending by start, each item carrying ALL 17 keys (NSNull =
+  /// absent): startMs, endMs, exerciseType, title, notes, hcId,
+  /// clientRecordId, clientRecordVersion, dataOrigin,
+  /// lastModifiedMs, recordingMethod, startZoneOffsetSec,
+  /// endZoneOffsetSec, kcalActive, kcalTotal, hrAvg, hrMax.
+  /// HealthKit has no title / notes / client-record identity /
+  /// last-modified stamp / recording method / zone offsets → null
+  /// (WorkoutSession.tryParse defaults the ints to 0; lastModifiedMs
+  /// is deliberately NOT substituted with endDate). hcId = the
+  /// workout UUID; dataOrigin = the source bundle identifier.
+  ///
+  /// Enrichment (Kotlin computeEnrichmentFromRecords parity), read
+  /// ONCE over the sessions span [min start, max end):
+  /// - hrAvg/hrMax: HR samples with start in [startMs, endMs),
+  ///   bpm rounded, bpm ≤ 0 dropped first; ≤ 0 or none → null.
+  /// - kcalActive: full energy of every active-energy sample that
+  ///   INTERSECTS the window, rounded once; ≤ 0 → null. When no
+  ///   active sample intersects, the workout's own active energy
+  ///   (statistics(for:) on iOS 16+, else totalEnergyBurned) is
+  ///   the fallback.
+  /// - kcalTotal: intersecting active + basal, present when either
+  ///   leg has an intersecting sample; null when both energy legs
+  ///   are empty (a workout-fallback kcalActive carries no basal
+  ///   evidence) and null when either energy READ failed (a total
+  ///   missing one leg would be mislabeled).
+  /// Failure isolation: each enrichment read degrades independently
+  /// to nulls; any enrichment failure turns the result into the
+  /// envelope {items, partialError: <first failure's class>} (leg
+  /// order HR, active, basal). The session read itself failing is
+  /// EXERCISE_SESSIONS_RICH_READ_FAILED, never the envelope.
+  private func readExerciseSessionsRich(days: Int, result: @escaping FlutterResult) {
+    let (start, end) = historyWindow(days: days)
+    querySamples(type: HKObjectType.workoutType(), start: start, end: end) { samples, error in
+      if let error = error {
+        self.fail(result, code: "EXERCISE_SESSIONS_RICH_READ_FAILED",
+                  message: "Could not read exercise sessions.", error: error)
+        return
+      }
+      let workouts = ((samples as? [HKWorkout]) ?? []).sorted { $0.startDate < $1.startDate }
+      if workouts.isEmpty {
+        result([] as [[String: Any]])
+        return
+      }
+      let spanStart = workouts.map { $0.startDate }.min() ?? start
+      let spanEnd = workouts.map { $0.endDate }.max() ?? end
+      self.enrichWorkouts(workouts, spanStart: spanStart, spanEnd: spanEnd, result: result)
+    }
+  }
+
+  private func enrichWorkouts(
+    _ workouts: [HKWorkout], spanStart: Date, spanEnd: Date,
+    result: @escaping FlutterResult
+  ) {
+    let lock = DispatchQueue(label: "healthkit_bridge.exercise_rich")
+    let group = DispatchGroup()
+    var hr: [TimedValue] = []
+    var active: [TimedValue] = []
+    var basal: [TimedValue] = []
+    // Leg order: 0 = HR, 1 = active energy, 2 = basal energy.
+    var legErrors: [Int: String] = [:]
+    let bpmUnit = HKUnit.count().unitDivided(by: .minute())
+
+    group.enter()
+    quantitySamples(identifier: .heartRate, start: spanStart, end: spanEnd) { samples, error in
+      if let error = error {
+        lock.sync { legErrors[0] = self.errorClass(error) }
+      } else {
+        let values = self.timedValues(samples, unit: bpmUnit)
+        lock.sync { hr = values }
+      }
+      group.leave()
+    }
+
+    let energyLegs: [(index: Int, identifier: HKQuantityTypeIdentifier)] = [
+      (1, .activeEnergyBurned), (2, .basalEnergyBurned),
+    ]
+    for leg in energyLegs {
+      guard let type = HKQuantityType.quantityType(forIdentifier: leg.identifier) else { continue }
+      group.enter()
+      // Not strict-start: a sample that began before the span but
+      // overlaps it still intersects a session window.
+      querySamples(type: type, start: spanStart, end: spanEnd, strictStart: false) { samples, error in
+        if let error = error {
+          lock.sync { legErrors[leg.index] = self.errorClass(error) }
+        } else {
+          let values = self.timedValues(samples as? [HKQuantitySample], unit: .kilocalorie())
+          lock.sync {
+            if leg.index == 1 { active = values } else { basal = values }
+          }
+        }
+        group.leave()
+      }
+    }
+
+    group.notify(queue: DispatchQueue.main) {
+      let activeFailed = legErrors[1] != nil
+      let basalFailed = legErrors[2] != nil
+      let activeMaxDur = active.map { $0.endMs - $0.startMs }.max() ?? 0
+      let basalMaxDur = basal.map { $0.endMs - $0.startMs }.max() ?? 0
+      let activeType = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned)
+
+      // Sample-derived enrichment per UNIQUE session window.
+      struct WindowEnrichment {
+        let hrAvg: Int?
+        let hrMax: Int?
+        let activeSum: Double?
+        let basalSum: Double?
+      }
+      var cache: [String: WindowEnrichment] = [:]
+
+      func nullable(_ v: Int?) -> Any {
+        if let v = v { return v }
+        return NSNull()
+      }
+
+      var items: [[String: Any]] = []
+      for workout in workouts {
+        let s = self.epochMs(workout.startDate)
+        let e = self.epochMs(workout.endDate)
+        let key = "\(s)-\(e)"
+        let w: WindowEnrichment
+        if let cached = cache[key] {
+          w = cached
+        } else {
+          let lo = self.lowerBound(hr, s)
+          let hi = self.lowerBound(hr, e)
+          var bpms: [Int] = []
+          if lo < hi {
+            for i in lo..<hi {
+              let bpm = Int(hr[i].value.rounded())
+              if bpm > 0 { bpms.append(bpm) }
+            }
+          }
+          var hrAvg: Int? = nil
+          var hrMax: Int? = nil
+          if !bpms.isEmpty {
+            let mean = Int((Double(bpms.reduce(0, +)) / Double(bpms.count)).rounded())
+            hrAvg = mean > 0 ? mean : nil
+            let mx = bpms.max() ?? 0
+            hrMax = mx > 0 ? mx : nil
+          }
+          w = WindowEnrichment(
+            hrAvg: hrAvg, hrMax: hrMax,
+            activeSum: self.intersectingSum(active, maxDurMs: activeMaxDur, startMs: s, endMs: e),
+            basalSum: self.intersectingSum(basal, maxDurMs: basalMaxDur, startMs: s, endMs: e))
+          cache[key] = w
+        }
+
+        var kcalActive: Int? = nil
+        if let a = w.activeSum {
+          let r = Int(a.rounded())
+          kcalActive = r > 0 ? r : nil
+        } else {
+          // No intersecting active sample: the workout's own energy.
+          var fallback: Double? = nil
+          if #available(iOS 16.0, *), let activeType = activeType {
+            fallback = workout.statistics(for: activeType)?.sumQuantity()?.doubleValue(for: .kilocalorie())
+          }
+          if fallback == nil {
+            fallback = workout.totalEnergyBurned?.doubleValue(for: .kilocalorie())
+          }
+          if let f = fallback, f > 0 {
+            let r = Int(f.rounded())
+            kcalActive = r > 0 ? r : nil
+          }
+        }
+
+        var kcalTotal: Int? = nil
+        if !activeFailed && !basalFailed && (w.activeSum != nil || w.basalSum != nil) {
+          let r = Int(((w.activeSum ?? 0) + (w.basalSum ?? 0)).rounded())
+          kcalTotal = r > 0 ? r : nil
+        }
+
+        items.append([
+          "startMs": s,
+          "endMs": e,
+          "exerciseType": self.healthConnectExerciseType(workout.workoutActivityType, workout: workout),
+          "title": NSNull(),
+          "notes": NSNull(),
+          "hcId": workout.uuid.uuidString,
+          "clientRecordId": NSNull(),
+          "clientRecordVersion": NSNull(),
+          "dataOrigin": workout.sourceRevision.source.bundleIdentifier,
+          "lastModifiedMs": NSNull(),
+          "recordingMethod": NSNull(),
+          "startZoneOffsetSec": NSNull(),
+          "endZoneOffsetSec": NSNull(),
+          "kcalActive": nullable(kcalActive),
+          "kcalTotal": nullable(kcalTotal),
+          "hrAvg": nullable(w.hrAvg),
+          "hrMax": nullable(w.hrMax),
+        ])
+      }
+      items.sort { ($0["startMs"] as? Int64 ?? 0) < ($1["startMs"] as? Int64 ?? 0) }
+
+      if let firstLeg = legErrors.keys.sorted().first, let partial = legErrors[firstLeg] {
+        result(["items": items, "partialError": partial] as [String: Any])
+      } else {
+        result(items)
+      }
+    }
+  }
+
+  // MARK: - Wrapped year aggregates (Apple Push Phase 1)
+
+  /// Stage minutes under the sum-then-truncate rule: the RAW stage
+  /// intervals' milliseconds are summed first and truncated to whole
+  /// minutes ONCE per stage total (unlike mergedMinutes, which
+  /// truncates per merged interval).
+  private func stageMinutesSummed(_ intervals: [(start: Date, end: Date)]) -> Int {
+    let totalMs = intervals.reduce(0.0) { acc, iv in
+      let ms = iv.end.timeIntervalSince(iv.start) * 1000
+      return ms > 0 ? acc + ms : acc
+    }
+    return Int(totalMs / 60000)
+  }
+
+  /// Wrapped device aggregates for one calendar year — the iOS
+  /// sibling of the Kotlin `readWrappedYearAggregates`, parsed by
+  /// Dart `HealthConnectWrappedSource.readYear`. Window = [Jan 1
+  /// local start-of-day, next Jan 1 local start-of-day).
+  /// Dart shape (ALL FIVE keys always present):
+  /// {sleepSessions: [{startMs, endMs, remMinutes, deepMinutes,
+  ///   awakeCount, asleepMinutes}],
+  ///  exerciseSessions: [{startMs, endMs}],
+  ///  distanceMeters: Int | null,
+  ///  hourlyHr: [{hourStartMs, maxBpm}],
+  ///  partialError: String | null}.
+  /// Each section is failure-isolated: a failed section ships empty
+  /// (distance: null) and partialError carries the FIRST failed
+  /// section's error class (section order sleep, exercise, distance,
+  /// hourlyHr); the others still ship. This method NEVER answers a
+  /// FlutterError — the Dart sync is failure-silent around it.
+  /// - Sleep: clusters (clusterSleep) over a query widened one day
+  ///   back, kept when they overlap the window; REM/deep/awake
+  ///   minutes sum-then-truncate; awakeCount = number of awake
+  ///   segments; asleep = whole span minutes − awake minutes.
+  ///   Pre-iOS 16 stage-less sessions yield rem/deep 0 naturally.
+  /// - Distance: cumulative sums of walking/running + cycling +
+  ///   swimming + wheelchair (meters); null when the total is ≤ 0.
+  /// - Heart: hourly discrete-max buckets, Calendar-anchored at the
+  ///   window start (the DST rule of queryStatisticsCollection);
+  ///   a bucket ships only when its max exists and is > 0.
+  private func readWrappedYearAggregates(year: Int, result: @escaping FlutterResult) {
+    var comps = DateComponents()
+    comps.year = year
+    comps.month = 1
+    comps.day = 1
+    var nextComps = DateComponents()
+    nextComps.year = year + 1
+    nextComps.month = 1
+    nextComps.day = 1
+    guard let jan1 = calendar.date(from: comps),
+          let nextJan1 = calendar.date(from: nextComps) else {
+      result([
+        "sleepSessions": [] as [[String: Any]],
+        "exerciseSessions": [] as [[String: Any]],
+        "distanceMeters": NSNull(),
+        "hourlyHr": [] as [[String: Any]],
+        "partialError": "InvalidWindow",
+      ] as [String: Any])
+      return
+    }
+    let windowStart = calendar.startOfDay(for: jan1)
+    let windowEnd = calendar.startOfDay(for: nextJan1)
+
+    let lock = DispatchQueue(label: "healthkit_bridge.wrapped_year")
+    let group = DispatchGroup()
+    var sleepOut: [[String: Any]] = []
+    var exerciseOut: [[String: Any]] = []
+    var distanceTotal = 0.0
+    var hourlyOut: [[String: Any]] = []
+    // Section order: 0 = sleep, 1 = exercise, 2 = distance, 3 = hourlyHr.
+    var sectionErrors: [Int: String] = [:]
+    let recordError: (Int, Error) -> Void = { section, error in
+      let name = self.errorClass(error)
+      lock.sync {
+        if sectionErrors[section] == nil { sectionErrors[section] = name }
+      }
+    }
+
+    // Sleep sessions.
+    group.enter()
+    sleepSamples(start: windowStart.addingTimeInterval(-86400), end: windowEnd) { samples, error in
+      defer { group.leave() }
+      if let error = error {
+        recordError(0, error)
+        return
+      }
+      let clusters = self.clusterSleep(samples ?? []).filter {
+        $0.end > windowStart && $0.start < windowEnd
+      }
+      var rows: [[String: Any]] = []
+      for cluster in clusters {
+        let awakeIntervals = self.stageIntervals(cluster, stages: [.awake])
+        let awakeMinutes = self.stageMinutesSummed(awakeIntervals)
+        let spanMinutes = Int(cluster.end.timeIntervalSince(cluster.start) / 60)
+        rows.append([
+          "startMs": self.epochMs(cluster.start),
+          "endMs": self.epochMs(cluster.end),
+          "remMinutes": self.stageMinutesSummed(self.stageIntervals(cluster, stages: [.rem])),
+          "deepMinutes": self.stageMinutesSummed(self.stageIntervals(cluster, stages: [.deep])),
+          "awakeCount": awakeIntervals.count,
+          "asleepMinutes": max(0, spanMinutes - awakeMinutes),
+        ])
+      }
+      rows.sort { ($0["startMs"] as? Int64 ?? 0) < ($1["startMs"] as? Int64 ?? 0) }
+      lock.sync { sleepOut = rows }
+    }
+
+    // Exercise sessions.
+    group.enter()
+    querySamples(type: HKObjectType.workoutType(), start: windowStart, end: windowEnd) { samples, error in
+      defer { group.leave() }
+      if let error = error {
+        recordError(1, error)
+        return
+      }
+      var rows: [[String: Any]] = []
+      for sample in samples ?? [] {
+        rows.append(["startMs": self.epochMs(sample.startDate),
+                     "endMs": self.epochMs(sample.endDate)])
+      }
+      rows.sort { ($0["startMs"] as? Int64 ?? 0) < ($1["startMs"] as? Int64 ?? 0) }
+      lock.sync { exerciseOut = rows }
+    }
+
+    // Distance (four cumulative sums; any query error fails the
+    // whole section — a partial total would understate).
+    let distanceIdentifiers: [HKQuantityTypeIdentifier] = [
+      .distanceWalkingRunning, .distanceCycling, .distanceSwimming, .distanceWheelchair,
+    ]
+    for identifier in distanceIdentifiers {
+      guard let type = HKQuantityType.quantityType(forIdentifier: identifier) else { continue }
+      group.enter()
+      queryStatisticsSum(type: type, unit: .meter(), start: windowStart, end: windowEnd) { value, error in
+        defer { group.leave() }
+        if let error = error {
+          // No samples of this type is absence, not a failure.
+          if !self.isNoDataError(error) { recordError(2, error) }
+          return
+        }
+        if let value = value {
+          lock.sync { distanceTotal += value }
+        }
+      }
+    }
+
+    // Hourly heart-rate max buckets.
+    if let hrType = HKQuantityType.quantityType(forIdentifier: .heartRate) {
+      group.enter()
+      let unit = HKUnit.count().unitDivided(by: .minute())
+      queryStatisticsCollection(
+        type: hrType, options: [.discreteMax], start: windowStart, end: windowEnd,
+        interval: DateComponents(hour: 1)
+      ) { stats, error in
+        defer { group.leave() }
+        if let error = error {
+          recordError(3, error)
+          return
+        }
+        var rows: [[String: Any]] = []
+        for statistics in stats ?? [] {
+          guard let maxBpm = statistics.maximumQuantity()?.doubleValue(for: unit),
+                maxBpm > 0 else { continue }
+          let maxInt = Int(maxBpm.rounded())
+          if maxInt <= 0 { continue }
+          rows.append(["hourStartMs": self.epochMs(statistics.startDate), "maxBpm": maxInt])
+        }
+        rows.sort { ($0["hourStartMs"] as? Int64 ?? 0) < ($1["hourStartMs"] as? Int64 ?? 0) }
+        lock.sync { hourlyOut = rows }
+      }
+    }
+
+    group.notify(queue: DispatchQueue.main) {
+      let distanceFailed = sectionErrors[2] != nil
+      let distance: Any
+      if !distanceFailed && distanceTotal > 0 {
+        distance = Int(distanceTotal.rounded())
+      } else {
+        distance = NSNull()
+      }
+      let partial: Any
+      if let firstSection = sectionErrors.keys.sorted().first,
+         let name = sectionErrors[firstSection] {
+        partial = name
+      } else {
+        partial = NSNull()
+      }
+      result([
+        "sleepSessions": sleepOut,
+        "exerciseSessions": exerciseOut,
+        "distanceMeters": distance,
+        "hourlyHr": hourlyOut,
+        "partialError": partial,
+      ] as [String: Any])
     }
   }
 

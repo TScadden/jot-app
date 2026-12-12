@@ -39,6 +39,7 @@ import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// Progress Reports page (Settings → AI & Clinical Advocate →
 /// Progress Reports). Renders inside the Settings scroll column;
@@ -388,7 +389,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
       profileLoader: () async => _profileInput,
       recordsLoader: () async => _weeklyRecords,
       savePdf: widget.savePdf ?? _defaultSave,
-      saveToDownloads: widget.saveToDownloads ?? _defaultSaveToDownloads,
+      saveToDownloads: widget.saveToDownloads ?? _platformSaveToDownloads,
       otherServiceGenerating: () => _service.isGenerating,
       fallbackCategories: (_) => _selected,
       pdfThemeLoader: () async => _pdfTheme,
@@ -564,7 +565,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
                 fonts: await loadClinicianPdfFonts()),
             savePdf: widget.savePdf ?? _defaultSave,
             saveToDownloads:
-                widget.saveToDownloads ?? _defaultSaveToDownloads,
+                widget.saveToDownloads ?? _platformSaveToDownloads,
           );
     }
     final pipeline = _standardPipeline();
@@ -591,7 +592,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
                   isRawFallback: isRawFallback,
                   pdfTheme: _pdfTheme),
           savePdf: widget.savePdf ?? _defaultSave,
-          saveToDownloads: widget.saveToDownloads ?? _defaultSaveToDownloads,
+          saveToDownloads: widget.saveToDownloads ?? _platformSaveToDownloads,
         );
   }
 
@@ -717,6 +718,12 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
           List<int> bytes, String fileName) =>
       ReportDownloadsSaver.instance.savePdf(bytes: bytes, fileName: fileName);
 
+  /// [_defaultSaveToDownloads] on Android; null (no Downloads step)
+  /// where the Downloads copy does not exist (iOS).
+  Future<bool> Function(List<int> bytes, String fileName)?
+      get _platformSaveToDownloads =>
+          reportDownloadsCopySupported ? _defaultSaveToDownloads : null;
+
   /// Unified generation over the selected range (Juno §3e:
   /// every entry point — New report, the appointment row, the
   /// drawer entry — lands in this same flow).
@@ -778,7 +785,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
                 isRawFallback: isRawFallback,
                 pdfTheme: _pdfTheme),
         savePdf: widget.savePdf ?? _defaultSave,
-        saveToDownloads: widget.saveToDownloads ?? _defaultSaveToDownloads,
+        saveToDownloads: widget.saveToDownloads ?? _platformSaveToDownloads,
       ),
       request: identity,
     );
@@ -1008,6 +1015,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            duration: kAppSnackBarDuration,
             content: Text('Could not open this weekly report.')));
       }
     }
@@ -1020,6 +1028,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            duration: kAppSnackBarDuration,
             content: Text('Could not open Health Connect settings')));
       }
     }
@@ -1119,6 +1128,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
       // reaching here is the save itself. Juno-approved text.
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            duration: kAppSnackBarDuration,
             content:
                 Text('Could not save that appointment date. Try again.')));
       }
@@ -1447,6 +1457,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
     final serverSaved = await saveReportFocusCorrection(_backend, labels);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      duration: kAppSnackBarDuration,
       content: Text(serverSaved
           ? 'Focus saved. Later reports will use it.'
           : 'Focus saved on this device. Later reports will use it.'),
@@ -1474,6 +1485,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            duration: kAppSnackBarDuration,
             content: Text('Could not open this report.')));
       }
     }
@@ -1743,9 +1755,12 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
       ],
       // Labs §3b: the per-generation labs include toggle (Juno
       // I-05 label, I-06 subline directly under it), shown ONLY
-      // for Labs-access accounts — the profile's dev_access
-      // through LabsGate, the existing Labs UI pattern.
-      if (LabsGate.enabledForDevAccess(widget.profileData.devAccess)) ...[
+      // for Labs-available accounts — since Dec 7, 2026 that is
+      // every account: the profile's labs_access through LabsGate,
+      // with the dev_access fallback for older servers.
+      if (LabsGate.enabledForProfile(
+          labsAccess: widget.profileData.labsAccess,
+          devAccess: widget.profileData.devAccess)) ...[
         const SizedBox(height: 12),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,

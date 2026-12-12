@@ -15,6 +15,9 @@ import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart'
     show HistoryMetric;
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
+import 'package:tabs_lab/src/data/heart_day_series_store.dart';
+import 'package:tabs_lab/src/data/heart_history_backfill.dart';
 import 'package:tabs_lab/src/data/workout_sync.dart';
 import 'package:tabs_lab/src/data/progress_report.dart'
     show DataSourceStatus, deriveMetricStatus;
@@ -247,6 +250,8 @@ class HealthHistorySync {
         _biometricsSync = DailyBiometricsSync.instance,
         _workoutSync = WorkoutSyncService.instance,
         _coverage = HcCoverageStore.instance,
+        _seriesStore = HeartDaySeriesStore.instance,
+        _detailStore = HeartDayDetailStore.instance,
         _readTimeout = HealthConnectService.readTimeout;
 
   /// Injectable for tests / WS2 wiring. [readTimeoutOverride]
@@ -273,6 +278,8 @@ class HealthHistorySync {
     DailyBiometricsSync? biometricsSync,
     WorkoutSyncService? workoutSync,
     HcCoverageStore? coverageStore,
+    HeartDaySeriesStore? seriesStore,
+    HeartDayDetailStore? detailStore,
   }) =>
       HealthHistorySync._(
           hc ?? HealthConnectService(),
@@ -282,7 +289,9 @@ class HealthHistorySync {
           scoreSync,
           biometricsSync,
           workoutSync,
-          coverageStore ?? HcCoverageStore.instance);
+          coverageStore ?? HcCoverageStore.instance,
+          seriesStore ?? HeartDaySeriesStore.instance,
+          detailStore);
 
   HealthHistorySync._(
       this._hc,
@@ -292,7 +301,9 @@ class HealthHistorySync {
       this._scoreSync,
       this._biometricsSync,
       this._workoutSync,
-      this._coverage);
+      this._coverage,
+      this._seriesStore,
+      this._detailStore);
 
   HealthConnectService _hc;
   HealthHistoryStore _store;
@@ -303,6 +314,21 @@ class HealthHistorySync {
   /// deps; the shared instance and production wiring use
   /// [HcCoverageStore.instance].
   HcCoverageStore _coverage;
+
+  /// The per-day raw-series store (Heart Instant Load,
+  /// Dec 6, 2026): the spike walk persists every CLEAN day's
+  /// series here as it lands, so the Heart screen's common
+  /// open is a pure local read. Injectable like the other
+  /// deps; production uses [HeartDaySeriesStore.instance].
+  HeartDaySeriesStore _seriesStore;
+
+  /// The finalized-day detail store (Heart History Cache,
+  /// Dec 6, 2026): the capture tail runs the backfill against
+  /// it (see the tail leg in [captureFromHealthConnect]).
+  /// Injectable like the other deps; [instance] passes it,
+  /// test constructions that leave it null run no backfill —
+  /// the workout-leg pattern.
+  final HeartDayDetailStore? _detailStore;
 
   /// The Daily Score server-sync hook handed to the post-capture
   /// engine run (see the factory doc). Null = sync off.
@@ -682,11 +708,11 @@ class HealthHistorySync {
   ///   forced refresh arriving during it still chains behind it,
   ///   exactly as it does behind any non-forced run.
   ///
-  /// FOREGROUND ONLY (Juno ruling, Oct 22, 2026, F1/F2): callers
-  /// invoke this synchronously at cold start / resume, while the
-  /// app is actually foregrounded, and the read executes in that
-  /// foreground window — it is never scheduled for later, and no
-  /// background path may call it.
+  /// FOREGROUND (Juno ruling, Oct 22, 2026, F1/F2): callers invoke
+  /// this synchronously at cold start / resume in the foreground
+  /// window. Apple Push Phase 2 also routes live HealthKit observer
+  /// wakes here for the active Home session. Scheduled background
+  /// work uses [captureInBackground].
   Future<bool> captureOnAppOpen() {
     final inFlight = _inFlightCapture;
     if (inFlight != null) return inFlight;
@@ -896,6 +922,19 @@ class HealthHistorySync {
         } catch (_) {}
       }
       unawaited(_coverage.warmFromDisk(currentEmail: historyOwner));
+      // Heart Instant Load (Dec 6, 2026): the day-series store
+      // warms and owner-guards alongside the coverage store —
+      // the walk below persists clean days' series into it.
+      final seriesOwner = _seriesStore.ownerEmail;
+      if (seriesOwner != null &&
+          historyOwner != null &&
+          seriesOwner != historyOwner) {
+        try {
+          await _seriesStore.clearIfOwnerMismatch(historyOwner);
+        } catch (_) {}
+      }
+      unawaited(
+          _seriesStore.warmFromDisk(currentEmail: historyOwner));
       final coverageMarks = _coverage.marks;
       int sweepFor(String type) => hcCoverageSweepDays(
             type,
@@ -1637,6 +1676,32 @@ class HealthHistorySync {
               now: now,
             );
           } catch (_) {}
+          // Heart Instant Load (Dec 6, 2026): the walk just
+          // paid a full clean read of this day — KEEP the
+          // series. Before this, the samples were discarded
+          // here and every later Heart-screen open re-read the
+          // day from zero (EVIDENCE.md §2). Coverage: a past
+          // day is complete at its day end; today's coverage
+          // caps at the read's own moment (samples cannot
+          // exist in the future; later same-day backfill is
+          // re-read by the next pass, as before). A persist
+          // failure loses only the speed-up, never the day.
+          try {
+            final dayEndMs = DateTime(day.year, day.month, day.day + 1)
+                .millisecondsSinceEpoch;
+            final isToday = dateStr == todayStr;
+            final readCoverage =
+                dayOutcome.coveredThroughMs ?? dayEndMs;
+            await _seriesStore.writeDay(
+              dateStr: dateStr,
+              samples: dayOutcome.value,
+              coveredThroughMs: isToday
+                  ? (readCoverage < nowMs ? readCoverage : nowMs)
+                  : dayEndMs,
+              complete: !isToday,
+              ownerEmail: _store.ownerEmail,
+            );
+          } catch (_) {}
         }
       }
       final String? spikeSummaryErrorCode =
@@ -1914,6 +1979,54 @@ class HealthHistorySync {
           // fully covered), and the diagnostics settle at zero.
           settleLeg('workouts',
               clean: true, windowDays: WorkoutSyncService.readWindowDays);
+        }
+      }
+      // Heart History Cache backfill (Dec 6, 2026) — a tail leg
+      // on the same terms as the workout leg above: its failure
+      // never fails the capture. It walks past days lacking a
+      // finalized detail verdict (oldest gap first, bounded per
+      // run) and stores what Health Connect returns, so a past
+      // day the user has never opened still paints instantly the
+      // first time they do. It inherits every capture door —
+      // app-open, background, manual — and adds no scheduler,
+      // no permission, and no always-on machinery.
+      //
+      // Door difference (Periodic Background Sync, Dec 8, 2026,
+      // FIX B): on the FOREGROUND doors the tail stays
+      // fire-and-forget — the capture's own result never waits
+      // on it, and the process lives on so the fills land. On
+      // the BACKGROUND door the isolate's lifetime IS this
+      // pass: a fire-and-forget tail could be cut when the
+      // WorkManager wake completes, so the pass awaits the
+      // fills before returning — the workout leg's background
+      // treatment (first + awaited) applied to the tail. The
+      // fills keep every bound (≤7/run, oldest first, per-day
+      // verdict writes, a hard-failed read stops the run), so
+      // an interrupted wake loses nothing: written verdicts
+      // persist and unwritten days stay gaps for the next wake.
+      final detailStore = _detailStore;
+      if (detailStore != null) {
+        final fillTail = () async {
+          try {
+            await detailStore.warmFromDisk(
+                currentEmail: _store.ownerEmail);
+            await HeartHistoryBackfill(
+              hc: _hc,
+              detailStore: detailStore,
+              seriesStore: _seriesStore,
+              historyStore: _store,
+              now: _now,
+            ).fillMissing();
+          } catch (_) {
+            // Best-effort by design (the backfill itself also
+            // never throws): a failed fill leaves the gaps
+            // for the next capture.
+          }
+        }();
+        if (backgroundDoor) {
+          await fillTail;
+        } else {
+          unawaited(fillTail);
         }
       }
       await recordPassDiagnostics();

@@ -33,6 +33,8 @@ abstract final class LabsCopy {
       n == 1 ? '1 report on file' : '$n reports on file'; // [mock]
   static String drawSpan(String first, String last) =>
       first == last ? 'Draw on $first' : 'Draws from $first to $last'; // [v2] provider suffix dropped: the list can hold more than one lab; the provider names on the report itself
+  static String totalResultsOnFile(int n) =>
+      n == 1 ? '1 result on file' : '$n results on file'; // FINAL — Juno pass, Dec 7, 2026 (build-labs-total-count/JUNO-STRING-PASS.md): header line 3 only, same list instance as the cards; never standalone without a fresh ruling
   static const String reportsSection = 'REPORTS'; // [mock]
   static String resultCount(int n) => n == 1 ? '1 result' : '$n results'; // [mock]
   static String flaggedChip(int n) => '$n FLAGGED'; // [mock]

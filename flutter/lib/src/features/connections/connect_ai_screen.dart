@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// MCP v1.1 — "Connect an AI" screen (Juno copy pack §c, FINAL,
 /// `build-tabs-mcp-v11/JUNO-COPY.md`). Every user-facing string
@@ -138,7 +139,15 @@ class ShareCopy {
       'pick exactly what they can see. They can only read, never '
       'change anything.';
 
-  // §a2 — the 8 categories, in order, names + descriptions.
+  // §a2 — the categories, in order, names + descriptions. The
+  // original 8 are Juno's signed pack (build-mcp-sharing
+  // JUNO-COPY.md §a2), verbatim, EXCEPT Summaries: its surface
+  // grew (it also gates the friend Daily Summary read), and
+  // Juno re-ruled it in full in the Shared Home ruling
+  // (build-shared-home/JUNO-RULING.md item 7) — the text below
+  // is her replacement, verbatim. The 6 taxonomy-v2 entries
+  // (resting_heart_rate, hrv, blood_pressure, water, habits,
+  // reports) are her Shared Home ruling items 5a–5f, verbatim.
   static const List<(String, String, String)> categories = [
     (
       'medications',
@@ -165,6 +174,39 @@ class ShareCopy {
           'highest heart rate, and minutes over 100 and over 120.'
     ),
     (
+      'resting_heart_rate',
+      'Resting heart rate',
+      'Your daily resting heart rate, and how it compares with '
+          'your usual.'
+    ),
+    (
+      'hrv',
+      'HRV',
+      'Your daily HRV readings in milliseconds, which '
+          'measurement series they belong to, and how they '
+          'compare with your usual.'
+    ),
+    (
+      'blood_pressure',
+      'Blood pressure',
+      'The blood pressure readings you entered in Tabs '
+          'yourself, including both numbers and the time of each '
+          'reading. Tabs does not import blood pressure from '
+          'anywhere else.'
+    ),
+    (
+      'water',
+      'Water',
+      'How much water you logged each day, your daily goal, '
+          'and whether you reached it.'
+    ),
+    (
+      'habits',
+      'Habits',
+      'Your habit names and target times, and the days you '
+          'completed each one.'
+    ),
+    (
       'streak',
       'Streak',
       'Your current streak, your best streak, and your streak '
@@ -185,9 +227,20 @@ class ShareCopy {
     (
       'summaries',
       'Summaries',
-      'Basic facts about your generated reports — when one was '
-          'made and how many entries it covered. Never the report '
-          'itself.'
+      'When a report was made and how many entries it covered. '
+          'Never the report itself. Also, your Daily Summary '
+          'for a day: the day\'s status, what was planned and '
+          'what was finished, including medication and habit '
+          'names, your 1 to 5 feeling check-in, and your '
+          'Morning Score.'
+    ),
+    (
+      'reports',
+      'Reports',
+      'Reports their AI can make from your data. A report '
+          'covers your data as a whole, not just the other '
+          'categories you have on, and never includes your lab '
+          'results.'
     ),
   ];
 
@@ -308,6 +361,21 @@ class ShareCopy {
   static String activeRowLine(String categories, String date) =>
       'Sharing $categories with you since $date';
 
+  // Recipient-side Remove on an accepted incoming share
+  // (sharing-audit-fixes (a), Dec 7, 2026). Ruled as written by
+  // crew Juno (sharing-audit-fixes VERA-REVIEW section 2, Dec 8,
+  // 2026) — signed copy, byte-exact. Cancel reuses
+  // revokeCancelButton and failures reuse shareActionError.
+  static const String removeIncomingLabel = 'Remove';
+  static String removeIncomingConfirmTitle(String sharer) =>
+      "Remove $sharer's share?";
+  static String removeIncomingConfirmBody(String sharer) =>
+      "Your AI will stop being able to read $sharer's data right "
+      'away. Anything it already read stays with that company, '
+      "under its own privacy policy — removing can't take that "
+      'back. $sharer can send you a new request later.';
+  static const String removeIncomingConfirmButton = 'Remove';
+
   // §b4 — paused lines.
   static String pausedSharerLapsed(String sharer) =>
       "Paused — $sharer's Premium isn't active right now, so "
@@ -331,6 +399,71 @@ class ShareCopy {
   static const String shareActionError =
       "Couldn't do that right now — try again.";
 }
+
+/// Shared Home copy — Juno's Shared Home ruling
+/// (build-shared-home/JUNO-RULING.md), verbatim. The screen and
+/// entry names are the founder's word: "Shared".
+class SharedCopy {
+  // Item 1 — the Connected Apps entry subline.
+  static const String entrySubline =
+      "See who you're sharing with and what they can see.";
+
+  // The entry row title + the Shared screen's title (founder's
+  // word, kept by the ruling).
+  static const String title = 'Shared';
+
+  // Item 2 — the Shared screen explainer.
+  static const String explainer =
+      "Everyone you're sharing your Tabs data with, and exactly "
+      'what each of them can see. Changes take effect right away.';
+
+  // Item 3 — the outgoing section label (pairs with the signed
+  // ShareCopy.sharedWithYouTitle for the incoming direction).
+  static const String outgoingLabel = "You're sharing with";
+
+  // Item 6 — the screen-level empty state (both directions
+  // empty).
+  static const String emptyState =
+      "You're not sharing with anyone, and no one is sharing "
+      'with you right now.';
+
+  // Item 4 — the one multi-member group name. "Heart" alone was
+  // narrower than the group: blood pressure is in it, so the
+  // name says so.
+  static const String heartGroupLabel = 'Heart and blood pressure';
+}
+
+/// One display group over the flat category keys (taxonomy v2,
+/// Shared Home package). Groups are presentation + bulk-write
+/// only: the stored state is always the share row's flat
+/// category set, and a group toggle writes all of its member
+/// keys through the same update path as a member toggle.
+/// Single-member groups take their member's name (Juno ruling
+/// item 4 note); the heart group's name is her item 4 ruling.
+class ShareCategoryGroup {
+  final String label;
+  final List<String> memberKeys;
+  const ShareCategoryGroup(this.label, this.memberKeys);
+}
+
+const List<ShareCategoryGroup> shareCategoryGroups = [
+  ShareCategoryGroup(SharedCopy.heartGroupLabel, [
+    'heart_rate_spikes',
+    'resting_heart_rate',
+    'hrv',
+    'blood_pressure',
+  ]),
+  ShareCategoryGroup('Sleep', ['sleep']),
+  ShareCategoryGroup('Water', ['water']),
+  ShareCategoryGroup('Habits', ['habits']),
+  ShareCategoryGroup('Medications', ['medications']),
+  ShareCategoryGroup('Daily Scores', ['daily_scores']),
+  ShareCategoryGroup('Streak', ['streak']),
+  ShareCategoryGroup('Badges and gems', ['badges_and_gems']),
+  ShareCategoryGroup('Log entries', ['log_entries']),
+  ShareCategoryGroup('Summaries', ['summaries']),
+  ShareCategoryGroup('Reports', ['reports']),
+];
 
 /// The help page (Juno copy pack §d), live with the v1.1 server
 /// deploy. Opened in the browser, never in-app.
@@ -528,17 +661,15 @@ class _ConnectAiScreenState extends State<ConnectAiScreen> {
     });
   }
 
-  /// SCORECARD-3 #9 (mobile form): the screen's snackbar-only
-  /// ERRORS route through here — 8s on screen plus a close icon, so
-  /// a failure the user must act on cannot vanish at the 4s default
-  /// while it is still being read. Confirmations and notices keep
-  /// the stock behaviour; only the three error sites use this.
+  /// SCORECARD-3 #9 (mobile form): errors that need user action
+  /// get extra reading time and a close icon. Their duration is
+  /// capped at 4s per the Dec 6, 2026 founder standard.
   void _showErrorSnack(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
-        duration: const Duration(seconds: 8),
+        duration: kAppSnackBarLongDuration,
         showCloseIcon: true,
       ),
     );
@@ -553,7 +684,7 @@ class _ConnectAiScreenState extends State<ConnectAiScreen> {
     if (friendId == null || _sending) return;
     if (_pickerCategories.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text(ShareCopy.nothingSelected)),
+        const SnackBar(duration: kAppSnackBarDuration, content: Text(ShareCopy.nothingSelected)),
       );
       return;
     }
@@ -666,7 +797,7 @@ class _ConnectAiScreenState extends State<ConnectAiScreen> {
       // error verbatim); ending a share is Stop sharing, not an
       // empty category list.
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text(ShareCopy.nothingSelected)),
+        const SnackBar(duration: kAppSnackBarDuration, content: Text(ShareCopy.nothingSelected)),
       );
       return;
     }
@@ -716,6 +847,71 @@ class _ConnectAiScreenState extends State<ConnectAiScreen> {
                 : s)
             .toList();
         if (!accept) _declinedThisSession.add(share.id);
+      }
+    });
+    if (!ok) _shareErrorSnack();
+  }
+
+  /// Recipient-side Remove (sharing-audit-fixes (a)): confirm,
+  /// then end the accepted incoming share. On success the row
+  /// flips to 'revoked' locally and leaves the active list.
+  Future<void> _confirmRemoveIncoming(DataShareDto share) async {
+    final name = share.otherNickname;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: NotelColors.surface,
+        title: Text(
+          ShareCopy.removeIncomingConfirmTitle(name),
+          style: TextStyle(
+            color: NotelColors.textPrimary,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        content: Text(
+          ShareCopy.removeIncomingConfirmBody(name),
+          style: TextStyle(color: NotelColors.textPrimary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text(
+              ShareCopy.revokeCancelButton,
+              style: TextStyle(color: NotelColors.textSecondary),
+            ),
+          ),
+          TextButton(
+            key: const ValueKey('confirm_remove_incoming'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(
+              ShareCopy.removeIncomingConfirmButton,
+              style: TextStyle(color: NotelColors.error),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _removeIncoming(share);
+  }
+
+  Future<void> _removeIncoming(DataShareDto share) async {
+    if (_shareBusy.contains(share.id)) return;
+    setState(() => _shareBusy.add(share.id));
+    var ok = false;
+    try {
+      ok = await _backend.removeIncomingDataShare(share.id);
+    } catch (_) {
+      ok = false;
+    }
+    if (!mounted) return;
+    setState(() {
+      _shareBusy.remove(share.id);
+      if (ok) {
+        _incoming = _incoming
+            ?.map((s) =>
+                s.id == share.id ? s.copyWith(status: 'revoked') : s)
+            .toList();
       }
     });
     if (!ok) _shareErrorSnack();
@@ -882,7 +1078,7 @@ class _ConnectAiScreenState extends State<ConnectAiScreen> {
     }
     if (!ok || !mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(confirmation)),
+      SnackBar(duration: kAppSnackBarDuration, content: Text(confirmation)),
     );
   }
 
@@ -1666,8 +1862,20 @@ class _ConnectAiScreenState extends State<ConnectAiScreen> {
               height: 16 / 12,
             ),
           ),
-          // NOTE: no recipient-side remove/end-share action is
-          // surfaced — it has no signed copy (Juno flag 8).
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              key: ValueKey('remove_incoming_${share.id}'),
+              onPressed: _shareBusy.contains(share.id)
+                  ? null
+                  : () => _confirmRemoveIncoming(share),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(48, 48),
+                foregroundColor: NotelColors.error,
+              ),
+              child: const Text(ShareCopy.removeIncomingLabel),
+            ),
+          ),
         ],
       ),
     );

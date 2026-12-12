@@ -471,6 +471,30 @@ void main() {
               : logs.where((l) => l != date).toList();
           return http.Response('{}', 200);
         }
+        // Dad's field reports (Dec 6, 2026): the Habits toggle
+        // mirrors the completion entry, so the fake serves the
+        // sync surface (pull carries the Goals & Habits category;
+        // entry posts/deletes succeed against an unmodelled store
+        // — this group's subject is the notification projection).
+        if (request.method == 'GET' && path == '/api/sync/pull') {
+          return http.Response(
+            jsonEncode({
+              'entries': <dynamic>[],
+              'categories': [
+                {'id': 4, 'name': 'Goals & Habits'},
+              ],
+              'profile': <String, dynamic>{},
+            }),
+            200,
+          );
+        }
+        if (request.method == 'POST' && path == '/api/sync/entries') {
+          return http.Response('{"success":true}', 200);
+        }
+        if (request.method == 'DELETE' &&
+            path.startsWith('/api/sync/entries/')) {
+          return http.Response('{"success":true}', 200);
+        }
         return http.Response('{}', 404);
       });
       final session = FakeSessionStore()..token = 'tok';
