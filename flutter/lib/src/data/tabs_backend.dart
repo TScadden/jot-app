@@ -64,6 +64,28 @@ enum AiTransportFailure {
   preDispatch,
 }
 
+/// Package B (Juno ruling, Dec 11, 2026): how one habit check-in
+/// write ended, classified by failure class so the Habits screen
+/// can pick the true failure copy. Only the Habits screen's two
+/// check-in writes use it (see [TabsBackend.logHabitDetailed],
+/// [TabsBackend.postLogEntriesDetailed],
+/// [TabsBackend.deleteLogEntryDetailed]); every other caller keeps
+/// its plain bool.
+enum HabitWriteOutcome {
+  /// Any 2xx response. A 201/204 is success, never a refusal.
+  success,
+
+  /// Ruling case 7: a response came back with a status that is
+  /// not success and is not a 401 (400, 403, 404, 409, 422, 429,
+  /// 5xx). The server refused the write.
+  refused,
+
+  /// Ruling cases 1-6: no answer came back, or no request could
+  /// be sent (transport failure, timeout, no session, pre-dispatch
+  /// fault), or a 401 the refresh path could not clear.
+  noAnswer,
+}
+
 /// VC 100131 (Round 3) — the outcome of a report-result pickup
 /// (`GET /api/ai/report/result/:generationId`, owner-authenticated):
 /// the server holds a detached generation's outcome under the
@@ -970,6 +992,24 @@ class TabsBackend {
     });
     if (ok) invalidateHabits();
     return ok;
+  }
+
+  /// Package B — [logHabit] with the failure class kept (see
+  /// [HabitWriteOutcome]), for the Habits screen's check-in copy.
+  /// Same request; any 2xx is success. [logHabit] itself (Daily
+  /// Summary's path) is unchanged.
+  Future<HabitWriteOutcome> logHabitDetailed({
+    required String habitId,
+    required String date,
+    required bool completed,
+  }) async {
+    final outcome = await _postJsonClassified('/api/habits/log', {
+      'habit_id': habitId,
+      'completed_date': date,
+      'is_completed': completed,
+    });
+    if (outcome == HabitWriteOutcome.success) invalidateHabits();
+    return outcome;
   }
 
   /// Round 47 — create a habit, mirroring native habit creation:
@@ -2700,6 +2740,20 @@ class TabsBackend {
     return ok;
   }
 
+  /// Package B — [postLogEntries] with the failure class kept (see
+  /// [HabitWriteOutcome]). Used only by the Habits screen's
+  /// completion-entry mirror; any 2xx is success and bumps the
+  /// entries-mutation epoch exactly like [postLogEntries].
+  Future<HabitWriteOutcome> postLogEntriesDetailed(
+      List<QuickLogEntry> entries) async {
+    final outcome = await _postJsonClassified(
+      '/api/sync/entries',
+      {'entries': entries.map((e) => e.toSyncJson()).toList()},
+    );
+    if (outcome == HabitWriteOutcome.success) _entriesMutationEpoch++;
+    return outcome;
+  }
+
   /// Round 19 — `POST /api/sync/categories` with the FULL category list.
   /// The server deletes any server-side categories missing from the
   /// payload, so callers must always send the complete set (this is how
@@ -2737,6 +2791,23 @@ class TabsBackend {
       LogEntryOutbox.reportDeleted(id);
     }
     return ok;
+  }
+
+  /// Package B — [deleteLogEntry] with the failure class kept (see
+  /// [HabitWriteOutcome]). Used only by the Habits screen's
+  /// un-check mirror; any 2xx is success, with the same side
+  /// effects as [deleteLogEntry].
+  Future<HabitWriteOutcome> deleteLogEntryDetailed(String id) async {
+    final sent = await _sendAuthedDetailed((token) => _client.delete(
+          Uri.parse('$_baseUrl/api/sync/entries/$id'),
+          headers: {'Authorization': 'Bearer $token'},
+        ));
+    final outcome = _classifyHabitWrite(sent.response);
+    if (outcome == HabitWriteOutcome.success) {
+      _entriesMutationEpoch++;
+      LogEntryOutbox.reportDeleted(id);
+    }
+    return outcome;
   }
 
   /// Water intake (Dec 5, 2026) — push changed Tabs-day totals via
@@ -3385,6 +3456,41 @@ class TabsBackend {
           body: jsonEncode(body),
         ));
     return response?.statusCode == 200;
+  }
+
+  /// Package B — authenticated POST with a JSON body, classified
+  /// into a [HabitWriteOutcome] instead of a 200-only bool. The
+  /// body is encoded before dispatch: an encode throw is a
+  /// pre-dispatch fault (no answer), never a refusal.
+  Future<HabitWriteOutcome> _postJsonClassified(
+      String path, Map<String, dynamic> body) async {
+    final String encodedBody;
+    try {
+      encodedBody = jsonEncode(body);
+    } catch (_) {
+      return HabitWriteOutcome.noAnswer;
+    }
+    final sent = await _sendAuthedDetailed((token) => _client.post(
+          Uri.parse('$_baseUrl$path'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json',
+          },
+          body: encodedBody,
+        ));
+    return _classifyHabitWrite(sent.response);
+  }
+
+  /// The ruling's line: no response → no answer; any 2xx →
+  /// success; a 401 (every 401 here has already been through the
+  /// refresh path and could not be cleared) → no answer; any other
+  /// status → refused.
+  static HabitWriteOutcome _classifyHabitWrite(http.Response? response) {
+    if (response == null) return HabitWriteOutcome.noAnswer;
+    final status = response.statusCode;
+    if (status >= 200 && status <= 299) return HabitWriteOutcome.success;
+    if (status == 401) return HabitWriteOutcome.noAnswer;
+    return HabitWriteOutcome.refused;
   }
 
   /// Authenticated DELETE → true on HTTP 200.

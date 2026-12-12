@@ -8,6 +8,7 @@ import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/features/home/streak_flame.dart';
+import 'package:tabs_lab/src/features/tools/habit_strings.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
@@ -1052,6 +1053,16 @@ class _HabitsScreenState extends State<HabitsScreen> {
     }
   }
 
+  /// Package B (Juno ruling, Dec 11, 2026): the check-in failure
+  /// copy by failure class. A completed non-success response the
+  /// server sent back ([HabitWriteOutcome.refused], ruling case 7)
+  /// is a refusal; every no-answer class (cases 1-6) keeps the
+  /// connection string. Never called on success.
+  static String _toggleFailureMessage(HabitWriteOutcome outcome) =>
+      outcome == HabitWriteOutcome.refused
+          ? HabitStrings.toggleRefusedMessage
+          : HabitStrings.toggleConnectionMessage;
+
   /// Card tap toggles TODAY's log: optimistic local update via the
   /// existing `logHabit` write; failure reverts + shows an error.
   /// Serialized with every other habit write (Vera B3): a second
@@ -1086,16 +1097,15 @@ class _HabitsScreenState extends State<HabitsScreen> {
               h,
         ];
       });
-      final ok = await _backend.logHabit(
+      final logged = await _backend.logHabitDetailed(
         habitId: habit.id,
         date: today,
         completed: !wasChecked,
       );
       if (!mounted) return;
-      if (!ok) {
+      if (logged != HabitWriteOutcome.success) {
         setState(() => _habits = previous);
-        _showError(
-            'Could not update that habit. Check your connection and try again.');
+        _showError(_toggleFailureMessage(logged));
         return;
       }
       // Dad's field reports (Dec 6, 2026) — mirror the completion
@@ -1111,13 +1121,12 @@ class _HabitsScreenState extends State<HabitsScreen> {
       // are idempotent, so a retry converges), never a silent
       // split between the surfaces.
       final mirrored = wasChecked
-          ? await _entryMirror.deleteHabitCompletionEntry(habit.title)
-          : await _entryMirror.postHabitCompletionEntry(habit.title);
+          ? await _entryMirror.deleteHabitCompletionEntryDetailed(habit.title)
+          : await _entryMirror.postHabitCompletionEntryDetailed(habit.title);
       if (!mounted) return;
-      if (!mirrored) {
+      if (mirrored != HabitWriteOutcome.success) {
         setState(() => _habits = previous);
-        _showError(
-            'Could not update that habit. Check your connection and try again.');
+        _showError(_toggleFailureMessage(mirrored));
         return;
       }
       _backend.invalidateSyncPull();

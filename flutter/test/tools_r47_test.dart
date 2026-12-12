@@ -759,10 +759,17 @@ void main() {
       await _pump(tester, screen(server));
       await tester.tap(find.text('Drink water'));
       await tester.pump();
+      // Package B (Juno ruling, Dec 11, 2026): failLog answers 500,
+      // a completed refusal (ruling case 7), so the refusal string
+      // shows, not the connection string.
+      expect(
+          find.text(
+              'Could not update that habit. Our server did not accept the change.'),
+          findsOneWidget);
       expect(
           find.text(
               'Could not update that habit. Check your connection and try again.'),
-          findsOneWidget);
+          findsNothing);
       await tester.pumpAndSettle();
       expect(find.text('0/1 DONE'), findsOneWidget);
     });

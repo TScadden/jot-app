@@ -5,7 +5,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/today_summary.dart';
+import 'package:tabs_lab/src/features/tools/habit_strings.dart';
 import 'package:tabs_lab/src/features/tools/habits_screen.dart';
+
+import 'dad_field_reports_test.dart' show FakeSummaryHc, MemoryStore, cacheWith, planStoreWith;
 
 import 'test_helpers.dart';
 
@@ -273,6 +277,109 @@ void main() {
 
       expect(find.text(_connection), findsOneWidget);
       expect(find.text(_refused), findsNothing);
+    });
+  });
+  group('Package B — strings and scope', () {
+    test('HabitStrings carry the ruled text byte-exact', () {
+      expect(HabitStrings.toggleConnectionMessage, _connection);
+      expect(HabitStrings.toggleRefusedMessage, _refused);
+      expect(HabitStrings.toggleConnectionMessage.length, 65);
+      expect(HabitStrings.toggleRefusedMessage.length, 66);
+    });
+
+    ({TodaySummaryLoader loader, TabsBackend backend}) loaderFor(
+        _ToggleServer server) {
+      final session = FakeSessionStore()
+        ..token = 'tok'
+        ..email = 'a@x.com';
+      final backend =
+          TabsBackend(client: server.client, sessionStore: session);
+      final loader = TodaySummaryLoader(
+        backend: backend,
+        hc: FakeSummaryHc(),
+        planStore: planStoreWith(MemoryStore()),
+        cache: cacheWith(MemoryStore()),
+        sessionStore: session,
+      );
+      return (loader: loader, backend: backend);
+    }
+
+    test(
+        'detailed mirror classifies 400 as refused, transport as '
+        'noAnswer, 201 as success', () async {
+      final refused = _ToggleServer([])..entryPostStatus = 400;
+      expect(
+          await loaderFor(refused)
+              .loader
+              .postHabitCompletionEntryDetailed('Morning walk'),
+          HabitWriteOutcome.refused);
+
+      final dropped = _ToggleServer([])..entryPostThrows = true;
+      expect(
+          await loaderFor(dropped)
+              .loader
+              .postHabitCompletionEntryDetailed('Morning walk'),
+          HabitWriteOutcome.noAnswer);
+
+      final created = _ToggleServer([])..entryPostStatus = 201;
+      expect(
+          await loaderFor(created)
+              .loader
+              .postHabitCompletionEntryDetailed('Morning walk'),
+          HabitWriteOutcome.success);
+    });
+
+    test(
+        'Daily Summary bool contract unchanged: postHabitCompletionEntry '
+        'stays 200-only and setHabitCompleted reports false on a 400',
+        () async {
+      final ok = _ToggleServer([]);
+      expect(await loaderFor(ok).loader.postHabitCompletionEntry('Walk'),
+          isTrue);
+
+      final created = _ToggleServer([])..entryPostStatus = 201;
+      expect(
+          await loaderFor(created).loader.postHabitCompletionEntry('Walk'),
+          isFalse,
+          reason: 'the bool path keeps its pre-Package-B 200-only rule');
+
+      final refused = _ToggleServer([
+        {'id': 'h1', 'title': 'Walk', 'logs': <String>[]},
+      ])
+        ..entryPostStatus = 400;
+      final item = (await loaderFor(refused).loader.loadPlan())
+          .plan
+          .items
+          .where((i) => i.title == 'Walk');
+      expect(item, hasLength(1));
+      expect(
+          await loaderFor(refused).loader.setHabitCompleted(item.first, true),
+          isFalse);
+    });
+
+    test('backend detailed habit writes classify by the ruling line',
+        () async {
+      Future<HabitWriteOutcome> logWith(int status) async {
+        final server = _ToggleServer([])..logStatus = status;
+        final backend = TabsBackend(
+            client: server.client,
+            sessionStore: FakeSessionStore()..token = 'tok');
+        return backend.logHabitDetailed(
+            habitId: 'h1', date: _todayStr(), completed: true);
+      }
+
+      expect(await logWith(200), HabitWriteOutcome.success);
+      for (final s in [400, 403, 404, 409, 422, 429, 500, 503]) {
+        expect(await logWith(s), HabitWriteOutcome.refused, reason: '$s');
+      }
+      expect(await logWith(401), HabitWriteOutcome.noAnswer);
+
+      final noSession = TabsBackend(
+          client: _ToggleServer([]).client, sessionStore: FakeSessionStore());
+      expect(
+          await noSession.logHabitDetailed(
+              habitId: 'h1', date: _todayStr(), completed: true),
+          HabitWriteOutcome.noAnswer);
     });
   });
 }
