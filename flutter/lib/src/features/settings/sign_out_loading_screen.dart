@@ -6,13 +6,12 @@ import 'package:tabs_lab/src/theme/animations.dart';
 
 /// Sign-out loading screen (founder design, Dec 11, 2026).
 ///
-/// PLACEHOLDER COPY — pending Juno's byte-exact ruling. This is the
-/// ONLY copy in the sign-out loading feature (the loading screen
-/// itself carries no text at all); a follow-up package swaps the
-/// ruled wording in here. Tests reference this constant rather than
-/// pinning its literal.
+/// Failed-sign-out copy, byte-exact per Juno's ruling (Dec 12, 2026).
+/// This is the ONLY copy in the sign-out loading feature (the loading
+/// screen itself carries no text at all). Tests reference this
+/// constant rather than pinning its literal.
 const String signOutFailureMessage =
-    '[PLACEHOLDER pending Juno ruling] Sign-out failed.';
+    "We couldn't sign you out. You're still signed in. Go back and try again.";
 
 /// Mock of record (mock-still.webp / mock-pulse-a.png /
 /// mock-pulse-b.png / mock-motion.mp4): a blank deep-navy screen,
