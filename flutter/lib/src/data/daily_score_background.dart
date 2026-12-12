@@ -628,7 +628,19 @@ class DailyScoreBackgroundRunner {
       // WorkManager cadence bounds the frequency. The pass runs
       // the workout leg first and awaited under this runner's
       // grant gate + owner-bound warming above.
-      runCapture: () => sync.captureInBackground(),
+      //
+      // Spikes input send (S2, Dec 12, 2026, DESIGN §4.1 trigger
+      // 2): the same tick also runs the light today-only send,
+      // after the capture settles (never overlapping its reads)
+      // and awaited so the wake does not end before it does. The
+      // send never throws and never changes the capture's result.
+      runCapture: () async {
+        final capture = sync.captureInBackground();
+        final spikeInput = sync.sendTodaySpikeInput(after: capture);
+        final ran = await capture;
+        await spikeInput;
+        return ran;
+      },
       // Daily Score server sync (Oct 28, 2026): past-day scores
       // computed in the background queue for upload exactly like
       // foreground ones. The queue is durable + owner-stamped, so

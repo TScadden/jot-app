@@ -15,6 +15,7 @@ import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart'
     show HistoryMetric;
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/spike_input.dart' show extractSpikeHighMs;
 import 'package:tabs_lab/src/data/workout_sync.dart';
 import 'package:tabs_lab/src/data/progress_report.dart'
     show DataSourceStatus, deriveMetricStatus;
@@ -224,6 +225,17 @@ class HealthHistorySync {
   static bool _outcomeClean(HcReadOutcome<dynamic> outcome) =>
       (outcome.errorCode == null || outcome.errorCode!.isEmpty) &&
       (outcome.partialCode == null || outcome.partialCode!.isEmpty);
+
+  /// The spike walk's PER-DAY clean gate (intraday heart-read
+  /// fix, Dec 4, 2026): a chunked day read is clean only when
+  /// every window landed — no error, no partial, and the window
+  /// ledger shows zero missing. The capture's spike walk writes a
+  /// day's summary/count only behind this gate; the S2 light
+  /// today-only Spikes input send ([sendTodaySpikeInput]) sends
+  /// only behind the SAME function, so it can never ship an
+  /// input from a partially landed day.
+  static bool hrDayReadClean(HcReadOutcome<List<HrSample>> outcome) =>
+      _outcomeClean(outcome) && (outcome.windowsMissing ?? 0) == 0;
 
   /// Intraday heart-read fix (Dec 4, 2026) — the spike-summary
   /// leg's budgets. The leg now walks due days ONE at a time
@@ -718,6 +730,61 @@ class HealthHistorySync {
     final inFlight = _inFlightCapture;
     if (inFlight != null) return inFlight;
     return _startCapture(force: false, backgroundDoor: true);
+  }
+
+  /// S2 — the LIGHTWEIGHT TODAY-ONLY Spikes input send (DESIGN
+  /// §4.1 trigger 2), fired on app open/resume and on the
+  /// background sync tick: read TODAY's HR samples only (one day,
+  /// one data type, the walk's own chunked day-reader and budget),
+  /// extract `spikeHighMs`, and POST the single-day row through
+  /// [DailyBiometricsSync.sendSpikeInputFor].
+  ///
+  /// - CLEAN GATE (DESIGN §8): inherited, not re-invented — it
+  ///   sends only when [hrDayReadClean] passes, the exact per-day
+  ///   gate behind which the capture's walk writes the count.
+  /// - No contention: it first awaits [after] (the trigger's
+  ///   capture run) or else any in-flight capture, so its read
+  ///   never overlaps a capture's reads. If that capture's walk
+  ///   already recorded a clean today input since this call, the
+  ///   read is skipped (the post-capture POST carries it).
+  /// - Failure tolerance / owner discipline: the POST is
+  ///   [DailyBiometricsSync]'s (merge-upsert, refused under owner
+  ///   conflict); a failed run leaves nothing to retry — the next
+  ///   trigger reads and sends again.
+  /// - No biometrics sync wired → no read, no send.
+  ///
+  /// Never throws. True only when an input POST landed.
+  Future<bool> sendTodaySpikeInput({Future<bool>? after}) async {
+    final biometrics = _biometricsSync;
+    if (biometrics == null) return false;
+    try {
+      final startedAtMs = _now().millisecondsSinceEpoch;
+      final waitFor = after ?? _inFlightCapture;
+      if (waitFor != null) {
+        try {
+          await waitFor;
+        } catch (_) {}
+      }
+      final now = _now();
+      final todayStr = _historyDateStr(now);
+      final recordedAt = biometrics.spikeInputs.recordedAtMs(todayStr);
+      if (recordedAt != null && recordedAt >= startedAtMs) return false;
+      final outcome = await _hc.readHrDayChunked(
+        day: DateTime(now.year, now.month, now.day),
+        budget: spikeSummaryDayBudget,
+        clock: _now,
+        windowTimeout: _readTimeout < HealthConnectService.chunkedWindowTimeout
+            ? _readTimeout
+            : HealthConnectService.chunkedWindowTimeout,
+      );
+      if (!hrDayReadClean(outcome)) return false;
+      biometrics.spikeInputs.record(
+          todayStr, extractSpikeHighMs(outcome.value),
+          atMs: _now().millisecondsSinceEpoch);
+      return await biometrics.sendSpikeInputFor(todayStr);
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<bool> _startCapture(
@@ -1574,8 +1641,7 @@ class HealthHistorySync {
           }
           // Clean gate, per day: every window landed (no error,
           // no partial, ledger shows zero missing).
-          final dayClean = _outcomeClean(dayOutcome) &&
-              (dayOutcome.windowsMissing ?? 0) == 0;
+          final dayClean = hrDayReadClean(dayOutcome);
           if (!dayClean) {
             spikeSummaryDaysFailed++;
             spikeWalkFailedDates.add(dateStr);
@@ -1589,6 +1655,16 @@ class HealthHistorySync {
           spikeSummaryDaysClean++;
           spikeSummaryCleanDates.add(dateStr);
           spikeSummarySamplesApplied += dayOutcome.value.length;
+          // S2 (Spikes input send, DESIGN §4.1): the day's
+          // `spikeHighMs` — a FILTER over the samples already in
+          // hand (no new read), behind the clean gate above, keyed
+          // by the walked date. It rides this day's row on the
+          // post-capture biometrics POST; a day with no valid ≥100
+          // reading records absence. The count and summary below
+          // are computed exactly as before.
+          _biometricsSync?.spikeInputs.record(
+              dateStr, extractSpikeHighMs(dayOutcome.value),
+              atMs: _now().millisecondsSinceEpoch);
           final summary =
               computeDailyHrSpikeSummary(dayOutcome.value);
           if (summary != null) {

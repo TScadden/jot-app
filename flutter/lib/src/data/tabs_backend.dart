@@ -2930,14 +2930,23 @@ class TabsBackend {
   /// when the body carries `synced`, it must account for EVERY
   /// row sent (the verified-count pattern from [postDailyScores]
   /// — a 200 that silently skipped rows must not read as synced).
-  Future<bool> postDailyBiometrics(List<DailyBiometrics> days) async {
-    if (days.isEmpty) return true;
+  Future<bool> postDailyBiometrics(List<DailyBiometrics> days) =>
+      postDailyBiometricsRows([for (final d in days) d.toJson()]);
+
+  /// S2 (Spikes input send, Dec 12, 2026) — the same POST over
+  /// pre-built per-day wire rows: [DailyBiometrics.toJson] plus
+  /// the optional `spikeHighMs` field where the caller holds a
+  /// clean input (`spike_input.dart`; the key is omitted, never
+  /// `[]`, on days without one). Same verified-count rule.
+  Future<bool> postDailyBiometricsRows(
+      List<Map<String, dynamic>> rows) async {
+    if (rows.isEmpty) return true;
     final res = await _postJsonMap('/api/sync/daily-biometrics', {
-      'days': days.map((d) => d.toJson()).toList(),
+      'days': rows,
     });
     if (res == null) return false;
     final synced = _asInt(res['synced']);
-    if (synced != null) return synced == days.length;
+    if (synced != null) return synced == rows.length;
     return true;
   }
 
