@@ -647,7 +647,7 @@ class _PatternRowCard extends StatelessWidget {
   );
 }
 
-/// Lead card: "What your hard days have in common".
+/// Lead card: "What showed up more often on your hard days".
 class _HardDaysCard extends StatelessWidget {
   final HardDaysCard card;
 
@@ -672,7 +672,7 @@ class _HardDaysCard extends StatelessWidget {
         const SizedBox(height: 8),
         if (!card.meetsFloor)
           Text(
-            patternHardDaysBelowFloor,
+            patternHardDaysBelowFloor(card.hardDays, card.otherDays),
             style: TextStyle(fontSize: 14, color: NotelColors.textPrimary),
           )
         else ...[
@@ -689,7 +689,14 @@ class _HardDaysCard extends StatelessWidget {
               patternHardDaysNoneShared,
               style: TextStyle(fontSize: 14, color: NotelColors.textPrimary),
             )
-          else
+          else ...[
+            // Juno S1/C12: the ranking basis, cap and per-line day
+            // basis, once, above the listed factors.
+            Text(
+              patternHardDaysListNote,
+              style: TextStyle(fontSize: 12, color: NotelColors.textSecondary),
+            ),
+            const SizedBox(height: 12),
             for (final f in card.factors) ...[
               Text(
                 patternHardDayFactorLine(f),
@@ -709,6 +716,7 @@ class _HardDaysCard extends StatelessWidget {
               ),
               const SizedBox(height: 10),
             ],
+          ],
         ],
       ],
     ),

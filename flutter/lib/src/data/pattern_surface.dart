@@ -19,7 +19,6 @@ library;
 import 'correlation_engine.dart';
 import 'health_data.dart' show HabitDto;
 import 'quick_log_models.dart';
-import 'today_summary.dart' show medTakenFromEntries;
 
 /// Ship marker + snapshot schema id (ACCEPTANCE: anchored to
 /// executed code — every computed snapshot carries it, and the
@@ -36,13 +35,18 @@ const int patternSurfaceLeadCardMaxFactors = 3;
 enum PatternOutcome { feeling, sleep, spikes, symptoms }
 
 /// Declaration order IS the fixed display order of rows.
+///
+/// Juno ruling, Dec 11, 2026 (Patterns surface, C9): medication
+/// factors are withheld from this surface (rows on every tab and the
+/// lead card). There is no medication kind, so a stored blob carrying
+/// one is dropped row by row on read. Any return needs a new Juno
+/// ruling.
 enum PatternFactorKind {
   sleepShort,
   spikeDay,
   flare,
   migraine,
   symptom,
-  medication,
   habit,
 }
 
@@ -312,11 +316,6 @@ PatternSurfaceSnapshot computePatternSurface(
     name: 'Symptoms',
     fallbackId: 1,
   );
-  final medCategoryId = resolveCorrelationCategoryId(
-    inputs.categories,
-    name: 'Medication',
-    fallbackId: 8,
-  );
 
   // Logging days (any Quick Log entry), entries per day, symptom
   // days and per-chip symptom days — all on the energy-day label.
@@ -383,24 +382,6 @@ PatternSurfaceSnapshot computePatternSurface(
         chip,
         (day) => onLoggingDay(day, chipDays[chip]!.contains(day)),
       ),
-    if (medCategoryId != null)
-      for (final name in ({
-        for (final m in inputs.medications)
-          if (m.name.trim().isNotEmpty) m.name.trim(),
-      }.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()))))
-        _Factor(
-          'med:$name',
-          PatternFactorKind.medication,
-          name,
-          (day) => onLoggingDay(
-            day,
-            medTakenFromEntries(
-              medName: name,
-              todayEntries: entriesByDay[day] ?? const [],
-              medicationCategoryId: medCategoryId,
-            ),
-          ),
-        ),
     for (final h in ([
       ...habits,
     ]..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()))))
@@ -514,7 +495,9 @@ HardDaysCard _hardDays(
       oa++;
       if (p) ow++;
     }
-    if (ha < correlationMinPerGroup || oa < correlationMinPerGroup) continue;
+    // Juno ruling, Dec 11, 2026 (S1): every lead-card line meets the
+    // same 5/5/14 floor as every row.
+    if (!meetsCorrelationFloor(ha, oa)) continue;
     // "In common" = more common on hard days than on other days;
     // integer cross-multiplication, no floating share.
     if (hw == 0 || hw * oa <= ow * ha) continue;

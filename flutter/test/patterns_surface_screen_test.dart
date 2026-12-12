@@ -84,11 +84,13 @@ void main() {
       find.text('9 of 11 hard days came after under 6 hours of sleep'),
       findsOneWidget,
     );
-    expect(find.text('12 of 50 other days'), findsOneWidget);
+    // Re-pinned to Juno's Dec 11, 2026 ruled text.
+    expect(find.text('compared with 12 of 50 other days'), findsOneWidget);
+    expect(find.text(patternHardDaysListNote), findsOneWidget);
     expect(
       find.text(
-        'After nights under 6 hours of sleep, your feeling averaged 3.1 '
-        'out of 5 vs 3.8 on other days.',
+        'After nights under 6 hours of sleep, your feeling rating averaged '
+        '3.1 out of 5, compared with 3.8 on other days.',
       ),
       findsOneWidget,
     );
@@ -113,12 +115,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       find.text(
-        'On days you logged Salt tabs, your sleep that night averaged '
-        '7h30m vs 6h40m on other days.',
+        'On days you checked off "Salt tabs", your sleep the night after '
+        'averaged 7h30m, compared with 6h40m after other days.',
       ),
       findsOneWidget,
     );
     expect(find.text(patternHardDaysTitle), findsNothing);
+    // Juno S2: exactly one disclaimer per visible tab view.
+    expect(find.text(correlationSurfaceDisclaimer), findsOneWidget);
 
     await tester.tap(find.text(patternTabSymptoms));
     await tester.pumpAndSettle();
@@ -140,6 +144,7 @@ void main() {
     await tester.tap(find.text(patternTabDailyScore));
     await tester.pumpAndSettle();
     expect(find.text(correlationIntro), findsOneWidget);
+    expect(find.text(correlationSurfaceDisclaimer), findsOneWidget);
   });
 
   testWidgets('lead card below the floor shows its empty copy', (tester) async {
@@ -159,8 +164,40 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.text(patternHardDaysBelowFloor), findsOneWidget);
+    expect(
+      find.text(
+        'Hard days are days you rated your feeling 1 or 2 out of 5. This '
+        'card needs at least 5 hard days and 5 other rated days in the last '
+        '90 days, and 14 rated days in total. Hard days so far: 3. Other '
+        'rated days so far: 20.',
+      ),
+      findsOneWidget,
+    );
     expect(find.textContaining('hard days came after'), findsNothing);
+    expect(find.text(patternHardDaysListNote), findsNothing);
+  });
+
+  testWidgets('lead card at the floor with nothing listed: none-shared line, '
+      'no list note', (tester) async {
+    await tester.pumpWidget(
+      _app(
+        PatternsScreen(
+          records: const [],
+          isUnlimited: true,
+          surfaceSnapshot: _snapshot(
+            hardDays: const HardDaysCard(
+              meetsFloor: true,
+              hardDays: 7,
+              otherDays: 40,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text(patternHardDaysNoneShared), findsOneWidget);
+    expect(find.text(patternHardDaysListNote), findsNothing);
+    expect(find.text(patternHardDaysSubtitle(7, 47)), findsOneWidget);
   });
 
   testWidgets('no snapshot yet: the not-enough-data state', (tester) async {

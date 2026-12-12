@@ -137,26 +137,55 @@ void main() {
       expect(r.meanWithout, 4.0);
       expect(
         patternRowSentence(PatternOutcome.feeling, r),
-        'After nights under 6 hours of sleep, your feeling averaged 2.0 '
-        'out of 5 vs 4.0 on other days.',
+        'After nights under 6 hours of sleep, your feeling rating averaged '
+        '2.0 out of 5, compared with 4.0 on other days.',
       );
       expect(patternRowDaysLine(r), '14 days compared · 5 with, 9 without');
       expect(s.schema, patternSurfaceSchema);
       expect(s.schema, 'patterns_surface_v1');
     });
 
-    test('sleep tab: med factor, compact sleep, skipped dose is absent', () {
+    // Re-pinned for Juno's Dec 11, 2026 ruling: this test used a
+    // medication factor to carry the compact-sleep check; medication
+    // factors are withheld from the surface (C9), so the sleep-row
+    // check now rides a habit and the medication fixture pins the
+    // withholding instead.
+    test('sleep tab: compact sleep, the night after (habit factor)', () {
       final entries = <QuickLogEntry>[];
       final sleep = <int, int>{};
       for (var i = 1; i <= 14; i++) {
         entries.add(_feeling(_day(i), 3));
-        if (i <= 6) entries.add(_dose(_day(i), 'Took Propranolol 10 mg'));
-        if (i == 7) {
-          entries.add(
-            _dose(_day(i), '[Corrected to Skipped] Took Propranolol'),
-          );
-        }
         sleep[i] = i <= 6 ? 450 : 390; // 7h30m vs 6h30m
+      }
+      final habit = HabitDto(
+        id: 'h-walk',
+        title: 'Take a walk',
+        logs: [for (var i = 1; i <= 6; i++) _day(i)],
+        createdAt: DateTime(2026, 9, 1, 8), // day 0
+      );
+      final s = computePatternSurface(
+        _inputs(bio: _sleep(sleep), entries: entries),
+        habits: [habit],
+        computedAtMs: 1,
+      );
+      final r = _row(s, PatternOutcome.sleep, 'habit:h-walk')!;
+      expect(r.nWith, 6);
+      expect(r.nWithout, 8);
+      expect(
+        patternRowSentence(PatternOutcome.sleep, r),
+        'On days you checked off "Take a walk", your sleep the night after '
+        'averaged 7h30m, compared with 6h30m after other days.',
+      );
+    });
+
+    test('medication factors are withheld on every tab and the lead card '
+        '(Juno C9)', () {
+      final entries = <QuickLogEntry>[];
+      final sleep = <int, int>{};
+      for (var i = 1; i <= 20; i++) {
+        entries.add(_feeling(_day(i), i <= 8 ? 1 : 4));
+        if (i <= 8) entries.add(_dose(_day(i), 'Took Propranolol 10 mg'));
+        sleep[i] = i <= 8 ? 450 : 390;
       }
       final s = computePatternSurface(
         _inputs(
@@ -174,14 +203,46 @@ void main() {
         ),
         computedAtMs: 1,
       );
-      final r = _row(s, PatternOutcome.sleep, 'med:Propranolol')!;
-      expect(r.nWith, 6);
-      expect(r.nWithout, 8); // day 7's skip counts as not taken
-      expect(
-        patternRowSentence(PatternOutcome.sleep, r),
-        'On days you logged taking Propranolol, your sleep that night '
-        'averaged 7h30m vs 6h30m on other days.',
-      );
+      expect(s.hardDays.meetsFloor, isTrue);
+      for (final o in PatternOutcome.values) {
+        for (final r in s.rowsFor(o)) {
+          expect(r.factorId.startsWith('med:'), isFalse);
+          expect(patternRowSentence(o, r).contains('Propranolol'), isFalse);
+        }
+      }
+      for (final f in s.hardDays.factors) {
+        expect(f.factorId.startsWith('med:'), isFalse);
+      }
+      // A stored blob from before the ruling: its medication row and
+      // lead-card line are dropped on read, never rendered.
+      final stale = s.toJson();
+      (stale['rows'] as Map)['feeling'] = [
+        {
+          'id': 'med:Propranolol',
+          'kind': 'medication',
+          'name': 'Propranolol',
+          'nWith': 8,
+          'nWithout': 12,
+          'meanWith': 1.0,
+          'meanWithout': 4.0,
+        },
+      ];
+      (stale['hardDays'] as Map)['factors'] = [
+        {
+          'id': 'med:Propranolol',
+          'kind': 'medication',
+          'name': 'Propranolol',
+          'hardWith': 8,
+          'hardAssessable': 8,
+          'otherWith': 0,
+          'otherAssessable': 12,
+        },
+      ];
+      final read = PatternSurfaceSnapshot.fromJson(
+        jsonDecode(jsonEncode(stale)),
+      )!;
+      expect(read.rowsFor(PatternOutcome.feeling), isEmpty);
+      expect(read.hardDays.factors, isEmpty);
     });
 
     test('symptoms tab: incidence counts, never a percent', () {
@@ -205,7 +266,7 @@ void main() {
       expect(
         sentence,
         'On days with a heart-rate spike, symptoms were logged on 4 of 6 '
-        'days vs 1 of 8 other days.',
+        'days, compared with 1 of 8 other days.',
       );
       expect(sentence.contains(correlationBannedCharacter), isFalse);
       // Outcome contamination: symptom chips never factor on Symptoms.
@@ -304,9 +365,34 @@ void main() {
         patternHardDayFactorLine(sleep),
         '5 of 5 hard days came after under 6 hours of sleep',
       );
-      expect(patternHardDayOtherLine(sleep), '0 of 10 other days');
+      expect(
+        patternHardDayOtherLine(sleep),
+        'compared with 0 of 10 other days',
+      );
       // Fatigue is on every day — not something hard days share.
       expect(card.factors.any((f) => f.factorId == 'symptom:Fatigue'), isFalse);
+    });
+
+    test('a line under the 5/5/14 floor is out (Juno S1)', () {
+      // Days 1..16: other days 1..10 (feeling 4), hard days 11..16.
+      // The habit exists from day 6: assessable on 5 other + 6 hard
+      // days = 11 < 14, so it never lists, however lopsided.
+      final entries = [
+        for (var i = 1; i <= 16; i++) _feeling(_day(i), i <= 10 ? 4 : 1),
+      ];
+      final habit = HabitDto(
+        id: 'h-late',
+        title: 'Late habit',
+        logs: [_day(6), for (var i = 11; i <= 16; i++) _day(i)],
+        createdAt: DateTime(2026, 9, 7, 8), // day 6
+      );
+      final card = computePatternSurface(
+        _inputs(entries: entries),
+        habits: [habit],
+        computedAtMs: 1,
+      ).hardDays;
+      expect(card.meetsFloor, isTrue);
+      expect(card.factors.any((f) => f.factorId == 'habit:h-late'), isFalse);
     });
 
     test('below the floor: no factors at all', () {
@@ -422,6 +508,7 @@ void main() {
           lastKind = r.kind.index;
           final sentence = patternRowSentence(o, r);
           expect(sentence.contains('%'), isFalse);
+          expect(r.factorId.startsWith('med:'), isFalse);
           for (final banned in correlationCopyBlocklist) {
             expect(sentence.contains(banned), isFalse);
           }
@@ -446,6 +533,201 @@ void main() {
 
     test('foreign schema is dropped, not half-read', () {
       expect(PatternSurfaceSnapshot.fromJson({'schema': 'v0'}), isNull);
+    });
+  });
+
+  // Juno's binding Patterns surface ruling, Dec 11, 2026
+  // (JUNO-RULING-PATTERNS.md, numbered final string set): every
+  // surface string pinned byte-exact.
+  group('Juno ruling Dec 11, 2026: verbatim copy', () {
+    test('static strings', () {
+      expect(patternTabFeeling, 'Feeling');
+      expect(patternTabSleep, 'Sleep');
+      expect(patternTabSpikes, 'Spikes');
+      expect(patternTabSymptoms, 'Symptoms');
+      expect(patternTabDailyScore, 'Daily Score');
+      expect(
+        patternOutcomeIntro,
+        'Tabs compares days with and without some of the things you track.',
+      );
+      expect(patternNoSnapshotYet, 'Tabs has not compared your days yet.');
+      expect(
+        patternTabEmpty,
+        'Nothing to compare on this tab yet. Each comparison needs at least '
+        '5 days with a thing and 5 days without it, and 14 days in total.',
+      );
+      expect(
+        patternPremiumLocked,
+        'The comparisons on this tab are part of Premium.',
+      );
+      expect(
+        patternHardDaysTitle,
+        'What showed up more often on your hard days',
+      );
+      expect(
+        patternHardDaysListNote,
+        'This card shows up to 3 things, listed by how many hard days each '
+        'was on. Each line counts only the days that thing could be '
+        'counted on.',
+      );
+      expect(
+        patternHardDaysNoneShared,
+        'None of the things Tabs compared showed up more often on your hard '
+        'days than on your other days.',
+      );
+    });
+
+    test('row subjects', () {
+      expect(
+        patternFactorSubject(PatternFactorKind.sleepShort, ''),
+        'After nights under 6 hours of sleep',
+      );
+      expect(
+        patternFactorSubject(PatternFactorKind.spikeDay, ''),
+        'On days with a heart-rate spike',
+      );
+      expect(
+        patternFactorSubject(PatternFactorKind.flare, ''),
+        'On days you logged a flare',
+      );
+      expect(
+        patternFactorSubject(PatternFactorKind.migraine, ''),
+        'On days you logged a migraine',
+      );
+      expect(
+        patternFactorSubject(PatternFactorKind.symptom, 'Headache'),
+        'On days you logged "Headache"',
+      );
+      expect(
+        patternFactorSubject(PatternFactorKind.habit, 'Take a walk'),
+        'On days you checked off "Take a walk"',
+      );
+      // No medication kind exists on this surface (C9).
+      expect(
+        PatternFactorKind.values.map((k) => k.name),
+        ['sleepShort', 'spikeDay', 'flare', 'migraine', 'symptom', 'habit'],
+      );
+    });
+
+    test('row sentences + days line', () {
+      const avg = PatternRow(
+        factorId: 'flare',
+        kind: PatternFactorKind.flare,
+        name: '',
+        nWith: 6,
+        nWithout: 9,
+        meanWith: 2.4,
+        meanWithout: 3.5,
+      );
+      const sleepRow = PatternRow(
+        factorId: 'flare',
+        kind: PatternFactorKind.flare,
+        name: '',
+        nWith: 6,
+        nWithout: 9,
+        meanWith: 352,
+        meanWithout: 450,
+      );
+      const inc = PatternRow(
+        factorId: 'spike_day',
+        kind: PatternFactorKind.spikeDay,
+        name: '',
+        nWith: 6,
+        nWithout: 8,
+        xWith: 4,
+        xWithout: 1,
+      );
+      expect(
+        patternRowSentence(PatternOutcome.feeling, avg),
+        'On days you logged a flare, your feeling rating averaged 2.4 out '
+        'of 5, compared with 3.5 on other days.',
+      );
+      expect(
+        patternRowSentence(PatternOutcome.sleep, sleepRow),
+        'On days you logged a flare, your sleep the night after averaged '
+        '5h52m, compared with 7h30m after other days.',
+      );
+      expect(
+        patternRowSentence(PatternOutcome.spikes, avg),
+        'On days you logged a flare, heart-rate spikes averaged 2.4 a day, '
+        'compared with 3.5 on other days.',
+      );
+      expect(
+        patternRowSentence(PatternOutcome.symptoms, inc),
+        'On days with a heart-rate spike, symptoms were logged on 4 of 6 '
+        'days, compared with 1 of 8 other days.',
+      );
+      expect(patternRowDaysLine(avg), '15 days compared · 6 with, 9 without');
+    });
+
+    test('lead card lines', () {
+      expect(
+        patternHardDaysSubtitle(7, 60),
+        'Hard days are days you rated your feeling 1 or 2 out of 5. You had '
+        '7 in the last 90 days, out of 60 days rated.',
+      );
+      expect(
+        patternHardDaysBelowFloor(3, 20),
+        'Hard days are days you rated your feeling 1 or 2 out of 5. This '
+        'card needs at least 5 hard days and 5 other rated days in the last '
+        '90 days, and 14 rated days in total. Hard days so far: 3. Other '
+        'rated days so far: 20.',
+      );
+      HardDayFactor f(PatternFactorKind kind, String name) => HardDayFactor(
+        factorId: 'x',
+        kind: kind,
+        name: name,
+        hardWith: 5,
+        hardAssessable: 7,
+        otherWith: 2,
+        otherAssessable: 12,
+      );
+      final phrases = {
+        PatternFactorKind.sleepShort: 'came after under 6 hours of sleep',
+        PatternFactorKind.spikeDay: 'had a heart-rate spike',
+        PatternFactorKind.flare: 'had a flare logged',
+        PatternFactorKind.migraine: 'had a migraine logged',
+        PatternFactorKind.symptom: 'had "Nausea" logged',
+        PatternFactorKind.habit: 'had "Take a walk" checked off',
+      };
+      for (final e in phrases.entries) {
+        final name = switch (e.key) {
+          PatternFactorKind.symptom => 'Nausea',
+          PatternFactorKind.habit => 'Take a walk',
+          _ => '',
+        };
+        expect(
+          patternHardDayFactorLine(f(e.key, name)),
+          '5 of 7 hard days ${e.value}',
+        );
+      }
+      expect(
+        patternHardDayOtherLine(f(PatternFactorKind.flare, '')),
+        'compared with 2 of 12 other days',
+      );
+    });
+
+    test('lint: no dash, no percent, no blocklisted phrase', () {
+      final rendered = <String>[
+        ...patternSurfaceStaticStrings,
+        patternHardDaysSubtitle(7, 60),
+        patternHardDaysBelowFloor(3, 20),
+        for (final k in PatternFactorKind.values) patternFactorSubject(k, 'X'),
+      ];
+      for (final t in rendered) {
+        // Dashes of any kind (figure, en, em, horizontal bar, minus,
+        // or a spaced hyphen used as a dash). The hyphen inside the
+        // compound "heart-rate" is not a dash (Juno, Dec 11, 2026).
+        expect(
+          RegExp('[\u2012-\u2015\u2212]| - ').hasMatch(t),
+          isFalse,
+          reason: t,
+        );
+        expect(t.contains(correlationBannedCharacter), isFalse, reason: t);
+        for (final banned in correlationCopyBlocklist) {
+          expect(t.toLowerCase().contains(banned.toLowerCase()), isFalse);
+        }
+      }
     });
   });
 
