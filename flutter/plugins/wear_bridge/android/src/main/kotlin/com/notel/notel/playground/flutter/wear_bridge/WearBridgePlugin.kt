@@ -64,6 +64,10 @@ class WearBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 result.success(id != null && WatchNoteInbox(applicationContext).complete(id))
                 return
             }
+            "sendWatchMessage" -> {
+                sendWatchMessage(call, result)
+                return
+            }
         }
         if (call.method != "putToday") {
             result.notImplemented()
@@ -106,6 +110,33 @@ class WearBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 }
         } catch (_: Exception) {
             result.error(PUT_FAILED, null, null)
+        }
+    }
+
+    /// Watch-initiated refresh (Dec 11, 2026): one MessageClient send
+    /// to a watch node — the ask run's ack on `/tabs/refresh-ack`.
+    /// Arguments: `{nodeId, path, payload}` (payload a UTF-8 string).
+    /// Result: true when Play services accepted the message (the
+    /// WatchNoteDelivery fire-and-observe posture — acceptance only,
+    /// not delivery), false on any failure or malformed argument.
+    /// Never an error result: the Dart caller treats a failed ack
+    /// as no answer, and the watch's next ask tries again.
+    private fun sendWatchMessage(call: MethodCall, result: MethodChannel.Result) {
+        val nodeId = call.argument<String>("nodeId")
+        val path = call.argument<String>("path")
+        val payload = call.argument<String>("payload")
+        if (nodeId.isNullOrEmpty() || path.isNullOrEmpty() || !path.startsWith("/") ||
+            payload == null
+        ) {
+            result.success(false)
+            return
+        }
+        try {
+            Wearable.getMessageClient(applicationContext)
+                .sendMessage(nodeId, path, payload.toByteArray(Charsets.UTF_8))
+                .addOnCompleteListener { task -> result.success(task.isSuccessful) }
+        } catch (_: Exception) {
+            result.success(false)
         }
     }
 }

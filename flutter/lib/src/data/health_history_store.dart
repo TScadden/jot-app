@@ -438,6 +438,17 @@ class DailyBiometrics {
       'over120=$minutesOver120, events=${spikeEvents?.length})';
 }
 
+/// Watch-initiated refresh (Dec 11, 2026) — the diagnostics keys
+/// and the post codes [HealthHistoryStore.recordWatchRefreshOutcome]
+/// writes (the run-outcome and capture codes live beside the ask
+/// run in wear_companion_sync.dart). The post codes live here
+/// because the store itself keys the floor's post entry on them.
+const String watchRefreshDiagnosticsKey = 'watchRefresh';
+const String watchRefreshPostDiagnosticsKey = 'watchRefreshPost';
+const String watchRefreshPostSent = 'sent';
+const String watchRefreshPostFailed = 'failed';
+const String watchRefreshPostNotRun = 'not-run';
+
 /// One metric's last capture outcome, recorded by
 /// [HealthHistoryStore.recordCaptureDiagnostics] (HRV capture
 /// visibility fix). Contents are operational metadata only — the
@@ -484,6 +495,15 @@ class CaptureDiagnostic {
   final int? windowsMissing;
   final int? elapsedMs;
 
+  /// Watch-initiated refresh (Dec 11, 2026) — the `watchRefresh`
+  /// entry's two leg codes beside its run-outcome code
+  /// ([errorCode]): the capture leg's code and the biometrics
+  /// post's code (the post is a NAMED step of the run — DESIGN
+  /// §5 amendment). Codes only, exactly like every other field of
+  /// this record; null on every other entry.
+  final String? captureCode;
+  final String? postCode;
+
   final int atMs; // epoch ms of the capture
 
   const CaptureDiagnostic({
@@ -495,6 +515,8 @@ class CaptureDiagnostic {
     this.windowsLanded,
     this.windowsMissing,
     this.elapsedMs,
+    this.captureCode,
+    this.postCode,
     required this.atMs,
   });
 
@@ -507,6 +529,8 @@ class CaptureDiagnostic {
         if (windowsLanded != null) 'windowsLanded': windowsLanded,
         if (windowsMissing != null) 'windowsMissing': windowsMissing,
         if (elapsedMs != null) 'elapsedMs': elapsedMs,
+        if (captureCode != null) 'capture': captureCode,
+        if (postCode != null) 'post': postCode,
         'atMs': atMs,
       };
 
@@ -529,6 +553,8 @@ class CaptureDiagnostic {
       windowsLanded: asCount(raw['windowsLanded']),
       windowsMissing: asCount(raw['windowsMissing']),
       elapsedMs: asCount(raw['elapsedMs']),
+      captureCode: asCode(raw['capture']),
+      postCode: asCode(raw['post']),
       atMs: at.toInt(),
     );
   }
@@ -544,17 +570,23 @@ class CaptureDiagnostic {
       other.windowsLanded == windowsLanded &&
       other.windowsMissing == windowsMissing &&
       other.elapsedMs == elapsedMs &&
+      other.captureCode == captureCode &&
+      other.postCode == postCode &&
       other.atMs == atMs;
 
   @override
   int get hashCode => Object.hash(errorCode, partialCode, sampleCount,
-      dayCount, windowsTotal, windowsLanded, windowsMissing, elapsedMs, atMs);
+      dayCount, windowsTotal, windowsLanded, windowsMissing, elapsedMs,
+      captureCode, postCode, atMs);
 
   @override
   String toString() => 'CaptureDiagnostic(code=$errorCode, '
       'partial=$partialCode, samples=$sampleCount, days=$dayCount '
       'windows=$windowsLanded/$windowsTotal missing=$windowsMissing '
-      'elapsedMs=$elapsedMs @ $atMs)';
+      'elapsedMs=$elapsedMs'
+      '${captureCode == null ? '' : ' capture=$captureCode'}'
+      '${postCode == null ? '' : ' post=$postCode'}'
+      ' @ $atMs)';
 }
 
 /// Per-day Daily Score metadata (server sync, Oct 28, 2026):
@@ -2110,6 +2142,129 @@ class HealthHistoryStore {
       if (changed) await persist();
     } catch (_) {
       // A diagnostics write must never fail the push it records.
+    }
+  }
+
+  /// Watch-initiated refresh (Dec 11, 2026; DESIGN §2.1 step 5,
+  /// §5 amendment): the ask run's record, under its OWN
+  /// [watchRefreshDiagnosticsKey] entry in the same diagnostics
+  /// map — the `wearPush` precedent: the run-outcome code in the
+  /// entry's code slot, plus the capture leg's code and the
+  /// biometrics post's code ([CaptureDiagnostic.captureCode] /
+  /// [CaptureDiagnostic.postCode]). Codes only — no account
+  /// identifier, no health value.
+  ///
+  /// When the run ISSUED the post ([postCode] is
+  /// [watchRefreshPostSent] or [watchRefreshPostFailed]), the
+  /// post's outcome is additionally kept under
+  /// [watchRefreshPostDiagnosticsKey], stamped [atMs]: that entry
+  /// is the freshness floor's second input (answer-only only when
+  /// the last capture's post is recorded sent — see
+  /// wear_companion_sync.dart `decideWatchRefreshPath`), and it is
+  /// left standing by runs that issue no post (answer-only, or a
+  /// run that answered nothing), so it always names the LAST post
+  /// any ask run issued.
+  ///
+  /// Isolate-global like [recordWearPushOutcome]: the on-disk
+  /// entries are adopted first and the entry with the later atMs
+  /// is kept. Persists only when an entry changed. Never throws.
+  Future<void> recordWatchRefreshOutcome({
+    required String outcomeCode,
+    String? captureCode,
+    String? postCode,
+    required int atMs,
+  }) async {
+    try {
+      await _ensureWarmed();
+      await _adoptWatchRefreshDiskState();
+      var changed = false;
+      void keep(String key, CaptureDiagnostic next) {
+        final held = _captureDiagnostics[key];
+        if (held == null || next.atMs >= held.atMs) {
+          if (held != next) {
+            _captureDiagnostics[key] = next;
+            changed = true;
+          }
+        }
+      }
+
+      keep(
+        watchRefreshDiagnosticsKey,
+        CaptureDiagnostic(
+          errorCode: outcomeCode,
+          captureCode: captureCode,
+          postCode: postCode,
+          atMs: atMs,
+        ),
+      );
+      if (postCode == watchRefreshPostSent ||
+          postCode == watchRefreshPostFailed) {
+        keep(
+          watchRefreshPostDiagnosticsKey,
+          CaptureDiagnostic(errorCode: postCode, atMs: atMs),
+        );
+      }
+      if (changed) await persist();
+    } catch (_) {
+      // A diagnostics write must never fail the run it records.
+    }
+  }
+
+  /// The last biometrics post an ask run issued — its code
+  /// ([watchRefreshPostSent] / [watchRefreshPostFailed]) and when
+  /// it settled — or null when no ask run has issued one. Read
+  /// from memory; [readWatchRefreshLastPost] adopts the disk's
+  /// newer entry first.
+  ({String code, int atMs})? get watchRefreshLastPost {
+    final entry = _captureDiagnostics[watchRefreshPostDiagnosticsKey];
+    final code = entry?.errorCode;
+    if (entry == null || code == null) return null;
+    return (code: code, atMs: entry.atMs);
+  }
+
+  /// [watchRefreshLastPost] after adopting the on-disk entry when
+  /// it is newer (a post recorded by another isolate's store
+  /// instance). Never throws.
+  Future<({String code, int atMs})?> readWatchRefreshLastPost() async {
+    try {
+      await _ensureWarmed();
+      await _adoptWatchRefreshDiskState();
+    } catch (_) {}
+    return watchRefreshLastPost;
+  }
+
+  /// The [_adoptWearPushDiskState] merge, for the two
+  /// watch-refresh entries: a disk entry with a later atMs than
+  /// memory's is adopted. Same owner discipline, bounded, never
+  /// throws.
+  Future<void> _adoptWatchRefreshDiskState() async {
+    try {
+      final raw = await _read(storageKey)
+          .timeout(const Duration(seconds: 2));
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final blobOwner = _normalizeEmail(decoded['ownerEmail']?.toString());
+      if (blobOwner != null &&
+          _ownerEmail != null &&
+          blobOwner != _ownerEmail) {
+        return;
+      }
+      final diag = decoded['lastCaptureDiagnostics'];
+      if (diag is! Map) return;
+      for (final key in const [
+        watchRefreshDiagnosticsKey,
+        watchRefreshPostDiagnosticsKey,
+      ]) {
+        final entry = CaptureDiagnostic.fromJson(diag[key]);
+        if (entry == null) continue;
+        final held = _captureDiagnostics[key];
+        if (held == null || entry.atMs > held.atMs) {
+          _captureDiagnostics[key] = entry;
+        }
+      }
+    } catch (_) {
+      // Best-effort merge; memory stands as it was.
     }
   }
 
