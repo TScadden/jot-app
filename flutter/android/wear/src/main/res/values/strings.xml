@@ -5,9 +5,11 @@
     <string name="no_payload">Open Tabs on your phone</string>
     <string name="note_queued">Saved on your watch. Sends when your phone connects.</string>
     <string name="heart_rate_permission_denied">Permission needed. Allow heart rate in watch Settings.</string>
-    <!-- PROPOSED complication label — pending Juno ruling (Dec 9, 2026). -->
+    <!-- Complication picker strings (Juno ruling, Dec 11, 2026, byte-exact). -->
     <string name="complication_score_label">SCORE</string>
     <string name="complication_score_description">SCORE</string>
+    <string name="complication_score_icon_label">SCORE ICON</string>
+    <string name="complication_score_icon_description">SCORE ICON</string>
     <!-- Signed-in watch (PKG-4): Juno ruling Dec 11, 2026, byte-exact
          (JUNO-RULING.md strings 1-7 and 36-38). The as-of, queued-notes,
          and failed-refresh lines are composed in WatchAsOf.kt, where

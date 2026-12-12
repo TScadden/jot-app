@@ -45,6 +45,29 @@
                 android:name="android.support.wearable.complications.DESCRIPTION"
                 android:value="@string/complication_score_description" />
         </service>
+        <!-- Score icon complication (SHORT_TEXT only: Tabs note glyph + score).
+             UPDATE_PERIOD 0: refreshes are pushed by TodayDataListenerService
+             on payload arrival and WatchSummaryWorker on fetch completion,
+             never polled. -->
+        <service
+            android:name=".ScoreIconComplicationService"
+            android:exported="true"
+            android:icon="@drawable/ic_complication_note"
+            android:label="@string/complication_score_icon_label"
+            android:permission="com.google.android.wearable.permission.BIND_COMPLICATION_PROVIDER">
+            <intent-filter>
+                <action android:name="android.support.wearable.complications.ACTION_COMPLICATION_UPDATE_REQUEST" />
+            </intent-filter>
+            <meta-data
+                android:name="android.support.wearable.complications.SUPPORTED_TYPES"
+                android:value="SHORT_TEXT" />
+            <meta-data
+                android:name="android.support.wearable.complications.UPDATE_PERIOD_SECONDS"
+                android:value="0" />
+            <meta-data
+                android:name="android.support.wearable.complications.DESCRIPTION"
+                android:value="@string/complication_score_icon_description" />
+        </service>
         <!-- On a new /tabs/today payload, request complication updates. -->
         <service android:name=".TodayDataListenerService" android:exported="true">
             <intent-filter>

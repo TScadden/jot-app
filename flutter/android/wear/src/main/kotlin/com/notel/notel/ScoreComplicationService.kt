@@ -1,6 +1,7 @@
 package com.notel.notel
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.wear.watchface.complications.data.ComplicationData
@@ -20,6 +21,44 @@ private val LABELED_SUPPORTED_TYPES = setOf(
     ComplicationType.LONG_TEXT,
     ComplicationType.RANGED_VALUE,
 )
+
+/**
+ * Shared score-text resolution for both complication providers: reads the
+ * persisted server summary when signed in, or the /tabs/today DataItem
+ * when signed out, and delegates to [complicationTextPrecedence].
+ */
+internal fun resolveComplicationScoreText(context: Context): String {
+    val today = LocalDate.now()
+    val signedInNow = EncryptedWatchTokenStore(context).read() != null
+    val summary = if (signedInNow) {
+        PrefsWatchSummaryStore(context).state().summary
+    } else {
+        null
+    }
+    val payload = if (signedInNow) null else readTodayPayload(context)
+    return complicationTextPrecedence(signedInNow, summary, payload, today)
+}
+
+private fun readTodayPayload(context: Context): TodayPayload? = try {
+    val item = Tasks.await(
+        Wearable.getDataClient(context)
+            .getDataItem(Uri.parse("wear:///tabs/today")),
+    )
+    item?.toTodayPayload()
+} catch (_: Exception) {
+    null
+}
+
+internal fun openWatchActivityIntent(context: Context): PendingIntent {
+    val intent = Intent(context, WatchActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+    return PendingIntent.getActivity(
+        context,
+        0,
+        intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+}
 
 /**
  * Pure per-type builder for the labeled SCORE complication.
@@ -96,41 +135,16 @@ class ScoreComplicationService : SuspendingComplicationDataSourceService() {
         // summary is the source; signed out, the DataItem, exactly as
         // shipped. Updates ride fetch completions and DataItem
         // arrivals — still no polling of its own.
-        val today = LocalDate.now()
-        val signedInNow = EncryptedWatchTokenStore(applicationContext).read() != null
-        val summary = if (signedInNow) {
-            PrefsWatchSummaryStore(applicationContext).state().summary
-        } else {
-            null
-        }
-        val payload = if (signedInNow) null else readTodayPayload()
-        val text = complicationTextPrecedence(signedInNow, summary, payload, today)
-        return labeledComplicationData(request.complicationType, text, openAppIntent())
+        val text = resolveComplicationScoreText(applicationContext)
+        return labeledComplicationData(
+            request.complicationType,
+            text,
+            openWatchActivityIntent(this),
+        )
     }
 
     override fun getPreviewData(type: ComplicationType): ComplicationData? =
-        labeledPreviewData(type, openAppIntent())
-
-    private fun readTodayPayload(): TodayPayload? = try {
-        val item = Tasks.await(
-            Wearable.getDataClient(applicationContext)
-                .getDataItem(Uri.parse("wear:///tabs/today")),
-        )
-        item?.toTodayPayload()
-    } catch (_: Exception) {
-        null
-    }
-
-    private fun openAppIntent(): PendingIntent {
-        val intent = Intent(this, WatchActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        return PendingIntent.getActivity(
-            this,
-            0,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-    }
+        labeledPreviewData(type, openWatchActivityIntent(this))
 
     companion object {
         const val COMPLICATION_TITLE = "SCORE"
