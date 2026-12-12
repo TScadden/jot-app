@@ -368,6 +368,9 @@ class _DayHc extends HealthConnectService {
     Duration windowTimeout = HealthConnectService.chunkedWindowTimeout,
     Duration budget = HealthConnectService.chunkedDayBudget,
     DateTime Function()? clock,
+    int? fromMs,
+    int? untilMs,
+    bool runToCompletion = false,
   }) async {
     final key = _ds(day);
     reads.add(key);
