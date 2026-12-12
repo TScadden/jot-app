@@ -13,12 +13,12 @@ import 'package:tabs_lab/src/theme/notel_colors.dart';
 /// per the Dec 9, 2026 free-tier audit (FREE-TIER.md): nine
 /// headline free pillars, included in both tiers (the Free
 /// column carries these and only these — small free items stay
-/// out of this headline-only table), then ten Premium-only
-/// rows: the six Membership grid names (the Health Coach's
+/// out of this headline-only table), then nine Premium-only
+/// rows: the five Membership grid names (the Health Coach's
 /// isUnlimited check, Quick Log's Premium explainer for AI
 /// suggestions, Connect AI's Premium gate, Patterns' numbers
-/// gate, the Medication Timeline's membership lock, and the
-/// clinician report), then the audit's four new Premium finds
+/// gate, and the Medication Timeline's membership lock), then
+/// the audit's four new Premium finds
 /// (Tips and Tricks' membership-gated screen, the fail-closed
 /// weekly report entitlement, automatic Appointment Prep
 /// generation, and creating a data share). Where a feature is
@@ -28,13 +28,7 @@ import 'package:tabs_lab/src/theme/notel_colors.dart';
 /// or act. Included = a drawn check icon; not included = a
 /// drawn dash (a short line), never emoji/text glyphs.
 ///
-/// OPEN FLAG (audit section 5, flag 1) — 'Clinician report':
-/// on the current head, progress_reports_page.dart's
-/// clinicianPremiumCheck is declared and accepted but never
-/// invoked anywhere in lib/, and the clinician one-pager
-/// appears retired as a user-facing artifact. Whether this row
-/// stays is a founder/Juno ruling that has not been made; the
-/// row is kept exactly as shipped until then.
+/// Juno removed the 'Clinician report' row on Dec 11, 2026 because no tier can reach the artifact.
 ///
 /// Display only: the table compares the two tiers. It never
 /// reads the viewer's own entitlement and never claims the
@@ -43,7 +37,7 @@ class TierCompareTable extends StatelessWidget {
   const TierCompareTable({super.key});
 
   /// (label, included in Free, included in Premium): the nine
-  /// both-tiers pillars, then the six Membership grid rows in
+  /// both-tiers pillars, then the five Membership grid rows in
   /// the grid's order, then the audit's four new Premium finds
   /// in audit order.
   static const rows = <(String, bool, bool)>[
@@ -61,7 +55,6 @@ class TierCompareTable extends StatelessWidget {
     ('AI connections', false, true),
     ('Patterns', false, true),
     ('Medication timeline', false, true),
-    ('Clinician report', false, true),
     ('Tips and Tricks', false, true),
     ('Weekly report automation', false, true),
     ('Appointment Prep automation', false, true),

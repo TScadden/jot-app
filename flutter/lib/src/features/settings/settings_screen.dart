@@ -2563,7 +2563,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           ? 'All features unlocked, including every AI tool, Labs, and the developer area.'
           : 'Labs and the developer area are unlocked on this account.',
       MembershipTier.free =>
-        'Premium unlocks every AI tool, Patterns, Medication timeline, and Clinician report.',
+        'Premium unlocks every AI tool, Patterns, and Medication timeline.',
     };
     return Container(
       decoration: NotelGlass.decoration(
