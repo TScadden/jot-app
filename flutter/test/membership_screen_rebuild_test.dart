@@ -108,7 +108,6 @@ const _tileLabels = [
   'AI connections',
   'Patterns',
   'Medication timeline',
-  'Clinician report',
 ];
 
 void main() {
@@ -266,7 +265,7 @@ void main() {
       expect(find.text('ACTIVE'), findsNothing);
       expect(
           find.text('Premium unlocks every AI tool, Patterns, '
-              'Medication timeline, and Clinician report.'),
+              'and Medication timeline.'),
           findsOneWidget);
       expect(find.text('WHAT PREMIUM UNLOCKS'), findsOneWidget);
       // The tiles and their lock marks are replaced by the
