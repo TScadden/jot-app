@@ -503,6 +503,7 @@ class CaptureDiagnostic {
   /// this record; null on every other entry.
   final String? captureCode;
   final String? postCode;
+  final int? captureAtMs;
 
   final int atMs; // epoch ms of the capture
 
@@ -517,6 +518,7 @@ class CaptureDiagnostic {
     this.elapsedMs,
     this.captureCode,
     this.postCode,
+    this.captureAtMs,
     required this.atMs,
   });
 
@@ -531,6 +533,7 @@ class CaptureDiagnostic {
         if (elapsedMs != null) 'elapsedMs': elapsedMs,
         if (captureCode != null) 'capture': captureCode,
         if (postCode != null) 'post': postCode,
+        if (captureAtMs != null) 'captureAtMs': captureAtMs,
         'atMs': atMs,
       };
 
@@ -555,6 +558,7 @@ class CaptureDiagnostic {
       elapsedMs: asCount(raw['elapsedMs']),
       captureCode: asCode(raw['capture']),
       postCode: asCode(raw['post']),
+      captureAtMs: asCount(raw['captureAtMs']),
       atMs: at.toInt(),
     );
   }
@@ -572,12 +576,13 @@ class CaptureDiagnostic {
       other.elapsedMs == elapsedMs &&
       other.captureCode == captureCode &&
       other.postCode == postCode &&
+      other.captureAtMs == captureAtMs &&
       other.atMs == atMs;
 
   @override
   int get hashCode => Object.hash(errorCode, partialCode, sampleCount,
       dayCount, windowsTotal, windowsLanded, windowsMissing, elapsedMs,
-      captureCode, postCode, atMs);
+      captureCode, postCode, captureAtMs, atMs);
 
   @override
   String toString() => 'CaptureDiagnostic(code=$errorCode, '
@@ -2154,16 +2159,8 @@ class HealthHistoryStore {
   /// [CaptureDiagnostic.postCode]). Codes only — no account
   /// identifier, no health value.
   ///
-  /// When the run ISSUED the post ([postCode] is
-  /// [watchRefreshPostSent] or [watchRefreshPostFailed]), the
-  /// post's outcome is additionally kept under
-  /// [watchRefreshPostDiagnosticsKey], stamped [atMs]: that entry
-  /// is the freshness floor's second input (answer-only only when
-  /// the last capture's post is recorded sent — see
-  /// wear_companion_sync.dart `decideWatchRefreshPath`), and it is
-  /// left standing by runs that issue no post (answer-only, or a
-  /// run that answered nothing), so it always names the LAST post
-  /// any ask run issued.
+  /// A repair can also supply the completion stamp of the capture it posted.
+  /// A full capture records its own receipt at the capture boundary.
   ///
   /// Isolate-global like [recordWearPushOutcome]: the on-disk
   /// entries are adopted first and the entry with the later atMs
@@ -2172,6 +2169,7 @@ class HealthHistoryStore {
     required String outcomeCode,
     String? captureCode,
     String? postCode,
+    int? captureAtMs,
     required int atMs,
   }) async {
     try {
@@ -2197,11 +2195,13 @@ class HealthHistoryStore {
           atMs: atMs,
         ),
       );
-      if (postCode == watchRefreshPostSent ||
-          postCode == watchRefreshPostFailed) {
+      if (captureAtMs != null &&
+          (postCode == watchRefreshPostSent ||
+              postCode == watchRefreshPostFailed)) {
         keep(
           watchRefreshPostDiagnosticsKey,
-          CaptureDiagnostic(errorCode: postCode, atMs: atMs),
+          CaptureDiagnostic(
+              errorCode: postCode, atMs: atMs, captureAtMs: captureAtMs),
         );
       }
       if (changed) await persist();
@@ -2210,22 +2210,36 @@ class HealthHistoryStore {
     }
   }
 
-  /// The last biometrics post an ask run issued — its code
-  /// ([watchRefreshPostSent] / [watchRefreshPostFailed]) and when
-  /// it settled — or null when no ask run has issued one. Read
-  /// from memory; [readWatchRefreshLastPost] adopts the disk's
-  /// newer entry first.
-  ({String code, int atMs})? get watchRefreshLastPost {
+  /// Persists the receipt for the exact capture whose tail issued the POST.
+  Future<void> recordCapturePost({
+    required HealthHistoryStoreStamp stamp,
+    required int captureAtMs,
+    required bool sent,
+    required int atMs,
+  }) async {
+    if (!stampIsCurrent(stamp) || _lastCaptureMs != captureAtMs) return;
+    _captureDiagnostics[watchRefreshPostDiagnosticsKey] = CaptureDiagnostic(
+      errorCode: sent ? watchRefreshPostSent : watchRefreshPostFailed,
+      captureAtMs: captureAtMs,
+      atMs: atMs,
+    );
+    await persist();
+  }
+
+  /// The last capture-bound POST receipt. Older entries without a capture
+  /// stamp cannot certify that this capture's POST landed.
+  ({String code, int captureAtMs})? get watchRefreshLastPost {
     final entry = _captureDiagnostics[watchRefreshPostDiagnosticsKey];
     final code = entry?.errorCode;
-    if (entry == null || code == null) return null;
-    return (code: code, atMs: entry.atMs);
+    final captureAtMs = entry?.captureAtMs;
+    if (code == null || captureAtMs == null) return null;
+    return (code: code, captureAtMs: captureAtMs);
   }
 
   /// [watchRefreshLastPost] after adopting the on-disk entry when
   /// it is newer (a post recorded by another isolate's store
   /// instance). Never throws.
-  Future<({String code, int atMs})?> readWatchRefreshLastPost() async {
+  Future<({String code, int captureAtMs})?> readWatchRefreshLastPost() async {
     try {
       await _ensureWarmed();
       await _adoptWatchRefreshDiskState();

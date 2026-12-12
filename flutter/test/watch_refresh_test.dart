@@ -53,7 +53,7 @@ void main() {
         decideWatchRefreshPath(
           lastCaptureMs: ago(const Duration(minutes: 2)),
           lastPostCode: watchRefreshPostSent,
-          lastPostAtMs: ago(const Duration(minutes: 1)),
+          lastPostedCaptureMs: ago(const Duration(minutes: 2)),
           now: now,
         ),
         WatchRefreshPath.answerOnly,
@@ -65,7 +65,7 @@ void main() {
         decideWatchRefreshPath(
           lastCaptureMs: ago(const Duration(minutes: 5)),
           lastPostCode: watchRefreshPostSent,
-          lastPostAtMs: ago(const Duration(minutes: 4)),
+          lastPostedCaptureMs: ago(const Duration(minutes: 4)),
           now: now,
         ),
         WatchRefreshPath.full,
@@ -74,7 +74,7 @@ void main() {
         decideWatchRefreshPath(
           lastCaptureMs: null,
           lastPostCode: null,
-          lastPostAtMs: null,
+          lastPostedCaptureMs: null,
           now: now,
         ),
         WatchRefreshPath.full,
@@ -88,7 +88,7 @@ void main() {
         decideWatchRefreshPath(
           lastCaptureMs: DateTime(2026, 12, 6, 23, 59).millisecondsSinceEpoch,
           lastPostCode: watchRefreshPostSent,
-          lastPostAtMs: midnight.millisecondsSinceEpoch,
+          lastPostedCaptureMs: midnight.millisecondsSinceEpoch,
           now: midnight,
         ),
         WatchRefreshPath.full,
@@ -101,7 +101,7 @@ void main() {
         decideWatchRefreshPath(
           lastCaptureMs: nowMs + 60000,
           lastPostCode: watchRefreshPostSent,
-          lastPostAtMs: nowMs + 60000,
+          lastPostedCaptureMs: nowMs + 60000,
           now: now,
         ),
         WatchRefreshPath.full,
@@ -116,12 +116,13 @@ void main() {
         (null, null),
         (watchRefreshPostFailed, ago(const Duration(minutes: 1))),
         (watchRefreshPostSent, ago(const Duration(minutes: 3))),
+        (watchRefreshPostSent, ago(const Duration(minutes: 1))),
       ]) {
         expect(
           decideWatchRefreshPath(
             lastCaptureMs: capture,
             lastPostCode: post.$1,
-            lastPostAtMs: post.$2,
+            lastPostedCaptureMs: post.$2,
             now: now,
           ),
           WatchRefreshPath.postRepair,
@@ -183,17 +184,39 @@ void main() {
       );
     }
 
-    // The capture seam: a real capture lands its rows and stamps
-    // lastCaptureMs; the fake does the stamp.
-    Future<bool> Function() captureSeam({bool ran = true}) => () async {
-          captureCalls++;
-          if (ran) await history.markCaptured(now.millisecondsSinceEpoch);
-          return ran;
-        };
+    Future<bool> recordFakePost(
+      HealthHistoryStore store,
+      int captureAtMs,
+      Future<bool> Function() post,
+    ) async {
+      final sent = await post();
+      await store.recordCapturePost(
+        stamp: store.ownerStamp,
+        captureAtMs: captureAtMs,
+        sent: sent,
+        atMs: captureAtMs,
+      );
+      return sent;
+    }
 
     Future<bool> Function() postSeam({bool sent = true}) => () async {
           postCalls++;
           return sent;
+        };
+
+    Future<({bool ran, Future<bool>? post})> Function() captureSeam({
+      bool ran = true,
+      bool sent = true,
+      Future<bool> Function()? post,
+    }) => () async {
+          captureCalls++;
+          if (!ran) return (ran: false, post: null);
+          final captureAtMs = now.millisecondsSinceEpoch;
+          await history.markCaptured(captureAtMs);
+          return (
+            ran: true,
+            post: recordFakePost(history, captureAtMs, post ?? postSeam(sent: sent)),
+          );
         };
 
     CaptureDiagnostic? record() =>
@@ -257,13 +280,13 @@ void main() {
         store: store,
         hasBackgroundAccess: () async => true,
         probeChannel: () async => true,
-        runCapture: () async {
-          final pass = capture.captureInBackground();
-          final spikeInput = capture.sendTodaySpikeInput(after: pass);
-          final ran = await pass;
-          await spikeInput;
+        runCaptureWithPost: (skipCapture) async {
+          final result = await DailyScoreBackgroundRunner.captureAndSendSpikeInput(
+            capture,
+            skipCapture: skipCapture,
+          );
           await beforeReturn?.call();
-          return ran;
+          return result;
         },
         scorePastDays: (_) async => 0,
         notifier: _NoopNotifier(),
@@ -302,7 +325,10 @@ void main() {
         );
         final answer = sync().answerWatchRefresh(
           inputData: askFor(),
-          runCapture: () async => (await runner.run()).captureRan,
+          runCapture: () async {
+            final result = await runner.run();
+            return (ran: result.captureRan, post: result.capturePost);
+          },
           postBiometrics: biometrics.syncAfterCapture,
         );
         await enteredPost.future;
@@ -346,7 +372,10 @@ void main() {
       );
       final result = await sync().answerWatchRefresh(
         inputData: askFor(),
-        runCapture: () async => (await runner.run()).captureRan,
+        runCapture: () async {
+          final result = await runner.run();
+          return (ran: result.captureRan, post: result.capturePost);
+        },
         postBiometrics: biometrics.syncAfterCapture,
       );
       expect(await history.readAll(), isEmpty);
@@ -377,14 +406,14 @@ void main() {
       await other.warmFromDisk(currentEmail: email);
       final firstEntered = Completer<void>();
       final finishCapture = Completer<void>();
-      final secondStarted = Completer<void>();
       var clock = now;
-      Future<bool> capture(HealthHistoryStore store) async {
+      Future<({bool ran, Future<bool>? post})> capture(HealthHistoryStore store) async {
         captureCalls++;
         if (!firstEntered.isCompleted) firstEntered.complete();
         await finishCapture.future;
-        await store.markCaptured(clock.millisecondsSinceEpoch);
-        return true;
+        final captureAtMs = clock.millisecondsSinceEpoch;
+        await store.markCaptured(captureAtMs);
+        return (ran: true, post: recordFakePost(store, captureAtMs, postSeam()));
       }
 
       final first = sync(clock: () => clock).answerWatchRefresh(
@@ -396,13 +425,11 @@ void main() {
       final second = sync(
         clock: () => clock,
         store: other,
-        session: _ObserveSessionRead(email, secondStarted),
       ).answerWatchRefresh(
         inputData: askFor(),
         runCapture: () => capture(other),
         postBiometrics: postSeam(),
       );
-      await secondStarted.future;
       await Future<void>.delayed(Duration.zero);
       clock = clock.add(const Duration(minutes: 6));
       finishCapture.complete();
@@ -413,6 +440,94 @@ void main() {
         watchRefreshOutcomeFull,
         watchRefreshOutcomeAnswerOnly,
       ]);
+    });
+
+    test('a watch ask joins the periodic capture and uses its completion stamp',
+        () async {
+      final waitingStore = historyWith();
+      await waitingStore.warmFromDisk(currentEmail: email);
+      final startedCapture = Completer<void>();
+      final releaseCapture = Completer<void>();
+      final startedPost = Completer<void>();
+      final releasePost = Completer<void>();
+      var clock = now;
+      final periodic = composedRunner(
+        biometrics: DailyBiometricsSync.withDeps(
+          store: history,
+          ownerProvider: () async => email,
+          rowPoster: (_) async {
+            postCalls++;
+            startedPost.complete();
+            await releasePost.future;
+            return true;
+          },
+          fetcher: () async => throw StateError('GET unavailable after POST'),
+        ),
+        hc: _CaptureHc(beforeRestingRead: () async {
+          startedCapture.complete();
+          await releaseCapture.future;
+        }),
+        store: history,
+        clock: () => clock,
+      );
+      final periodicRun = periodic.runPeriodic();
+      await startedCapture.future;
+      final useFreshCapture = sync(clock: () => clock, store: waitingStore)
+          .answerWatchRefresh(
+        inputData: askFor(),
+        runCapture: captureSeam(),
+        postBiometrics: postSeam(),
+      );
+      clock = now.add(const Duration(minutes: 6));
+      releaseCapture.complete();
+      await startedPost.future;
+      expect(acks, isEmpty);
+      releasePost.complete();
+      final capture = await periodicRun;
+      expect(capture.captureRan, isTrue);
+      expect(await capture.capturePost, isTrue);
+      expect(history.lastCaptureMs, clock.millisecondsSinceEpoch);
+      final watch = await useFreshCapture;
+      expect(watch.outcome, watchRefreshOutcomeAnswerOnly);
+      expect(captureCalls, 0);
+      expect(postCalls, 1);
+    });
+
+    test('a periodic wake arriving during a full watch run skips its capture',
+        () async {
+      final waitingStore = historyWith();
+      await waitingStore.warmFromDisk(currentEmail: email);
+      final enteredCapture = Completer<void>();
+      final finishCapture = Completer<void>();
+      final watchCapture = captureSeam();
+      final watch = sync().answerWatchRefresh(
+        inputData: askFor(),
+        runCapture: () async {
+          enteredCapture.complete();
+          await finishCapture.future;
+          return watchCapture();
+        },
+        postBiometrics: postSeam(),
+      );
+      await enteredCapture.future;
+      final periodic = DailyScoreBackgroundRunner(
+        store: waitingStore,
+        hasBackgroundAccess: () async => true,
+        probeChannel: () async => true,
+        runCapture: () async {
+          captureCalls++;
+          return true;
+        },
+        now: () => now,
+        scorePastDays: (_) async => 0,
+        notifier: _NoopNotifier(),
+        readSessionEmail: () async => email,
+      ).runPeriodic();
+      finishCapture.complete();
+      expect((await watch).outcome, watchRefreshOutcomeFull);
+      expect((await periodic).captureAttempted, isFalse);
+      expect(captureCalls, 1);
+      expect(postCalls, 1);
     });
 
     group('ask validation', () {
@@ -453,6 +568,7 @@ void main() {
         outcomeCode: watchRefreshOutcomeFull,
         captureCode: watchRefreshCaptureRan,
         postCode: watchRefreshPostSent,
+        captureAtMs: history.lastCaptureMs,
         atMs: now.subtract(const Duration(minutes: 1)).millisecondsSinceEpoch,
       );
       final result = await sync().answerWatchRefresh(
@@ -509,7 +625,7 @@ void main() {
         () async {
       final result = await sync().answerWatchRefresh(
         inputData: askFor(),
-        runCapture: captureSeam(),
+        runCapture: captureSeam(sent: false),
         postBiometrics: postSeam(sent: false),
       );
       expect(captureCalls, 1);
@@ -530,7 +646,7 @@ void main() {
       // out (the post seam failed).
       await sync().answerWatchRefresh(
         inputData: askFor(),
-        runCapture: captureSeam(),
+        runCapture: captureSeam(sent: false),
         postBiometrics: postSeam(sent: false),
       );
       captureCalls = 0;
@@ -607,7 +723,10 @@ void main() {
       expect(result.outcome, watchRefreshOutcomeCaptureFailed);
       final second = await sync().answerWatchRefresh(
         inputData: askFor(),
-        runCapture: captureSeam(),
+        runCapture: captureSeam(post: () async {
+          await Future<void>.delayed(Duration.zero);
+          throw StateError('post');
+        }),
         postBiometrics: () async => throw StateError('post'),
       );
       expect(second.outcome, watchRefreshOutcomeIncompletePost);
@@ -723,22 +842,15 @@ class _FailingRecheck extends SessionStore {
   }
 }
 
-class _ObserveSessionRead extends SessionStore {
-  _ObserveSessionRead(this.email, this.started);
-  final String email;
-  final Completer<void> started;
-
-  @override
-  Future<String?> readEmail() async {
-    if (!started.isCompleted) started.complete();
-    return email;
-  }
-}
-
 class _CaptureHc extends HealthConnectService {
+  _CaptureHc({this.beforeRestingRead});
+  final Future<void> Function()? beforeRestingRead;
+
   @override
-  Future<List<({String date, int bpm})>> readRestingHrHistory(int days) async =>
-      const [];
+  Future<List<({String date, int bpm})>> readRestingHrHistory(int days) async {
+    await beforeRestingRead?.call();
+    return const [];
+  }
 
   @override
   Future<List<({String date, int kcal})>> readCaloriesHistory(int days) async =>

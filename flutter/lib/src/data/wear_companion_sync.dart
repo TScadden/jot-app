@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'daily_biometrics_sync.dart';
+import 'health_capture_claim.dart';
 import 'hc_coverage.dart';
 import 'hc_coverage_store.dart';
 import 'health_history_store.dart';
@@ -107,41 +108,38 @@ enum WatchRefreshPath { full, answerOnly, postRepair }
 /// - [lastCaptureMs]: the history store's last-completed-capture
 ///   stamp (`lastCaptureMs`, persisted in the store blob, readable
 ///   from the background isolate).
-/// - [lastPostCode] / [lastPostAtMs]: the last biometrics post an
-///   ask run issued ([HealthHistoryStore.watchRefreshLastPost]).
+/// - [lastPostCode] / [lastPostedCaptureMs]: the capture-bound
+///   receipt ([HealthHistoryStore.watchRefreshLastPost]).
 ///
 /// FULL unless the capture finished today, not in the future, and
 /// under [watchRefreshFreshnessFloor] ago. Inside the floor,
-/// ANSWER-ONLY only when a post settled SENT at or after that
-/// capture; otherwise POST-REPAIR — the capture computed fresh
-/// data whose post is missing (a capture that ran outside an ask
-/// run records no post here) or failed: the Dec 11 11:30 PM shape,
+/// ANSWER-ONLY only when that capture's post settled SENT;
+/// otherwise POST-REPAIR — the capture computed fresh
+/// data whose post is missing or failed: the Dec 11 11:30 PM shape,
 /// where compute and post came apart.
 WatchRefreshPath decideWatchRefreshPath({
   required int? lastCaptureMs,
   required String? lastPostCode,
-  required int? lastPostAtMs,
+  required int? lastPostedCaptureMs,
   required DateTime now,
 }) {
-  final capture = lastCaptureMs;
-  if (capture == null) return WatchRefreshPath.full;
-  final nowMs = now.millisecondsSinceEpoch;
-  final age = nowMs - capture;
-  if (age < 0 || age >= watchRefreshFreshnessFloor.inMilliseconds) {
+  if (!isWatchRefreshCaptureFresh(lastCaptureMs, now)) {
     return WatchRefreshPath.full;
   }
-  final local = now.toLocal();
-  final captureDay = tabsDayFormat(
-      DateTime.fromMillisecondsSinceEpoch(capture, isUtc: local.isUtc)
-          .toLocal());
-  if (captureDay != tabsDayFormat(local)) return WatchRefreshPath.full;
-  final postAt = lastPostAtMs;
   if (lastPostCode == watchRefreshPostSent &&
-      postAt != null &&
-      postAt >= capture) {
+      lastPostedCaptureMs == lastCaptureMs) {
     return WatchRefreshPath.answerOnly;
   }
   return WatchRefreshPath.postRepair;
+}
+
+bool isWatchRefreshCaptureFresh(int? captureMs, DateTime now) {
+  if (captureMs == null) return false;
+  final age = now.millisecondsSinceEpoch - captureMs;
+  return age >= 0 &&
+      age < watchRefreshFreshnessFloor.inMilliseconds &&
+      tabsDayFormat(DateTime.fromMillisecondsSinceEpoch(captureMs)) ==
+          tabsDayFormat(now.toLocal());
 }
 
 /// A validated ask: the phone-local [date] it asked for and the
@@ -749,14 +747,10 @@ class WearCompanionSync {
   /// 3. FLOOR ([decideWatchRefreshPath]) from the store's
   ///    last-capture stamp and the last recorded post.
   /// 4. FULL: [runCapture] — the existing capture-then-score path
-  ///    (production: the background runner, which calls the
-  ///    capture leg; it never edits it). A capture that did not
+  ///    (production: the background runner). A capture that did not
   ///    run answers nothing ([watchRefreshOutcomeCaptureFailed]).
-  ///    Then THE NAMED POST STEP: [postBiometrics] — production
-  ///    `DailyBiometricsSync.instance.syncAfterCapture()`
-  ///    (single-flight: it joins the post the capture itself
-  ///    fired, never a second POST) — awaited, its bool checked
-  ///    and recorded. A failed post makes the run
+  ///    Then await the exact POST receipt returned by that capture.
+  ///    A failed or absent post makes the run
   ///    [watchRefreshOutcomeIncompletePost], never a plain success.
   ///    ANSWER-ONLY: no capture, no post. POST-REPAIR: the post
   ///    alone, no capture re-run.
@@ -771,18 +765,36 @@ class WearCompanionSync {
   /// surfaces a user-facing error.
   Future<WatchRefreshResult> answerWatchRefresh({
     required Map<String, dynamic>? inputData,
-    required Future<bool> Function() runCapture,
+    required Future<({bool ran, Future<bool>? post})> Function() runCapture,
     Future<bool> Function()? postBiometrics,
   }) async {
-    final post =
-        postBiometrics ?? DailyBiometricsSync.instance.syncAfterCapture;
+    const ignored = WatchRefreshResult(outcome: watchRefreshOutcomeIgnored);
+    if (WatchRefreshAsk.fromInputData(inputData, _now()) == null) return ignored;
+    try {
+      return await withHealthCaptureClaim(() async {
+        final ask = WatchRefreshAsk.fromInputData(inputData, _now());
+        if (ask == null) return ignored;
+        return _answerClaimed(
+          ask,
+          runCapture,
+          postBiometrics ?? DailyBiometricsSync.instance.syncAfterCapture,
+        );
+      });
+    } catch (_) {
+      return const WatchRefreshResult(outcome: watchRefreshOutcomeCaptureFailed);
+    }
+  }
+
+  Future<WatchRefreshResult> _answerClaimed(
+    WatchRefreshAsk ask,
+    Future<({bool ran, Future<bool>? post})> Function() runCapture,
+    Future<bool> Function() repairPost,
+  ) async {
     WatchRefreshResult? result;
     var captureCode = watchRefreshCaptureSkipped;
+    var postCode = watchRefreshPostNotRun;
+    int? repairedCaptureMs;
     try {
-      final ask = WatchRefreshAsk.fromInputData(inputData, _now());
-      if (ask == null) {
-        return const WatchRefreshResult(outcome: watchRefreshOutcomeIgnored);
-      }
       final email = await _currentEmail();
       if (email == null || email.isEmpty) {
         return result =
@@ -798,45 +810,46 @@ class WearCompanionSync {
             const WatchRefreshResult(outcome: wearPushOutcomeNoneOwner);
       }
 
+      await _historyStore.refreshFromDiskIfChanged();
       final lastPost = await _historyStore.readWatchRefreshLastPost();
+      final lastCaptureMs = _historyStore.lastCaptureMs;
       final path = decideWatchRefreshPath(
-        lastCaptureMs: _historyStore.lastCaptureMs,
+        lastCaptureMs: lastCaptureMs,
         lastPostCode: lastPost?.code,
-        lastPostAtMs: lastPost?.atMs,
+        lastPostedCaptureMs: lastPost?.captureAtMs,
         now: _now(),
       );
 
-      var ranCapture = false;
-      var postCode = watchRefreshPostNotRun;
       String outcome;
       switch (path) {
         case WatchRefreshPath.full:
-          bool ran;
-          try {
-            ran = await runCapture();
-          } catch (_) {
-            ran = false;
-          }
-          captureCode = ran ? watchRefreshCaptureRan : watchRefreshCaptureFailed;
-          if (!ran) {
+          captureCode = watchRefreshCaptureFailed;
+          final capture = await runCapture();
+          if (!capture.ran) {
             return result = const WatchRefreshResult(
                 outcome: watchRefreshOutcomeCaptureFailed);
           }
-          ranCapture = true;
-          postCode = await _namedPost(post);
+          captureCode = watchRefreshCaptureRan;
+          postCode = await _namedPost(() async => await capture.post ?? false);
           outcome = postCode == watchRefreshPostSent
               ? watchRefreshOutcomeFull
               : watchRefreshOutcomeIncompletePost;
         case WatchRefreshPath.answerOnly:
           outcome = watchRefreshOutcomeAnswerOnly;
         case WatchRefreshPath.postRepair:
-          postCode = await _namedPost(post);
+          repairedCaptureMs = lastCaptureMs;
+          postCode = await _namedPost(repairPost);
           outcome = postCode == watchRefreshPostSent
               ? watchRefreshOutcomePostRepair
               : watchRefreshOutcomeIncompleteRepair;
       }
 
-      if (await _currentEmail() != email) {
+      final ranCapture = captureCode == watchRefreshCaptureRan;
+      String? currentEmail;
+      try {
+        currentEmail = await _currentEmail();
+      } catch (_) {}
+      if (currentEmail != email) {
         // The session changed under the run: nothing it gathered
         // may land on the watch (the push re-checks too).
         return result = WatchRefreshResult(
@@ -855,9 +868,9 @@ class WearCompanionSync {
       );
     } catch (_) {
       return result = WatchRefreshResult(
-        outcome: captureCode == watchRefreshCaptureRan
-            ? watchRefreshOutcomeIncompletePost
-            : watchRefreshOutcomeCaptureFailed,
+        outcome: watchRefreshOutcomeCaptureFailed,
+        ranCapture: captureCode == watchRefreshCaptureRan,
+        postCode: postCode,
       );
     } finally {
       final recorded = result;
@@ -867,6 +880,7 @@ class WearCompanionSync {
             outcomeCode: recorded.outcome,
             captureCode: captureCode,
             postCode: recorded.postCode,
+            captureAtMs: repairedCaptureMs,
             atMs: _now().millisecondsSinceEpoch,
           );
         } catch (_) {

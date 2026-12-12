@@ -5,6 +5,8 @@ import com.google.android.gms.wearable.WearableListenerService
 import dev.fluttercommunity.workmanager.WorkManagerWrapper
 import dev.fluttercommunity.workmanager.pigeon.ExistingWorkPolicy
 import dev.fluttercommunity.workmanager.pigeon.OneOffTaskRequest
+import java.time.Instant
+import java.time.ZoneId
 import java.util.UUID
 import org.json.JSONObject
 
@@ -55,21 +57,38 @@ class WatchRefreshListener : WearableListenerService() {
     companion object {
         const val ASK_PATH = "/tabs/refresh-today"
         const val TASK_NAME = "watchRefreshToday"
+        private const val MAX_ASK_AGE_MS = 5 * 60_000L
+        private const val MAX_FUTURE_SKEW_MS = 60_000L
 
         /**
          * The ask payload `{v, date, requestedAtMs}` mapped to the
          * binding's String input data (`version`, `date`,
-         * `sourceNodeId`). An unparseable payload enqueues nothing; the
-         * semantic checks (version 1, date == phone-local today) are the
-         * Dart run's, so a stale ask still costs no capture.
+         * `sourceNodeId`). Validate the wire request at receipt. Dart
+         * rechecks the mapped fields when the worker actually runs.
          */
-        internal fun askInputData(data: ByteArray, sourceNodeId: String?): Map<String?, Any?>? {
+        internal fun askInputData(
+            data: ByteArray,
+            sourceNodeId: String?,
+            now: Instant = Instant.now(),
+            zone: ZoneId = ZoneId.systemDefault(),
+        ): Map<String?, Any?>? {
             if (sourceNodeId.isNullOrEmpty()) return null
             return runCatching {
                 val json = JSONObject(data.decodeToString())
+                val version = json.opt("v")
+                if (version !is Int || version != 1) return null
+                val date = json.opt("date")
+                if (date !is String || date != now.atZone(zone).toLocalDate().toString()) return null
+                val timestamp = json.opt("requestedAtMs")
+                if (timestamp !is Int && timestamp !is Long) return null
+                val requestedAtMs = (timestamp as Number).toLong()
+                val nowMs = now.toEpochMilli()
+                if (requestedAtMs !in (nowMs - MAX_ASK_AGE_MS)..(nowMs + MAX_FUTURE_SKEW_MS)) {
+                    return null
+                }
                 mapOf<String?, Any?>(
-                    "version" to json.get("v").toString(),
-                    "date" to json.getString("date"),
+                    "version" to version.toString(),
+                    "date" to date,
                     "sourceNodeId" to sourceNodeId,
                 )
             }.getOrNull()

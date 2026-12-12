@@ -199,6 +199,7 @@ fun computeEnrichmentFromRecords(
 class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware {
 
     companion object {
+        private val captureClaims = HealthCaptureClaims()
         const val HC_CHANNEL = "com.notel.notel.playground.flutter/health_connect"
         const val HC_PROVIDER_PACKAGE = "com.google.android.apps.healthdata"
         // Must stay in sync with DailyScoreBackgroundScheduler.uniqueName
@@ -321,6 +322,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         // Named cancellation semantics: detached-from-engine ⇒ the
         // engine scope is cancelled and every in-flight read with it.
         engineScope.cancel()
+        captureClaims.detach(this)
         releasePendingPermissionResult()
     }
 
@@ -367,6 +369,11 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "acquireHealthCaptureClaim" -> captureClaims.acquire(this) { result.success(it) }
+            "releaseHealthCaptureClaim" -> {
+                (call.arguments as? Number)?.let { captureClaims.release(this, it.toLong()) }
+                result.success(null)
+            }
             // Refresh keep-alive (Oct 20, 2026): foreground-service
             // keep-alive for a manual Daily Score refresh + its
             // notification-tap seam. See RefreshKeepAliveService.

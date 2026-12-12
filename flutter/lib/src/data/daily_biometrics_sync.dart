@@ -223,6 +223,7 @@ class DailyBiometricsSync {
   }
 
   Future<bool> _run() async {
+    var sent = false;
     try {
       final gate = await _ownerGate();
       if (gate == null) return false;
@@ -247,18 +248,19 @@ class DailyBiometricsSync {
         if (!ok) return false;
         if (_sendsInputs) spikeInputs.releaseSent(inputs);
       }
+      sent = rows.isNotEmpty;
 
       // The session may have changed while the POST was in
       // flight: refuse to merge under a different owner than the
       // one the run started with.
       final ownerNow = await _resolveOwner();
       if (owner != null && ownerNow != null && ownerNow != owner) {
-        return true; // the POST landed; only the merge is refused
+        return sent;
       }
       if (ownerNow != null &&
           storeOwner != null &&
           ownerNow != storeOwner) {
-        return true;
+        return sent;
       }
 
       // GET + fill-only merge: server rows populate fields the
@@ -268,10 +270,9 @@ class DailyBiometricsSync {
       if (serverRows.isNotEmpty) {
         await store.mergeFillGaps(serverRows);
       }
-      return true;
     } catch (_) {
-      // Sync must never break a capture or a screen.
-      return false;
+      // A read or merge failure cannot undo a settled POST.
     }
+    return sent;
   }
 }
