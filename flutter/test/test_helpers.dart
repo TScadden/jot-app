@@ -47,6 +47,42 @@ void mockHealthConnectUnavailable() {
   });
 }
 
+/// CI regressions fix (Dec 10, 2026) — the Heart availability probe
+/// harness for shell tests. Owner-gate revision (Dec 9, 2026) skips
+/// HeartScreen's no-account cache warm, so a MainShell mounted with no
+/// email now reaches `probeAvailability()` (bounded at
+/// [HealthConnectService.readTimeout]) where it used to park forever
+/// on that warm's storage read. The probe's first await is the
+/// persisted-grant read on the secure-storage channel, which never
+/// answers under the fake clock, so the probe's 30 s bound was left
+/// pending at teardown.
+///
+/// Answers ONLY that read (`hc_granted_permissions`, the service's
+/// persisted-grant key) with "nothing stored". Every other message on
+/// the channel passes through to the unmocked platform messenger
+/// exactly as before, so no other store in the tree (Home's history,
+/// capture, and session reads) gets further than it did. Pair with
+/// [mockHealthConnectUnavailable] so the probe's bridge call fails
+/// fast too. Call from setUp; unregisters on tearDown.
+void mockHcPersistedGrantUnset() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channelName = 'plugins.it_nomads.com/flutter_secure_storage';
+  const codec = StandardMethodCodec();
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMessageHandler(channelName, (message) {
+    final call = codec.decodeMethodCall(message);
+    final args = call.arguments;
+    if (call.method == 'read' &&
+        args is Map &&
+        args['key'] == 'hc_granted_permissions') {
+      return Future<ByteData?>.value(codec.encodeSuccessEnvelope(null));
+    }
+    return messenger.delegate.send(channelName, message);
+  });
+  addTearDown(() => messenger.setMockMessageHandler(channelName, null));
+}
+
 /// HC Grant Hardening — builds the availability snapshot a screen
 /// or repository load would have probed, for tests that used to
 /// pass a bare connected flag. [granted] defaults to the full

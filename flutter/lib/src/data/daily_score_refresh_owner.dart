@@ -124,6 +124,9 @@ class DailyScoreRefreshOwner {
     DailyScoreRefresher(store: HealthHistoryStore.instance),
   );
 
+  /// App-level callback for a successful refresh in the current session.
+  VoidCallback? onRefreshed;
+
   /// Production-shaped construction over an explicit refresher
   /// (a screen's injected store seam flows through here).
   factory DailyScoreRefreshOwner({
@@ -312,6 +315,9 @@ class DailyScoreRefreshOwner {
           _pendingKeepAliveFailures.add(date);
           _notify();
         });
+      }
+      if (outcome.status == DailyScoreRefreshStatus.refreshed) {
+        onRefreshed?.call();
       }
     }
     _notify();

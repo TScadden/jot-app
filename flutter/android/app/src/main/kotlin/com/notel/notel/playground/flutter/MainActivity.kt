@@ -689,6 +689,8 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, WearBridge.CHANNEL)
+            .setMethodCallHandler(WearBridge(applicationContext))
         // The Health Connect channel (HC_CHANNEL) is NOT wired here:
         // it is registered by HealthConnectBridgePlugin, a local
         // FlutterPlugin, so the generated registrant installs it on

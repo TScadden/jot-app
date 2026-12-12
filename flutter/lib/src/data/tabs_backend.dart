@@ -13,6 +13,7 @@ import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/medication_change_events.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
+import 'package:tabs_lab/src/data/sleep_prior_source.dart';
 import 'package:tabs_lab/src/data/streak_engine.dart';
 
 /// Round 13 — authenticated reads against the Tabs backend.
@@ -833,12 +834,16 @@ class TabsBackend {
   /// uncached as before, wrapped in a throwaway entry whose memo
   /// dies with the call.
   Future<_SyncPullCacheEntry?> _fetchSyncPullEntry() async {
+    // Captured BEFORE any await: a sign-out (SessionStore.clear)
+    // anywhere in this fetch bumps it and voids the age record.
+    final priorGeneration = sleepPriorGeneration;
     final key = await _sessionKey();
     if (key != null) {
       final entry = _syncPullCacheBySession[key];
       if (entry != null &&
           entry.epoch == _pullMutationEpoch &&
           DateTime.now().difference(entry.at) < syncPullTtl) {
+        _recordSleepPrior(entry.body, key, priorGeneration);
         return entry;
       }
     }
@@ -849,8 +854,27 @@ class TabsBackend {
         body: body, at: DateTime.now(), epoch: result.fetchEpoch);
     if (key != null) {
       _syncPullCacheBySession[key] = entry;
+      // A pull in flight across a sign-out (or account switch)
+      // must not record the previous account's age: the generation
+      // captured above no longer matches, so the record no-ops.
+      _recordSleepPrior(body, key, priorGeneration);
     }
     return entry;
+  }
+
+  /// Score-prior reconciliation (Dec 7, 2026): every served sync
+  /// pull records the profile's age for the Daily Score's Sleep
+  /// Need v2 prior (sleep_prior_source.dart). This is the one
+  /// choke point every profile reader passes — fetchProfile, the
+  /// Settings parse, and the direct body readers alike. Only for
+  /// a signed-in session ([key] carries a token).
+  static void _recordSleepPrior(
+      Map<String, dynamic> body, (String, String?) key, int generation) {
+    if (key.$2 == null) return;
+    final profile = body['profile'];
+    if (profile is Map<String, dynamic>) {
+      recordSleepPriorProfile(profile, generation: generation);
+    }
   }
 
   /// Round 18 — `profile` object from the sync pull. Null on any failure.
@@ -1217,11 +1241,16 @@ class TabsBackend {
 
   /// Sharer revokes a pending or accepted share via
   /// `POST /api/data-shares/:id/revoke`. True on HTTP 200.
-  /// NOTE: the server also exposes a recipient-side remove
-  /// endpoint, but it has NO signed UI copy (Juno flag 8) — it is
-  /// deliberately NOT wrapped here and must not be surfaced.
   Future<bool> revokeDataShare(String id) =>
       _postJson('/api/data-shares/${Uri.encodeComponent(id)}/revoke',
+          const {});
+
+  /// Recipient ends an ACCEPTED incoming share from their side via
+  /// `POST /api/data-shares/:id/remove` (sharing-audit-fixes (a)).
+  /// The server stores 'revoked' and the sharer can re-request
+  /// later. True on HTTP 200.
+  Future<bool> removeIncomingDataShare(String id) =>
+      _postJson('/api/data-shares/${Uri.encodeComponent(id)}/remove',
           const {});
 
   /// Sharer edits an accepted share's categories via
@@ -3415,8 +3444,11 @@ class TabsBackend {
   }
 }
 
-/// The 8 shareable category keys, in Juno's signed order
-/// (build-mcp-sharing/JUNO-COPY.md §a2). Stable server strings
+/// The 14 shareable category keys (taxonomy v2, Shared Home
+/// package, Dec 6, 2026), in Juno's signed order (the original 8
+/// from build-mcp-sharing/JUNO-COPY.md §a2 keep their relative
+/// order; the v2 entries slot into taxonomy position per
+/// build-shared-home/JUNO-RULING.md). Stable server strings
 /// (jot-server `CATEGORY_KEYS`); the server re-sorts any payload
 /// into this order, and the app renders category lists in this
 /// order too (Juno's {categories} slot rule).
@@ -3425,10 +3457,16 @@ const List<String> dataShareCategoryKeys = [
   'sleep',
   'daily_scores',
   'heart_rate_spikes',
+  'resting_heart_rate',
+  'hrv',
+  'blood_pressure',
+  'water',
+  'habits',
   'streak',
   'badges_and_gems',
   'log_entries',
   'summaries',
+  'reports',
 ];
 
 /// Friend data sharing — one grant row from

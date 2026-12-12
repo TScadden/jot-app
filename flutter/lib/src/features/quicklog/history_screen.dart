@@ -23,6 +23,7 @@ import 'package:tabs_lab/src/features/home/good_day_logging.dart'
 import 'package:tabs_lab/src/features/home/intake_logging.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 // ── Round 42 — entry editing (pure helpers, ports of native
 // `EntryDetailViewModel` in EntryDetailScreen.kt) ────────────────────
@@ -599,7 +600,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   Future<void> _repeatLastEntry() async {
     if (_entries.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No entries yet to repeat.')),
+        const SnackBar(duration: kAppSnackBarDuration, content: Text('No entries yet to repeat.')),
       );
       return;
     }
@@ -621,6 +622,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
+          duration: kAppSnackBarDuration,
           content: Text("Couldn't repeat that entry — try again."),
         ),
       );
@@ -640,6 +642,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     if (!staged) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
+          duration: kAppSnackBarDuration,
           content: Text("Couldn't repeat that entry — try again."),
         ),
       );
@@ -652,7 +655,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     // as the Quick Log save path.
     _syncHomeEntryCount(today);
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Last entry repeated · $today today')),
+      SnackBar(duration: kAppSnackBarDuration, content: Text('Last entry repeated · $today today')),
     );
     unawaited(_flushOutboxThenRevalidate());
   }
@@ -690,6 +693,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
+        duration: kAppSnackBarDuration,
+        persist: false,
         content: const Text('Entry removed'),
         action: SnackBarAction(
           label: 'Undo',
@@ -740,6 +745,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     if (!restoredOk) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
+          duration: kAppSnackBarDuration,
           content: Text("Couldn't undo that delete — try again."),
         ),
       );
@@ -767,6 +773,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       if (!runRestored) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
+            duration: kAppSnackBarDuration,
             content: Text("Couldn't undo that delete — try again."),
           ),
         );
@@ -871,6 +878,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
+            duration: kAppSnackBarDuration,
             content: Text("Couldn't delete that entry — try again."),
           ),
         );
@@ -902,6 +910,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
           if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
+              duration: kAppSnackBarDuration,
               content: Text("Couldn't delete that entry — try again."),
             ),
           );
@@ -959,6 +968,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         });
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
+            duration: kAppSnackBarDuration,
             content: Text("Couldn't delete that entry — try again."),
           ),
         );

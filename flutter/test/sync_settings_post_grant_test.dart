@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart' show HrSample;
 import 'package:tabs_lab/src/data/health_history_store.dart';
@@ -56,6 +57,12 @@ HealthHistoryStore _fakeStore() {
   final store = HealthHistoryStore.testInstance();
   store.debugSetStore(read: fake.read, write: fake.write, delete: fake.delete);
   return store;
+}
+
+HcCoverageStore _fakeCoverage() {
+  final disk = _FakeStore();
+  return HcCoverageStore.testInstance()
+    ..debugSetStore(read: disk.read, write: disk.write, delete: disk.delete);
 }
 
 /// Capture HC fake driven at the outcome layer: every leg's
@@ -145,7 +152,12 @@ void _failAllLegs(_OutcomeHc hc) {
 
 HealthHistorySync _sync(_OutcomeHc hc, HealthHistoryStore store,
         {DateTime Function()? now}) =>
-    HealthHistorySync.withDeps(hc: hc, store: store, now: now);
+    HealthHistorySync.withDeps(
+      hc: hc,
+      store: store,
+      now: now,
+      coverageStore: _fakeCoverage(),
+    );
 
 // ── Connections fake (grant flow) ─────────────────────────────
 
@@ -520,8 +532,11 @@ void main() {
         ..restingHrGate = Completer<void>()
         ..restingHrOutcome = HcReadOutcome(
             value: const [(date: '2026-11-23', bpm: 61)]);
-      HealthHistorySync.instance
-          .debugSetDeps(hc: captureHc, store: store);
+      HealthHistorySync.instance.debugSetDeps(
+        hc: captureHc,
+        store: store,
+        coverageStore: _fakeCoverage(),
+      );
 
       final service =
           _GrantHc(grantResult: HealthConnectService.requiredPermissions);

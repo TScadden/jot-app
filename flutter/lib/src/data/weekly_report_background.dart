@@ -129,7 +129,7 @@ class WeeklyReportBackgroundRunner {
           profileLoader: () => loadWeeklyProfileFromPull(backend),
           recordsLoader: store.readAll,
           savePdf: defaultWeeklySavePdf,
-          saveToDownloads: defaultWeeklySaveToDownloads,
+          saveToDownloads: platformWeeklySaveToDownloads,
           fallbackCategories: (all) => all,
           pdfThemeLoader: () => loadSavedReportPdfTheme(null, backend),
         );

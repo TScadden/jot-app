@@ -346,6 +346,19 @@ class _NavDockSolidState extends State<NavDockSolid>
                       // in the bar, level with the capsule.
                       Positioned.fill(
                         child: Row(
+                          // Tap Targets package (Dec 6, 2026): the
+                          // cells stretch to the bar's full height
+                          // so each cell's InkWell hit rect is the
+                          // full slot x the full 58dp bar — with the
+                          // default center cross axis the InkWell
+                          // shrink-wrapped its content (37.5dp with
+                          // labels, 20dp icon-only) and taps near
+                          // the bar's top/bottom edges inside a
+                          // slot missed entirely. The FittedBox
+                          // content stays centered; nothing visual
+                          // moves — only the hit rect (and the
+                          // press ripple that follows it) grows.
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             _SolidDockCell(
                               icon: Icons.home,

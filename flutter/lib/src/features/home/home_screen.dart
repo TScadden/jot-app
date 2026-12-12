@@ -35,6 +35,7 @@ import 'package:tabs_lab/src/data/streak_store.dart';
 import 'package:tabs_lab/src/data/summary_completeness.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
+import 'package:tabs_lab/src/data/water_store.dart';
 import 'package:tabs_lab/src/features/home/friend_streak_goes_up_presenter.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_entry_screen.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_models.dart';
@@ -589,42 +590,52 @@ class _HomeScreenState extends State<HomeScreen>
     await startChain();
   }
 
-  /// The background half of [_loadDailyScore]: the snapshot →
-  /// compute → re-read chain exactly as this load always ran it,
-  /// repainting through [paintFrom] when it lands.
+  /// Repaints once the scalar phase lands. The full-capture continuation
+  /// retains the snapshot-first ordering for write-once score computation.
   Future<void> _refreshDailyScoreChain({
     required HealthHistoryStore store,
     required String today,
     required void Function(Map<String, DailyBiometrics>) paintFrom,
   }) async {
-    try {
-      // SNAPSHOT-FIRST (founder amendment, Oct 20, 2026; TODAY
-      // RULE in daily_score.dart): before computing anything,
-      // await a Health Connect capture — the snapshot — so a new
-      // score is never computed from stale store state when
-      // fresher data is obtainable. The capture stays under its
-      // normal rules (NON-forced, 6h throttle; only the score
-      // refresh button forces one): when it is throttled or
-      // skipped, this load scores from the store exactly as the
-      // last completed capture left it. The capture's own
-      // post-capture engine run is the only automatic run that
-      // may score today, and only when today is complete.
-      final snapshot = widget.dailyScoreSnapshotCapture ??
-          HealthHistorySync.withDeps(store: store, scoreSync: _scoreSync)
-              .capture;
-      await snapshot(force: false);
-      // Home's OWN compute run is still cut off BEFORE today — it
-      // backfills past days (day-boundary fallback) but never
-      // scores today itself.
-      await DailyScoreEngine(store: store, scoreSync: _scoreSync)
-          .computeMissingScores(beforeDate: today);
+    Future<void> repaint() async {
       final all = await store.readAll();
-      if (!mounted) return;
-      paintFrom(all);
-    } catch (_) {
-      // The circle keeps whatever is painted (the stored score,
-      // or its building state) — never a fake number.
+      if (mounted) paintFrom(all);
     }
+
+    Future<void> finish(Future<bool> snapshot,
+        {Future<void>? scalarPaint}) async {
+      try {
+        await snapshot;
+        // Home backfills past days only. The capture's post-walk
+        // engine run is the only automatic path that can score today.
+        await DailyScoreEngine(store: store, scoreSync: _scoreSync)
+            .computeMissingScores(beforeDate: today);
+        await scalarPaint;
+        await repaint();
+      } catch (_) {
+        // The circle keeps its last painted state.
+      }
+    }
+
+    final injectedCapture = widget.dailyScoreSnapshotCapture;
+    if (injectedCapture != null) {
+      await finish(Future.sync(() => injectedCapture(force: false)));
+      return;
+    }
+
+    final capture =
+        HealthHistorySync.withDeps(store: store, scoreSync: _scoreSync)
+            .captureForScoreRepaint();
+    final scalarPaint = capture.scalarLegs.then((landed) async {
+      if (!landed) return;
+      try {
+        await repaint();
+      } catch (_) {
+        // The full-capture continuation can still repaint.
+      }
+    });
+    unawaited(finish(capture.complete, scalarPaint: scalarPaint));
+    await scalarPaint;
   }
 
   Future<void> _openDailyScore() async {
@@ -1360,6 +1371,42 @@ class _HomeScreenState extends State<HomeScreen>
     // and swaps in silently when it differs.
     final cached = HomeDataCache.instance.snapshot;
     if (cached.vitalsLoaded) _vitals = cached.vitals;
+    // PACKAGE VITALS (Dec 9, 2026) — first-open-of-the-day seed:
+    // HomeDataCache vitals are date-bound, so the day's first open
+    // painted "--" for sleep until the live read landed. Last
+    // night's sleep is settled data the history store already
+    // holds; seed the pill from it (memory-only peek, no disk, no
+    // Health Connect). The live load replaces the seed when it
+    // lands. The zero rule applies (0 = failed read, never seed).
+    if (_vitals?.sleepMinutes == null) {
+      final store = widget.healthHistoryStore ?? HealthHistoryStore.instance;
+      // Owner gate (VERA-VITALS revision): the seed serves
+      // only the session's own rows — a store bound to a
+      // different account (or to any account, when this
+      // session's account is unknown) never seeds this
+      // screen. The restore claims the store for the session
+      // account before the shell mounts; this gate is the
+      // display-side half of that discipline.
+      final storeOwner = store.ownerEmail;
+      final sessionEmail = widget.email?.trim().toLowerCase();
+      final seedAllowed = storeOwner == null || storeOwner == sessionEmail;
+      final now = DateTime.now();
+      String two(int v) => v.toString().padLeft(2, '0');
+      final stored = seedAllowed
+          ? store
+              .peekDay('${now.year}-${two(now.month)}-${two(now.day)}')
+              ?.sleepMinutes
+          : null;
+      if (stored != null && stored > 0) {
+        _vitals = TodayVitals(
+          heartRate: _vitals?.heartRate,
+          activeCalories: _vitals?.activeCalories,
+          sleepMinutes: stored,
+          logCountToday: _vitals?.logCountToday ?? 0,
+          coreReadWedged: _vitals?.coreReadWedged ?? false,
+        );
+      }
+    }
     if (cached.streakLoaded) {
       _currentStreak = cached.currentStreak;
       _bestStreak = cached.bestStreak;
@@ -1579,13 +1626,17 @@ class _HomeScreenState extends State<HomeScreen>
       _deriveIntakeState(entries);
       if (presets.seedLabelPending &&
           _intakeCategoryId != null &&
-          _intakeTotals != null) {
+          _intakeTotals != null &&
+          WaterStore.instance.featureEnabled) {
         // Vera C3 — R4: the seed label renders at the seed's FIRST
         // PRESENTATION, which is only proven now: the pull landed,
-        // Hydration resolved, and the derivation succeeded, so the
-        // card below actually presents the seeds. The stored flag
-        // flips only here, so it never renders again — and a first
-        // load that missed above leaves it pending, unconsumed.
+        // Hydration resolved, the derivation succeeded, AND a water
+        // goal is in effect (the Dec 6, 2026 Home gate — without a
+        // goal the card does not present, so the label must not be
+        // consumed), so the card below actually presents the seeds.
+        // The stored flag flips only here, so it never renders
+        // again — and a first load that missed above leaves it
+        // pending, unconsumed.
         _intakeSeedLabelVisible = true;
         unawaited(_intakeSettings.markSeedLabelShown());
       }
@@ -2607,6 +2658,23 @@ class _HomeScreenState extends State<HomeScreen>
     // this future, the counters load, the feeling load, and the
     // vitals log-count all share ONE network request.
     final streakFuture = _healthRepo.loadStreak();
+    // Streak open-paint fix (Dec 6, 2026): the app-open settlement
+    // starts off THIS pull's landing — not at this load's tail,
+    // where it used to sit behind the Health Connect probe +
+    // vitals awaits below. That sequencing starved the settled
+    // write (the pill flame's lit flag is written on a plain open
+    // ONLY by the settlement) for the whole length of any HC
+    // stall: the founder's open showed the cached counters with
+    // the flame grey until he navigated to the streak screen —
+    // whose tap path starts this same settle directly — and back.
+    // The settle runs its own gated record pull and is fail-soft
+    // end to end; the terminal block below still reads the pull
+    // for the provisional apply, and its _streakSettleLanded
+    // guards arbitrate the two writers in either landing order.
+    unawaited(streakFuture.then((_) {
+      _streakSettle = _settleStreakWithEngine();
+      unawaited(_streakSettle!);
+    }));
     final hc = _healthRepo.hc;
     // Round 23 — track the full status enum, not just connected/not.
     // Phase 2 PR-2 — the status now comes from ONE
@@ -2649,7 +2717,10 @@ class _HomeScreenState extends State<HomeScreen>
     // off this same snapshot (no second probe, no global
     // verdict): a missing or wedged permission degrades only its
     // own type in the strip.
-    final vitals = await _healthRepo.loadTodayVitals(snapshot: snapshot);
+    // VERA-OWNERATOMIC V2 — the session account owner-qualifies
+    // the repository's history-store sleep fallback.
+    final vitals = await _healthRepo.loadTodayVitals(
+        snapshot: snapshot, sessionEmail: widget.email);
     // §3.2 — Home's wedged state: the snapshot's stale-wedged
     // probe evidence, or this load's own core-read wedge
     // evidence.
@@ -2700,11 +2771,12 @@ class _HomeScreenState extends State<HomeScreen>
     // engine is NEVER awaited here: its store is a real platform
     // channel, and awaiting real I/O in this path stalls every
     // fake-async-driven flow (the harness deadlock lesson). The
-    // settle future is kept in [_streakSettle] so the streak
-    // screen's tap target can await the SAME settle instead of
-    // ever evaluating on its own. See [_settleStreakWithEngine].
-    _streakSettle = _settleStreakWithEngine();
-    unawaited(_streakSettle!);
+    // settle itself was started off the streak pull's landing at
+    // the top of this load (Dec 6, 2026 open-paint fix — it no
+    // longer waits for the Health Connect chain above); its
+    // future is kept in [_streakSettle] so the streak screen's
+    // tap target can await the SAME settle instead of ever
+    // evaluating on its own. See [_settleStreakWithEngine].
     final cache = HomeDataCache.instance;
     // C-02a — a FAILED streak pull (succeeded: false) is not data:
     // its nulls must not overwrite the cached streak (the cache's
@@ -4510,6 +4582,7 @@ class _HomeScreenState extends State<HomeScreen>
                     StaggeredEntrance(
                       index: 2,
                       child: TodaySummaryCard(
+                        account: (email: widget.email),
                         // Celebration-delay fix (Nov 23, 2026):
                         // the card shares Home's resolved backend
                         // (one sync-pull session — the pull caches
@@ -4546,29 +4619,48 @@ class _HomeScreenState extends State<HomeScreen>
             // until a goal is set or a drink is logged (D7).
             const WaterSummaryRow(),
             // Salt & water card (stagger 3): rendered only once the
-            // Hydration category resolves BY NAME, as before.
-            if (_intakeCategoryId != null && _intakeTotals != null)
-              StaggeredEntrance(
-                index: 3,
-                child: IntakeCard(
-                  todayEntries: _intakeTodayEntries,
-                  totals: _intakeTotals!,
-                  targets: _intakeTargetsToday,
-                  presets: _intakePresets,
-                  showSeedLabel: _intakeSeedLabelVisible,
-                  lastLoggedEntryId: _intakeLastEntryId,
-                  onQuickAdd: (kind) => unawaited(_onIntakeQuickAdd(kind)),
-                  onOpenEditor: () => unawaited(_openIntakeEditor()),
-                  onEditEntry: (entry) =>
-                      unawaited(_openIntakeEditor(entry: entry)),
-                  onUndo: () => unawaited(_undoLastIntake()),
-                  onOpenTargets: () => unawaited(_openIntakeTargets()),
-                ),
-              ),
+            // Hydration category resolves BY NAME, as before, AND
+            // only while a water goal is in effect — the goal is
+            // the switch for every Home water surface (founder,
+            // Dec 6, 2026). The gate reads the same predicate the
+            // summary row uses, [WaterStore.featureEnabled], off
+            // the same listenable, so set/clear transitions land
+            // live on a mounted Home.
+            ListenableBuilder(
+              listenable: WaterStore.instance,
+              builder: (context, _) {
+                if (_intakeCategoryId == null ||
+                    _intakeTotals == null ||
+                    !WaterStore.instance.featureEnabled) {
+                  return const SizedBox.shrink();
+                }
+                return StaggeredEntrance(
+                  index: 3,
+                  child: IntakeCard(
+                    todayEntries: _intakeTodayEntries,
+                    totals: _intakeTotals!,
+                    targets: _intakeTargetsToday,
+                    presets: _intakePresets,
+                    showSeedLabel: _intakeSeedLabelVisible,
+                    lastLoggedEntryId: _intakeLastEntryId,
+                    onQuickAdd: (kind) =>
+                        unawaited(_onIntakeQuickAdd(kind)),
+                    onOpenEditor: () => unawaited(_openIntakeEditor()),
+                    onEditEntry: (entry) =>
+                        unawaited(_openIntakeEditor(entry: entry)),
+                    onUndo: () => unawaited(_undoLastIntake()),
+                    onOpenTargets: () => unawaited(_openIntakeTargets()),
+                  ),
+                );
+              },
+            ),
             StaggeredEntrance(
               index: 4,
               child: WeeklySnapshotCard(
                 loadData: (metric) => _healthRepo.loadSnapshot(metric),
+                // WSNAP: store-first paint (no HC wait on cold open).
+                localData: (metric) =>
+                    _healthRepo.peekLocalSnapshot(metric),
               ),
             ),
             // Clearance so the last content never hides behind the

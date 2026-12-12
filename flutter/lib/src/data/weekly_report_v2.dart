@@ -1225,6 +1225,79 @@ class ComputedLabs {
   }
 }
 
+/// One entry in the medication history section: the recorded
+/// name, its status word, and the Juno-templated `line` the
+/// server composed for it (JUNO-RULING.md Item 3). Renderers
+/// print [line] verbatim — the entry's dates never re-derive
+/// app-side.
+class ComputedMedHistoryEntry {
+  final String name;
+  final String status; // current | stopped
+  final String line;
+  const ComputedMedHistoryEntry({
+    required this.name,
+    required this.status,
+    required this.line,
+  });
+
+  factory ComputedMedHistoryEntry.fromJson(Map<String, dynamic> j) =>
+      ComputedMedHistoryEntry(
+        name: _asString(j['name']),
+        status: _asString(j['status']),
+        line: _asString(j['line']),
+      );
+}
+
+/// The report's medication history section object
+/// (`computedMetrics.medHistory`, server package
+/// build-report-med-history, PR #121): ABSENT from the object
+/// when the server did not carry the block (payloads from
+/// before the section shipped); otherwise the Juno-ruled
+/// strings (title / framing / emptyLine, JUNO-RULING.md) and
+/// one entry per distinct medication on the record. Every
+/// string prints FROM THE BLOCK in every renderer (Juno C6) —
+/// nothing here is re-authored app-side.
+class ComputedMedHistory {
+  final String title;
+  final String framing;
+  final String emptyLine;
+  final List<ComputedMedHistoryEntry> entries;
+  final int currentCount;
+  final int stoppedCount;
+  const ComputedMedHistory({
+    required this.title,
+    required this.framing,
+    required this.emptyLine,
+    this.entries = const [],
+    this.currentCount = 0,
+    this.stoppedCount = 0,
+  });
+
+  factory ComputedMedHistory.fromJson(Map<String, dynamic> j) =>
+      ComputedMedHistory(
+        title: _asString(j['title']),
+        framing: _asString(j['framing']),
+        emptyLine: _asString(j['emptyLine']),
+        entries: [
+          for (final r in _asList(j['entries']))
+            if (_asMap(r) != null) ComputedMedHistoryEntry.fromJson(_asMap(r)!),
+        ],
+        currentCount: (j['currentCount'] as num?)?.toInt() ?? 0,
+        stoppedCount: (j['stoppedCount'] as num?)?.toInt() ?? 0,
+      );
+
+  /// The section's rendered lines in the server renderer's
+  /// order (pdfReport.js): the framing first — it prints
+  /// immediately under the heading in every case (Juno C1) —
+  /// then the ruled empty line when there are no entries, else
+  /// each entry's templated line in block order.
+  List<String> get sectionLines => [
+        framing,
+        if (entries.isEmpty) emptyLine,
+        for (final e in entries) e.line,
+      ];
+}
+
 /// One weekly-rollup bucket (Juno §3a): a 7-day block (the final
 /// block may be partial) with its row-keyed cells in the same
 /// {state, value, display} shape as the daily grid.
@@ -1895,6 +1968,12 @@ class ComputedMetrics {
   /// entirely — no Labs read occurs), else the section's
   /// status/draws/callouts.
   final ComputedLabs? labs;
+
+  /// The medication history section object: null when the
+  /// payload carries no `medHistory` block (server payloads
+  /// from before the section shipped — no section renders),
+  /// else the block with its Juno-ruled strings and entries.
+  final ComputedMedHistory? medHistory;
   final List<ComputedRollupBucket> gridRollupBuckets;
   final String? gridRollupLegend;
   final String? gridRollupCoverageNote;
@@ -1931,6 +2010,7 @@ class ComputedMetrics {
     this.allTimeNoteText,
     this.patterns,
     this.labs,
+    this.medHistory,
     this.gridRollupBuckets = const [],
     this.gridRollupLegend,
     this.gridRollupCoverageNote,
@@ -2062,6 +2142,9 @@ class ComputedMetrics {
       labs: _asMap(j['labs']) == null
           ? null
           : ComputedLabs.fromJson(_asMap(j['labs'])!),
+      medHistory: _asMap(j['medHistory']) == null
+          ? null
+          : ComputedMedHistory.fromJson(_asMap(j['medHistory'])!),
       gridRollupBuckets: [
         if (rollup != null)
           for (final r in _asList(rollup['buckets']))

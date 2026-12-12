@@ -10,15 +10,20 @@ import 'package:tabs_lab/src/features/tools/labs_strings.dart';
 import 'package:tabs_lab/src/features/tools/labs_widgets.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// Labs (DRAFT) — the Labs list screen (DESIGN-SUMMARY 2, list.html)
 /// and its empty state (ACCEPTANCE C4).
 ///
-/// Summary header (reports on file, draw span), one card per report —
-/// draw date, title, contents line (printed panel names), result count,
-/// flagged chip — newest first; "Import a LabCorp PDF" in the app bar
-/// and at the bottom. Flagged counts are the server's counts of the
-/// lab's own printed flags on the stored rows (B6), never mock values.
+/// Summary header (reports on file, draw span, total results on
+/// file), one card per report — draw date, title, contents line
+/// (printed panel names), result count, flagged chip — newest
+/// first; "Import a LabCorp PDF" in the app bar and at the bottom.
+/// The header total is `labTotalResultCount` over the same list the
+/// cards render (build-labs-total-count, ACCEPTANCE §4/§5; string
+/// FINAL per its Juno pass). Flagged counts are the server's counts
+/// of the lab's own printed flags on the stored rows (B6), never
+/// mock values.
 ///
 /// Not drafted on purpose: the Nov 2026 card's "15 OF 23 PROTECTIVE"
 /// chip (DRAFT-STATUS L2 — interpretation unless printed by the lab).
@@ -83,7 +88,7 @@ class _LabsScreenState extends State<LabsScreen> {
 
   void _snack(String msg) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(duration: kAppSnackBarDuration, content: Text(msg)));
   }
 
   Future<void> _setAllReports(bool v) async {
@@ -221,8 +226,14 @@ class _LabsScreenState extends State<LabsScreen> {
                                     fontWeight: FontWeight.w700,
                                     color: NotelColors.textPrimary)),
                             const SizedBox(height: 2),
-                            if (draws.isNotEmpty)
+                            if (draws.isNotEmpty) ...[
                               Text(LabsCopy.drawSpan(formatLabDate(draws.last), formatLabDate(draws.first)),
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    color: NotelColors.textSecondary)),
+                              const SizedBox(height: 2),
+                            ],
+                            Text(LabsCopy.totalResultsOnFile(labTotalResultCount(reports)),
                                 style: TextStyle(
                                     fontSize: 12,
                                     color: NotelColors.textSecondary)),

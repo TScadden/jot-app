@@ -8,6 +8,7 @@ import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/heart_data.dart';
 import 'package:tabs_lab/src/data/spike_report_pdf.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// Round 25 — Spike Review, port of native `HeartSpikeReviewScreen.kt`.
 ///
@@ -43,6 +44,27 @@ String spikeReviewStoredCountLine(int spikeCount) =>
 /// for a summary-only day whose store row carries saved spike
 /// events: section header, verbatim.
 const spikeReviewSavedEventsHeader = 'Saved Events';
+
+/// Juno ruling (Heart History Cache, Dec 6, 2026) — the
+/// saved-events intro pair for a finalized DETAIL day, whose
+/// events come from its stored detail bundle (the day's one
+/// completed fetch, computed and stored at finalize time)
+/// rather than from a stored summary (JUNO-RULING.md in
+/// build-heart-history-cache). The first sentence is
+/// byte-identical to the F5 pair — the raw samples are not
+/// kept, only buckets, summaries, and events, so no
+/// surrounding-readings expansion exists — and the second
+/// sentence changes only the provenance: "stored detail" is
+/// the plain-language name for the day's stored detail
+/// bundle, against the summary-only state's "summary". The
+/// header stays [spikeReviewSavedEventsHeader]: it names the
+/// presentation, not the provenance.
+const spikeReviewSavedDetailIntroPlural =
+    "Reading-by-reading detail isn't available for this day. "
+    'The spikes below were saved with the day\'s stored detail.';
+const spikeReviewSavedDetailIntroSingular =
+    "Reading-by-reading detail isn't available for this day. "
+    'The spike below was saved with the day\'s stored detail.';
 
 /// Juno F5 ruling — the saved-events intro line, plural form
 /// (2 or more saved events rendered). Verbatim; ASCII apostrophes.
@@ -149,7 +171,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
     if (events.isEmpty) {
       // Native Toast text, verbatim.
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No spike events to export')),
+        const SnackBar(duration: kAppSnackBarDuration, content: Text('No spike events to export')),
       );
       return;
     }
@@ -167,6 +189,8 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
+          duration: kAppSnackBarDuration,
+          persist: false,
           content: const Text('Spike report saved'),
           action: SnackBarAction(
             label: 'Share',
@@ -183,6 +207,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
+            duration: kAppSnackBarDuration,
             content: Text('Export failed unexpectedly. Try again.')),
       );
     } finally {
@@ -207,8 +232,14 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
     // day never reaches this list with an empty series (detection
     // on no samples finds no events), and the saved list never
     // merges into the live list.
+    // Heart History Cache (Dec 6, 2026): a finalized DETAIL
+    // day takes the same saved-events list — its raw samples
+    // were not kept, so there is nothing to examine reading
+    // by reading; these are the bundle's stored events, never
+    // re-derived from bucket points (ACCEPTANCE D6).
     final savedEvents = !examined &&
-            (widget.heartData?.storedSummaryOnly ?? false)
+            ((widget.heartData?.storedSummaryOnly ?? false) ||
+                (widget.heartData?.finalizedDetail ?? false))
         ? widget.heartData!.spikeEvents
         : const <SpikeEvent>[];
 
@@ -346,10 +377,16 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
   Widget _savedEventsState(List<SpikeEvent> events) {
     final stored = widget.effectiveStoredSpikeCount;
     final resting = widget.heartData?.storedRestingHrBpm;
+    // Heart History Cache (Dec 6, 2026): a finalized DETAIL
+    // day's events carry the detection's own jump — computed
+    // from the day's full series against its p10 baseline at
+    // finalize time — so the jump renders for them on its own
+    // truth, not on the F5 resting stand-in below.
+    final fromDetail = widget.heartData?.finalizedDetail ?? false;
     // F5 §2 jump condition: the jump renders only against a real
     // stored resting value; the fromStoredSummary baseline
     // placeholder of 0 is not data.
-    final showJump = resting != null && resting > 0;
+    final showJump = fromDetail || (resting != null && resting > 0);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -365,9 +402,18 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
           const SizedBox(height: 4),
         ],
         Text(
+          // Juno (Heart History Cache, Dec 6, 2026): the
+          // provenance sentence names where the events were
+          // saved — the day's stored detail for a finalized
+          // detail day, its summary for a summary day. The
+          // first sentence is shared, byte-identical.
           events.length == 1
-              ? spikeReviewSavedIntroSingular
-              : spikeReviewSavedIntroPlural,
+              ? (fromDetail
+                  ? spikeReviewSavedDetailIntroSingular
+                  : spikeReviewSavedIntroSingular)
+              : (fromDetail
+                  ? spikeReviewSavedDetailIntroPlural
+                  : spikeReviewSavedIntroPlural),
           style: TextStyle(
             color: NotelColors.textSecondary,
             fontSize: 13,

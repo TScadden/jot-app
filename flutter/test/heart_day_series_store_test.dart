@@ -1,0 +1,226 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/health_data.dart';
+import 'package:tabs_lab/src/data/heart_day_series_store.dart';
+
+/// Heart Instant Load (Dec 6, 2026) — the day-series store:
+/// persistence, watermark rules, owner enforcement, the zero
+/// rule, and pruning. In-memory FS injected through debugSetIO.
+
+class _MemFs {
+  final Map<String, String> dayFiles = {};
+  String? indexJson;
+
+  HeartDaySeriesStore newStore() {
+    final s = HeartDaySeriesStore.testInstance();
+    s.debugSetIO(
+      readDay: (d) async => dayFiles[d],
+      writeDay: (d, j) async => dayFiles[d] = j,
+      deleteDay: (d) async => dayFiles.remove(d),
+      readIndex: () async => indexJson,
+      writeIndex: (j) async => indexJson = j,
+    );
+    return s;
+  }
+}
+
+HrSample _s(int t, int bpm) => HrSample(timeMs: t, bpm: bpm);
+
+/// Drains the store's serialized write chain plus the
+/// microtask-scheduled deletes/index writes, so disk-state
+/// assertions observe the settled FS.
+Future<void> _flush(HeartDaySeriesStore s) async {
+  await s.pendingWrites;
+  await Future<void>.delayed(Duration.zero);
+  await Future<void>.delayed(Duration.zero);
+}
+
+String _ds(DateTime d) =>
+    '${d.year.toString().padLeft(4, '0')}-'
+    '${d.month.toString().padLeft(2, '0')}-'
+    '${d.day.toString().padLeft(2, '0')}';
+
+void main() {
+  group('HeartDaySeriesStore', () {
+    test('writeDay → readDay round-trips losslessly across instances',
+        () async {
+      final fs = _MemFs();
+      final a = fs.newStore();
+      final samples = [_s(3000, 62), _s(1000, 58), _s(2000, 71)];
+      await a.writeDay(
+        dateStr: '2026-12-01',
+        samples: samples,
+        coveredThroughMs: 9999,
+        complete: true,
+        ownerEmail: 'a@b.c',
+      );
+      await _flush(a);
+      // A fresh instance over the same FS: disk is the source.
+      final b = fs.newStore();
+      await b.warmFromDisk(currentEmail: 'a@b.c');
+      final day = await b.readDay('2026-12-01');
+      expect(day, isNotNull);
+      expect(day!.samples.map((s) => (s.timeMs, s.bpm)).toList(),
+          [(1000, 58), (2000, 71), (3000, 62)]);
+      expect(day.coveredThroughMs, 9999);
+      expect(day.complete, isTrue);
+    });
+
+    test('zero rule: failed-read zeros are never persisted', () async {
+      final fs = _MemFs();
+      final a = fs.newStore();
+      await a.writeDay(
+        dateStr: '2026-12-01',
+        samples: [_s(1000, 0), _s(2000, 64), _s(3000, 0)],
+        coveredThroughMs: 4000,
+        complete: false,
+      );
+      await _flush(a);
+      final day = await a.readDay('2026-12-01');
+      expect(day!.samples.map((s) => s.bpm).toList(), [64]);
+      expect(fs.dayFiles['2026-12-01'], isNot(contains('"bpm":0')));
+    });
+
+    test('mergeDay: per-timestamp merge, incoming wins', () async {
+      final fs = _MemFs();
+      final a = fs.newStore();
+      await a.writeDay(
+        dateStr: '2026-12-01',
+        samples: [_s(1000, 58), _s(2000, 71)],
+        coveredThroughMs: 2500,
+        complete: false,
+      );
+      await a.mergeDay(
+        dateStr: '2026-12-01',
+        samples: [_s(2000, 73), _s(3000, 66)],
+      );
+      final day = await a.readDay('2026-12-01');
+      expect(day!.samples.map((s) => (s.timeMs, s.bpm)).toList(),
+          [(1000, 58), (2000, 73), (3000, 66)]);
+    });
+
+    test('mergeDay: watermark advances only on a vouched bound, '
+        'never regresses, complete is sticky', () async {
+      final fs = _MemFs();
+      final a = fs.newStore();
+      await a.writeDay(
+        dateStr: '2026-12-01',
+        samples: [_s(1000, 58)],
+        coveredThroughMs: 2500,
+        complete: false,
+      );
+      // Null bound: samples merge, watermark stands.
+      await a.mergeDay(dateStr: '2026-12-01', samples: [_s(2000, 60)]);
+      expect((await a.readDay('2026-12-01'))!.coveredThroughMs, 2500);
+      // Higher bound advances.
+      await a.mergeDay(
+          dateStr: '2026-12-01', samples: const [], coveredThroughMs: 5000);
+      expect((await a.readDay('2026-12-01'))!.coveredThroughMs, 5000);
+      // Lower bound does not regress.
+      await a.mergeDay(
+          dateStr: '2026-12-01', samples: const [], coveredThroughMs: 3000);
+      expect((await a.readDay('2026-12-01'))!.coveredThroughMs, 5000);
+      // Complete sticks once set.
+      await a.mergeDay(
+          dateStr: '2026-12-01', samples: const [], complete: true);
+      expect((await a.readDay('2026-12-01'))!.complete, isTrue);
+      await a.mergeDay(dateStr: '2026-12-01', samples: const []);
+      expect((await a.readDay('2026-12-01'))!.complete, isTrue);
+    });
+
+    test('owner mismatch at warm wipes every series', () async {
+      final fs = _MemFs();
+      final a = fs.newStore();
+      await a.warmFromDisk(currentEmail: 'a@b.c');
+      await a.writeDay(
+        dateStr: '2026-12-01',
+        samples: [_s(1000, 58)],
+        coveredThroughMs: 2000,
+        complete: true,
+        ownerEmail: 'a@b.c',
+      );
+      await _flush(a);
+      expect(fs.dayFiles.keys, contains('2026-12-01'));
+      final b = fs.newStore();
+      await b.warmFromDisk(currentEmail: 'other@x.y');
+      await _flush(b);
+      expect(await b.readDay('2026-12-01'), isNull);
+      expect(fs.dayFiles, isEmpty);
+    });
+
+    test('file-owner guard: a foreign day file is deleted on sight '
+        'even with the index lost', () async {
+      final fs = _MemFs();
+      final a = fs.newStore();
+      await a.writeDay(
+        dateStr: '2026-12-01',
+        samples: [_s(1000, 58)],
+        coveredThroughMs: 2000,
+        complete: true,
+        ownerEmail: 'a@b.c',
+      );
+      await _flush(a);
+      fs.indexJson = null; // index lost; the file's own stamp governs
+      final b = fs.newStore();
+      await b.warmFromDisk(currentEmail: 'other@x.y');
+      expect(await b.readDay('2026-12-01'), isNull);
+      await _flush(b);
+      expect(fs.dayFiles, isEmpty);
+    });
+
+    test('prune: days past the retention window go; today and '
+        'yesterday never do', () async {
+      final fs = _MemFs();
+      final a = fs.newStore();
+      final today = DateTime.now();
+      final old = today.subtract(const Duration(days: 200));
+      final edge = today.subtract(
+          const Duration(days: HeartDaySeriesStore.retentionDays - 1));
+      final yesterday = today.subtract(const Duration(days: 1));
+      await a.writeDay(
+        dateStr: _ds(old),
+        samples: [_s(1000, 58)],
+        coveredThroughMs: 2000,
+        complete: true,
+      );
+      await a.writeDay(
+        dateStr: _ds(edge),
+        samples: [_s(1000, 58)],
+        coveredThroughMs: 2000,
+        complete: true,
+      );
+      await a.writeDay(
+        dateStr: _ds(yesterday),
+        samples: [_s(1000, 58)],
+        coveredThroughMs: 2000,
+        complete: true,
+      );
+      await a.writeDay(
+        dateStr: _ds(today),
+        samples: [_s(1000, 58)],
+        coveredThroughMs: 2000,
+        complete: false,
+      );
+      await _flush(a);
+      expect(fs.dayFiles.containsKey(_ds(old)), isFalse);
+      expect(fs.dayFiles.containsKey(_ds(edge)), isTrue);
+      expect(fs.dayFiles.containsKey(_ds(yesterday)), isTrue);
+      expect(fs.dayFiles.containsKey(_ds(today)), isTrue);
+    });
+
+    test('peekDay is memory-only: an unwarmed store peeks null, '
+        'readDay still finds the file', () async {
+      final fs = _MemFs();
+      final a = fs.newStore();
+      await a.writeDay(
+        dateStr: '2026-12-01',
+        samples: [_s(1000, 58)],
+        coveredThroughMs: 2000,
+        complete: true,
+      );
+      final b = fs.newStore();
+      expect(b.peekDay('2026-12-01'), isNull);
+      expect(await b.readDay('2026-12-01'), isNotNull);
+      expect(b.peekDay('2026-12-01'), isNotNull);
+    });
+  });
+}

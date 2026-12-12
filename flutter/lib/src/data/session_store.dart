@@ -1,4 +1,7 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:tabs_lab/src/data/sleep_prior_source.dart';
+
+import 'package:tabs_lab/src/data/labs_gate_verdict_store.dart';
 
 /// Round 5 — secure session persistence.
 ///
@@ -136,6 +139,11 @@ class SessionStore {
   Future<String?> readUserId() => _storage.read(key: _userIdKey);
 
   Future<void> clear() async {
+    // Score-prior reconciliation (Dec 7, 2026): the in-memory
+    // profile age behind the Daily Score's sleep prior is
+    // account-bound — every sign-out path runs this method, so it
+    // is forgotten here before anything else can fail.
+    clearSleepPriorProfileAge();
     // Each delete isolated (R29b): one failing storage delete must
     // not leave the other session values behind, and must not throw
     // into the logout/delete wipe and skip the cache clears that
@@ -143,6 +151,12 @@ class SessionStore {
     try {
       await _storage.delete(key: _tokenKey);
     } catch (_) {}
+    // Sign-out race (Dec 8, 2026): a sync pull that started after
+    // the clear above captured the NEW generation but could still
+    // read the old token until this delete landed, recording the
+    // previous account's age. Clear again now that the token is
+    // gone; the first clear stays so nothing below can skip it.
+    clearSleepPriorProfileAge();
     try {
       await _storage.delete(key: _refreshTokenKey);
     } catch (_) {}
@@ -154,6 +168,15 @@ class SessionStore {
     } catch (_) {}
     try {
       await _storage.delete(key: _userIdKey);
+    } catch (_) {}
+    // Labs tile instant-paint (Dec 7, 2026): the persisted Labs
+    // DISPLAY verdict is account-bound, so it dies with the
+    // session on every destruction path that reaches this clear
+    // (logout, definitive session expiry, the pre-home escapes).
+    // Display cache only — deleting it can never lock anyone out;
+    // the gate simply re-derives from the next pull.
+    try {
+      await _storage.delete(key: LabsGateVerdictStore.storageKey);
     } catch (_) {}
   }
 }

@@ -94,10 +94,18 @@ TabsBackend _gatedBackend(Completer<void> gate, FakeSessionStore session) {
   return TabsBackend(client: client, sessionStore: session);
 }
 
+class _EmailGatedSession extends FakeSessionStore {
+  final emailRead = Completer<String?>();
+
+  @override
+  Future<String?> readEmail() => emailRead.future;
+}
+
 Widget _cardHost({
   required TabsBackend backend,
   required TodaySummaryCache cache,
   required FakeSessionStore session,
+  ({String? email})? account,
 }) {
   return MaterialApp(
     home: Scaffold(
@@ -107,6 +115,7 @@ Widget _cardHost({
           planStore: _planStoreWith(_Mem()),
           summaryCache: cache,
           sessionStore: session,
+          account: account,
         ),
       ),
     ),
@@ -151,15 +160,21 @@ class _GatedStreakRepo extends HealthRepository {
   final Completer<({bool succeeded, int? current, int? best})>
       streakGate = Completer();
 
+  /// VERA-OWNERATOMIC V2: the session identity Home handed the
+  /// vitals load (it owner-qualifies the store sleep fallback).
+  final List<String?> sessionEmails = [];
+
   @override
   Future<TodayVitals> loadTodayVitals(
-          {required HcAvailability snapshot}) async =>
-      const TodayVitals(
-        heartRate: 71,
-        activeCalories: 321,
-        sleepMinutes: 456,
-        logCountToday: 3,
-      );
+      {required HcAvailability snapshot, String? sessionEmail}) async {
+    sessionEmails.add(sessionEmail);
+    return const TodayVitals(
+      heartRate: 71,
+      activeCalories: 321,
+      sleepMinutes: 456,
+      logCountToday: 3,
+    );
+  }
 
   @override
   Future<({bool succeeded, int? current, int? best})> loadStreak() =>
@@ -225,6 +240,31 @@ void main() {
           reason: 'warmed seed paints the progress bar');
       gate.complete();
       await tester.pumpAndSettle();
+    });
+
+    testWidgets('Home account paints the seed while secure email is pending',
+        (tester) async {
+      final cache = _cacheWith(_Mem());
+      await cache.save(
+        email: 'a@x.com',
+        todayStr: _todayStr(),
+        plan: _seedPlan,
+        trends: const [],
+      );
+      final session = _EmailGatedSession()..token = 'tok-t1';
+      final pullGate = Completer<void>();
+      await tester.pumpWidget(_cardHost(
+        backend: _gatedBackend(pullGate, session),
+        cache: cache,
+        session: session,
+        account: (email: 'a@x.com'),
+      ));
+      final painted = find.text('SEEDED SUMMARY').evaluate().isNotEmpty;
+      session.emailRead.complete('a@x.com');
+      pullGate.complete();
+      await tester.pumpAndSettle();
+
+      expect(painted, isTrue);
     });
 
     test('warmFromDisk refuses a foreign account blob', () async {
@@ -430,6 +470,77 @@ void main() {
       expect(find.text('7h36m'), findsOneWidget,
           reason: 'sleep repaints without waiting for the streak '
               'pull');
+      // Release the pull so the load (and its settle) can finish
+      // before teardown.
+      repo.streakGate
+          .complete((succeeded: true, current: 5, best: 9));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      // Flush the background history capture's 30s bounded-read
+      // timeout (its bridge reads never reply in this harness):
+      // fake time must pass the bound or the timer is still
+      // pending at disposal.
+      for (var i = 0; i < 50; i++) {
+        await tester.pump(const Duration(seconds: 5));
+      }
+    });
+
+    testWidgets('VERA-OWNERATOMIC V2: Home hands its session account to '
+        'the vitals load', (tester) async {
+      final repo = _GatedStreakRepo();
+      // The celebration suites' shape: a test-instance score store
+      // + a stub snapshot capture, so the Daily Score background
+      // chain cannot leave real capture timers pending at
+      // teardown.
+      final scoreStore = HealthHistoryStore.testInstance();
+      final scoreDisk = <String, String>{};
+      scoreStore.debugSetStore(
+        read: (k) async => scoreDisk[k],
+        write: (k, v) async {
+          scoreDisk[k] = v;
+        },
+        delete: (k) async {
+          scoreDisk.remove(k);
+        },
+      );
+      scoreStore.debugReset();
+      await tester.pumpWidget(MaterialApp(
+        // disableAnimations: CountUp renders final values instantly
+        // (the celebration suites' harness shape), so the test
+        // observes PAINT order, not the count-up tween.
+        home: MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: HomeScreen(
+          weatherApi: WeatherApiClient(
+            client: MockClient((request) async {
+              if (request.url.host == 'ipinfo.io') {
+                return http.Response(
+                    '{"city":"Orem","loc":"40.2969,-111.6946",'
+                    '"country":"US"}',
+                    200);
+              }
+              return http.Response(
+                  '{"current":{"temperature_2m":60.0,'
+                  '"weather_code":2,"is_day":1}}',
+                  200);
+            }),
+          ),
+          email: 'B@x.com',
+          healthRepository: repo,
+          healthHistoryStore: scoreStore,
+          dailyScoreSnapshotCapture: ({bool force = false}) async => true,
+          ),
+        ),
+      ));
+      // Vitals land immediately; the streak pull is still gated.
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(repo.sessionEmails, isNotEmpty);
+      expect(repo.sessionEmails, everyElement('B@x.com'),
+          reason: 'the store sleep fallback must be owner-qualified '
+              'against the session account');
       // Release the pull so the load (and its settle) can finish
       // before teardown.
       repo.streakGate

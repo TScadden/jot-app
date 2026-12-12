@@ -6,6 +6,8 @@ import 'package:tabs_lab/src/features/shell/main_shell.dart';
 import 'package:tabs_lab/src/features/shell/nav_dock.dart';
 import 'package:tabs_lab/src/theme/lab_black_colors.dart';
 
+import 'test_helpers.dart';
+
 /// Round 30 Step 4 — the Nav Bar Labels preference is wired:
 /// MainShell feeds it from SettingsStore to NavDock's showLabels
 /// parameter.
@@ -87,6 +89,12 @@ void main() {
 
   testWidgets('MainShell feeds the stored preference to the dock',
       (tester) async {
+    // CI regressions fix (Dec 10, 2026): the Heart tab this case
+    // switches to gets its availability probe answered (see
+    // mockHcPersistedGrantUnset), scoped to this case only so the
+    // Customize group's own secure-storage mock is untouched.
+    mockHealthConnectUnavailable();
+    mockHcPersistedGrantUnset();
     // Nav Bar Style update (Nov 24, 2026): this file pins the
     // showLabels wiring into the GLASS NavDock, so its shell
     // tests seed the Liquid Glass style (Solid is the shell's
@@ -191,6 +199,11 @@ void main() {
     await tester.tap(find.text('Customize'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
+    // Settings is one shared ListView: its scroll offset carries over
+    // into Customize (now taller than the test viewport), so reset
+    // to the top before any tap.
+    await tester.drag(find.byType(ListView).first, const Offset(0, 2000));
+    await tester.pump();
     expect(find.byKey(const ValueKey('nav_labels_toggle')), findsOneWidget);
     final switchFinder = find.descendant(
         of: find.byKey(const ValueKey('nav_labels_toggle')),

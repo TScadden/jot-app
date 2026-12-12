@@ -40,6 +40,7 @@ import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// Round 48 (Team C) — Health Coach, full Flutter port of native
 /// `CoachHistoryScreen.kt` + `CoachScreen.kt` + `CoachViewModel.kt`.
@@ -2579,7 +2580,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
   void _snack(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
+      SnackBar(duration: kAppSnackBarDuration, content: Text(message)),
     );
   }
 

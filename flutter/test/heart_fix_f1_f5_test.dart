@@ -7,6 +7,8 @@ import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/heart_data.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
+import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
+import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/features/heart/heart_screen.dart';
 import 'package:tabs_lab/src/features/heart/heart_spike_review_screen.dart';
 import 'test_helpers.dart';
@@ -245,6 +247,22 @@ void main() {
           healthConnectService: hc,
           cache: HeartDataCache.instance,
           historyStore: store,
+          seriesStore: HeartDaySeriesStore.testInstance()
+            ..debugSetIO(
+              readDay: (_) async => null,
+              writeDay: (_, _) async {},
+              deleteDay: (_) async {},
+              readIndex: () async => null,
+              writeIndex: (_) async {},
+            ),
+          detailStore: HeartDayDetailStore.testInstance()
+            ..debugSetIO(
+              readDay: (_) async => null,
+              writeDay: (_, _) async {},
+              deleteDay: (_) async {},
+              readIndex: () async => null,
+              writeIndex: (_) async {},
+            ),
           initialDate: initialDate,
         ),
       ));
@@ -348,7 +366,7 @@ void main() {
 
     testWidgets(
         'T4a (Dec 4, 2026 shape): the day read runs through the '
-        'chunked range reader — 12 windows over the exact local '
+        'chunked range reader — 24 windows over the exact local '
         'day — and renders', (tester) async {
       final today = DateTime.now();
       final store = await _seededStore(_FakeKv(), const []);
@@ -365,16 +383,20 @@ void main() {
 
       // The single-day read is no longer this path's read at
       // all (the F4 retry is retired with it): the day arrived
-      // as 12 sequential 2-hour windows covering exactly the
-      // local day [midnight, next midnight).
+      // as 24 sequential 1-hour windows covering exactly the
+      // local day [midnight, next midnight). Today slices at
+      // one hour because its load runs to completion since
+      // the Dec 8, 2026 today-truncation fix — the same
+      // slicing past-day completion reads have used since
+      // Diagnosis 2 (cf. T4c's 72 calls).
       expect(hc.readDates, isEmpty);
-      expect(hc.rangeArgs, hasLength(12));
+      expect(hc.rangeArgs, hasLength(24));
       final dayStart = DateTime(today.year, today.month, today.day);
       final dayEnd = DateTime(today.year, today.month, today.day + 1);
       expect(hc.rangeArgs.first,
           (dayStart.millisecondsSinceEpoch,
               dayStart.millisecondsSinceEpoch +
-                  const Duration(hours: 2).inMilliseconds));
+                  const Duration(hours: 1).inMilliseconds));
       expect(hc.rangeArgs.last.$2, dayEnd.millisecondsSinceEpoch);
       expect(find.text(heartChartSummaryOnlyMessage), findsNothing);
       expect(find.text('Peak 108 bpm'), findsOneWidget);
@@ -442,9 +464,15 @@ void main() {
 
       await pumpHeart(tester, hc: hc, store: store, initialDate: yesterday);
 
-      // Per-window retry replaced the single F4 retry: 12
-      // windows x (1 window call + 2 half calls) = 36 calls.
-      expect(hc.rangeArgs, hasLength(36));
+      // Per-window retry replaced the single F4 retry: the
+      // day's windows x (1 window call + 2 half calls).
+      // Yesterday is a PAST day, so its read is a completion
+      // read — Diagnosis 2 (Dec 7, 2026) slices those at one
+      // hour: 24 windows x 3 calls = 72 calls (was 36 under
+      // the 2-hour slicing). The state assertions below are
+      // unchanged: every window failing with a definitive
+      // error leaves the stored state exactly as before.
+      expect(hc.rangeArgs, hasLength(72));
       expect(find.text(heartChartSummaryOnlyMessage), findsOneWidget);
       expect(find.text('24 significant spikes'), findsOneWidget);
     });
@@ -463,7 +491,10 @@ void main() {
 
       await pumpHeart(tester, hc: hc, store: store, initialDate: today);
 
-      expect(hc.rangeArgs, hasLength(12));
+      // 24 windows (today's completion slicing, Dec 8, 2026),
+      // each read exactly once — a clean empty outcome never
+      // retries.
+      expect(hc.rangeArgs, hasLength(24));
       expect(find.text(heartNoReadingsTitle), findsOneWidget);
     });
   });

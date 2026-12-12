@@ -11,6 +11,8 @@ import androidx.core.content.ContextCompat
 import android.provider.MediaStore
 import androidx.activity.result.ActivityResultLauncher
 import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.aggregate.AggregateMetric
+import androidx.health.connect.client.aggregate.AggregationResult
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.BasalMetabolicRateRecord
@@ -417,6 +419,11 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             "readSpikeCounts" -> readSpikeCounts(call.argument<Int>("days"), result)
             "readHrSamples" -> readHrSamples(call.argument<Int>("days"), result)
             "readHrSamplesRange" -> readHrSamplesRange(
+                call.argument<Number>("startMs")?.toLong(),
+                call.argument<Number>("endMs")?.toLong(),
+                result
+            )
+            "readHrMinuteAggregates" -> readHrMinuteAggregates(
                 call.argument<Number>("startMs")?.toLong(),
                 call.argument<Number>("endMs")?.toLong(),
                 result
@@ -1143,7 +1150,54 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         }
     }
 
-    /// Per-day resting HR over [now-days, tomorrow start): per-day
+    private fun trailingCalendarWindow(today: LocalDate, days: Int, zone: ZoneId): Pair<Instant, Instant> {
+        val tomorrow = today.plusDays(1)
+        val start = tomorrow.minusDays(days.toLong()).atStartOfDay(zone).toInstant()
+        val end = tomorrow.atStartOfDay(zone).toInstant()
+        return start to end
+    }
+
+    /// Per-local-date aggregate over the trailing [days] calendar days
+    /// ending [today], DST-safe (HistoryDaySegments): ordinary 24 h
+    /// runs use one fixed-24h aggregateGroupByDuration anchored at the
+    /// run's first local midnight (buckets labeled by index from the
+    /// run start); each offset-transition day is its own aggregate
+    /// over [local midnight, next local midnight) labeled with that
+    /// day's date. Ascending by date; a date appears at most once.
+    private suspend fun aggregateByLocalDay(
+        client: HealthConnectClient,
+        metrics: Set<AggregateMetric<*>>,
+        today: LocalDate,
+        days: Int,
+        zone: ZoneId
+    ): List<Pair<LocalDate, AggregationResult>> {
+        val out = mutableListOf<Pair<LocalDate, AggregationResult>>()
+        for (segment in HistoryDaySegments.segments(zone, today, days)) {
+            if (segment.isTransitionDay) {
+                val agg = client.aggregate(
+                    AggregateRequest(
+                        metrics = metrics,
+                        timeRangeFilter = TimeRangeFilter.between(segment.start, segment.end)
+                    )
+                )
+                out += segment.firstDate to agg
+            } else {
+                val buckets = client.aggregateGroupByDuration(
+                    AggregateGroupByDurationRequest(
+                        metrics = metrics,
+                        timeRangeFilter = TimeRangeFilter.between(segment.start, segment.end),
+                        timeRangeSlicer = Duration.ofDays(1)
+                    )
+                )
+                buckets.forEach { bucket ->
+                    segment.dateForBucketStart(bucket.startTime)?.let { out += it to bucket.result }
+                }
+            }
+        }
+        return out.sortedBy { it.first }.distinctBy { it.first }
+    }
+
+    /// Per-day resting HR over the trailing local calendar days: per-day
     /// priority-filtered, distinct by date. Days with no record fall back
     /// to the aggregate BPM_AVG slice when avg > 0 (native rule).
     /// Dart shape: [{date: "YYYY-MM-DD", bpm}].
@@ -1153,8 +1207,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         engineScope.launch {
             try {
                 val zone = ZoneId.systemDefault()
-                val end = ZonedDateTime.now(zone).plusDays(1).truncatedTo(ChronoUnit.DAYS).toInstant()
-                val start = end.minus(n.toLong(), ChronoUnit.DAYS)
+                val today = LocalDate.now(zone)
+                val (start, end) = trailingCalendarWindow(today, n, zone)
                 val records = mutableListOf<RestingHeartRateRecord>()
                 var pageToken: String? = null
                 do {
@@ -1187,22 +1241,18 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
 
                 // Per-day BPM_AVG fallback for days with no record.
                 if (bpmByDate.size < n) {
-                    val agg = client.aggregateGroupByDuration(
-                        AggregateGroupByDurationRequest(
-                            metrics = setOf(HeartRateRecord.BPM_AVG),
-                            timeRangeFilter = TimeRangeFilter.between(start, end),
-                            timeRangeSlicer = Duration.ofDays(1)
-                        )
+                    val agg = aggregateByLocalDay(
+                        client, setOf(HeartRateRecord.BPM_AVG), today, n, zone
                     )
                     val avgByDate = mutableMapOf<String, Double>()
-                    agg.forEach { bucket ->
-                        val avg = bucket.result[HeartRateRecord.BPM_AVG]
+                    agg.forEach { (date, aggResult) ->
+                        val avg = aggResult[HeartRateRecord.BPM_AVG]
                         if (avg != null && avg > 0) {
-                            avgByDate[dateOf(bucket.startTime)] = avg.toDouble()
+                            avgByDate[date.toString()] = avg.toDouble()
                         }
                     }
                     val windowDates = (0 until n).map { i ->
-                        LocalDate.now().minusDays((n - 1 - i).toLong()).toString()
+                        today.minusDays((n - 1 - i).toLong()).toString()
                     }
                     windowDates.forEach { date ->
                         if (!bpmByDate.containsKey(date)) {
@@ -1222,7 +1272,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         }
     }
 
-    /// Per-day calories over [now-days, tomorrow start): `active ?: total`
+    /// Per-day calories over the trailing local calendar days: `active ?: total`
     /// per day (native rule, 0 when both null — Dart treats 0 as missing).
     /// Dart shape: [{date: "YYYY-MM-DD", kcal}].
     private fun readCaloriesHistory(days: Int?, result: MethodChannel.Result) {
@@ -1231,23 +1281,19 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         engineScope.launch {
             try {
                 val zone = ZoneId.systemDefault()
-                val end = ZonedDateTime.now(zone).plusDays(1).truncatedTo(ChronoUnit.DAYS).toInstant()
-                val start = end.minus(n.toLong(), ChronoUnit.DAYS)
-                val agg = client.aggregateGroupByDuration(
-                    AggregateGroupByDurationRequest(
-                        metrics = setOf(
-                            ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
-                            TotalCaloriesBurnedRecord.ENERGY_TOTAL
-                        ),
-                        timeRangeFilter = TimeRangeFilter.between(start, end),
-                        timeRangeSlicer = Duration.ofDays(1)
-                    )
+                val agg = aggregateByLocalDay(
+                    client,
+                    setOf(
+                        ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
+                        TotalCaloriesBurnedRecord.ENERGY_TOTAL
+                    ),
+                    LocalDate.now(zone), n, zone
                 )
                 result.success(
-                    agg.map { bucket ->
-                        val date = ZonedDateTime.ofInstant(bucket.startTime, zone).toLocalDate().toString()
-                        val active = bucket.result[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories?.toInt()
-                        val total = bucket.result[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories?.toInt()
+                    agg.map { (localDate, aggResult) ->
+                        val date = localDate.toString()
+                        val active = aggResult[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories?.toInt()
+                        val total = aggResult[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories?.toInt()
                         mapOf("date" to date, "kcal" to (active ?: total ?: 0))
                     }
                 )
@@ -1268,19 +1314,13 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         engineScope.launch {
             try {
                 val zone = ZoneId.systemDefault()
-                val end = ZonedDateTime.now(zone).plusDays(1).truncatedTo(ChronoUnit.DAYS).toInstant()
-                val start = end.minus(n.toLong(), ChronoUnit.DAYS)
-                val agg = client.aggregateGroupByDuration(
-                    AggregateGroupByDurationRequest(
-                        metrics = setOf(StepsRecord.COUNT_TOTAL),
-                        timeRangeFilter = TimeRangeFilter.between(start, end),
-                        timeRangeSlicer = Duration.ofDays(1)
-                    )
+                val agg = aggregateByLocalDay(
+                    client, setOf(StepsRecord.COUNT_TOTAL), LocalDate.now(zone), n, zone
                 )
                 result.success(
-                    agg.map { bucket ->
-                        val date = ZonedDateTime.ofInstant(bucket.startTime, zone).toLocalDate().toString()
-                        val count = bucket.result[StepsRecord.COUNT_TOTAL] ?: 0L
+                    agg.map { (localDate, aggResult) ->
+                        val date = localDate.toString()
+                        val count = aggResult[StepsRecord.COUNT_TOTAL] ?: 0L
                         mapOf("date" to date, "count" to count)
                     }.sortedBy { it["date"] as String }
                 )
@@ -1302,19 +1342,13 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         engineScope.launch {
             try {
                 val zone = ZoneId.systemDefault()
-                val end = ZonedDateTime.now(zone).plusDays(1).truncatedTo(ChronoUnit.DAYS).toInstant()
-                val start = end.minus(n.toLong(), ChronoUnit.DAYS)
-                val agg = client.aggregateGroupByDuration(
-                    AggregateGroupByDurationRequest(
-                        metrics = setOf(TotalCaloriesBurnedRecord.ENERGY_TOTAL),
-                        timeRangeFilter = TimeRangeFilter.between(start, end),
-                        timeRangeSlicer = Duration.ofDays(1)
-                    )
+                val agg = aggregateByLocalDay(
+                    client, setOf(TotalCaloriesBurnedRecord.ENERGY_TOTAL), LocalDate.now(zone), n, zone
                 )
                 result.success(
-                    agg.map { bucket ->
-                        val date = ZonedDateTime.ofInstant(bucket.startTime, zone).toLocalDate().toString()
-                        val total = bucket.result[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories?.toInt() ?: 0
+                    agg.map { (localDate, aggResult) ->
+                        val date = localDate.toString()
+                        val total = aggResult[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories?.toInt() ?: 0
                         mapOf("date" to date, "kcal" to total)
                     }.sortedBy { it["date"] as String }
                 )
@@ -1335,8 +1369,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         engineScope.launch {
             try {
                 val zone = ZoneId.systemDefault()
-                val end = ZonedDateTime.now(zone).plusDays(1).truncatedTo(ChronoUnit.DAYS).toInstant()
-                val start = end.minus(n.toLong(), ChronoUnit.DAYS)
+                val (start, end) = trailingCalendarWindow(LocalDate.now(zone), n, zone)
                 val records = mutableListOf<ExerciseSessionRecord>()
                 var chunkEnd = end
                 while (chunkEnd.isAfter(start)) {
@@ -1449,8 +1482,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         engineScope.launch {
             try {
                 val zone = ZoneId.systemDefault()
-                val end = ZonedDateTime.now(zone).plusDays(1).truncatedTo(ChronoUnit.DAYS).toInstant()
-                val start = end.minus(n.toLong(), ChronoUnit.DAYS)
+                val (start, end) = trailingCalendarWindow(LocalDate.now(zone), n, zone)
                 val records = mutableListOf<ExerciseSessionRecord>()
                 var chunkEnd = end
                 while (chunkEnd.isAfter(start)) {
@@ -2004,8 +2036,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         val n = (days ?: 30).coerceIn(1, 3650)
         engineScope.launch {
             val zone = ZoneId.systemDefault()
-            val end = ZonedDateTime.now(zone).plusDays(1).truncatedTo(ChronoUnit.DAYS).toInstant()
-            val start = end.minus(n.toLong(), ChronoUnit.DAYS)
+            val (start, end) = trailingCalendarWindow(LocalDate.now(zone), n, zone)
             val records = mutableListOf<HeartRateVariabilityRmssdRecord>()
             val chunkErrors = mutableListOf<String>()
             var chunkCount = 0
@@ -2338,8 +2369,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             // that read plus the error (Dart map shape). If EVERY
             // window fails, the read fails with the real exception.
             val zone = ZoneId.systemDefault()
-            val end = ZonedDateTime.now(zone).plusDays(1).truncatedTo(ChronoUnit.DAYS).toInstant()
-            val start = end.minus(n.toLong(), ChronoUnit.DAYS)
+            val (start, end) = trailingCalendarWindow(LocalDate.now(zone), n, zone)
             val records = mutableListOf<SleepSessionRecord>()
             val chunkErrors = mutableListOf<String>()
             var chunkCount = 0
@@ -2453,8 +2483,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         val n = (days ?: 30).coerceIn(1, 365)
         engineScope.launch {
             val zone = ZoneId.systemDefault()
-            val end = ZonedDateTime.now(zone).plusDays(1).truncatedTo(ChronoUnit.DAYS).toInstant()
-            val start = end.minus(n.toLong(), ChronoUnit.DAYS)
+            val (start, end) = trailingCalendarWindow(LocalDate.now(zone), n, zone)
             val counts = mutableMapOf<String, Int>()
             val chunkErrors = mutableListOf<String>()
             var chunkCount = 0
@@ -2554,8 +2583,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         val n = (days ?: 30).coerceIn(1, 365)
         engineScope.launch {
             val zone = ZoneId.systemDefault()
-            val end = ZonedDateTime.now(zone).plusDays(1).truncatedTo(ChronoUnit.DAYS).toInstant()
-            val start = end.minus(n.toLong(), ChronoUnit.DAYS)
+            val (start, end) = trailingCalendarWindow(LocalDate.now(zone), n, zone)
             val samples = mutableListOf<Pair<Long, Int>>()
             val chunkErrors = mutableListOf<String>()
             var chunkCount = 0
@@ -2679,6 +2707,65 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 )
             } catch (e: Exception) {
                 result.error("HR_SAMPLES_READ_FAILED", "Could not read heart rate samples.", hcErrorDetails(e))
+            }
+        }
+    }
+
+    /// Heart Instant Load (Dec 6, 2026) — the query-layer
+    /// aggregate sibling of [readHrSamplesRange]: Health
+    /// Connect's own 1-minute BPM_AVG / BPM_MIN / BPM_MAX
+    /// buckets for [startMs, endMs) via aggregateGroupByDuration
+    /// (the readRestingHrHistory pattern), instead of every raw
+    /// sample in the span. Dart shape: [{t, avg, min, max}] —
+    /// buckets with no data are omitted. CHART-ONLY on the Dart
+    /// side: no card value or spike figure is ever derived from
+    /// these buckets. Aggregates span all data origins (the API
+    /// offers no origin filter); the raw path's mock-record
+    /// exclusion does not apply here, which is one more reason
+    /// the buckets never feed a number the user reads as a
+    /// measurement.
+    private fun readHrMinuteAggregates(startMs: Long?, endMs: Long?, result: MethodChannel.Result) {
+        val client = hcClientOrError(result) ?: return
+        if (startMs == null || endMs == null || endMs <= startMs) {
+            result.error("HR_AGGREGATES_READ_FAILED", "Could not read heart rate aggregates.", "invalid range")
+            return
+        }
+        engineScope.launch {
+            try {
+                val start = Instant.ofEpochMilli(startMs)
+                val end = Instant.ofEpochMilli(endMs)
+                val agg = client.aggregateGroupByDuration(
+                    AggregateGroupByDurationRequest(
+                        metrics = setOf(
+                            HeartRateRecord.BPM_AVG,
+                            HeartRateRecord.BPM_MIN,
+                            HeartRateRecord.BPM_MAX
+                        ),
+                        timeRangeFilter = TimeRangeFilter.between(start, end),
+                        timeRangeSlicer = Duration.ofMinutes(1)
+                    )
+                )
+                val buckets = mutableListOf<Map<String, Any>>()
+                agg.forEach { bucket ->
+                    val avg = bucket.result[HeartRateRecord.BPM_AVG]
+                    val min = bucket.result[HeartRateRecord.BPM_MIN]
+                    val max = bucket.result[HeartRateRecord.BPM_MAX]
+                    if (avg != null && min != null && max != null &&
+                        avg > 0 && min > 0 && max > 0
+                    ) {
+                        buckets.add(
+                            mapOf(
+                                "t" to bucket.startTime.toEpochMilli(),
+                                "avg" to avg,
+                                "min" to min,
+                                "max" to max
+                            )
+                        )
+                    }
+                }
+                result.success(buckets.sortedBy { it["t"] as Long })
+            } catch (e: Exception) {
+                result.error("HR_AGGREGATES_READ_FAILED", "Could not read heart rate aggregates.", hcErrorDetails(e))
             }
         }
     }

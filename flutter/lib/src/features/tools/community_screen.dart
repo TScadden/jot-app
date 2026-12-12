@@ -8,6 +8,7 @@ import 'package:tabs_lab/src/features/home/vitals_strip.dart';
 import 'package:tabs_lab/src/widgets/user_avatar.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// The app's streak orange — the lit color of the streak hero's
 /// flame (`StreakFlame.litColor`, streak_flame.dart ruling).
@@ -305,6 +306,7 @@ class _CommunityToolScreenState extends State<CommunityToolScreen> {
               } else {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
+                    duration: kAppSnackBarDuration,
                     content: Text(body?['error']?.toString() ??
                         'Could not respond to that request. Check your connection and try again.'),
                   ),

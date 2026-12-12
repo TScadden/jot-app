@@ -39,6 +39,13 @@ class _Server {
   final List<http.Request> patches = [];
   final List<http.Request> deletes = [];
   final List<http.Request> logs = [];
+
+  /// Sync-entry rows (Dad's field reports, Dec 6, 2026): the
+  /// Habits toggle now mirrors the Round 41 completion entry, so
+  /// the fake serves the sync surface the mirror writes through
+  /// (pull + entry post/delete), like the projection suite's
+  /// loader harness already did.
+  final List<Map<String, dynamic>> entries = [];
   int _nextId = 100;
 
   /// Fix-round test controls: hold a request in flight, or fail it.
@@ -96,6 +103,52 @@ class _Server {
           final id = path.split('/').last;
           habits = habits.where((h) => '${h['id']}' != id).toList();
           return http.Response('{}', 200);
+        }
+        if (request.method == 'GET' && path == '/api/sync/pull') {
+          return http.Response(
+            jsonEncode({
+              'entries': [
+                for (final e in entries)
+                  {
+                    'id': '${e['id']}',
+                    'categoryId': '${e['categoryId']}',
+                    'body': e['body'],
+                    'chips': e['chips'] ?? '[]',
+                    'manualText': e['manualText'] ?? '',
+                    'timestamp': '${e['timestamp']}',
+                    'updatedAt': '${e['updatedAt']}',
+                  },
+              ],
+              'categories': [
+                {'id': 4, 'name': 'Goals & Habits'},
+              ],
+              'profile': {'medications': '[]', 'reminders': '[]'},
+            }),
+            200,
+          );
+        }
+        if (request.method == 'POST' && path == '/api/sync/entries') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          for (final raw in (body['entries'] as List)) {
+            final row = (raw as Map).cast<String, dynamic>();
+            entries.removeWhere((e) => '${e['id']}' == '${row['id']}');
+            entries.add({
+              'id': row['id'],
+              'categoryId': row['categoryClientId'] ?? row['categoryId'],
+              'body': row['body'],
+              'chips': row['chips'],
+              'manualText': row['manualText'],
+              'timestamp': row['timestamp'],
+              'updatedAt': row['updatedAt'],
+            });
+          }
+          return http.Response('{"success":true}', 200);
+        }
+        if (request.method == 'DELETE' &&
+            path.startsWith('/api/sync/entries/')) {
+          final id = path.split('/').last;
+          entries.removeWhere((e) => '${e['id']}' == id);
+          return http.Response('{"success":true}', 200);
         }
         if (request.method == 'POST' && path == '/api/habits/log') {
           logs.add(request);

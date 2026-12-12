@@ -8,6 +8,7 @@ import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/sleep_need_v2.dart';
+import 'package:tabs_lab/src/data/sleep_prior_source.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/home/vitals_strip.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -627,9 +628,12 @@ class _SleepScreenState extends State<SleepScreen> {
         if (!_profileAgeTried) {
           _profileAgeTried = true;
           final profile = await _fetchProfileOrNull();
-          final age = profile?['age'];
-          if (age is num && age > 0) {
-            _sleepPriorMinutes = sleepNeedPriorForAge(age.toInt());
+          // Score-prior reconciliation: the SAME age parse + age →
+          // prior mapping the Daily Score path resolves through
+          // (sleep_prior_source.dart). Unknown age keeps 480.
+          final age = sleepPriorAgeFromProfile(profile);
+          if (age != null) {
+            _sleepPriorMinutes = sleepPriorMinutesForAge(age);
           }
         }
         if (gen != _sleepNeedGen) return;

@@ -128,6 +128,34 @@ class _Harness {
 Future<List<int>> _fixtureBytes(String name) =>
     File('test/fixtures/runs/$name').readAsBytes();
 
+Future<void> pumpRunDeletion(WidgetTester tester) =>
+    _deleteRun(tester, _Harness());
+
+Future<void> _deleteRun(WidgetTester tester, _Harness h) async {
+  await h.init();
+  await h.service().importParsed(_parsed());
+  await h.pumpScreen(tester);
+  await tester.tap(find.text('5.00 mi'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byIcon(Icons.delete));
+  await tester.pumpAndSettle();
+  expect(find.text('Delete this run?'), findsOneWidget);
+  expect(
+    find.text(
+        'This removes this run from Runs and deletes its linked History entry.'),
+    findsOneWidget,
+  );
+  await tester.tap(find.text('Delete'));
+  // Bounded stepping: the delete chain (dialog pop, service
+  // delete, route exit) resolves over several frames; stay
+  // well inside the snackbar's dismissal window.
+  for (var i = 0;
+      i < 20 && find.byType(RunDetailScreen).evaluate().isNotEmpty;
+      i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -351,28 +379,7 @@ void main() {
   testWidgets('delete in Runs: D5 confirmation, snackbar Undo restores '
       'record AND entry', (tester) async {
     final h = _Harness();
-    await h.init();
-    await h.service().importParsed(_parsed());
-    await h.pumpScreen(tester);
-    await tester.tap(find.text('5.00 mi'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.delete));
-    await tester.pumpAndSettle();
-    expect(find.text('Delete this run?'), findsOneWidget);
-    expect(
-      find.text(
-          'This removes this run from Runs and deletes its linked History entry.'),
-      findsOneWidget,
-    );
-    await tester.tap(find.text('Delete'));
-    // Bounded stepping: the delete chain (dialog pop, service
-    // delete, route exit) resolves over several frames; stay
-    // well inside the snackbar's 4 s window.
-    for (var i = 0;
-        i < 20 && find.byType(RunDetailScreen).evaluate().isNotEmpty;
-        i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
+    await _deleteRun(tester, h);
     // Back on the list; the run is gone and the snackbar offers Undo.
     expect(find.byType(RunDetailScreen), findsNothing);
     expect(find.text('Run deleted'), findsOneWidget);

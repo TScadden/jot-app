@@ -51,11 +51,29 @@ class _MemStore implements SecureStore {
 
 /// Fake Health Connect that answers instantly: unmocked MethodChannels
 /// hang forever in widget tests, so KeyMetrics tests inject this instead.
+const _fakeHcChannel = MethodChannel('test-health-connect');
+
+/// Answers [_fakeHcChannel] fail-fast — the "Health Connect is
+/// unavailable in tests" world the KeyMetrics cases assume — the
+/// same harness as [mockHealthConnectUnavailable], on this fake's
+/// own channel. Unanswered, every bridge call parked under the
+/// fake clock, and the scalar reads' own [readTimeout] bounds
+/// (PACKAGE VITALS / VITALS scope, Dec 9, 2026) outlived the
+/// screen's 10s per-read guard as timers pending at teardown.
+void _answerFakeHcUnavailable() {
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(_fakeHcChannel, (call) async {
+    throw PlatformException(
+      code: 'UNAVAILABLE',
+      message: 'Health Connect unavailable in the test harness.',
+    );
+  });
+  addTearDown(() => messenger.setMockMethodCallHandler(_fakeHcChannel, null));
+}
+
 class _FakeHc extends HealthConnectService {
-  _FakeHc()
-      : super(
-            channel: const MethodChannel('test-health-connect'),
-            store: _MemStore());
+  _FakeHc() : super(channel: _fakeHcChannel, store: _MemStore());
 
   @override
   Future<bool> isConnected() async => false;
@@ -389,6 +407,8 @@ void main() {
   });
 
   group('KeyMetricsScreen', () {
+    setUp(_answerFakeHcUnavailable);
+
     testWidgets('profile values render in metric cards', (tester) async {
       final backend = backendWith(
         MockClient((_) async => http.Response(

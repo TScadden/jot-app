@@ -14,6 +14,7 @@ import 'package:tabs_lab/src/data/ai_consent_api.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
 import 'package:tabs_lab/src/features/tools/ai_consent_strings.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// The acceptance content (Juno C2-01…C2-06): title, one-time
 /// framing, the canonical body, and the accept / decline actions.
@@ -253,7 +254,7 @@ class _AiConsentSettingsCardState extends State<AiConsentSettingsCard> {
         _busy = false;
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text(AiConsentCopy.withdrawn)),
+        const SnackBar(duration: kAppSnackBarDuration, content: Text(AiConsentCopy.withdrawn)),
       );
     } catch (_) {
       if (mounted) setState(() => _busy = false);

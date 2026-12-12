@@ -39,6 +39,11 @@ android {
         getByName("main") {
             java.srcDirs("src/main/kotlin")
         }
+        // DST segmentation fix (Dec 9, 2026): JVM unit tests for the
+        // pure java.time helpers (HistoryDaySegments).
+        getByName("test") {
+            java.srcDirs("src/test/kotlin")
+        }
     }
 
     defaultConfig {
@@ -76,4 +81,6 @@ dependencies {
     // so the plugin module compiles and links against the same
     // WorkManager the app ships.
     implementation("androidx.work:work-runtime:2.11.2")
+    // JVM unit tests (testDebugUnitTest) for HistoryDaySegments.
+    testImplementation("junit:junit:4.13.2")
 }

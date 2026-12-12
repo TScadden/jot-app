@@ -1,9 +1,10 @@
 import 'dart:async';
 import 'dart:convert' show utf8;
+import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
+    show TargetPlatform, debugPrint, defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
@@ -222,6 +223,64 @@ class HealthConnectService {
   /// construction. Tests inject the constructor's `isIOSOverride`
   /// to drive the iOS paths on a non-iOS host.
   bool get isIOS => _isIOS;
+
+  /// Only the app lifecycle owner installs a callback. Ordinary service
+  /// instances share this channel and must leave its handler alone.
+  set onBackgroundHealthUpdate(void Function(Map<String, dynamic>)? callback) {
+    if (!_isIOS) return;
+    _channel.setMethodCallHandler(callback == null ? null : (call) async {
+      if (call.method != 'onBackgroundHealthUpdate') return null;
+      try {
+        final payload = Map<String, dynamic>.from(call.arguments as Map);
+        final count = payload['newSampleCount'];
+        final latest = payload['latestEndMs'];
+        if (payload['type'] is String &&
+            count is int &&
+            count >= 0 &&
+            payload.containsKey('latestEndMs') &&
+            (latest == null || latest is int)) {
+          callback(payload);
+        }
+      } catch (_) {
+        // Native wakes are best-effort. Drop malformed events and
+        // isolate callback failures from the channel.
+      }
+      return null;
+    });
+  }
+
+  Future<Map<String, dynamic>?> startBackgroundDelivery() =>
+      _invokeIosBackgroundMethod('startBackgroundDelivery');
+
+  Future<Map<String, dynamic>?> stopBackgroundDelivery() =>
+      _invokeIosBackgroundMethod('stopBackgroundDelivery');
+
+  /// Reports the app's persisted request, since HealthKit exposes no
+  /// system enablement query.
+  Future<Map<String, dynamic>?> getBackgroundDeliveryStatus() =>
+      _invokeIosBackgroundMethod('getBackgroundDeliveryStatus');
+
+  /// Only limited-history types have dates. An omitted type may have
+  /// full or denied access, and pre-window data is unknown.
+  Future<Map<String, dynamic>?> getEarliestAuthorizedSampleDate() =>
+      _invokeIosBackgroundMethod('getEarliestAuthorizedSampleDate');
+
+  Future<Map<String, dynamic>?> _invokeIosBackgroundMethod(String method) async {
+    if (!_isIOS) return null;
+    try {
+      return await _channel.invokeMapMethod<String, dynamic>(method)
+          .timeout(_probeTimeout);
+    } on PlatformException catch (e) {
+      _notePlatformError(e);
+    } on MissingPluginException {
+      _noteReadError('NO_CHANNEL');
+    } on TimeoutException {
+      _noteReadError('READ_TIMEOUT');
+    } catch (_) {
+      _noteReadError('UNEXPECTED');
+    }
+    return null;
+  }
 
   /// True when Health Connect is installed and available on this device.
   Future<bool> isAvailable() async {
@@ -802,6 +861,112 @@ class HealthConnectService {
       lastProbeErrorDetails = 'Probe read could not run.';
       return HcReadProbeOutcome.failed;
     }
+  }
+
+  /// Dad's field reports package (Dec 6, 2026) — ship marker for
+  /// the repair-verdict probe below. Consumed on the live path:
+  /// [coreWedgeProbeMarker] is read by [probeCoreWedgePermissions]
+  /// on every verdict run.
+  static const String dadFieldReportsMarker = 'dad_field_reports_v1';
+
+  /// The marker-dependent value the verdict probe consumes (see
+  /// [dadFieldReportsMarker]).
+  String get coreWedgeProbeMarker => dadFieldReportsMarker;
+
+  /// The repair-verdict probe (Dad's field reports, Dec 6, 2026):
+  /// the set of CORE permissions whose data type is full-granted
+  /// AND whose tiny real read just failed with a SecurityException
+  /// — the same evidence the Home/Heart wedge derivations convict
+  /// on (`TodayVitals.coreReadWedged`, the Heart read path).
+  ///
+  /// Why this exists: the repair flow's verdict was previously
+  /// taken from the Steps probe alone ([probeReadAccess] via the
+  /// availability snapshot), but Steps is not one of the vitals
+  /// core reads that raises the repair card. A grant stale for
+  /// heart rate (or sleep, or calories) with a healthy Steps read
+  /// certified a "cleared" repair that the host's reload
+  /// immediately contradicted — the card came straight back, which
+  /// is exactly what the field report described. The verdict now
+  /// measures the reads that raised the card:
+  ///
+  /// - heart rate: a one-hour outcome read (bounded, tiny next to
+  ///   a day read) judged by its OWN outcome object;
+  /// - sleep and calories: the value reads, run one at a time with
+  ///   the shared error slots reset first, so each read's
+  ///   SecurityException evidence is attributable to it alone (the
+  ///   repository's attribution discipline);
+  /// - steps: the existing probe read.
+  ///
+  /// A type is attempted only when its grant is full; when the
+  /// grant layer is unknown, every type is attempted (the
+  /// `hcShouldAttemptRead` unknown⇒attempt rule). A type whose
+  /// read fails any other way is NOT wedge evidence. Never throws.
+  Future<Set<String>> probeCoreWedgePermissions() async {
+    final wedged = <String>{};
+    try {
+      Set<String>? granted;
+      try {
+        granted = (await probeAvailability()).grantedPermissions;
+      } catch (_) {
+        granted = null;
+      }
+      bool grantedOrUnknown(String permission) =>
+          granted == null || granted.contains(permission);
+      final today = _localDateStr(DateTime.now());
+
+      if (grantedOrUnknown('android.permission.health.READ_STEPS')) {
+        if (await probeReadAccess() ==
+            HcReadProbeOutcome.securityFailure) {
+          wedged.add('android.permission.health.READ_STEPS');
+        }
+      }
+      if (grantedOrUnknown('android.permission.health.READ_HEART_RATE')) {
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final outcome = await readHrSamplesRangeWithOutcome(
+            startMs: nowMs - 3600000, endMs: nowMs);
+        if (outcome.failedWithSecurityException) {
+          wedged.add('android.permission.health.READ_HEART_RATE');
+        }
+      }
+      if (grantedOrUnknown('android.permission.health.READ_SLEEP')) {
+        lastReadErrorCode = null;
+        lastReadErrorDetails = null;
+        // Bounded like every probe leg: the value reads carry no
+        // bound of their own, and a verdict probe behind a user
+        // tap must never hang on a dead channel — expiry is a
+        // soft no-evidence outcome, never a wedge verdict.
+        await readSleepMinutes(today)
+            .timeout(_probeTimeout, onTimeout: () => null);
+        if (lastReadErrorDetails?.contains('SecurityException') ??
+            false) {
+          wedged.add('android.permission.health.READ_SLEEP');
+        }
+      }
+      if (grantedOrUnknown(
+              'android.permission.health.READ_ACTIVE_CALORIES_BURNED') ||
+          grantedOrUnknown(
+              'android.permission.health.READ_TOTAL_CALORIES_BURNED')) {
+        lastReadErrorCode = null;
+        lastReadErrorDetails = null;
+        await readActiveCalories(today)
+            .timeout(_probeTimeout, onTimeout: () => null);
+        if (lastReadErrorDetails?.contains('SecurityException') ??
+            false) {
+          // The read is a pair (active ?: total); either leg can
+          // be the wedged one, so the pair is reported together —
+          // the verdict consumes only non-emptiness.
+          wedged.add('android.permission.health.READ_ACTIVE_CALORIES_BURNED');
+          wedged.add('android.permission.health.READ_TOTAL_CALORIES_BURNED');
+        }
+      }
+    } catch (_) {
+      // A probe that cannot run reports the evidence it gathered;
+      // it never manufactures a wedge and never throws into the
+      // repair flow.
+    }
+    debugPrint('core wedge probe [$coreWedgeProbeMarker]: '
+        '${wedged.length} core type(s) wedged');
+    return wedged;
   }
 
   /// Dart-side deactivation: clears persisted state. System permissions can
@@ -2103,6 +2268,16 @@ class HealthConnectService {
   /// ledger so the string lands in the shipped binary.
   static const String chunkedReadMarker = 'hr_chunked_read_v1';
 
+  /// Past-Day Heart Read Truncation Fix (Dec 7, 2026) — the
+  /// ship marker for the reader completion contract
+  /// (ACCEPTANCE B): a fill read runs to completion and the
+  /// outcome says whether its budget cut it short. Consumed
+  /// on the live path by [HcReadOutcome.attemptedWholeRange]
+  /// through the [HcReadOutcome.completionMarker] runtime
+  /// getter — the LabsGateDecision shape (ruling book §4).
+  static const String heartReadCompletionMarker =
+      'heart_read_completion_v1';
+
   /// Ship marker for HEART RIDER 3 (Dec 5, 2026): referenced by
   /// the capture's pass-diagnostics log line in
   /// health_history_sync.dart so the string lands in the
@@ -2144,13 +2319,36 @@ class HealthConnectService {
     }
   }
 
-  /// Per-window Dart timeout of the chunked day-reader: a 2-hour
-  /// slice of even the densest Fitbit day is a fraction of the
-  /// 6-hour chunk that blew the single-day read's shared native
-  /// deadline, so 12 s per window is generous headroom — and a
-  /// window that cannot land in 12 s is retried smaller instead
-  /// of taking the whole day down with it.
-  static const Duration chunkedWindowTimeout = Duration(seconds: 12);
+  /// Per-window Dart timeout of the chunked day-reader.
+  ///
+  /// Heart today-truncation fix (Dec 8, 2026) — ALIGNED to the
+  /// bounds beneath it. This timeout used to be 12 s, on the
+  /// theory that a window that cannot land in 12 s should be
+  /// retried smaller. The theory ignored the stack below: the
+  /// range core bounds its channel call at [readTimeout]
+  /// (30 s, [_readHrSamplesRangeCore]) and the native read
+  /// itself paginates to a 25 s deadline
+  /// (HealthConnectBridgePlugin.readHrSamplesRange). A
+  /// Dart-side `.timeout` does NOT cancel the native call —
+  /// the plugin's engine-scope coroutine runs to its own
+  /// deadline regardless — so every window abandoned at 12 s
+  /// left a zombie native read competing with every window
+  /// behind it, and the reader's sequential discipline
+  /// existed only on paper. On the founder's dense days those
+  /// zombies are why later slices crawled: slices timed out
+  /// BECAUSE earlier slices were still running natively.
+  ///
+  /// At 30 s — the service's own per-read bound, which sits
+  /// past the native 25 s deadline by the codebase's
+  /// established pattern — this timeout is the LONGEST bound
+  /// in the stack and never pre-empts the core's own terminal
+  /// outcome: each window settles through the core (data,
+  /// partial, or the core's READ_TIMEOUT at its bound)
+  /// before the next window starts, so at most one native
+  /// range read is ever in flight from this reader. A window
+  /// that cannot land is still retried smaller — by the
+  /// reader, once the window has actually settled.
+  static const Duration chunkedWindowTimeout = Duration(seconds: 30);
 
   /// Whole-load budget of the chunked day-reader: after this the
   /// reader stops starting windows and finalizes with what
@@ -2173,7 +2371,8 @@ class HealthConnectService {
   /// shared deadline exists to starve:
   ///
   /// - each window call carries a per-window Dart timeout of
-  ///   [windowTimeout] (12 s in production);
+  ///   [windowTimeout] (30 s in production — aligned past the
+  ///   native 25 s deadline, see [chunkedWindowTimeout]);
   /// - a window that errors, partials, or times out retries ONCE
   ///   as two 1-hour half-windows (same per-call timeout); a
   ///   half that still fails marks its hour missing — the landed
@@ -2197,6 +2396,43 @@ class HealthConnectService {
   ///
   /// [clock] is injectable so budget behaviour is testable on a
   /// fake clock; production callers leave it null (wall clock).
+  ///
+  /// Past-Day Heart Read Truncation Fix (Dec 7, 2026) —
+  /// COMPLETION READS: with [runToCompletion] the whole-read
+  /// budget never stops the read — every slice is attempted,
+  /// each still bounded by [windowTimeout] and the one
+  /// half-window retry, so the read still always terminates
+  /// (at most 24 slices + 48 halves of bounded calls). The
+  /// one-time fill of a finished day uses this mode: the
+  /// day never changes, so a fill that stops early would
+  /// freeze a subset as the day's truth. The Heart screen's
+  /// TODAY load uses it too (Dec 8, 2026): a budgeted today
+  /// read landed slice 0 only and its terminal apply froze
+  /// the subset as the day — today never FINALIZES from a
+  /// screen load, but its read no longer finalizes on
+  /// unattempted slices either. The outcome's
+  /// `budgetExhausted` reports whether a budgeted read was
+  /// in fact stopped early — some part of the range never
+  /// attempted — as opposed to attempted everywhere with
+  /// some windows genuinely failing. Diagnosis 2 (same
+  /// day): completion reads slice at one hour, not two
+  /// (the bridge answers the smaller window; see the slice
+  /// construction), and a window no call ever answered —
+  /// timeouts at both granularities — reports through
+  /// `windowUnanswered`, which [attemptedWholeRange]
+  /// treats exactly like a budget cut: not attempted.
+  ///
+  /// Heart Instant Load (Dec 6, 2026) — DELTA READS: [fromMs] /
+  /// [untilMs] bound the read to a span of the day (the span
+  /// since the day-series store's watermark, plus overlap).
+  /// The span is sliced into the same ≤2-hour windows with the
+  /// same per-window timeout, half-window retry, budget, and
+  /// terminal classification; the ledger's total is the span's
+  /// slice count. The outcome's `coveredThroughMs` reports the
+  /// end of the longest clean prefix of the span — the bound a
+  /// watermark may honestly advance to. With both bounds null
+  /// the read is the original full-day read, window for window
+  /// (clock-hour boundaries, DateTime-constructed).
   Future<HcReadOutcome<List<HrSample>>> readHrDayChunked({
     required DateTime day,
     void Function(List<HrSample> accumulated, HrWindowLedger ledger)?
@@ -2204,13 +2440,20 @@ class HealthConnectService {
     Duration windowTimeout = chunkedWindowTimeout,
     Duration budget = chunkedDayBudget,
     DateTime Function()? clock,
+    int? fromMs,
+    int? untilMs,
+    bool runToCompletion = false,
   }) async {
     final now = clock ?? DateTime.now;
     final startedAt = now();
     int elapsedMs() => now().difference(startedAt).inMilliseconds;
-    bool budgetSpent() => elapsedMs() >= budget.inMilliseconds;
+    bool budgetSpent() =>
+        !runToCompletion && elapsedMs() >= budget.inMilliseconds;
 
     final accumulated = <HrSample>[];
+    // Set only at the two budget breaks below: the reader,
+    // not the data, decided what was read (ACCEPTANCE B2).
+    var budgetCut = false;
     String? firstErrorCode;
     String? firstErrorDetails;
     String? firstPartialCode;
@@ -2218,8 +2461,90 @@ class HealthConnectService {
     var missingWindows = 0;
     var anyHourLanded = false;
 
+    // The read's slices and their retry halves. The unbounded
+    // read reproduces the original 12 clock-hour windows
+    // exactly (DateTime-constructed, so a DST day keeps its
+    // calendar shape); a bounded (delta) read slices its span
+    // into ≤2-hour windows from the span start, halves split
+    // at the slice midpoint.
+    //
+    // Diagnosis 2 (Dec 7, 2026): a COMPLETION read slices at
+    // ONE hour (30-minute halves) instead. The founder's
+    // bridge has already proven it cannot answer a 2-hour
+    // raw window inside the window timeout — every 2-hour
+    // call burned the full timeout before the read fell
+    // back to the 1-hour halves that land, ~30 s per slice,
+    // ~6 minutes for a full-day fill. Slicing the fill at
+    // the granularity that lands removes the discovery cost
+    // from every slice (scripted shape: ~216 s for the full
+    // day) without touching any derivation — the same
+    // samples merge. Budgeted reads keep the 2-hour slicing
+    // byte-for-byte.
+    final sliceStepH = runToCompletion ? 1 : 2;
+    final dayStartMs =
+        DateTime(day.year, day.month, day.day).millisecondsSinceEpoch;
+    final dayEndMs = DateTime(day.year, day.month, day.day + 1)
+        .millisecondsSinceEpoch;
+    final rangeStartMs =
+        math.max(dayStartMs, fromMs ?? dayStartMs);
+    final rangeEndMs = math.min(dayEndMs, untilMs ?? dayEndMs);
+    final slices = <(int, int)>[];
+    final sliceHalves = <List<(int, int)>>[];
+    if (fromMs == null && untilMs == null) {
+      for (var h = 0; h < 24; h += sliceStepH) {
+        slices.add((
+          DateTime(day.year, day.month, day.day, h)
+              .millisecondsSinceEpoch,
+          DateTime(day.year, day.month, day.day, h + sliceStepH)
+              .millisecondsSinceEpoch,
+        ));
+        // Halves are DateTime-constructed too (never epoch
+        // stepping — ruling book §6): the 2-hour slicing's
+        // midpoint is the next clock hour, exactly as before
+        // this package; the 1-hour slicing's is the half
+        // hour.
+        final mid = sliceStepH == 2
+            ? DateTime(day.year, day.month, day.day, h + 1)
+            : DateTime(day.year, day.month, day.day, h, 30);
+        sliceHalves.add([
+          (
+            DateTime(day.year, day.month, day.day, h)
+                .millisecondsSinceEpoch,
+            mid.millisecondsSinceEpoch,
+          ),
+          (
+            mid.millisecondsSinceEpoch,
+            DateTime(day.year, day.month, day.day, h + sliceStepH)
+                .millisecondsSinceEpoch,
+          ),
+        ]);
+      }
+    } else {
+      var s = rangeStartMs;
+      while (s < rangeEndMs) {
+        final e = math.min(s + sliceStepH * 3600 * 1000, rangeEndMs);
+        slices.add((s, e));
+        final mid = s + (e - s) ~/ 2;
+        sliceHalves.add([(s, mid), (mid, e)]);
+        s = e;
+      }
+    }
+
+    if (slices.isEmpty) {
+      // A delta whose span is already covered: nothing to
+      // read, clean by construction.
+      return HcReadOutcome<List<HrSample>>(
+        value: const [],
+        windowsTotal: 0,
+        windowsLanded: 0,
+        windowsMissing: 0,
+        elapsedMs: elapsedMs(),
+        coveredThroughMs: rangeStartMs,
+      );
+    }
+
     HrWindowLedger ledger() => HrWindowLedger(
-          total: 12,
+          total: slices.length,
           landed: landedWindows,
           missing: missingWindows,
           elapsedMs: elapsedMs(),
@@ -2260,36 +2585,56 @@ class HealthConnectService {
       }
     }
 
-    for (var h = 0; h < 24; h += 2) {
+    // The clean-prefix coverage bound: advances across a
+    // slice only while every slice so far landed fully clean
+    // (directly or via both halves). The first miss closes the
+    // prefix for good — a later clean slice does not extend
+    // coverage past a hole.
+    var coveredThrough = rangeStartMs;
+    var prefixOpen = true;
+
+    // Diagnosis 2 (Dec 7, 2026): a slice is ANSWERED when any
+    // call in its chain produced a definitive signal from the
+    // bridge — a landing, a partial outcome, or a non-timeout
+    // error. A slice that ends missing with no answered call
+    // (every call READ_TIMEOUT) was never examined: the
+    // bridge simply never replied about that span.
+    var anyUnansweredWindow = false;
+    bool answered(HcReadOutcome<List<HrSample>> o) =>
+        (o.partialCode != null && o.partialCode!.isNotEmpty) ||
+        (o.errorCode != null &&
+            o.errorCode!.isNotEmpty &&
+            o.errorCode != 'READ_TIMEOUT');
+
+    for (var i = 0; i < slices.length; i++) {
       if (budgetSpent()) {
-        // Budget end: every unread window is missing; the read
+        // Budget end: every unread slice is missing; the read
         // finalizes with what landed (partial, never a hang).
-        missingWindows += (24 - h) ~/ 2;
+        missingWindows += slices.length - i;
+        budgetCut = true;
         break;
       }
-      final windowStart = DateTime(day.year, day.month, day.day, h);
-      final windowEnd = DateTime(day.year, day.month, day.day, h + 2);
-      final outcome = await readWindow(windowStart.millisecondsSinceEpoch,
-          windowEnd.millisecondsSinceEpoch);
+      final (windowStartMs, windowEndMs) = slices[i];
+      final outcome = await readWindow(windowStartMs, windowEndMs);
+      var sliceLanded = false;
+      var sliceAnswered = answered(outcome);
       if (clean(outcome)) {
         landedWindows++;
+        sliceLanded = true;
         accumulated.addAll(outcome.value);
       } else {
         noteSignals(outcome);
-        // Retry once as two 1-hour half-windows.
+        // Retry once as two half-windows.
         var windowMissing = false;
-        for (var half = 0; half < 2; half++) {
+        for (final (halfStartMs, halfEndMs) in sliceHalves[i]) {
           if (budgetSpent()) {
             windowMissing = true;
+            budgetCut = true;
             break;
           }
-          final halfStart =
-              DateTime(day.year, day.month, day.day, h + half);
-          final halfEnd =
-              DateTime(day.year, day.month, day.day, h + half + 1);
-          final halfOutcome = await readWindow(
-              halfStart.millisecondsSinceEpoch,
-              halfEnd.millisecondsSinceEpoch);
+          final halfOutcome =
+              await readWindow(halfStartMs, halfEndMs);
+          if (answered(halfOutcome)) sliceAnswered = true;
           if (clean(halfOutcome)) {
             anyHourLanded = true;
             accumulated.addAll(halfOutcome.value);
@@ -2300,9 +2645,16 @@ class HealthConnectService {
         }
         if (windowMissing) {
           missingWindows++;
+          if (!sliceAnswered) anyUnansweredWindow = true;
         } else {
           landedWindows++;
+          sliceLanded = true;
         }
+      }
+      if (sliceLanded && prefixOpen) {
+        coveredThrough = windowEndMs;
+      } else if (!sliceLanded) {
+        prefixOpen = false;
       }
       accumulated.sort((a, b) => a.timeMs.compareTo(b.timeMs));
       onProgress?.call(List.unmodifiable(accumulated), ledger());
@@ -2320,10 +2672,13 @@ class HealthConnectService {
           errorCode: errorCode,
           partialCode: partialCode,
           errorDetails: errorDetails,
-          windowsTotal: 12,
+          windowsTotal: slices.length,
           windowsLanded: landedWindows,
           windowsMissing: missingWindows,
           elapsedMs: elapsed,
+          coveredThroughMs: coveredThrough,
+          budgetExhausted: budgetCut,
+          windowUnanswered: anyUnansweredWindow,
         );
     if (missingWindows == 0) {
       // Clean — including a clean zero-sample (honestly-empty) day.
@@ -2347,6 +2702,69 @@ class HealthConnectService {
     // No window ever answered and no signal was recorded: the
     // budget alone stopped the read.
     return terminal(errorCode: 'READ_TIMEOUT');
+  }
+
+  /// Heart Instant Load (Dec 6, 2026) — the query-layer
+  /// aggregate read: one channel call returns Health Connect's
+  /// own 1-minute BPM_AVG / BPM_MIN / BPM_MAX buckets for
+  /// [startMs, endMs) via the bridge's
+  /// `readHrMinuteAggregates` (aggregateGroupByDuration), in
+  /// place of ~37k raw samples for a day. CHART-ONLY (see
+  /// [HrMinuteBucket]): the Heart screen paints the pattern
+  /// chart from these buckets while a day has no local raw
+  /// series; no card value or spike figure is ever derived
+  /// from them. Failures ride the outcome exactly like the
+  /// range core's.
+  ///
+  /// NO Dart-side timeout on this call, deliberately: its only
+  /// caller fires it as a background enhancement, so a wedged
+  /// bridge strands a future and nothing else — the buckets
+  /// simply never paint and the raw read governs (the
+  /// dailyScoreWorkState precedent). A .timeout would strand
+  /// a 30 s timer behind every call whose channel never
+  /// answers. The native side is a single aggregate query —
+  /// it answers or throws; it does not paginate.
+  Future<HcReadOutcome<List<HrMinuteBucket>>> readHrMinuteAggregates({
+    required int startMs,
+    required int endMs,
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<dynamic>(
+          'readHrMinuteAggregates', {'startMs': startMs, 'endMs': endMs});
+      final out = <HrMinuteBucket>[];
+      if (raw is List) {
+        for (final item in raw) {
+          if (item is Map) {
+            final t = item['t'];
+            final avg = item['avg'];
+            final min = item['min'];
+            final max = item['max'];
+            if (t is num && avg is num && min is num && max is num) {
+              // A bucket whose stats are not positive is a
+              // failed-read artifact, never charted (the
+              // biometric zero rule, applied at the boundary).
+              if (avg > 0 && min > 0 && max > 0) {
+                out.add(HrMinuteBucket(
+                  timeMs: t.toInt(),
+                  avgBpm: avg.toDouble(),
+                  minBpm: min.toInt(),
+                  maxBpm: max.toInt(),
+                ));
+              }
+            }
+          }
+        }
+      }
+      out.sort((a, b) => a.timeMs.compareTo(b.timeMs));
+      return HcReadOutcome(value: out);
+    } on PlatformException catch (e) {
+      _notePlatformError(e);
+      return HcReadOutcome(
+          value: const [], errorCode: e.code, errorDetails: _detailsOf(e));
+    } on MissingPluginException {
+      _noteReadError('NO_CHANNEL');
+      return HcReadOutcome(value: const [], errorCode: 'NO_CHANNEL');
+    }
   }
 
   /// Round 48 — CSV export hand-off (native `exportMetricsCsvAsync`):
@@ -2373,10 +2791,18 @@ class HealthConnectService {
 
   Future<double?> _readDouble(String method, Map<String, Object> args) async {
     try {
-      final v =
-          await _channel.invokeMethod<dynamic>(method, args);
+      // VITALS scope revision (Dec 9, 2026): the double scalar
+      // reads (respiratory rate, oxygen saturation, HRV) carry
+      // the same [readTimeout] bound as _readInt — an unbounded
+      // scalar read could hang its caller forever. A timeout
+      // degrades to the same honest null as a failed read.
+      final v = await _channel
+          .invokeMethod<dynamic>(method, args)
+          .timeout(readTimeout);
       if (v is num) return v.toDouble();
       if (v is String) return double.tryParse(v);
+      return null;
+    } on TimeoutException {
       return null;
     } on PlatformException catch (e) {
       _notePlatformError(e);
@@ -2389,7 +2815,17 @@ class HealthConnectService {
 
   Future<int?> _readInt(String method, Map<String, Object> args) async {
     try {
-      return await _channel.invokeMethod<int>(method, args);
+      // PACKAGE VITALS (Dec 9, 2026) — scalar reads carry the
+      // service-wide [readTimeout] like every other read path: an
+      // unbounded scalar read could hang its caller forever (the
+      // Home vitals load waited on it). A timeout degrades to the
+      // same honest null as a failed read; the native one-shot
+      // query settles on its own.
+      return await _channel
+          .invokeMethod<int>(method, args)
+          .timeout(readTimeout);
+    } on TimeoutException {
+      return null;
     } on PlatformException catch (e) {
       _notePlatformError(e);
       return null;
@@ -2784,6 +3220,49 @@ class HcReadOutcome<T> {
   final int? windowsMissing;
   final int? elapsedMs;
 
+  /// Chunked day-reader (Heart Instant Load, Dec 6, 2026) —
+  /// the end of the longest CLEAN prefix of the read's range,
+  /// as epoch ms: every sample with a timestamp in
+  /// [range start, coveredThroughMs) was read and landed. The
+  /// day-series store advances a day's watermark to exactly
+  /// this bound after a delta read — never past a window that
+  /// did not land clean. Null on non-chunked reads.
+  final int? coveredThroughMs;
+
+  /// Past-Day Heart Read Truncation Fix (Dec 7, 2026) — true
+  /// iff a chunked day-read stopped starting slices or
+  /// halves because its whole-read budget ran out: some part
+  /// of the requested range was NEVER attempted, so the
+  /// landed samples are a reader-chosen subset, not the
+  /// day's examined truth. A read that attempted every
+  /// slice — however many windows genuinely failed —
+  /// reports false. False on every non-chunked read. The
+  /// finalization writers (Heart screen, history backfill)
+  /// refuse to freeze a day on a true outcome: the verdict
+  /// is recorded refillable instead (ACCEPTANCE C).
+  final bool budgetExhausted;
+
+  /// Diagnosis 2 (Dec 7, 2026) — true iff a chunked day-read
+  /// left at least one window UNANSWERED: every call in the
+  /// window's chain (the slice call and both half calls)
+  /// ended in READ_TIMEOUT, so the bridge never replied
+  /// about that span at all. A timeout carries no
+  /// information about the day's data — the native call may
+  /// still be running past the Dart window bound — so an
+  /// unanswered window is not an examined window, whatever
+  /// the read's mode: a completion fill that leaves windows
+  /// unanswered has NOT attempted the whole day in the sense
+  /// finalization requires, and the writers record its
+  /// verdict refillable (see [attemptedWholeRange]). A
+  /// window that produced any definitive signal — landed,
+  /// a partial outcome, or a non-timeout error — is
+  /// answered, and keeps the B2 semantics (attempted;
+  /// its partial is finalizable). False on every
+  /// non-chunked read and on reads that answered every
+  /// window. NOT part of the persisted diagnostics key set
+  /// (Juno Ruling 3 stands).
+  final bool windowUnanswered;
+
   const HcReadOutcome({
     required this.value,
     this.errorCode,
@@ -2793,7 +3272,45 @@ class HcReadOutcome<T> {
     this.windowsLanded,
     this.windowsMissing,
     this.elapsedMs,
+    this.coveredThroughMs,
+    this.budgetExhausted = false,
+    this.windowUnanswered = false,
   });
+
+  /// The truncation fix's ship marker, carried on every
+  /// outcome object the read paths produce. Consumption
+  /// follows the full proven shape (ruling book §4; the
+  /// LabsGateDecision / LabsSharingDecision pattern, whose
+  /// comments record the two earlier tree-shake losses): this
+  /// runtime getter, a dependent value consumed on the live
+  /// path ([attemptedWholeRange], read by both finalization
+  /// writers on every past-day fill), and the [toString]
+  /// interpolation below — an uncalled getter alone is
+  /// tree-shaken, as Vera's M1 trace showed (Dec 7, 2026).
+  String get completionMarker =>
+      HealthConnectService.heartReadCompletionMarker;
+
+  /// Whether this read ATTEMPTED its whole requested range —
+  /// the finalization writers' `readComplete` input
+  /// (ACCEPTANCE C1). Evaluated through the runtime
+  /// [completionMarker] getter (the LabsGateDecision.on
+  /// shape: `marker.isNotEmpty && …`) so the AOT compiler
+  /// cannot const-fold the marker away; the marker is a
+  /// non-empty const, so on every outcome this is exactly
+  /// `!budgetExhausted && !windowUnanswered` (Diagnosis 2:
+  /// a window the bridge never answered was not attempted
+  /// in the sense finalization requires, even when the
+  /// budget never engaged).
+  bool get attemptedWholeRange => completionMarker.isNotEmpty &&
+      !budgetExhausted &&
+      !windowUnanswered;
+
+  @override
+  String toString() => 'HcReadOutcome($completionMarker '
+      'error=$errorCode partial=$partialCode '
+      'windows=$windowsLanded/$windowsTotal '
+      'budgetExhausted=$budgetExhausted '
+      'windowUnanswered=$windowUnanswered)';
 
   bool get failed => errorCode != null;
   bool get partial => partialCode != null;

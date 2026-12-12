@@ -729,6 +729,10 @@ List<String> designedReportSectionTitles(
   if (m.currentMedications.isNotEmpty || m.medAnalysis.isNotEmpty) {
     titles.add('Medication and intervention analysis');
   }
+  // Medication history: the block's own title (Juno C6 — the
+  // strings live on the block, never re-authored here); the
+  // title appears only when the payload carries the block.
+  if (m.medHistory != null) titles.add(m.medHistory!.title);
   if (m.patterns != null) titles.add(patternsSectionTitle);
   if (m.logData.isNotEmpty) titles.add('Log data');
   if (m.renderedQuestions.isNotEmpty) {
@@ -1896,6 +1900,35 @@ pw.Document _buildDesignedDocument(
     }
     widgets.addAll(
         section('Medication and intervention analysis', chunks));
+  }
+
+  // 10b — Medication history (server medHistory block, Juno
+  // JUNO-RULING.md): mirrors the server renderer (pdfReport.js)
+  // immediately after the medication analysis section. Every
+  // string prints FROM THE BLOCK (C6): the block's title as the
+  // heading, its framing immediately under the heading in every
+  // case (C1 — the first chunk carries the framing plus the
+  // first content line so the head piece can never separate
+  // them), then the block's empty line when there are no
+  // entries, else each entry's templated line in block order.
+  // Absent block: no section, no placeholder, no error.
+  if (m.medHistory != null) {
+    final h = m.medHistory!;
+    final lines = h.sectionLines;
+    widgets.addAll(section(h.title, [
+      pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Text(_pdfSafe(lines.first), style: body),
+          if (lines.length > 1) ...[
+            pw.SizedBox(height: 5),
+            pw.Text(_pdfSafe(lines[1]), style: body),
+          ],
+        ],
+      ),
+      for (var i = 2; i < lines.length; i++)
+        pw.Text(_pdfSafe(lines[i]), style: body),
+    ]));
   }
 
   // 11 — Patterns and avenues (spec §11): bold finding title,

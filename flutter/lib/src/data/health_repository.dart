@@ -3,10 +3,13 @@ import 'dart:async';
 import 'package:tabs_lab/src/data/correlation_engine.dart'
     show deriveFeelingByDay;
 import 'package:tabs_lab/src/data/hc_availability.dart';
+import 'package:tabs_lab/src/data/hc_coverage.dart';
+import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart';
+import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot.dart';
@@ -66,16 +69,29 @@ class HealthRepository {
   /// R70 WS2 — the local-first union reader (store ∪ fresh HC).
   final HealthHistoryQueries historyQueries;
 
+  /// PACKAGE WSNAP (Dec 9, 2026) — the per-day / per-type coverage
+  /// marks the Weekly Snapshot refresh scopes its HC read by (the
+  /// SAME marks the background due-days pass writes; no parallel
+  /// coverage system). Injectable for tests.
+  final HcCoverageStore coverage;
+
+  /// Soft budget for one Weekly Snapshot union (WSNAP): a backstop
+  /// over the per-read [HealthConnectService.readTimeout], so the
+  /// snapshot refresh can never run unbounded (AUDIT-MILES F1).
+  static const Duration snapshotUnionBudget = Duration(seconds: 45);
+
   HealthRepository({
     HealthConnectService? hc,
     TabsBackend? backend,
     HealthHistorySync? historySync,
     HealthHistoryQueries? historyQueries,
+    HcCoverageStore? coverage,
   }) : this._internal(
           hc ?? HealthConnectService(),
           backend ?? TabsBackend(),
           historySync ?? HealthHistorySync.instance,
           historyQueries,
+          coverage ?? HcCoverageStore.instance,
         );
 
   HealthRepository._internal(
@@ -83,6 +99,7 @@ class HealthRepository {
     this.backend,
     this.historySync,
     HealthHistoryQueries? queries,
+    this.coverage,
   ) : historyQueries = queries ?? HealthHistoryQueries(hc: hc);
 
   /// Fire-and-forget history capture after a successful connected
@@ -125,8 +142,12 @@ class HealthRepository {
   /// not attempted keeps its null (the native empty state); the
   /// log count still comes from the backend when logged in.
   /// Never throws.
+  ///
+  /// [sessionEmail] is the session account the caller holds
+  /// (null when the session's account is unresolved). It
+  /// owner-qualifies the history-store sleep fallback below.
   Future<TodayVitals> loadTodayVitals(
-      {required HcAvailability snapshot}) async {
+      {required HcAvailability snapshot, String? sessionEmail}) async {
     // Round 60 — every source here is independent, so they run in
     // PARALLEL (measured at base: the log-count pull, then the HR,
     // calories, and sleep bridge reads ran one after another —
@@ -242,6 +263,35 @@ class HealthRepository {
       activeCalories = (cal != null && cal > 0) ? cal : null;
       final sleep = reads[1] as int?;
       sleepMinutes = (sleep != null && sleep > 0) ? sleep : null;
+      // PACKAGE VITALS (Dec 9, 2026) — store fallback: last
+      // night's sleep is settled data the history store already
+      // holds (the capture wrote it). When the live read failed
+      // or timed out, the store value fills the pill instead of
+      // blanking it; a live value always wins. The zero rule
+      // applies to the store value too (0 = failed read).
+      // VITALS scope revision (VERA-VITALS): the fallback
+      // answers an ATTEMPTED read only — when the sleep gate
+      // was closed the slot was prefilled null without any
+      // read, and serving the retained value there would
+      // present retained sleep with the sleep grant closed.
+      // VERA-OWNERATOMIC V2 (Dec 10, 2026): the fallback is
+      // owner-qualified exactly as Home's first-paint seed is —
+      // it serves only an unowned store (the standing H1-04
+      // contract) or one owned by the caller's session account.
+      // A store bound to a different account, or to any account
+      // when the session's account is unresolved, never fills
+      // the pill: a failed read must not copy another account's
+      // sleep into the strip and HomeDataCache.
+      if (sleepMinutes == null && sleepAttempt) {
+        final store = HealthHistoryStore.instance;
+        final storeOwner = store.ownerEmail;
+        final session = sessionEmail?.trim().toLowerCase();
+        final fallbackAllowed = storeOwner == null ||
+            (session != null && session.isNotEmpty && storeOwner == session);
+        final stored =
+            fallbackAllowed ? store.peekDay(today)?.sleepMinutes : null;
+        if (stored != null && stored > 0) sleepMinutes = stored;
+      }
     } catch (_) {
       // Nulls stand — the UI shows "--".
     }
@@ -363,12 +413,12 @@ class HealthRepository {
           // read) instead of 7 per-day bridge reads; the builder
           // and its zero rule are unchanged, so identical inputs
           // render identical output.
-          final union = await historyQueries.loadDays(7,
-              metrics: {HistoryMetric.sleep});
+          final union =
+              await _snapshotUnion(HistoryMetric.sleep, dateStrs);
           return buildSleepMetric(dateStrs, labels, union.sleepMinutes);
         case SnapshotMetric.restingHeartRate:
-          final union = await historyQueries.loadDays(7,
-              metrics: {HistoryMetric.restingHr});
+          final union =
+              await _snapshotUnion(HistoryMetric.restingHr, dateStrs);
           return buildRestingHrMetric(dateStrs, labels, union.restingHr);
         case SnapshotMetric.hrSpikes:
           // R70 WS2 — spike counts come from the union (the store's
@@ -377,12 +427,12 @@ class HealthRepository {
           // in the map renders 0 via the builder, exactly as the
           // old per-day sample computation rendered a sampled day
           // with no spikes.
-          final union = await historyQueries.loadDays(7,
-              metrics: {HistoryMetric.spikes});
+          final union =
+              await _snapshotUnion(HistoryMetric.spikes, dateStrs);
           return buildSpikesMetric(dateStrs, labels, union.spikes);
         case SnapshotMetric.calories:
-          final union = await historyQueries.loadDays(7,
-              metrics: {HistoryMetric.calories});
+          final union =
+              await _snapshotUnion(HistoryMetric.calories, dateStrs);
           return buildCaloriesMetric(dateStrs, labels, union.calories);
         case SnapshotMetric.logs:
           final entries =
@@ -416,6 +466,150 @@ class HealthRepository {
       }
     } catch (_) {
       return emptyMetricData(metric);
+    }
+  }
+
+  /// PACKAGE WSNAP (Dec 9, 2026) — the coverage type each
+  /// store-backed snapshot metric's capture leg marks.
+  static String _coverageTypeFor(HistoryMetric metric) => switch (metric) {
+        HistoryMetric.sleep => 'sleep',
+        HistoryMetric.restingHr => 'restingHr',
+        HistoryMetric.spikes => 'spikeCounts',
+        HistoryMetric.calories => 'calories',
+        HistoryMetric.hrv => 'hrv',
+      };
+
+  /// The store-backed union metric behind [metric], or null for the
+  /// backend-sourced metrics (logs, habits, BP, Morning Score).
+  static HistoryMetric? _historyMetricFor(SnapshotMetric metric) =>
+      switch (metric) {
+        SnapshotMetric.sleepHours => HistoryMetric.sleep,
+        SnapshotMetric.restingHeartRate => HistoryMetric.restingHr,
+        SnapshotMetric.hrSpikes => HistoryMetric.spikes,
+        SnapshotMetric.calories => HistoryMetric.calories,
+        _ => null,
+      };
+
+  /// Whether a store row carries [metric]'s own field (the
+  /// union's per-field due rule, shared with snapshotFetchDays).
+  static bool _storeRowHasMetric(DailyBiometrics? row, HistoryMetric metric) {
+    if (row == null) return false;
+    return switch (metric) {
+      HistoryMetric.restingHr => row.restingHrBpm != null,
+      HistoryMetric.sleep => row.sleepMinutes != null,
+      HistoryMetric.calories => row.caloriesKcal != null,
+      HistoryMetric.spikes => row.spikeCount != null,
+      HistoryMetric.hrv => row.hrvRmssdMs != null,
+    };
+  }
+
+  /// PACKAGE WSNAP — the HC fetch window (days ending today) the
+  /// snapshot refresh needs for [metric] over the 7-day [dateStrs]:
+  /// the span to the oldest DUE day, where a day is due when the
+  /// shared due rule ([hcDueDays] over [coverage]'s marks — today is
+  /// always due; a past day is due until a clean read lands ≥ 24 h
+  /// after its end) says so, OR when the store holds no row for it
+  /// at all. The window-shaped HC range APIs cannot address single
+  /// days, so the span to the oldest due day is the scoping the API
+  /// allows (the same rule the background pass applies). With no
+  /// marks (cold coverage store) every day is due → the full 7.
+  int snapshotFetchDays(HistoryMetric metric, List<String> dateStrs,
+      {DateTime? now}) {
+    final at = now ?? DateTime.now();
+    final due = <String>{
+      ...hcDueDays(
+        marks: coverage.marks,
+        type: _coverageTypeFor(metric),
+        now: at,
+        sweepDays: dateStrs.length,
+      ),
+      // VERA-WSNAP revision (Dec 9, 2026): the missing test is
+      // per-FIELD, matching the union's due rule — a day whose
+      // store row lacks this metric's field is due for this
+      // metric (a sibling-only row cannot satisfy it), so the
+      // fetch window never undershoots the union's due span.
+      for (final d in dateStrs)
+        if (!_storeRowHasMetric(historyQueries.store.peekDay(d), metric)) d,
+    }.toList()
+      ..sort();
+    final span = hcDueSpanDays(dueDays: due, now: at);
+    // Today is always due, so the span is ≥ 1; clamp defensively.
+    return span.clamp(1, dateStrs.length);
+  }
+
+  /// PACKAGE WSNAP — the bounded, due-scoped snapshot union: reads
+  /// HC only back to the oldest due day ([snapshotFetchDays]), under
+  /// the per-read [HealthConnectService.readTimeout] and the
+  /// [snapshotUnionBudget], and returns without awaiting the
+  /// store's merge → disk persist (the merge still runs).
+  Future<HistoryUnion> _snapshotUnion(
+      HistoryMetric metric, List<String> dateStrs) {
+    // loadRange over the SAME 7-day window loadDays(7) used (the
+    // window's own oldest/newest dates), so the opt-in
+    // [awaitStoreRefresh] stays off loadDays' override surface.
+    return historyQueries.loadRange(
+      startDate: dateStrs.first,
+      endDate: dateStrs.last,
+      metrics: {metric},
+      readTimeout: HealthConnectService.readTimeout,
+      unionBudget: snapshotUnionBudget,
+      maxFetchDays: snapshotFetchDays(metric, dateStrs),
+      awaitStoreRefresh: false,
+    );
+  }
+
+  /// PACKAGE WSNAP — store-first paint: the 7-day snapshot for
+  /// [metric] built SYNCHRONOUSLY from what [HealthHistoryStore]
+  /// already holds in memory ([HealthHistoryStore.peekDay] — no
+  /// warm, no disk read, no Health Connect call), through the SAME
+  /// builders [loadSnapshot] uses. The store is warmed pre-frame by
+  /// main.dart's bootstrap and is persisted, so this paints a cold
+  /// open's week from disk-backed data.
+  ///
+  /// Null — the caller runs its normal loading flow — when the
+  /// metric is backend-sourced, the store is not warmed yet, or the
+  /// store holds no value for this metric on any of the 7 days (so
+  /// nothing here ever paints a fabricated week).
+  WeeklySnapshotMetricData? peekLocalSnapshot(SnapshotMetric metric) {
+    final hm = _historyMetricFor(metric);
+    if (hm == null) return null;
+    final store = historyQueries.store;
+    if (!store.isWarmed) return null;
+    try {
+      final window = sevenDayWindow();
+      final dateStrs = [for (final w in window) w.dateStr];
+      final labels = [for (final w in window) w.dayLabel];
+      int? valueOf(DailyBiometrics row) => switch (hm) {
+            HistoryMetric.sleep => row.sleepMinutes,
+            HistoryMetric.restingHr => row.restingHrBpm,
+            HistoryMetric.spikes => row.spikeCount,
+            HistoryMetric.calories => row.caloriesKcal,
+            HistoryMetric.hrv => null,
+          };
+      final values = <String, int>{};
+      for (final d in dateStrs) {
+        final row = store.peekDay(d);
+        final v = row == null ? null : valueOf(row);
+        // The store's zero rule already holds (biometric 0 never
+        // stored; a spike count of 0 is real) — re-applied here.
+        if (v == null) continue;
+        if (hm != HistoryMetric.spikes && v <= 0) continue;
+        values[d] = v;
+      }
+      if (values.isEmpty) return null;
+      final data = switch (hm) {
+        HistoryMetric.sleep => buildSleepMetric(dateStrs, labels, values),
+        HistoryMetric.restingHr =>
+          buildRestingHrMetric(dateStrs, labels, values),
+        HistoryMetric.spikes => buildSpikesMetric(dateStrs, labels, values),
+        HistoryMetric.calories =>
+          buildCaloriesMetric(dateStrs, labels, values),
+        HistoryMetric.hrv => null,
+      };
+      if (data == null || data.isEmpty) return null;
+      return data;
+    } catch (_) {
+      return null;
     }
   }
 
