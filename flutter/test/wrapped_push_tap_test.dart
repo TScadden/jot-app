@@ -1,11 +1,15 @@
+import 'dart:async';
+
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/friend_notification_surfacer.dart';
 import 'package:tabs_lab/src/data/push_token_service.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/features/wrapped/wrapped_device_aggregates.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_entry_screen.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_models.dart';
+import 'package:tabs_lab/src/features/wrapped/wrapped_presenter.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_service.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_viewer.dart';
 
@@ -39,6 +43,24 @@ class _FakeWrappedService extends WrappedService {
 
   @override
   Future<WrappedPayload?> fetchAvailable() async => canned;
+}
+
+/// An entry-screen fetch the test resolves by hand, so a presenter
+/// hold() can be landed while it is still in flight.
+class _GatedWrappedService extends WrappedService {
+  final Completer<WrappedPayload?> gate = Completer<WrappedPayload?>();
+
+  _GatedWrappedService(WrappedViewedStore store)
+      : super(viewedStore: store, backendFactory: () => TabsBackend());
+
+  @override
+  Future<WrappedPayload?> fetchAvailable() => gate.future;
+}
+
+class _EmptySource implements WrappedHcSource {
+  @override
+  Future<WrappedRawYearData> readYear(int year) async =>
+      const WrappedRawYearData();
 }
 
 WrappedPayload _payload() => WrappedPayload(
@@ -104,7 +126,10 @@ void main() {
 
   tearDown(() => presentation.debugReset());
 
-  PushNotificationHandler handlerFor(WrappedPayload? payload) {
+  PushNotificationHandler handlerFor(
+    WrappedPayload? payload, {
+    WrappedService? entryService,
+  }) {
     final session = FakeSessionStore()
       ..token = 'tok'
       ..email = 'a@x.com';
@@ -129,7 +154,8 @@ void main() {
         wrappedYears.add(year);
         final route = WrappedEntryScreen.routeForPushTap(
           presentation: presentation,
-          wrappedService: _FakeWrappedService(payload, viewedStore),
+          wrappedService:
+              entryService ?? _FakeWrappedService(payload, viewedStore),
           sessionStore: session,
           reducedMotion: true,
         );
@@ -207,6 +233,94 @@ void main() {
     expect(find.byType(WrappedEntryScreen, skipOffstage: false),
         findsNothing);
     expect(find.text('COMMUNITY'), findsNothing);
+  });
+
+  // C-1 (double-viewer race): the real app-root WrappedPresenter is
+  // mounted, its own availability check inert (no session email), so
+  // the test lands hold() by hand at the exact interleaving point.
+  Future<void> pumpHomeWithPresenter(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(540, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: navKey,
+      home: WrappedPresenter(
+        service: presentation,
+        wrappedService: _FakeWrappedService(null, viewedStore),
+        aggregateSync: WrappedDeviceAggregateSync(source: _EmptySource()),
+        sessionStore: FakeSessionStore(),
+        navigatorKey: navKey,
+        child: const Scaffold(body: Text('home')),
+      ),
+    ));
+    await tester.pump();
+  }
+
+  Future<void> closeViewer(WidgetTester tester) async {
+    await tester.tap(find.byKey(const ValueKey('wrappedCloseButton')));
+    await settle(tester);
+  }
+
+  testWidgets(
+      'C-1: hold() landing after the tap route is built but before the '
+      "entry screen's fetch resolves presents exactly one viewer",
+      (tester) async {
+    await pumpHomeWithPresenter(tester);
+    final entry = _GatedWrappedService(viewedStore);
+    final handler = handlerFor(_payload(), entryService: entry);
+
+    // The tap passes the route-build guard (nothing held yet) and the
+    // entry screen starts its fetch.
+    await tester.runAsync(() => handler.handleTap(_wrappedReady));
+    await settle(tester);
+    expect(order, ['readOne:501', 'wrapped']);
+    expect(find.byType(WrappedEntryScreen), findsOneWidget);
+    expect(find.byType(WrappedViewerScreen), findsNothing);
+
+    // The resume-path presenter fetch lands first: hold().
+    presentation.hold(_payload(), 'a@x.com');
+    await settle(tester);
+
+    // Then the entry screen's fetch resolves.
+    entry.gate.complete(_payload());
+    await settle(tester);
+
+    expect(find.byType(WrappedViewerScreen, skipOffstage: false),
+        findsOneWidget);
+
+    // Dismissing the one deck never brings the same deck back.
+    await closeViewer(tester);
+    await tester.pump(const Duration(seconds: 2));
+    await settle(tester);
+    expect(find.byType(WrappedViewerScreen, skipOffstage: false),
+        findsNothing);
+  });
+
+  testWidgets(
+      "C-1 (other order): hold() landing after the entry screen's viewer "
+      'is up stacks no second viewer', (tester) async {
+    await pumpHomeWithPresenter(tester);
+    final entry = _GatedWrappedService(viewedStore);
+    final handler = handlerFor(_payload(), entryService: entry);
+
+    await tester.runAsync(() => handler.handleTap(_wrappedReady));
+    await settle(tester);
+    entry.gate.complete(_payload());
+    await settle(tester);
+    expect(find.byType(WrappedViewerScreen), findsOneWidget);
+
+    // The presenter's fetch finishes late (before the viewed stamp
+    // was read back) and holds the same deck.
+    presentation.hold(_payload(), 'a@x.com');
+    await settle(tester);
+    expect(find.byType(WrappedViewerScreen, skipOffstage: false),
+        findsOneWidget);
+
+    await closeViewer(tester);
+    await tester.pump(const Duration(seconds: 2));
+    await settle(tester);
+    expect(find.byType(WrappedViewerScreen, skipOffstage: false),
+        findsNothing);
   });
 
   testWidgets('a friend push tap still routes to Community', (tester) async {
