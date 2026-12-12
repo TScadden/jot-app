@@ -43,6 +43,13 @@ class WrappedViewerScreen extends StatefulWidget {
   final Future<bool> Function(GlobalKey key, WrappedCard card)?
       shareExecutor; // [WrappedShareService.shareFromBoundary]
 
+  /// Fired once each video export has fully settled — every frame
+  /// file written and closed, and the success share or the plain
+  /// error decided [none]. The export runs real engine raster and
+  /// file I/O whose duration depends on host load, so callers that
+  /// need its outcome await this instead of guessing a duration.
+  final VoidCallback? onVideoExportSettled;
+
   const WrappedViewerScreen({
     super.key,
     required this.payload,
@@ -51,6 +58,7 @@ class WrappedViewerScreen extends StatefulWidget {
     this.videoUploader,
     this.videoDownloader,
     this.shareExecutor,
+    this.onVideoExportSettled,
   });
 
   TabsBackend get _backendOrDefault => backend ?? TabsBackend();
@@ -207,6 +215,7 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
       }
     } finally {
       if (mounted) setState(() => _exporting = false);
+      widget.onVideoExportSettled?.call();
     }
   }
 
