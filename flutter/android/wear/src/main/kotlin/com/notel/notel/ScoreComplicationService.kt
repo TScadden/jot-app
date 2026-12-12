@@ -5,7 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import androidx.wear.watchface.complications.data.ComplicationData
 import androidx.wear.watchface.complications.data.ComplicationType
+import androidx.wear.watchface.complications.data.LongTextComplicationData
 import androidx.wear.watchface.complications.data.PlainComplicationText
+import androidx.wear.watchface.complications.data.RangedValueComplicationData
 import androidx.wear.watchface.complications.data.ShortTextComplicationData
 import androidx.wear.watchface.complications.datasource.ComplicationRequest
 import androidx.wear.watchface.complications.datasource.SuspendingComplicationDataSourceService
@@ -13,21 +15,83 @@ import com.google.android.gms.tasks.Tasks
 import com.google.android.gms.wearable.Wearable
 import java.time.LocalDate
 
+private val LABELED_SUPPORTED_TYPES = setOf(
+    ComplicationType.SHORT_TEXT,
+    ComplicationType.LONG_TEXT,
+    ComplicationType.RANGED_VALUE,
+)
+
 /**
- * SHORT_TEXT complication for today's Daily Score.
+ * Pure per-type builder for the labeled SCORE complication.
  *
- * PROPOSED title "SCORE": this exact label is a proposal pending a
- * Juno ruling (Dec 9, 2026). Do not ship other copy from here.
+ * [text] comes from [complicationTextPrecedence] — never forked here.
+ * SHORT_TEXT and LONG_TEXT carry [text] and the "SCORE" title in every
+ * state; RANGED_VALUE renders on 0..100 only when [text] is a proven
+ * score and returns null in every placeholder state (0 is never a real
+ * reading in this app).
+ */
+internal fun labeledComplicationData(
+    type: ComplicationType,
+    text: String,
+    tapAction: PendingIntent,
+): ComplicationData? = when (type) {
+    ComplicationType.SHORT_TEXT -> ShortTextComplicationData.Builder(
+        text = PlainComplicationText.Builder(text).build(),
+        contentDescription = PlainComplicationText.Builder(text).build(),
+    )
+        .setTitle(PlainComplicationText.Builder(ScoreComplicationService.COMPLICATION_TITLE).build())
+        .setTapAction(tapAction)
+        .build()
+
+    ComplicationType.LONG_TEXT -> LongTextComplicationData.Builder(
+        text = PlainComplicationText.Builder(text).build(),
+        contentDescription = PlainComplicationText.Builder(text).build(),
+    )
+        .setTitle(PlainComplicationText.Builder(ScoreComplicationService.COMPLICATION_TITLE).build())
+        .setTapAction(tapAction)
+        .build()
+
+    ComplicationType.RANGED_VALUE -> {
+        val score = text.toIntOrNull()?.takeIf { it in 0..100 } ?: return null
+        RangedValueComplicationData.Builder(
+            value = score.toFloat(),
+            min = 0f,
+            max = 100f,
+            contentDescription = PlainComplicationText.Builder(text).build(),
+        )
+            .setText(PlainComplicationText.Builder(text).build())
+            .setTitle(PlainComplicationText.Builder(ScoreComplicationService.COMPLICATION_TITLE).build())
+            .setTapAction(tapAction)
+            .build()
+    }
+
+    else -> null
+}
+
+/**
+ * Preview carries no real day data: SHORT_TEXT and LONG_TEXT show the
+ * placeholder; RANGED_VALUE returns null (no honest non-numeric preview
+ * exists).
+ */
+internal fun labeledPreviewData(
+    type: ComplicationType,
+    tapAction: PendingIntent,
+): ComplicationData? = labeledComplicationData(type, EMPTY_METRIC, tapAction)
+
+/**
+ * Labeled SCORE complication (SHORT_TEXT, LONG_TEXT, RANGED_VALUE) for
+ * today's Daily Score.
  *
  * Every request reads the persisted /tabs/today DataItem directly via
- * DataClient, so the complication works when the watch app has never
- * been opened since install — nothing here depends on WatchActivity
- * or its while-visible listener.
+ * DataClient (or the persisted server summary when signed in), so the
+ * complication works when the watch app has never been opened since
+ * install — nothing here depends on WatchActivity or its while-visible
+ * listener.
  */
 class ScoreComplicationService : SuspendingComplicationDataSourceService() {
 
     override suspend fun onComplicationRequest(request: ComplicationRequest): ComplicationData? {
-        if (request.complicationType != ComplicationType.SHORT_TEXT) return null
+        if (request.complicationType !in LABELED_SUPPORTED_TYPES) return null
         // PKG-4 precedence (PLAN §4): signed in, the persisted server
         // summary is the source; signed out, the DataItem, exactly as
         // shipped. Updates ride fetch completions and DataItem
@@ -40,15 +104,12 @@ class ScoreComplicationService : SuspendingComplicationDataSourceService() {
             null
         }
         val payload = if (signedInNow) null else readTodayPayload()
-        return shortText(complicationTextPrecedence(signedInNow, summary, payload, today))
+        val text = complicationTextPrecedence(signedInNow, summary, payload, today)
+        return labeledComplicationData(request.complicationType, text, openAppIntent())
     }
 
-    override fun getPreviewData(type: ComplicationType): ComplicationData? {
-        if (type != ComplicationType.SHORT_TEXT) return null
-        // Preview carries no real day data; the placeholder is the only
-        // honest preview (a sample number would fabricate a score).
-        return shortText(EMPTY_METRIC)
-    }
+    override fun getPreviewData(type: ComplicationType): ComplicationData? =
+        labeledPreviewData(type, openAppIntent())
 
     private fun readTodayPayload(): TodayPayload? = try {
         val item = Tasks.await(
@@ -59,16 +120,6 @@ class ScoreComplicationService : SuspendingComplicationDataSourceService() {
     } catch (_: Exception) {
         null
     }
-
-    private fun shortText(text: String): ComplicationData =
-        ShortTextComplicationData.Builder(
-            text = PlainComplicationText.Builder(text).build(),
-            contentDescription = PlainComplicationText.Builder(text).build(),
-        )
-            // PROPOSED label "SCORE" — pending Juno ruling.
-            .setTitle(PlainComplicationText.Builder(COMPLICATION_TITLE).build())
-            .setTapAction(openAppIntent())
-            .build()
 
     private fun openAppIntent(): PendingIntent {
         val intent = Intent(this, WatchActivity::class.java)
@@ -82,7 +133,6 @@ class ScoreComplicationService : SuspendingComplicationDataSourceService() {
     }
 
     companion object {
-        // PROPOSED label — pending Juno ruling. Byte-exact proposal: SCORE
         const val COMPLICATION_TITLE = "SCORE"
     }
 }

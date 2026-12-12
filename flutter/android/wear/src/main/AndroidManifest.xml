@@ -22,10 +22,10 @@
                 <data android:scheme="wear" android:host="*" android:path="/tabs_watch_note_inbox" />
             </intent-filter>
         </service>
-        <!-- Score complication (SHORT_TEXT). Label is the PROPOSED
-             "SCORE" string, pending a Juno ruling. UPDATE_PERIOD 0:
-             refreshes are pushed by TodayDataListenerService on payload
-             arrival, never polled. -->
+        <!-- Score complication (SHORT_TEXT, LONG_TEXT, RANGED_VALUE).
+             UPDATE_PERIOD 0: refreshes are pushed by TodayDataListenerService
+             on payload arrival and WatchSummaryWorker on fetch completion,
+             never polled. -->
         <service
             android:name=".ScoreComplicationService"
             android:exported="true"
@@ -37,7 +37,7 @@
             </intent-filter>
             <meta-data
                 android:name="android.support.wearable.complications.SUPPORTED_TYPES"
-                android:value="SHORT_TEXT" />
+                android:value="SHORT_TEXT,LONG_TEXT,RANGED_VALUE" />
             <meta-data
                 android:name="android.support.wearable.complications.UPDATE_PERIOD_SECONDS"
                 android:value="0" />
