@@ -1,11 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/daily_biometrics_sync.dart';
 import 'package:tabs_lab/src/data/daily_score_background.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
+import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
@@ -141,7 +146,11 @@ void main() {
         delete: (k) async => historyValues.remove(k),
       );
 
-    WearCompanionSync sync() {
+    WearCompanionSync sync({
+      SessionStore? session,
+      DateTime Function()? clock,
+      HealthHistoryStore? store,
+    }) {
       final detail = HeartDayDetailStore.testInstance()
         ..debugSetIO(
           readDay: (_) async => null,
@@ -165,10 +174,10 @@ void main() {
           write: (k, v) async => coverageValues[k] = v,
         );
       return WearCompanionSync(
-        history,
+        store ?? history,
         detail,
-        SessionStore(),
-        () => now,
+        session ?? SessionStore(),
+        clock ?? () => now,
         coverage,
         series,
       );
@@ -222,6 +231,188 @@ void main() {
     tearDown(() {
       messenger.setMockMethodCallHandler(channel, null);
       FlutterSecureStorage.setMockInitialValues({});
+    });
+
+    DailyScoreBackgroundRunner composedRunner({
+      required DailyBiometricsSync biometrics,
+      required HealthConnectService hc,
+      required HealthHistoryStore store,
+      required DateTime Function() clock,
+      Future<void> Function()? beforeReturn,
+    }) {
+      final coverageValues = <String, String>{};
+      final coverage = HcCoverageStore.testInstance()
+        ..debugSetStore(
+          read: (k) async => coverageValues[k],
+          write: (k, v) async => coverageValues[k] = v,
+        );
+      final capture = HealthHistorySync.withDeps(
+        store: store,
+        hc: hc,
+        now: clock,
+        coverageStore: coverage,
+        biometricsSync: biometrics,
+      );
+      return DailyScoreBackgroundRunner(
+        store: store,
+        hasBackgroundAccess: () async => true,
+        probeChannel: () async => true,
+        runCapture: () async {
+          final pass = capture.captureInBackground();
+          final spikeInput = capture.sendTodaySpikeInput(after: pass);
+          final ran = await pass;
+          await spikeInput;
+          await beforeReturn?.call();
+          return ran;
+        },
+        scorePastDays: (_) async => 0,
+        notifier: _NoopNotifier(),
+        now: clock,
+        readSessionEmail: () async => email,
+      );
+    }
+
+    for (final fast in [true, false]) {
+      test('real capture tail, ${fast ? 'fast' : 'slow'} POST is sent once',
+          () async {
+        final enteredPost = Completer<void>();
+        final releasePost = Completer<void>();
+        final captureReturned = Completer<void>();
+        final releaseRunner = Completer<void>();
+        final biometrics = DailyBiometricsSync.withDeps(
+          store: history,
+          ownerProvider: () async => email,
+          rowPoster: (_) async {
+            postCalls++;
+            if (!enteredPost.isCompleted) enteredPost.complete();
+            await releasePost.future;
+            return true;
+          },
+          fetcher: () async => const [],
+        );
+        final runner = composedRunner(
+          biometrics: biometrics,
+          hc: _CaptureHc(),
+          store: history,
+          clock: () => now,
+          beforeReturn: () async {
+            captureReturned.complete();
+            await releaseRunner.future;
+          },
+        );
+        final answer = sync().answerWatchRefresh(
+          inputData: askFor(),
+          runCapture: () async => (await runner.run()).captureRan,
+          postBiometrics: biometrics.syncAfterCapture,
+        );
+        await enteredPost.future;
+        final tailPost = biometrics.syncAfterCapture();
+        await captureReturned.future;
+        if (fast) {
+          releasePost.complete();
+          expect(await tailPost, isTrue);
+        }
+        releaseRunner.complete();
+        if (!fast) {
+          await Future<void>.delayed(Duration.zero);
+          expect(acks, isEmpty, reason: 'the captured POST is still pending');
+          releasePost.complete();
+        }
+        final result = await answer;
+        expect(result.outcome, watchRefreshOutcomeFull);
+        expect(result.postCode, watchRefreshPostSent);
+        expect(postCalls, 1);
+      });
+    }
+
+    test('real capture with an empty series makes no POST and is incomplete',
+        () async {
+      historyValues.clear();
+      history = historyWith();
+      final biometrics = DailyBiometricsSync.withDeps(
+        store: history,
+        ownerProvider: () async => email,
+        rowPoster: (_) async {
+          postCalls++;
+          return true;
+        },
+        fetcher: () async => const [],
+      );
+      final runner = composedRunner(
+        biometrics: biometrics,
+        hc: _CaptureHc(),
+        store: history,
+        clock: () => now,
+      );
+      final result = await sync().answerWatchRefresh(
+        inputData: askFor(),
+        runCapture: () async => (await runner.run()).captureRan,
+        postBiometrics: biometrics.syncAfterCapture,
+      );
+      expect(await history.readAll(), isEmpty);
+      expect(postCalls, 0);
+      expect(result.outcome, watchRefreshOutcomeIncompletePost);
+      expect(result.postCode, watchRefreshPostFailed);
+    });
+
+    test('post-run session read failure preserves both settled leg codes',
+        () async {
+      final result = await sync(session: _FailingRecheck(email))
+          .answerWatchRefresh(
+        inputData: askFor(),
+        runCapture: captureSeam(),
+        postBiometrics: postSeam(),
+      );
+      expect(pushes, isEmpty);
+      expect(acks, isEmpty);
+      expect(result.ranCapture, isTrue);
+      expect(result.postCode, watchRefreshPostSent);
+      expect(record()?.captureCode, watchRefreshCaptureRan);
+      expect(record()?.postCode, watchRefreshPostSent);
+    });
+
+    test('two overlapping asks from separate warm stores run one capture',
+        () async {
+      final other = historyWith();
+      await other.warmFromDisk(currentEmail: email);
+      final firstEntered = Completer<void>();
+      final finishCapture = Completer<void>();
+      final secondStarted = Completer<void>();
+      var clock = now;
+      Future<bool> capture(HealthHistoryStore store) async {
+        captureCalls++;
+        if (!firstEntered.isCompleted) firstEntered.complete();
+        await finishCapture.future;
+        await store.markCaptured(clock.millisecondsSinceEpoch);
+        return true;
+      }
+
+      final first = sync(clock: () => clock).answerWatchRefresh(
+        inputData: askFor(),
+        runCapture: () => capture(history),
+        postBiometrics: postSeam(),
+      );
+      await firstEntered.future;
+      final second = sync(
+        clock: () => clock,
+        store: other,
+        session: _ObserveSessionRead(email, secondStarted),
+      ).answerWatchRefresh(
+        inputData: askFor(),
+        runCapture: () => capture(other),
+        postBiometrics: postSeam(),
+      );
+      await secondStarted.future;
+      await Future<void>.delayed(Duration.zero);
+      clock = clock.add(const Duration(minutes: 6));
+      finishCapture.complete();
+      final results = await Future.wait([first, second]);
+      expect(captureCalls, 1);
+      expect(postCalls, 1);
+      expect(results.map((r) => r.outcome), [
+        watchRefreshOutcomeFull,
+        watchRefreshOutcomeAnswerOnly,
+      ]);
     });
 
     group('ask validation', () {
@@ -513,4 +704,63 @@ void main() {
       );
     });
   });
+}
+
+class _NoopNotifier implements DailyScoreReadyNotifier {
+  @override
+  Future<void> showScoreReady(String date, {int? score}) async {}
+}
+
+class _FailingRecheck extends SessionStore {
+  _FailingRecheck(this.email);
+  final String email;
+  int reads = 0;
+
+  @override
+  Future<String?> readEmail() async {
+    if (reads++ > 0) throw StateError('secure storage unavailable');
+    return email;
+  }
+}
+
+class _ObserveSessionRead extends SessionStore {
+  _ObserveSessionRead(this.email, this.started);
+  final String email;
+  final Completer<void> started;
+
+  @override
+  Future<String?> readEmail() async {
+    if (!started.isCompleted) started.complete();
+    return email;
+  }
+}
+
+class _CaptureHc extends HealthConnectService {
+  @override
+  Future<List<({String date, int bpm})>> readRestingHrHistory(int days) async =>
+      const [];
+
+  @override
+  Future<List<({String date, int kcal})>> readCaloriesHistory(int days) async =>
+      const [];
+
+  @override
+  Future<List<({String date, int mins, int deep})>> readSleepHistory(
+      int days) async => const [];
+
+  @override
+  Future<List<({int t, double ms, int tier})>> readHrvSamples(int days) async =>
+      const [];
+
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrDayChunked({
+    required DateTime day,
+    void Function(List<HrSample> accumulated, HrWindowLedger ledger)? onProgress,
+    Duration windowTimeout = HealthConnectService.chunkedWindowTimeout,
+    Duration budget = HealthConnectService.chunkedDayBudget,
+    DateTime Function()? clock,
+    int? fromMs,
+    int? untilMs,
+    bool runToCompletion = false,
+  }) async => const HcReadOutcome(value: []);
 }
