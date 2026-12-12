@@ -22,7 +22,7 @@ import 'test_helpers.dart';
 /// Method label (honest): these are widget/unit tests with FAKE
 /// delayed futures (150ms / 200ms / 500ms per fake source) run on
 /// the test host — NOT device timings. They prove ORDER and
-/// RELATIVE duration (sequential sum vs parallel max, request
+/// RELATIVE duration (serial sum vs critical path, request
 /// counts, fake-clock landing times), never absolute device
 /// numbers. See ~/workspace/audit-r60/launch-waterfall.md.
 ///
@@ -325,45 +325,46 @@ void main() {
   });
 
   group('parallel vitals load (Round 60)', () {
-    test(
-        'loadTodayVitals: parallel max, not sequential sum '
-        '(150ms fakes)', () async {
-      // Self-calibrating sequential baseline: the four sources the
-      // load consumes, awaited one after another on the same fakes.
-      final seqHc = _DelayedHc();
-      final seqBackend = _delayedBackend(onPull: () {});
-      final seqSw = Stopwatch()..start();
-      await seqBackend.fetchLogEntries();
-      await seqHc.readHeartRateSamples('2026-10-15');
-      await seqHc.readActiveCalories('2026-10-15');
-      await seqHc.readSleepMinutes('2026-10-15');
-      seqSw.stop();
-
-      // The sequential baseline just cached its pull under the same
-      // session token; drop the shared TTL cache so the parallel
-      // load below performs (and counts) its own single pull.
-      TabsBackend.debugResetSharedCaches();
+    testWidgets(
+        'loadTodayVitals: critical path stays below 75% of serial latency',
+        (tester) async {
+      const sourceLatency = Duration(milliseconds: 150);
+      // The reference serial path awaited one pull and three Health Connect
+      // reads. Preserve the strict 75% budget against four of the same delays.
+      final serialLatency = sourceLatency * 4;
+      final budget = serialLatency * 3 ~/ 4;
       var pulls = 0;
       final repo = HealthRepository(
-        hc: _DelayedHc(),
-        backend: _delayedBackend(onPull: () => pulls++),
+        hc: _DelayedHc(delay: sourceLatency),
+        backend: _delayedBackend(
+          onPull: () => pulls++,
+          pullDelay: sourceLatency,
+        ),
       );
-      final sw = Stopwatch()..start();
-      final vitals = await repo.loadTodayVitals(snapshot: fakeHcSnapshot());
-      sw.stop();
+      final snapshot = fakeHcSnapshot();
+      final elapsed = tester.binding.clock.stopwatch()..start();
+      final result = repo.loadTodayVitals(snapshot: snapshot).then((vitals) {
+        elapsed.stop();
+        return vitals;
+      });
+
+      // Give even a serial regression time to complete so the clock records
+      // the actual fake-time landing, including any delay on the awaited path.
+      await tester.pump(serialLatency * 2);
+      expect(elapsed.isRunning, isFalse,
+          reason: 'vitals were still pending at ${serialLatency * 2}');
+      final vitals = await result;
       // ignore: avoid_print
-      print('R60 vitals: parallel=${sw.elapsedMilliseconds}ms '
-          'sequential-baseline=${seqSw.elapsedMilliseconds}ms '
-          '(base measured 658ms on the same 150ms fakes)');
+      print('R60 vitals: parallel=${elapsed.elapsedMilliseconds}ms '
+          'sequential-baseline=${serialLatency.inMilliseconds}ms '
+          'budget=${budget.inMilliseconds}ms (fake time)');
       expect(vitals.heartRate, 72);
       expect(vitals.activeCalories, 300);
       expect(vitals.sleepMinutes, 420);
       expect(vitals.logCountToday, 1);
       expect(pulls, 1);
-      expect(sw.elapsedMilliseconds,
-          lessThan(seqSw.elapsedMilliseconds * 0.75),
-          reason: 'parallel load must land near the slowest single '
-              'source (~150ms), not the sum (~600ms)');
+      expect(elapsed.elapsed, lessThan(budget),
+          reason: 'vitals must complete within 75% of the four serial reads');
     });
 
     // Round 60 fix pin (Vera blocker) — per-read error isolation:
