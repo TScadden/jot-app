@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -349,10 +350,12 @@ void main() {
   group('video export', () {
     late Directory tempDir;
     late List<File> shared;
+    late Completer<void> exportSettled;
 
     setUp(() async {
       tempDir = await Directory.systemTemp.createTemp('wrapped_video_test');
       shared = [];
+      exportSettled = Completer<void>();
       WrappedShareService.debugSetShareFn(
         (file) async => shared.add(file),
         tempDir: () async => tempDir,
@@ -381,6 +384,9 @@ void main() {
           ]),
           videoUploader: uploader,
           videoDownloader: downloader,
+          onVideoExportSettled: () {
+            if (!exportSettled.isCompleted) exportSettled.complete();
+          },
         ),
       ));
       await tester.pump();
@@ -398,11 +404,22 @@ void main() {
     /// REAL zone (runAsync) — a fake-zone tap leaves the boundary
     /// raster (toImage) starved, exactly the artifact diag tests
     /// isolated. In the app the tap is real-zone by construction.
+    ///
+    /// Waits for the export to SETTLE (the viewer's
+    /// onVideoExportSettled seam) rather than a fixed wall-clock
+    /// window: the raster + PNG encode + file writes take as long
+    /// as the host's load makes them, and a fixed window both
+    /// asserted too early and let tearDown delete the temp dir
+    /// under a still-open frame file. The timeout is only a hang
+    /// guard — an export that never settles is itself a failure.
     Future<void> settleExport(WidgetTester tester) async {
       await tester.runAsync(() async {
         await tester
             .tap(find.byKey(const ValueKey('wrappedExportVideoButton')));
-        await Future<void>.delayed(const Duration(seconds: 3));
+        await exportSettled.future.timeout(
+          const Duration(minutes: 2),
+          onTimeout: () => fail('video export never settled'),
+        );
       });
       await tester.pump();
     }
@@ -423,7 +440,10 @@ void main() {
       );
       await settleExport(tester);
       expect(uploaded, isNotNull);
-      expect(uploaded!.map((f) => f.path.split('/').last), [
+      // Basenames on the host's separator — the exporter builds
+      // the path with Platform.pathSeparator ('\' on Windows).
+      expect(
+          uploaded!.map((f) => f.path.split(Platform.pathSeparator).last), [
         'tabs-wrapped-2026-framing.png',
         'tabs-wrapped-2026-heart.png',
       ]);
