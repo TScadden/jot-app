@@ -1906,6 +1906,11 @@ class _AppFlowState extends State<AppFlow>
       (_) => WearCompanionSync.instance.pushToday(),
       onError: (_) => WearCompanionSync.instance.pushToday(),
     ));
+    // Spikes input send (S2, Dec 12, 2026): the light today-only
+    // send rides every app open/resume — after this open's capture
+    // settles, never overlapping its reads (DESIGN §4.1 trigger 2).
+    unawaited(HealthHistorySync.instance
+        .sendTodaySpikeInput(after: capture));
     // Water intake (Dec 5, 2026): an app open is a push trigger for
     // changed day totals and a re-arm point for the reminder (SPEC
     // water_sync / water_reminders). Both are silent here.

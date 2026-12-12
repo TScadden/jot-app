@@ -1,0 +1,3 @@
+# The shared Spikes corpus is a byte-exact contract with the
+# server harness (S2 / DESIGN §5a): never line-ending-convert it.
+spike_corpus.json -text
