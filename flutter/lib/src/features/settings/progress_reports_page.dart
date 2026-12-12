@@ -2099,7 +2099,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
   // ── Custom range bottom sheet (Mock B v3 custom) ──────────────
 
   Future<void> _openCustomRangeSheet() async {
-    final now = DateTime.now();
+    final now = widget.weeklyClock?.call() ?? DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     var start = _customStart ?? DateTime(today.year, today.month, today.day - 29);
     var end = _customEnd ?? today;
