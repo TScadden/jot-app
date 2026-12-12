@@ -498,7 +498,7 @@ class _MedScanScreenState extends State<MedScanScreen> {
                 child: Padding(
                   padding: EdgeInsets.all(24),
                   child: Text(
-                    MedScanStrings.barcodeNotIdentifiedMessage,
+                    MedScanStrings.barcodeCameraErrorMessage,
                     style: TextStyle(color: NotelColors.textSecondary),
                     textAlign: TextAlign.center,
                   ),

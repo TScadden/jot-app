@@ -140,6 +140,11 @@ abstract final class MedScanStrings {
   static const String retryButton = 'Retry';
   static const String barcodeNotIdentifiedMessage =
       'We could not identify this medication from the barcode. You can add it manually.';
+
+  // Juno ruling (Dec 11, 2026, HANDOFF.md, Vera F1): barcode-mode
+  // camera-error fallback (non-permission errors); FINAL.
+  static const String barcodeCameraErrorMessage =
+      'We could not use the camera, so barcode scanning is not available.';
   static String scannedCode(String value) => 'We read the code $value.';
 
   /// §5 — label-photo not-identified message. "could not identify" is
