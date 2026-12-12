@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/theme/slide_page_route.dart';
 
 import 'wrapped_service.dart';
 import 'wrapped_viewer.dart';
@@ -19,6 +20,31 @@ class WrappedEntryScreen extends StatefulWidget {
   final SessionStore? sessionStore;
 
   const WrappedEntryScreen({super.key, this.wrappedService, this.sessionStore});
+
+  /// The wrapped_ready push-tap destination (J-13: "Tap to see
+  /// your year, card by card"): the same entry screen the drawer
+  /// and Tools tile open — it fetches the year's payload, opens
+  /// the viewer and stamps it viewed (or shows the not-ready
+  /// state). Returns null — open nothing — when the app-root
+  /// [WrappedPresenter] already holds or is showing the deck, so
+  /// a tap that lands while the presented moment is up never
+  /// stacks a second viewer.
+  static Route<void>? routeForPushTap({
+    WrappedPresentationService? presentation,
+    WrappedService? wrappedService,
+    SessionStore? sessionStore,
+    bool reducedMotion = false,
+  }) {
+    final held = presentation ?? WrappedPresentationService.instance;
+    if (held.isShowing || held.pending != null) return null;
+    return SlidePageRoute<void>(
+      reducedMotion: reducedMotion,
+      builder: (_) => WrappedEntryScreen(
+        wrappedService: wrappedService,
+        sessionStore: sessionStore,
+      ),
+    );
+  }
 
   @override
   State<WrappedEntryScreen> createState() => _WrappedEntryScreenState();

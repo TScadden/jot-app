@@ -75,6 +75,7 @@ import 'package:tabs_lab/src/features/home/intake_logging.dart'
 import 'package:tabs_lab/src/features/home/friend_streak_goes_up_presenter.dart';
 import 'package:tabs_lab/src/features/home/streak_celebration_presenter.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
+import 'package:tabs_lab/src/features/wrapped/wrapped_entry_screen.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_presenter.dart';
 import 'package:tabs_lab/src/features/home/daily_score_screen.dart';
 import 'package:tabs_lab/src/features/shell/main_shell.dart';
@@ -1939,6 +1940,10 @@ class _AppFlowState extends State<AppFlow>
     // _deliverPendingCommunityOpen.
     WidgetsBinding.instance
         .addPostFrameCallback((_) => _deliverPendingCommunityOpen());
+    // ...and a stashed Wrapped push tap — see
+    // _deliverPendingWrappedOpen.
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => _deliverPendingWrappedOpen());
   }
 
   Future<void> _runFirstRunResync() async {
@@ -2447,6 +2452,7 @@ class _AppFlowState extends State<AppFlow>
     _deliverPendingScoreTap();
     _deliverPendingDailySummaryOpen();
     _deliverPendingCommunityOpen();
+    _deliverPendingWrappedOpen();
     if (_pendingMigraineLaunchTap) {
       _pendingMigraineLaunchTap = false;
       unawaited(_consumeMigraineLaunchTap());
@@ -2648,6 +2654,7 @@ class _AppFlowState extends State<AppFlow>
         surfacer: FriendNotificationSurfacer.production(),
         markReadOne: _tabsBackend.markFriendNotificationReadOne,
         onTapRoute: NotificationBootstrap.dispatchFriendTap,
+        onWrappedTap: _onWrappedNotificationTap,
       );
       FirebaseMessaging.onMessage.listen(
         (message) => unawaited(handler.handleForegroundMessage(message)),
@@ -2666,6 +2673,34 @@ class _AppFlowState extends State<AppFlow>
       // Silent: push is an enhancement; the app must start
       // identically without it (the Community poll is untouched).
     }
+  }
+
+  // Tabs Wrapped push tap (wrapped_ready, J-13): the same stash
+  // + home-landing delivery as the friend tap above, but the
+  // destination is the Wrapped entry screen (fetch → viewer),
+  // never Community.
+  bool _pendingWrappedOpen = false;
+
+  void _onWrappedNotificationTap(int? year) {
+    _pendingWrappedOpen = true;
+    if (_stage == _FlowStage.home) {
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => _deliverPendingWrappedOpen());
+    }
+  }
+
+  void _deliverPendingWrappedOpen() {
+    if (!_pendingWrappedOpen || !mounted || _stage != _FlowStage.home) {
+      return;
+    }
+    // Opening hold: the stash survives; _onOpeningFinished
+    // delivers it.
+    if (_splashVisible) return;
+    _pendingWrappedOpen = false;
+    final route = WrappedEntryScreen.routeForPushTap(
+      reducedMotion: animationsDisabled(context),
+    );
+    if (route != null) unawaited(Navigator.of(context).push(route));
   }
 
   void _onFriendNotificationTap(int notificationId) {
