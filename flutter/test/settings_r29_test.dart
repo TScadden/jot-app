@@ -445,7 +445,7 @@ void main() {
       expect(find.text('ACTIVE'), findsNothing);
       expect(
           find.text('Premium unlocks every AI tool, Patterns, '
-              'Medication timeline, and Clinician report.'),
+              'and Medication timeline.'),
           findsOneWidget);
       expect(find.text('WHAT PREMIUM UNLOCKS'), findsOneWidget);
       expect(find.text('Monthly Plan'), findsOneWidget);

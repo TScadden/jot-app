@@ -11,9 +11,8 @@ import 'package:tabs_lab/src/features/onboarding/membership_onboarding_screen.da
 /// access grid on Settings → Membership. The rows are the TRUE
 /// entitlement split per the Dec 9, 2026 free-tier audit
 /// (FREE-TIER.md): nine headline free pillars (both tiers) and
-/// ten Premium-only rows. The 'Clinician report' row carries an
-/// open flag (its premium check is not invoked on the current
-/// head) pending a founder/Juno ruling — kept as shipped.
+/// nine Premium-only rows. Juno removed the 'Clinician report'
+/// row on Dec 11, 2026 (no tier can reach the artifact).
 class _FakeBackend extends TabsBackend {
   @override
   Future<bool> fetchIsUnlimited() async => false;
@@ -34,7 +33,6 @@ const _expectedRows = <(String, bool, bool)>[
   ('AI connections', false, true),
   ('Patterns', false, true),
   ('Medication timeline', false, true),
-  ('Clinician report', false, true),
   ('Tips and Tricks', false, true),
   ('Weekly report automation', false, true),
   ('Appointment Prep automation', false, true),
@@ -48,7 +46,7 @@ void main() {
 
   testWidgets('table renders a check or a dash in every cell',
       (tester) async {
-    // Test harness only: 19 rows outgrow the default 800x600
+    // Test harness only: 18 rows outgrow the default 800x600
     // surface, so the table sits in a scroll view here (the real
     // paywall surfaces scroll).
     await tester.pumpWidget(
@@ -71,10 +69,12 @@ void main() {
         );
       }
     }
-    // 28 checks total: each of the nine both-tiers rows twice,
-    // plus one in the Premium column of each of the ten Premium
-    // rows (9 x 2 + 10 x 1).
-    expect(find.byIcon(Icons.check), findsNWidgets(28));
+    // 27 checks total: each of the nine both-tiers rows twice,
+    // plus one in the Premium column of each of the nine Premium
+    // rows (9 x 2 + 9 x 1).
+    expect(find.byIcon(Icons.check), findsNWidgets(27));
+    // Juno, Dec 11, 2026: the 'Clinician report' row is out.
+    expect(find.text('Clinician report'), findsNothing);
   });
 
   testWidgets('onboarding paywall: table in, feature tiles out',
@@ -101,6 +101,11 @@ void main() {
         reason: row.$1,
       );
     }
+    // Juno, Dec 11, 2026: the 'Clinician report' row is out.
+    expect(
+      find.descendant(of: table, matching: find.text('Clinician report')),
+      findsNothing,
+    );
     // The old included-features tiles are gone, and so is the
     // old combined both-tiers row. 'Progress reports' is now a
     // real (both-tiers) row, covered by the loop above.
