@@ -41,9 +41,10 @@ abstract final class MedScanStrings {
   /// proposal came from a label photo. RULED TRUE of the
   /// on-device OCR design; void if recognition ever moves to
   /// the cloud.
-  // Draft pending Juno ruling for printed-NDC lookups.
+  // Juno ruling (Dec 11, 2026, RULING.md string 1): printed-NDC
+  // lookups disclosed; FINAL.
   static const String photoPrivacyNote =
-      'Label photos are read on your phone and are not uploaded. If we read a drug code on the label, we send only that number to openFDA and RxNorm.';
+      'Label photos are read on your phone and are not uploaded. If we read an NDC drug code on the label, we send only that number to openFDA and RxNorm.';
 
   /// §6 — barcode lookup disclosure: scan screen footer in
   /// barcode mode, and the confirm sheet footer when the
@@ -129,12 +130,13 @@ abstract final class MedScanStrings {
   static const String saveUpdateButton = 'Save update';
   static const String addAsNewInsteadButton = 'Add as new instead';
 
-  // Barcode failure copy drafted pending a Juno ruling.
+  // Barcode failure copy: Juno ruling (Dec 11, 2026, RULING.md
+  // strings 2 to 7); FINAL.
   static const String notNdcMessage =
-      'This looks like a pharmacy label barcode. Barcode lookup uses the manufacturer’s package barcode. For pharmacy vials, a label photo works better.';
+      'This barcode does not contain a drug code we can look up. Barcode lookup works with the barcode on the original drug package. For a pharmacy label, try a label photo.';
   static const String useLabelPhotoButton = 'Use label photo';
   static const String lookupUnavailableMessage =
-      'We could not reach the barcode lookup. Try again or add the medication manually.';
+      'We could not complete the barcode lookup. Try again or add the medication manually.';
   static const String retryButton = 'Retry';
   static const String barcodeNotIdentifiedMessage =
       'We could not identify this medication from the barcode. You can add it manually.';

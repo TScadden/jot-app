@@ -14,9 +14,9 @@ import 'package:tabs_lab/src/features/tools/med_scan_screen.dart';
 const _pharmacyCode = '8057812469307516';
 const _packageCode = '312345678905';
 const _pharmacyMessage =
-    'This looks like a pharmacy label barcode. Barcode lookup uses the manufacturer’s package barcode. For pharmacy vials, a label photo works better.';
+    'This barcode does not contain a drug code we can look up. Barcode lookup works with the barcode on the original drug package. For a pharmacy label, try a label photo.';
 const _lookupUnavailable =
-    'We could not reach the barcode lookup. Try again or add the medication manually.';
+    'We could not complete the barcode lookup. Try again or add the medication manually.';
 const _barcodeNoMatch =
     'We could not identify this medication from the barcode. You can add it manually.';
 const _labelNoMatch =
