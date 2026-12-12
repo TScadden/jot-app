@@ -1,0 +1,516 @@
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/daily_score_background.dart';
+import 'package:tabs_lab/src/data/hc_coverage_store.dart';
+import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
+import 'package:tabs_lab/src/data/heart_day_series_store.dart';
+import 'package:tabs_lab/src/data/session_store.dart';
+import 'package:tabs_lab/src/data/wear_companion_sync.dart';
+
+// Watch-initiated refresh ("the watch asks the phone", DESIGN.md
+// §2, Dec 11, 2026; amendment Dec 11, 11:47 PM CST — the post is
+// a named step of the run). Fail-first: written and run RED
+// before answerWatchRefresh existed.
+//
+// The ask run, in order: validate the ask → owner/session gate →
+// freshness-floor decision (last capture stamp AND its recorded
+// post outcome) → full run (capture seam, then the NAMED post
+// step) / answer-only / post-repair → pushToday → ack on
+// /tabs/refresh-ack → the `watchRefresh` diagnostics record.
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('com.notel.notel.playground.flutter/wear');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  final now = DateTime(2026, 12, 7, 14, 0);
+  const today = '2026-12-07';
+  const email = 'watch-refresh@example.com';
+  const node = 'phone-node-asker';
+
+  Map<String, dynamic> askFor({
+    String version = '1',
+    String date = today,
+    String sourceNodeId = node,
+  }) =>
+      {'version': version, 'date': date, 'sourceNodeId': sourceNodeId};
+
+  group('freshness floor (pure decision)', () {
+    final nowMs = now.millisecondsSinceEpoch;
+    int ago(Duration d) => nowMs - d.inMilliseconds;
+
+    test('inside the floor with the post recorded sent → answer-only', () {
+      expect(
+        decideWatchRefreshPath(
+          lastCaptureMs: ago(const Duration(minutes: 2)),
+          lastPostCode: watchRefreshPostSent,
+          lastPostAtMs: ago(const Duration(minutes: 1)),
+          now: now,
+        ),
+        WatchRefreshPath.answerOnly,
+      );
+    });
+
+    test('past the floor → full run', () {
+      expect(
+        decideWatchRefreshPath(
+          lastCaptureMs: ago(const Duration(minutes: 5)),
+          lastPostCode: watchRefreshPostSent,
+          lastPostAtMs: ago(const Duration(minutes: 4)),
+          now: now,
+        ),
+        WatchRefreshPath.full,
+      );
+      expect(
+        decideWatchRefreshPath(
+          lastCaptureMs: null,
+          lastPostCode: null,
+          lastPostAtMs: null,
+          now: now,
+        ),
+        WatchRefreshPath.full,
+      );
+    });
+
+    test('a capture stamped on a previous day never satisfies the floor',
+        () {
+      final midnight = DateTime(2026, 12, 7, 0, 1);
+      expect(
+        decideWatchRefreshPath(
+          lastCaptureMs: DateTime(2026, 12, 6, 23, 59).millisecondsSinceEpoch,
+          lastPostCode: watchRefreshPostSent,
+          lastPostAtMs: midnight.millisecondsSinceEpoch,
+          now: midnight,
+        ),
+        WatchRefreshPath.full,
+      );
+    });
+
+    test('a future-stamped capture (clock skew) never satisfies the floor',
+        () {
+      expect(
+        decideWatchRefreshPath(
+          lastCaptureMs: nowMs + 60000,
+          lastPostCode: watchRefreshPostSent,
+          lastPostAtMs: nowMs + 60000,
+          now: now,
+        ),
+        WatchRefreshPath.full,
+      );
+    });
+
+    test(
+        'inside the floor with the post missing, failed, or older than '
+        'the capture → post-repair', () {
+      final capture = ago(const Duration(minutes: 2));
+      for (final post in <(String?, int?)>[
+        (null, null),
+        (watchRefreshPostFailed, ago(const Duration(minutes: 1))),
+        (watchRefreshPostSent, ago(const Duration(minutes: 3))),
+      ]) {
+        expect(
+          decideWatchRefreshPath(
+            lastCaptureMs: capture,
+            lastPostCode: post.$1,
+            lastPostAtMs: post.$2,
+            now: now,
+          ),
+          WatchRefreshPath.postRepair,
+          reason: 'post=$post',
+        );
+      }
+    });
+  });
+
+  group('answerWatchRefresh', () {
+    late Map<String, String> historyValues;
+    late HealthHistoryStore history;
+    late List<Map<String, dynamic>> pushes;
+    late List<Map<String, dynamic>> acks;
+    late int captureCalls;
+    late int postCalls;
+
+    HealthHistoryStore historyWith() => HealthHistoryStore.testInstance()
+      ..debugSetStore(
+        read: (k) async => historyValues[k],
+        write: (k, v) async => historyValues[k] = v,
+        delete: (k) async => historyValues.remove(k),
+      );
+
+    WearCompanionSync sync() {
+      final detail = HeartDayDetailStore.testInstance()
+        ..debugSetIO(
+          readDay: (_) async => null,
+          writeDay: (_, _) async {},
+          deleteDay: (_) async {},
+          readIndex: () async => null,
+          writeIndex: (_) async {},
+        );
+      final series = HeartDaySeriesStore.testInstance()
+        ..debugSetIO(
+          readDay: (_) async => null,
+          writeDay: (_, _) async {},
+          deleteDay: (_) async {},
+          readIndex: () async => null,
+          writeIndex: (_) async {},
+        );
+      final coverageValues = <String, String>{};
+      final coverage = HcCoverageStore.testInstance()
+        ..debugSetStore(
+          read: (k) async => coverageValues[k],
+          write: (k, v) async => coverageValues[k] = v,
+        );
+      return WearCompanionSync(
+        history,
+        detail,
+        SessionStore(),
+        () => now,
+        coverage,
+        series,
+      );
+    }
+
+    // The capture seam: a real capture lands its rows and stamps
+    // lastCaptureMs; the fake does the stamp.
+    Future<bool> Function() captureSeam({bool ran = true}) => () async {
+          captureCalls++;
+          if (ran) await history.markCaptured(now.millisecondsSinceEpoch);
+          return ran;
+        };
+
+    Future<bool> Function() postSeam({bool sent = true}) => () async {
+          postCalls++;
+          return sent;
+        };
+
+    CaptureDiagnostic? record() =>
+        history.lastCaptureDiagnostics[watchRefreshDiagnosticsKey];
+
+    setUp(() async {
+      historyValues = {};
+      FlutterSecureStorage.setMockInitialValues({'user_email': email});
+      history = historyWith();
+      await history.warmFromDisk(currentEmail: email);
+      await history.mergeRefresh([DailyBiometrics(date: today, spikeCount: 4)]);
+      pushes = [];
+      acks = [];
+      captureCalls = 0;
+      postCalls = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'putToday') {
+          pushes.add(
+              jsonDecode(call.arguments as String) as Map<String, dynamic>);
+          return null;
+        }
+        if (call.method == 'sendWatchMessage') {
+          final args = Map<String, dynamic>.from(call.arguments as Map);
+          acks.add({
+            'nodeId': args['nodeId'],
+            'path': args['path'],
+            'payload': jsonDecode(args['payload'] as String),
+          });
+          return true;
+        }
+        return null;
+      });
+    });
+
+    tearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+      FlutterSecureStorage.setMockInitialValues({});
+    });
+
+    group('ask validation', () {
+      for (final bad in <String, Map<String, dynamic>?>{
+        'wrong date': askFor(date: '2026-12-06'),
+        'wrong version': askFor(version: '2'),
+        'non-numeric version': askFor(version: 'one'),
+        'malformed date': askFor(date: 'yesterday'),
+        'no source node': askFor(sourceNodeId: ''),
+        'missing keys': {'date': today},
+        'non-string values': {'version': 1, 'date': today, 'sourceNodeId': node},
+        'null input data': null,
+      }.entries) {
+        test('${bad.key} → ignored: no run, no push, no ack, no throw',
+            () async {
+          final result = await sync().answerWatchRefresh(
+            inputData: bad.value,
+            runCapture: captureSeam(),
+            postBiometrics: postSeam(),
+          );
+          expect(result.outcome, watchRefreshOutcomeIgnored);
+          expect(captureCalls, 0);
+          expect(postCalls, 0);
+          expect(pushes, isEmpty);
+          expect(acks, isEmpty);
+          expect(record(), isNull,
+              reason: 'an ignored ask leaves no run record');
+        });
+      }
+    });
+
+    test(
+        'answer-only (inside floor, post recorded sent): capture NOT '
+        'invoked, still pushes, acks ranCapture: false', () async {
+      await history.markCaptured(
+          now.subtract(const Duration(minutes: 2)).millisecondsSinceEpoch);
+      await history.recordWatchRefreshOutcome(
+        outcomeCode: watchRefreshOutcomeFull,
+        captureCode: watchRefreshCaptureRan,
+        postCode: watchRefreshPostSent,
+        atMs: now.subtract(const Duration(minutes: 1)).millisecondsSinceEpoch,
+      );
+      final result = await sync().answerWatchRefresh(
+        inputData: askFor(),
+        runCapture: captureSeam(),
+        postBiometrics: postSeam(),
+      );
+      expect(captureCalls, 0);
+      expect(postCalls, 0);
+      expect(pushes, hasLength(1));
+      expect(pushes.single['date'], today);
+      expect(acks, hasLength(1));
+      expect(acks.single['nodeId'], node);
+      expect(acks.single['path'], '/tabs/refresh-ack');
+      expect(acks.single['payload'], {
+        'v': 1,
+        'date': today,
+        'ranCapture': false,
+        'payloadStampMs': now.millisecondsSinceEpoch,
+      });
+      expect(result.outcome, watchRefreshOutcomeAnswerOnly);
+      expect(result.ranCapture, isFalse);
+      expect(record()?.errorCode, watchRefreshOutcomeAnswerOnly);
+    });
+
+    test(
+        'full run (past floor): capture once, the run issues the post '
+        'itself exactly once, pushes, acks ranCapture: true, records '
+        'watchRefresh', () async {
+      await history.markCaptured(
+          now.subtract(const Duration(minutes: 30)).millisecondsSinceEpoch);
+      final result = await sync().answerWatchRefresh(
+        inputData: askFor(),
+        runCapture: captureSeam(),
+        postBiometrics: postSeam(),
+      );
+      expect(captureCalls, 1);
+      expect(postCalls, 1, reason: 'the post is a named step of the run');
+      expect(pushes, hasLength(1));
+      expect(acks.single['payload']['ranCapture'], isTrue);
+      expect(acks.single['payload']['payloadStampMs'],
+          pushes.single['generatedAtMs']);
+      expect(result.outcome, watchRefreshOutcomeFull);
+      expect(result.complete, isTrue);
+      expect(result.postCode, watchRefreshPostSent);
+      expect(record()?.errorCode, watchRefreshOutcomeFull);
+      expect(record()?.captureCode, watchRefreshCaptureRan);
+      expect(record()?.postCode, watchRefreshPostSent);
+    });
+
+    test(
+        'THE POST IS A NAMED STEP: capture succeeds, post returns false → '
+        'INCOMPLETE with the post outcome named, never a plain success',
+        () async {
+      final result = await sync().answerWatchRefresh(
+        inputData: askFor(),
+        runCapture: captureSeam(),
+        postBiometrics: postSeam(sent: false),
+      );
+      expect(captureCalls, 1);
+      expect(postCalls, 1);
+      expect(result.complete, isFalse);
+      expect(result.outcome, watchRefreshOutcomeIncompletePost);
+      expect(result.postCode, watchRefreshPostFailed);
+      expect(record()?.errorCode, watchRefreshOutcomeIncompletePost);
+      expect(record()?.captureCode, watchRefreshCaptureRan);
+      expect(record()?.postCode, watchRefreshPostFailed);
+    });
+
+    test(
+        'tonight\'s shape: the next ask inside the floor after a failed '
+        'post does a POST-REPAIR (post issued, capture NOT re-run), then '
+        'pushes and acks', () async {
+      // 11:30 PM: a capture computed fresh data, but no post went
+      // out (the post seam failed).
+      await sync().answerWatchRefresh(
+        inputData: askFor(),
+        runCapture: captureSeam(),
+        postBiometrics: postSeam(sent: false),
+      );
+      captureCalls = 0;
+      postCalls = 0;
+      pushes.clear();
+      acks.clear();
+      final result = await sync().answerWatchRefresh(
+        inputData: askFor(),
+        runCapture: captureSeam(),
+        postBiometrics: postSeam(),
+      );
+      expect(captureCalls, 0, reason: 'inside the floor: no capture re-run');
+      expect(postCalls, 1, reason: 'the unsent post is repaired');
+      expect(pushes, hasLength(1));
+      expect(acks.single['payload']['ranCapture'], isFalse);
+      expect(result.outcome, watchRefreshOutcomePostRepair);
+      expect(result.complete, isTrue);
+      expect(record()?.errorCode, watchRefreshOutcomePostRepair);
+      expect(record()?.postCode, watchRefreshPostSent);
+    });
+
+    test(
+        'a capture that ran outside the ask (no recorded post) inside the '
+        'floor is post-repaired, not answered blind', () async {
+      await history.markCaptured(
+          now.subtract(const Duration(minutes: 1)).millisecondsSinceEpoch);
+      final result = await sync().answerWatchRefresh(
+        inputData: askFor(),
+        runCapture: captureSeam(),
+        postBiometrics: postSeam(),
+      );
+      expect(captureCalls, 0);
+      expect(postCalls, 1);
+      expect(result.outcome, watchRefreshOutcomePostRepair);
+    });
+
+    test('a failed post-repair reports incomplete with the post named',
+        () async {
+      await history.markCaptured(
+          now.subtract(const Duration(minutes: 1)).millisecondsSinceEpoch);
+      final result = await sync().answerWatchRefresh(
+        inputData: askFor(),
+        runCapture: captureSeam(),
+        postBiometrics: postSeam(sent: false),
+      );
+      expect(result.complete, isFalse);
+      expect(result.outcome, watchRefreshOutcomeIncompleteRepair);
+      expect(record()?.postCode, watchRefreshPostFailed);
+    });
+
+    test('a capture that did not run: no post, no push, no ack, recorded',
+        () async {
+      final result = await sync().answerWatchRefresh(
+        inputData: askFor(),
+        runCapture: captureSeam(ran: false),
+        postBiometrics: postSeam(),
+      );
+      expect(captureCalls, 1);
+      expect(postCalls, 0);
+      expect(pushes, isEmpty);
+      expect(acks, isEmpty);
+      expect(result.outcome, watchRefreshOutcomeCaptureFailed);
+      expect(record()?.errorCode, watchRefreshOutcomeCaptureFailed);
+      expect(record()?.captureCode, watchRefreshCaptureFailed);
+    });
+
+    test('a throwing capture or post seam never throws out of the run',
+        () async {
+      final result = await sync().answerWatchRefresh(
+        inputData: askFor(),
+        runCapture: () async => throw StateError('capture'),
+        postBiometrics: postSeam(),
+      );
+      expect(result.outcome, watchRefreshOutcomeCaptureFailed);
+      final second = await sync().answerWatchRefresh(
+        inputData: askFor(),
+        runCapture: captureSeam(),
+        postBiometrics: () async => throw StateError('post'),
+      );
+      expect(second.outcome, watchRefreshOutcomeIncompletePost);
+      expect(second.postCode, watchRefreshPostFailed);
+    });
+
+    test('no session: answers nothing, records the push\'s none-session code',
+        () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final result = await sync().answerWatchRefresh(
+        inputData: askFor(),
+        runCapture: captureSeam(),
+        postBiometrics: postSeam(),
+      );
+      expect(captureCalls, 0);
+      expect(postCalls, 0);
+      expect(pushes, isEmpty);
+      expect(acks, isEmpty);
+      expect(result.outcome, wearPushOutcomeNoneSession);
+      expect(record()?.errorCode, wearPushOutcomeNoneSession);
+    });
+
+    test(
+        'owner conflict (the history store cannot be bound to the '
+        'session account): answers nothing, records none-owner', () async {
+      // The store's warm re-decides its binding against the session
+      // account (B3: foreign data wiped, never served), so a live
+      // conflict is a store the warm could not bind — here a
+      // storage read that fails, leaving it unwarmed and unowned.
+      var failRead = true;
+      history = HealthHistoryStore.testInstance()
+        ..debugSetStore(
+          read: (k) async {
+            if (failRead) throw StateError('storage');
+            return historyValues[k];
+          },
+          write: (k, v) async => historyValues[k] = v,
+          delete: (k) async => historyValues.remove(k),
+        );
+      final result = await sync().answerWatchRefresh(
+        inputData: askFor(),
+        runCapture: captureSeam(),
+        postBiometrics: postSeam(),
+      );
+      expect(captureCalls, 0);
+      expect(postCalls, 0);
+      expect(pushes, isEmpty);
+      expect(acks, isEmpty);
+      expect(result.outcome, wearPushOutcomeNoneOwner);
+      failRead = false;
+    });
+
+    test('the watchRefresh record persists (readable by a fresh isolate)',
+        () async {
+      await sync().answerWatchRefresh(
+        inputData: askFor(),
+        runCapture: captureSeam(),
+        postBiometrics: postSeam(),
+      );
+      final fresh = historyWith();
+      await fresh.warmFromDisk(currentEmail: email);
+      final held = fresh.lastCaptureDiagnostics[watchRefreshDiagnosticsKey];
+      expect(held?.errorCode, watchRefreshOutcomeFull);
+      expect(held?.postCode, watchRefreshPostSent);
+      expect(fresh.watchRefreshLastPost?.code, watchRefreshPostSent);
+    });
+  });
+
+  group('dispatcher route', () {
+    test('the task name is watchRefreshToday', () {
+      expect(watchRefreshTaskName, 'watchRefreshToday');
+    });
+
+    test(
+        'loads the day boundary first, then answers with the task input '
+        'data; an ask failure never fails the task', () async {
+      final order = <String>[];
+      Map<String, dynamic>? seen;
+      await runWatchRefreshTask(
+        {'version': '1', 'date': today, 'sourceNodeId': node},
+        loadBoundary: () async => order.add('boundary'),
+        answer: (inputData) async {
+          order.add('answer');
+          seen = inputData;
+        },
+      );
+      expect(order, ['boundary', 'answer']);
+      expect(seen?['sourceNodeId'], node);
+
+      await runWatchRefreshTask(
+        const {},
+        loadBoundary: () async => throw StateError('boundary'),
+        answer: (_) async => throw StateError('answer'),
+      );
+    });
+  });
+}

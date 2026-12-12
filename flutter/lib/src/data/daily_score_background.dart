@@ -305,6 +305,8 @@ void dailyScoreBackgroundDispatcher() {
       } catch (_) {}
       await DailyScoreBackgroundRunner.production().run();
       await runDailyScoreBackgroundPiggybacks();
+    } else if (task == watchRefreshTaskName) {
+      await runWatchRefreshTask(inputData);
     }
     return true;
   });
@@ -359,6 +361,36 @@ Future<void> runDailyScoreBackgroundPiggybacks({
   try {
     await (wearPush ??
         () => WearCompanionSync.instance.pushTodayFromBackground())();
+  } catch (_) {}
+}
+
+/// Watch-initiated refresh (DESIGN.md §2.1, Dec 11, 2026): the
+/// [watchRefreshTaskName] branch of the dispatcher — the one-off
+/// run the phone's WatchRefreshListener enqueues per watch ask.
+/// Loads the TabsDayBoundary first (the same belt-and-braces
+/// guard as the periodic branch — this isolate starts with a
+/// fresh singleton), then answers the ask with the task's input
+/// data (`version` / `date` / `sourceNodeId`), wired to the real
+/// capture runner and the real biometrics post. Every leg is
+/// guarded: an ask failure never fails the background task.
+/// The seams are for unit tests; production passes nothing.
+@visibleForTesting
+Future<void> runWatchRefreshTask(
+  Map<String, dynamic>? inputData, {
+  Future<void> Function()? loadBoundary,
+  Future<void> Function(Map<String, dynamic>? inputData)? answer,
+}) async {
+  try {
+    await (loadBoundary ?? () => TabsDayBoundary.instance.load())();
+  } catch (_) {}
+  try {
+    await (answer ??
+        (data) => WearCompanionSync.instance.answerWatchRefresh(
+              inputData: data,
+              runCapture: () async =>
+                  (await DailyScoreBackgroundRunner.production().run())
+                      .captureRan,
+            ))(inputData);
   } catch (_) {}
 }
 

@@ -98,6 +98,29 @@ class WatchActivity : ComponentActivity() {
     private val measureClient by lazy { HealthServices.getClient(this).measureClient }
     private val permissionPreferences by lazy { getPreferences(MODE_PRIVATE) }
     private val clockHandler = Handler(Looper.getMainLooper())
+
+    // Watch-initiated refresh (DESIGN.md §2.2): one ask to the phone
+    // immediately on open/resume, then every ten minutes while this
+    // activity is resumed. Sends run on the io thread (they block on
+    // Play services); the timer lives on the main handler and stops
+    // in onPause. Ambient/doze is covered by the 15-minute periodic
+    // ask (WatchRefreshWorker), not by this timer.
+    private val refreshAsk = object : Runnable {
+        override fun run() {
+            ioExecutor.execute { WatchRefreshDelivery.sendAsk(applicationContext) }
+            clockHandler.postDelayed(this, WatchRefreshDelivery.IN_APP_ASK_INTERVAL_MS)
+        }
+    }
+
+    // An ack's summary refresh lands in the summary store from the
+    // listener service; re-read it so the open face advances in the
+    // same beat (same render path as refreshSummary's result).
+    private val summaryPreferences by lazy { getSharedPreferences("watch_summary", MODE_PRIVATE) }
+    private val summaryListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        val state = summaryStore.state()
+        serverSummary = state.summary
+        summaryFailed = state.lastFetchFailed
+    }
     private val clockTick = Runnable { updateClock() }
     private var now by mutableStateOf(ZonedDateTime.now())
     private var payload by mutableStateOf<TodayPayload?>(null)
@@ -199,6 +222,8 @@ class WatchActivity : ComponentActivity() {
         noteCount = noteStore.preferences.all.size
         noteQueued = noteCount > 0
         WatchNoteWorker.schedule(this)
+        WatchRefreshDelivery.schedulePeriodic(this)
+        summaryPreferences.registerOnSharedPreferenceChangeListener(summaryListener)
         if (signedIn) {
             WatchSummaryWorker.schedule(this)
             refreshSummary()
@@ -243,9 +268,12 @@ class WatchActivity : ComponentActivity() {
         } else {
             ensurePairing()
         }
+        clockHandler.removeCallbacks(refreshAsk)
+        clockHandler.post(refreshAsk)
     }
 
     override fun onPause() {
+        clockHandler.removeCallbacks(refreshAsk)
         stopPairingPoll()
         val listener = dataListener
         dataListener = null
@@ -261,6 +289,7 @@ class WatchActivity : ComponentActivity() {
 
     override fun onStop() {
         noteStore.preferences.unregisterOnSharedPreferenceChangeListener(noteListener)
+        summaryPreferences.unregisterOnSharedPreferenceChangeListener(summaryListener)
         dataReadId++
         if (permissionRequestInFlight) permissionAttemptStoppedAtMs = SystemClock.uptimeMillis()
         // The permission dialog itself can stop this activity; only a real exit ends the open.

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'daily_biometrics_sync.dart';
 import 'hc_coverage.dart';
 import 'hc_coverage_store.dart';
 import 'health_history_store.dart';
@@ -50,6 +51,156 @@ const String wearPushOutcomeNoneUnserved = 'none-unserved';
 const String wearPushOutcomeNoData = 'none-nodata';
 const String wearPushOutcomeNoneRegression = 'none-regression';
 const String wearPushOutcomePutFailed = 'put-failed';
+
+/// Watch-initiated refresh ("the watch asks the phone", DESIGN.md
+/// §2, Dec 11, 2026). The watch sends an ask on
+/// `/tabs/refresh-today`; the phone's WatchRefreshListener enqueues
+/// a one-off WorkManager run of [watchRefreshTaskName] carrying the
+/// ask's `version` / `date` and the asking `sourceNodeId` (String
+/// values — the binding verdict's shape); the background
+/// dispatcher routes it to [WearCompanionSync.answerWatchRefresh],
+/// which answers on [watchRefreshAckPath].
+const String watchRefreshTaskName = 'watchRefreshToday';
+const String watchRefreshAckPath = '/tabs/refresh-ack';
+
+/// The freshness floor (DESIGN §2.3): an ask landing within this
+/// long of today's last completed capture is answered without
+/// re-running the capture leg — provided that capture's post is
+/// recorded sent (§5 amendment; otherwise the post is repaired).
+const Duration watchRefreshFreshnessFloor = Duration(minutes: 5);
+
+/// Run-outcome codes, recorded under the `watchRefresh` key
+/// ([watchRefreshDiagnosticsKey]) — codes only, the wearPush
+/// precedent. Session/owner refusals record the push's own
+/// [wearPushOutcomeNoneSession] / [wearPushOutcomeNoneOwner].
+///
+/// - full: capture ran AND its post was sent — complete.
+/// - incomplete-post: capture ran, the post FAILED — the run is
+///   not complete, and says which step failed (§5 amendment).
+/// - answer-only: inside the floor, last capture's post recorded
+///   sent — no capture, no post.
+/// - post-repair: inside the floor, last capture's post missing
+///   or failed — the post re-issued (no capture), and sent.
+/// - incomplete-repair: the repair post failed.
+/// - capture-failed: the capture leg did not run — nothing pushed,
+///   nothing acked (DESIGN §2.3 no-answer behavior).
+/// - ignored: the ask failed validation (never recorded).
+const String watchRefreshOutcomeFull = 'full';
+const String watchRefreshOutcomeIncompletePost = 'incomplete-post';
+const String watchRefreshOutcomeAnswerOnly = 'answer-only';
+const String watchRefreshOutcomePostRepair = 'post-repair';
+const String watchRefreshOutcomeIncompleteRepair = 'incomplete-repair';
+const String watchRefreshOutcomeCaptureFailed = 'capture-failed';
+const String watchRefreshOutcomeIgnored = 'ignored';
+
+/// Capture-leg codes on the `watchRefresh` record.
+const String watchRefreshCaptureRan = 'ran';
+const String watchRefreshCaptureFailed = 'failed';
+const String watchRefreshCaptureSkipped = 'skipped';
+
+/// Which path an ask takes (see [decideWatchRefreshPath]).
+enum WatchRefreshPath { full, answerOnly, postRepair }
+
+/// The freshness-floor decision — PURE, from two persisted inputs
+/// (DESIGN §2.3 + the §5 amendment):
+///
+/// - [lastCaptureMs]: the history store's last-completed-capture
+///   stamp (`lastCaptureMs`, persisted in the store blob, readable
+///   from the background isolate).
+/// - [lastPostCode] / [lastPostAtMs]: the last biometrics post an
+///   ask run issued ([HealthHistoryStore.watchRefreshLastPost]).
+///
+/// FULL unless the capture finished today, not in the future, and
+/// under [watchRefreshFreshnessFloor] ago. Inside the floor,
+/// ANSWER-ONLY only when a post settled SENT at or after that
+/// capture; otherwise POST-REPAIR — the capture computed fresh
+/// data whose post is missing (a capture that ran outside an ask
+/// run records no post here) or failed: the Dec 11 11:30 PM shape,
+/// where compute and post came apart.
+WatchRefreshPath decideWatchRefreshPath({
+  required int? lastCaptureMs,
+  required String? lastPostCode,
+  required int? lastPostAtMs,
+  required DateTime now,
+}) {
+  final capture = lastCaptureMs;
+  if (capture == null) return WatchRefreshPath.full;
+  final nowMs = now.millisecondsSinceEpoch;
+  final age = nowMs - capture;
+  if (age < 0 || age >= watchRefreshFreshnessFloor.inMilliseconds) {
+    return WatchRefreshPath.full;
+  }
+  final local = now.toLocal();
+  final captureDay = tabsDayFormat(
+      DateTime.fromMillisecondsSinceEpoch(capture, isUtc: local.isUtc)
+          .toLocal());
+  if (captureDay != tabsDayFormat(local)) return WatchRefreshPath.full;
+  final postAt = lastPostAtMs;
+  if (lastPostCode == watchRefreshPostSent &&
+      postAt != null &&
+      postAt >= capture) {
+    return WatchRefreshPath.answerOnly;
+  }
+  return WatchRefreshPath.postRepair;
+}
+
+/// A validated ask: the phone-local [date] it asked for and the
+/// asking watch's [sourceNodeId].
+@immutable
+class WatchRefreshAsk {
+  final String date;
+  final String sourceNodeId;
+
+  const WatchRefreshAsk._(this.date, this.sourceNodeId);
+
+  /// Parses the WorkManager input data. Anything other than
+  /// version "1", date == phone-local today, and a non-empty node
+  /// id yields null — a stale or malformed ask must never run
+  /// capture for the wrong day (DESIGN §2.1 step 1).
+  static WatchRefreshAsk? fromInputData(
+      Map<String, dynamic>? data, DateTime now) {
+    if (data == null) return null;
+    final version = data['version'];
+    final date = data['date'];
+    final node = data['sourceNodeId'];
+    if (version is! String || date is! String || node is! String) {
+      return null;
+    }
+    if (version != '1') return null;
+    if (node.isEmpty) return null;
+    if (date != tabsDayFormat(now.toLocal())) return null;
+    return WatchRefreshAsk._(date, node);
+  }
+}
+
+/// What one ask run did. Never thrown — a value.
+@immutable
+class WatchRefreshResult {
+  /// One of the watchRefreshOutcome* codes, or the push's
+  /// none-session / none-owner code.
+  final String outcome;
+  final bool ranCapture;
+
+  /// The post step's code for THIS run ([watchRefreshPostSent] /
+  /// [watchRefreshPostFailed] / [watchRefreshPostNotRun]).
+  final String postCode;
+  final bool acked;
+
+  const WatchRefreshResult({
+    required this.outcome,
+    this.ranCapture = false,
+    this.postCode = watchRefreshPostNotRun,
+    this.acked = false,
+  });
+
+  /// Complete = answered with every required step done: a full
+  /// run whose post was sent, an answer-only, or a repair whose
+  /// post was sent. An incomplete run is never reported as one.
+  bool get complete =>
+      outcome == watchRefreshOutcomeFull ||
+      outcome == watchRefreshOutcomeAnswerOnly ||
+      outcome == watchRefreshOutcomePostRepair;
+}
 
 /// Epoch ms of the local start of [date] ("yyyy-mm-dd"), in the
 /// clock basis of [basis] (UTC iff [basis] is UTC — the
@@ -308,6 +459,14 @@ class WearCompanionSync {
       _seriesStoreOverride ?? HeartDaySeriesStore.instance;
 
   Future<void> pushToday() async {
+    await _pushToday();
+  }
+
+  /// [pushToday]'s body. Returns the landed payload's generation
+  /// stamp (`generatedAtMs`) when the put succeeded, else null —
+  /// the watch-refresh ack carries it as `payloadStampMs`. Never
+  /// throws.
+  Future<int?> _pushToday() async {
     // HOTFIX wear-push-spikes (Dec 10, 2026): every push records
     // its outcome (the wearPushOutcome* codes) on the history
     // store's diagnostics, in the finally below — including the
@@ -340,7 +499,7 @@ class WearCompanionSync {
         // (the app-open capture settling, a resume, the
         // background run) sends the real one.
         outcome = wearPushOutcomeNoneSession;
-        return;
+        return null;
       }
       DailyBiometrics? scoreRow;
       DailyScoreMeta? scoreMeta;
@@ -383,7 +542,7 @@ class WearCompanionSync {
         // The session changed under the push: nothing this push
         // gathered may land on the watch.
         outcome = wearPushOutcomeNoneSession;
-        return;
+        return null;
       }
       final payload = buildWearTodayPayload(
         scoreRow: scoreRow,
@@ -423,7 +582,7 @@ class WearCompanionSync {
         if (floor != null && floor.date == date) {
           outcome = wearPushOutcomeNoneRegression;
           outcomeSpikes = null;
-          return;
+          return null;
         }
       }
       try {
@@ -441,10 +600,12 @@ class WearCompanionSync {
         sentFloorDate = date;
         sentFloorSpikes = payload.spikes;
       }
+      return payload.generatedAtMs;
     } catch (error) {
       if (kDebugMode) {
         debugPrint('Wear companion sync failed (${error.runtimeType})');
       }
+      return null;
     } finally {
       try {
         await _historyStore.recordWearPushOutcome(
@@ -545,21 +706,209 @@ class WearCompanionSync {
     try {
       final email = await _currentEmail();
       if (email != null && email.isNotEmpty) {
-        try {
-          await _historyStore.warmFromDisk(currentEmail: email);
-        } catch (_) {}
-        try {
-          await _detailStore.warmFromDisk(currentEmail: email);
-        } catch (_) {}
-        try {
-          await _seriesStore.warmFromDisk(currentEmail: email);
-        } catch (_) {}
-        try {
-          await _coverage.warmFromDisk(currentEmail: email);
-        } catch (_) {}
+        await _warmOwnerBound(email);
       }
     } catch (_) {}
     await pushToday();
+  }
+
+  /// The owner-bound warms [pushTodayFromBackground] runs (shared
+  /// with [answerWatchRefresh]): each individually guarded.
+  Future<void> _warmOwnerBound(String email) async {
+    try {
+      await _historyStore.warmFromDisk(currentEmail: email);
+    } catch (_) {}
+    try {
+      await _detailStore.warmFromDisk(currentEmail: email);
+    } catch (_) {}
+    try {
+      await _seriesStore.warmFromDisk(currentEmail: email);
+    } catch (_) {}
+    try {
+      await _coverage.warmFromDisk(currentEmail: email);
+    } catch (_) {}
+  }
+
+  /// WATCH-INITIATED REFRESH (DESIGN.md §2.1, Dec 11, 2026; §5
+  /// amendment, Dec 11, 11:47 PM CST): answers one watch ask, in
+  /// the background isolate the WorkManager one-off run starts
+  /// (routed by the dispatcher's [watchRefreshTaskName] branch).
+  /// Sits beside [pushTodayFromBackground] and inherits its
+  /// discipline:
+  ///
+  /// 1. VALIDATE the ask ([WatchRefreshAsk.fromInputData]) —
+  ///    invalid → [watchRefreshOutcomeIgnored]: no run, no push,
+  ///    no ack, no record.
+  /// 2. OWNER/SESSION: no session email → answer nothing, record
+  ///    [wearPushOutcomeNoneSession]; warm every store the push
+  ///    reads OWNER-BOUND (the pushTodayFromBackground warms);
+  ///    the history store bound to another account → answer
+  ///    nothing, record [wearPushOutcomeNoneOwner]. A watch ask
+  ///    can never make the phone compute or send under the wrong
+  ///    account.
+  /// 3. FLOOR ([decideWatchRefreshPath]) from the store's
+  ///    last-capture stamp and the last recorded post.
+  /// 4. FULL: [runCapture] — the existing capture-then-score path
+  ///    (production: the background runner, which calls the
+  ///    capture leg; it never edits it). A capture that did not
+  ///    run answers nothing ([watchRefreshOutcomeCaptureFailed]).
+  ///    Then THE NAMED POST STEP: [postBiometrics] — production
+  ///    `DailyBiometricsSync.instance.syncAfterCapture()`
+  ///    (single-flight: it joins the post the capture itself
+  ///    fired, never a second POST) — awaited, its bool checked
+  ///    and recorded. A failed post makes the run
+  ///    [watchRefreshOutcomeIncompletePost], never a plain success.
+  ///    ANSWER-ONLY: no capture, no post. POST-REPAIR: the post
+  ///    alone, no capture re-run.
+  /// 5. PUSH ([pushToday], from the stores as they now stand) and
+  ///    ACK on [watchRefreshAckPath] to the asking node:
+  ///    `{v: 1, date, ranCapture, payloadStampMs}` (the stamp is
+  ///    null when the push sent nothing — its own outcome record
+  ///    names why).
+  /// 6. RECORD the run under the `watchRefresh` diagnostics key.
+  ///
+  /// Every leg is guarded: this never throws, and nothing here
+  /// surfaces a user-facing error.
+  Future<WatchRefreshResult> answerWatchRefresh({
+    required Map<String, dynamic>? inputData,
+    required Future<bool> Function() runCapture,
+    Future<bool> Function()? postBiometrics,
+  }) async {
+    final post =
+        postBiometrics ?? DailyBiometricsSync.instance.syncAfterCapture;
+    WatchRefreshResult? result;
+    var captureCode = watchRefreshCaptureSkipped;
+    try {
+      final ask = WatchRefreshAsk.fromInputData(inputData, _now());
+      if (ask == null) {
+        return const WatchRefreshResult(outcome: watchRefreshOutcomeIgnored);
+      }
+      final email = await _currentEmail();
+      if (email == null || email.isEmpty) {
+        return result =
+            const WatchRefreshResult(outcome: wearPushOutcomeNoneSession);
+      }
+      await _warmOwnerBound(email);
+      if (_historyStore.ownerEmail != email ||
+          _historyStore.warmLoadedUnownedData) {
+        // The warm could not bind the store to this account (an
+        // unreadable blob, an unowned populated blob): nothing may
+        // be captured, posted, or pushed under an unproven owner.
+        return result =
+            const WatchRefreshResult(outcome: wearPushOutcomeNoneOwner);
+      }
+
+      final lastPost = await _historyStore.readWatchRefreshLastPost();
+      final path = decideWatchRefreshPath(
+        lastCaptureMs: _historyStore.lastCaptureMs,
+        lastPostCode: lastPost?.code,
+        lastPostAtMs: lastPost?.atMs,
+        now: _now(),
+      );
+
+      var ranCapture = false;
+      var postCode = watchRefreshPostNotRun;
+      String outcome;
+      switch (path) {
+        case WatchRefreshPath.full:
+          bool ran;
+          try {
+            ran = await runCapture();
+          } catch (_) {
+            ran = false;
+          }
+          captureCode = ran ? watchRefreshCaptureRan : watchRefreshCaptureFailed;
+          if (!ran) {
+            return result = const WatchRefreshResult(
+                outcome: watchRefreshOutcomeCaptureFailed);
+          }
+          ranCapture = true;
+          postCode = await _namedPost(post);
+          outcome = postCode == watchRefreshPostSent
+              ? watchRefreshOutcomeFull
+              : watchRefreshOutcomeIncompletePost;
+        case WatchRefreshPath.answerOnly:
+          outcome = watchRefreshOutcomeAnswerOnly;
+        case WatchRefreshPath.postRepair:
+          postCode = await _namedPost(post);
+          outcome = postCode == watchRefreshPostSent
+              ? watchRefreshOutcomePostRepair
+              : watchRefreshOutcomeIncompleteRepair;
+      }
+
+      if (await _currentEmail() != email) {
+        // The session changed under the run: nothing it gathered
+        // may land on the watch (the push re-checks too).
+        return result = WatchRefreshResult(
+          outcome: wearPushOutcomeNoneSession,
+          ranCapture: ranCapture,
+          postCode: postCode,
+        );
+      }
+      final stamp = await _pushToday();
+      final acked = await _sendAck(ask, ranCapture: ranCapture, stamp: stamp);
+      return result = WatchRefreshResult(
+        outcome: outcome,
+        ranCapture: ranCapture,
+        postCode: postCode,
+        acked: acked,
+      );
+    } catch (_) {
+      return result = WatchRefreshResult(
+        outcome: captureCode == watchRefreshCaptureRan
+            ? watchRefreshOutcomeIncompletePost
+            : watchRefreshOutcomeCaptureFailed,
+      );
+    } finally {
+      final recorded = result;
+      if (recorded != null) {
+        try {
+          await _historyStore.recordWatchRefreshOutcome(
+            outcomeCode: recorded.outcome,
+            captureCode: captureCode,
+            postCode: recorded.postCode,
+            atMs: _now().millisecondsSinceEpoch,
+          );
+        } catch (_) {
+          // The record is best-effort; it never fails the run.
+        }
+      }
+    }
+  }
+
+  /// The named post step: awaits [post], maps its bool (or a
+  /// throw) to [watchRefreshPostSent] / [watchRefreshPostFailed].
+  Future<String> _namedPost(Future<bool> Function() post) async {
+    try {
+      return await post() ? watchRefreshPostSent : watchRefreshPostFailed;
+    } catch (_) {
+      return watchRefreshPostFailed;
+    }
+  }
+
+  /// Sends the ack to the asking node through the wear bridge's
+  /// `sendWatchMessage` (MessageClient). True when Play services
+  /// accepted the message — nothing more. Never throws.
+  Future<bool> _sendAck(
+    WatchRefreshAsk ask, {
+    required bool ranCapture,
+    required int? stamp,
+  }) async {
+    try {
+      final sent = await _channel.invokeMethod<bool>('sendWatchMessage', {
+        'nodeId': ask.sourceNodeId,
+        'path': watchRefreshAckPath,
+        'payload': jsonEncode({
+          'v': 1,
+          'date': ask.date,
+          'ranCapture': ranCapture,
+          'payloadStampMs': stamp,
+        }),
+      });
+      return sent == true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void>? _noteDrain;
