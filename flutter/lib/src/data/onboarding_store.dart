@@ -343,17 +343,33 @@ class OnboardingStore {
   /// to [email] itself is preserved (same-account resume). Returns
   /// true when a wipe happened. Never throws.
   Future<bool> clearIfOwnerMismatch(String? email) async {
+    return (await _claimOwner(email)).wiped;
+  }
+
+  /// Capture legacy-state presence before the owner stamp can create it.
+  /// Reuse that read for the claim and the post-claim routing gate.
+  Future<({bool hadState, bool? hasState})> claimForRestore(String? email) async {
+    final hadState = await hasAnyState();
+    final claim = await _claimOwner(email, knownState: hadState);
+    return (hadState: hadState, hasState: claim.hasState);
+  }
+
+  Future<({bool wiped, bool? hasState})> _claimOwner(
+    String? email, {
+    bool? knownState,
+  }) async {
     final expected = _normalizeEmail(email);
-    if (expected == null) return false;
+    if (expected == null) return (wiped: false, hasState: knownState);
     try {
       final owner = _normalizeEmail(await _read(ownerEmailKey));
-      if (owner == expected) return false;
-      final hadState = owner != null || await hasAnyState();
+      if (owner == expected) return (wiped: false, hasState: true);
+      final hadState = owner != null || (knownState ?? await hasAnyState());
       if (hadState) await clear();
       await _write(ownerEmailKey, expected);
-      return hadState;
+      return (wiped: hadState, hasState: true);
     } catch (_) {
-      return false;
+      // A partial wipe or failed stamp leaves the post-claim state unknown.
+      return (wiped: false, hasState: null);
     }
   }
 }

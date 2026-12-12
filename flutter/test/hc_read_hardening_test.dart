@@ -729,10 +729,12 @@ void main() {
       ));
       await tester.pump();
       // The reads never return; the chunked reader resolves the
-      // load through its per-window timeouts (12 windows x
-      // (12 s + two 12 s halves) = 432 s of fake time) — elapse
-      // past the whole cascade.
-      await tester.pump(const Duration(seconds: 500));
+      // load through its per-window timeouts (24 windows x
+      // (30 s + two 30 s halves) = 2160 s of fake time — today
+      // runs to completion at 1-hour slicing and the window
+      // timeout is aligned past the native deadline, both
+      // Dec 8, 2026) — elapse past the whole cascade.
+      await tester.pump(const Duration(seconds: 2200));
       await tester.pumpAndSettle();
       expect(find.textContaining('Could not read heart rate data.'),
           findsOneWidget);
@@ -872,11 +874,11 @@ void main() {
       // paints the connected body and attempts the load — its
       // unmocked channel reads never answer, so the chunked
       // reader cascades out through its per-window timeouts
-      // (432 s of fake time) before the test ends. The pill
-      // survives all of it.
+      // (2160 s of fake time since Dec 8, 2026) before the test
+      // ends. The pill survives all of it.
       await tester.pump(HealthConnectService.readTimeout +
           const Duration(seconds: 1));
-      await tester.pump(const Duration(seconds: 500));
+      await tester.pump(const Duration(seconds: 2200));
       await tester.pump();
       expect(datePill(), findsOneWidget);
     });

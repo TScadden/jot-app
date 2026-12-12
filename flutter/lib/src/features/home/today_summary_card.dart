@@ -176,6 +176,9 @@ class TodaySummaryCard extends StatefulWidget {
   /// then behaves exactly as before.
   final VoidCallback? onPlanActionLanded;
 
+  /// The account already resolved by the Home flow, including a null email.
+  final ({String? email})? account;
+
   const TodaySummaryCard({
     super.key,
     this.backend,
@@ -183,6 +186,7 @@ class TodaySummaryCard extends StatefulWidget {
     this.planStore,
     this.summaryCache,
     this.sessionStore,
+    this.account,
     this.notificationService,
     this.migraineController,
     this.checkInBuilder,
@@ -385,7 +389,18 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     // First frame: the in-memory last-known snapshot for this account
     // + day, when one exists — values render instantly, then the
     // fresh load below swaps in quietly if it differs.
-    _seedFromCache();
+    final account = widget.account;
+    if (account == null) {
+      unawaited(_seedStandaloneCard());
+    } else {
+      _data = _cachedData(account.email);
+      if (_data != null) {
+        // The sheet needs the mounted Navigator after the first frame.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _maybeOpenSheetFromSignal();
+        });
+      }
+    }
     unawaited(_load());
   }
 
@@ -441,23 +456,21 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     }
   }
 
-  Future<void> _seedFromCache() async {
+  TodaySummaryData? _cachedData(String? email) {
+    final snap = (widget.summaryCache ?? TodaySummaryCache.instance)
+        .snapshot(email: email, todayStr: dateStrOf(DateTime.now()));
+    if (snap == null) return null;
+    return TodaySummaryData(plan: snap.plan, trends: snap.trends, fromCache: true);
+  }
+
+  Future<void> _seedStandaloneCard() async {
     try {
-      final email = await (widget.sessionStore ?? SessionStore())
-          .readEmail();
-      if (!mounted) return;
-      final snap = (widget.summaryCache ?? TodaySummaryCache.instance)
-          .snapshot(email: email, todayStr: dateStrOf(DateTime.now()));
-      if (snap != null && _data == null) {
-        setState(() {
-          _data = TodaySummaryData(
-              plan: snap.plan, trends: snap.trends, fromCache: true);
-        });
-        // A pending Daily Summary open request (cold-start
-        // notification tap) becomes honorable the moment data —
-        // even cached data — is on the card.
-        _maybeOpenSheetFromSignal();
-      }
+      final email = await (widget.sessionStore ?? SessionStore()).readEmail();
+      if (!mounted || _data != null) return;
+      final cached = _cachedData(email);
+      if (cached == null) return;
+      setState(() => _data = cached);
+      _maybeOpenSheetFromSignal();
     } catch (_) {
       // Cache seeding is best-effort; the live load follows anyway.
     }

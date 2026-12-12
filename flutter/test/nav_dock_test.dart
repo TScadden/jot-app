@@ -4,6 +4,8 @@ import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/shell/main_shell.dart';
 import 'package:tabs_lab/src/features/shell/nav_dock_solid.dart';
 
+import 'test_helpers.dart';
+
 /// Round 9 — nav dock tests: all four tabs tappable, home shows the real
 /// home screen, the others show their screens, and the active
 /// highlight follows the selection.
@@ -19,6 +21,14 @@ import 'package:tabs_lab/src/features/shell/nav_dock_solid.dart';
 /// Each pump also fires the staggered-entrance delay timers so no timer
 /// is pending at teardown.
 void main() {
+  // CI regressions fix (Dec 10, 2026): the Heart tab's availability
+  // probe gets its answers (see mockHcPersistedGrantUnset) so its
+  // bounded probe settles instead of pending past teardown.
+  setUp(() {
+    mockHealthConnectUnavailable();
+    mockHcPersistedGrantUnset();
+  });
+
   Widget shell() => const MaterialApp(home: MainShell());
 
   /// Enough for tab switches, the 300ms route transitions, and the

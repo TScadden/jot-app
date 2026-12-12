@@ -916,17 +916,23 @@ void main() {
         });
 
     Future<void> pumpFlow(WidgetTester tester, FakeSessionStore store,
-        {http.Client? authHttp, Map<String, String>? onboardingMap}) async {
+        {
+        http.Client? authHttp,
+        Map<String, String>? onboardingMap,
+        OnboardingStore? onboardingStore,
+        ({String? email})? bootstrapSession,
+    }) async {
       await tester.pumpWidget(MaterialApp(
         home: AppFlow(
           authApi: AuthApiClient(
               client: authHttp ??
                   MockClient((_) async => http.Response('{}', 200))),
           sessionStore: store,
+          bootstrapSession: bootstrapSession,
           // Round 33 — inject the onboarding store (see
           // _fakeOnboardingStore). Default: an empty map, i.e. a
           // pre-Round-32 legacy session with no onboarding keys.
-          onboardingStore:
+          onboardingStore: onboardingStore ??
               _fakeOnboardingStore(onboardingMap ?? <String, String>{}),
           weatherApi: WeatherApiClient(client: weather()),
         ),
@@ -936,6 +942,41 @@ void main() {
       await tester.pump(const Duration(milliseconds: 550));
       await tester.pump();
     }
+
+    testWidgets('bootstrap email and same-owner onboarding presence are reused',
+        (tester) async {
+      final session = _EmailThrowingStore()..token = _oldAccess;
+      final flags = {
+        OnboardingStore.ownerEmailKey: _email,
+        OnboardingStore.onboardingCompleteKey: 'true',
+        OnboardingStore.hasConsentedKey: 'true',
+      };
+      var completeReads = 0;
+      final onboarding = OnboardingStore.withStorage(
+        read: (key) async {
+          if (key == OnboardingStore.onboardingCompleteKey) completeReads++;
+          return flags[key];
+        },
+        write: (key, value) async => flags[key] = value,
+        delete: (key) async => flags.remove(key),
+      );
+
+      await pumpFlow(
+        tester,
+        session,
+        bootstrapSession: (email: _email),
+        onboardingStore: onboarding,
+      );
+
+      expect(
+        (
+          tester.widget<HomeScreen>(find.byType(HomeScreen)).email,
+          completeReads,
+        ),
+        (_email, 2),
+        reason: 'one presence read and one routing flag read',
+      );
+    });
 
     testWidgets('cold start with a stored session lands in Main, '
         'no login required', (tester) async {

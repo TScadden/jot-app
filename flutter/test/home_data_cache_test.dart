@@ -69,7 +69,8 @@ class _StalledRepository extends HealthRepository {
   _StalledRepository() : super();
 
   @override
-  Future<TodayVitals> loadTodayVitals({required HcAvailability snapshot}) =>
+  Future<TodayVitals> loadTodayVitals(
+      {required HcAvailability snapshot, String? sessionEmail}) =>
       Completer<TodayVitals>().future;
 
   @override
@@ -90,7 +91,8 @@ class _DelayedRepository extends HealthRepository {
   }) : super();
 
   @override
-  Future<TodayVitals> loadTodayVitals({required HcAvailability snapshot}) async {
+  Future<TodayVitals> loadTodayVitals(
+      {required HcAvailability snapshot, String? sessionEmail}) async {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     return vitals;
   }

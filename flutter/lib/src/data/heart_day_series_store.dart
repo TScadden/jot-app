@@ -150,6 +150,7 @@ class HeartDaySeriesStore {
     _knownDates.clear();
     _ownerEmail = null;
     _warmed = false;
+    _pendingWarm = null;
     _writeChain = Future.value();
   }
 
@@ -163,9 +164,13 @@ class HeartDaySeriesStore {
   final Set<String> _knownDates = {};
   String? _ownerEmail;
   bool _warmed = false;
+  Future<void>? _pendingWarm;
   Future<void> _writeChain = Future.value();
 
   bool get isWarmed => _warmed;
+
+  /// A warm can still be loading the index after isWarmed becomes true.
+  Future<void>? get pendingWarm => _pendingWarm;
   String? get ownerEmail => _ownerEmail;
 
   static String? _normEmail(String? email) {
@@ -282,6 +287,16 @@ class HeartDaySeriesStore {
   Future<void> warmFromDisk({String? currentEmail}) async {
     if (_warmed) return;
     _warmed = true;
+    final pending = _loadIndex(currentEmail);
+    _pendingWarm = pending;
+    try {
+      await pending;
+    } finally {
+      if (identical(_pendingWarm, pending)) _pendingWarm = null;
+    }
+  }
+
+  Future<void> _loadIndex(String? currentEmail) async {
     final email = _normEmail(currentEmail);
     try {
       final raw = await _readIndexFile();
@@ -337,9 +352,12 @@ class HeartDaySeriesStore {
 
   /// Cache-parity owner guard (B3): a different signed-in
   /// account drops every series in memory and on disk.
-  Future<void> clearIfOwnerMismatch(String? currentEmail) async {
+  /// Returns true when a wipe happened (owner-gate revision:
+  /// callers that seeded UI state before the claim need to
+  /// know their seed's source is gone).
+  Future<bool> clearIfOwnerMismatch(String? currentEmail) async {
     final email = _normEmail(currentEmail);
-    if (email == null) return;
+    if (email == null) return false;
     if (_ownerEmail != null && _ownerEmail != email) {
       final dates = _knownDates.toList();
       _days.clear();
@@ -349,7 +367,9 @@ class HeartDaySeriesStore {
         unawaited(_deleteDayFile(d));
       }
       await _persistIndex(const []);
+      return true;
     }
+    return false;
   }
 
   /// Binds the store to [email] when unbound (the

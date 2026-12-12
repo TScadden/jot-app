@@ -1,6 +1,7 @@
 import 'health_connect_service.dart';
 import 'health_data.dart';
 import 'health_history_store.dart';
+import 'heart_data.dart';
 import 'heart_day_detail_store.dart';
 import 'heart_day_series_store.dart';
 
@@ -137,9 +138,6 @@ class HeartHistoryBackfill {
           }
         }
         if (series != null && series.complete) continue;
-        final row = _historyStore.peekDay(dateStr);
-        final hasSummaryRow = row != null &&
-            (row.spikeCount != null || row.maxHrBpm != null);
         HcReadOutcome<List<HrSample>> outcome;
         try {
           // A fill is a COMPLETION read (truncation fix
@@ -164,7 +162,16 @@ class HeartHistoryBackfill {
         };
         final merged = byTime.values.toList()
           ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
-        if (merged.isNotEmpty) {
+        // VERA-HEART2 (Dec 9, 2026): a merged series carrying
+        // no VALID sample (every bpm 0 — a failed read by the
+        // zero rule) never earns a verdict of either kind,
+        // exactly like the screen's zeroOnly discipline: the
+        // day stays a gap and a later run retries it, instead
+        // of a final bundle of zeros (or a clean-empty
+        // summaryOnly the zeros never earned) freezing it.
+        final zeroOnly =
+            merged.isNotEmpty && validHrSamples(merged).isEmpty;
+        if (merged.isNotEmpty && !zeroOnly) {
           await _detailStore.writeDetail(
             HeartDayDetail.fromSamples(
               dateStr: dateStr,
@@ -175,7 +182,7 @@ class HeartHistoryBackfill {
             ownerEmail: _historyStore.ownerEmail,
           );
           filled++;
-        } else if ((!partial || hasSummaryRow) &&
+        } else if (!partial && !zeroOnly &&
             !(verdict != null && verdict.needsRefill)) {
           // Diagnosis 2 (Dec 7, 2026): the second condition
           // is the screen finalize's own guard — an empty
@@ -185,11 +192,14 @@ class HeartHistoryBackfill {
           // ending the repair for a day this fill did not
           // examine. The day stays a gap and a later run
           // retries it.
-          // Clean-empty (an examined-empty day), or a
-          // partial-empty landing with a stored summary
-          // standing behind the day: the summary-only
-          // verdict, carrying the read's partial truth
-          // (ACCEPTANCE B1).
+          // Clean-empty only (an examined-empty day): the
+          // summary-only verdict (ACCEPTANCE B1).
+          // VERA-HEART2 (Dec 9, 2026): a PARTIAL-empty fill
+          // records nothing even when a summary row stands
+          // behind the day — under the corrected finality a
+          // partial summaryOnly would be final by the old
+          // seed rule's exception and freeze the gap; the
+          // day stays refillable and a later run retries it.
           await _detailStore.writeDetail(
             HeartDayDetail.summaryOnly(
               dateStr: dateStr,
