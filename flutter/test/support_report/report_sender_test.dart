@@ -79,7 +79,7 @@ void main() {
       final sender = ReportSender(
         clientFactory: () => MockClient((_) async => http.Response('', status, headers: headers)),
         now: () => fixedNow,
-        logger: logs != null ? logs.add : null,
+        logger: logs?.add,
       );
       return sender.send(samplePayload());
     }

@@ -32,7 +32,7 @@ void main() {
       RegExp(r'firebase_crashlytics', caseSensitive: false),
       RegExp(r'\bcrashlytics\b', caseSensitive: false),
       RegExp(r'posthog', caseSensitive: false),
-      RegExp(r"import\s+['\"][^'\"]*analytics\.dart['\"]"),
+      RegExp(r'''import\s+['"][^'"]*analytics\.dart['"]'''),
     ];
 
     for (final file in supportFiles) {

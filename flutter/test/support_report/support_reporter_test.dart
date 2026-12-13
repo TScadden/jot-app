@@ -20,7 +20,7 @@ void main() {
   setUp(() async {
     tempDir = await Directory.systemTemp.createTemp('support_report_facade_test_');
     settingsBacking = <String, String>{};
-    settingsStore = SettingsStore.forTest(
+    settingsStore = SettingsStore.withStorage(
       read: (k) async => settingsBacking[k],
       write: (k, v) async => settingsBacking[k] = v,
       delete: (k) async => settingsBacking.remove(k),
