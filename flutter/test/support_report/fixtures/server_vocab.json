@@ -1,0 +1,15 @@
+{
+  "provenance": "Copied from SPEC-P3-DESIGN.md Chapter 3 section 5.2 server error-code vocabulary; re-pin against merged jot-server src/shared/vocab.json at batch integration.",
+  "server_codes": [
+    "ENTRY_ID_INVALID",
+    "CATEGORY_REF_INVALID",
+    "ENTRY_TEXT_TOO_LONG",
+    "PAYLOAD_INVALID",
+    "HABIT_NOT_FOUND",
+    "AUTH_TOKEN_INVALID",
+    "AUTH_FORBIDDEN",
+    "RATE_LIMITED",
+    "INTERNAL",
+    "DIAG_SCHEMA_INVALID"
+  ]
+}
