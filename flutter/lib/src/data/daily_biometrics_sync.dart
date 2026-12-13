@@ -173,7 +173,10 @@ class DailyBiometricsSync {
   /// in-flight run. Returns true when the POST landed in full;
   /// the GET merge's outcome never fails the run (nothing to
   /// merge is an honest result). Never throws.
-  Future<bool> syncAfterCapture() {
+  Future<bool> syncAfterCapture({HealthCaptureCompletion? repair}) {
+    // A receipt for a repair must come from the verified series. An
+    // ordinary in-flight sync can be posting a different snapshot.
+    if (repair != null) return _run(repair: repair);
     final existing = _inFlight;
     if (existing != null) return existing;
     late final Future<bool> future;
@@ -222,8 +225,10 @@ class DailyBiometricsSync {
     }
   }
 
-  Future<bool> _run() async {
+  Future<bool> _run({HealthCaptureCompletion? repair}) async {
+    var sent = false;
     try {
+      final stamp = store.ownerStamp;
       final gate = await _ownerGate();
       if (gate == null) return false;
       final owner = gate.owner;
@@ -235,9 +240,13 @@ class DailyBiometricsSync {
       // S2: each chunk's rows carry their dates' pending Spikes
       // inputs; a landed chunk releases exactly what it sent, a
       // failed chunk keeps them pending for the next run.
-      final all = await store.readAll();
-      final rows = all.values.toList()
-        ..sort((a, b) => a.date.compareTo(b.date));
+      final rows = repair == null
+          ? (await store.readAll()).values.toList()
+          : await store.readCaptureRepairRows(repair);
+      if (rows == null || (repair != null && !store.stampIsCurrent(stamp))) {
+        return false;
+      }
+      rows.sort((a, b) => a.date.compareTo(b.date));
       for (var i = 0; i < rows.length; i += postChunkSize) {
         final end =
             i + postChunkSize > rows.length ? rows.length : i + postChunkSize;
@@ -247,18 +256,19 @@ class DailyBiometricsSync {
         if (!ok) return false;
         if (_sendsInputs) spikeInputs.releaseSent(inputs);
       }
+      sent = rows.isNotEmpty;
 
       // The session may have changed while the POST was in
       // flight: refuse to merge under a different owner than the
       // one the run started with.
       final ownerNow = await _resolveOwner();
       if (owner != null && ownerNow != null && ownerNow != owner) {
-        return true; // the POST landed; only the merge is refused
+        return sent;
       }
       if (ownerNow != null &&
           storeOwner != null &&
           ownerNow != storeOwner) {
-        return true;
+        return sent;
       }
 
       // GET + fill-only merge: server rows populate fields the
@@ -268,10 +278,9 @@ class DailyBiometricsSync {
       if (serverRows.isNotEmpty) {
         await store.mergeFillGaps(serverRows);
       }
-      return true;
     } catch (_) {
-      // Sync must never break a capture or a screen.
-      return false;
+      // A read or merge failure cannot undo a settled POST.
     }
+    return sent;
   }
 }

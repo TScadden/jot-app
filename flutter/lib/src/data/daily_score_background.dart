@@ -89,6 +89,7 @@ import 'daily_score.dart';
 import 'hc_coverage_store.dart';
 import 'weekly_report_background.dart';
 import 'daily_score_sync.dart';
+import 'health_capture_claim.dart';
 import 'health_connect_service.dart';
 import 'health_history_store.dart';
 import 'health_history_sync.dart';
@@ -303,8 +304,10 @@ void dailyScoreBackgroundDispatcher() {
       try {
         await TabsDayBoundary.instance.load();
       } catch (_) {}
-      await DailyScoreBackgroundRunner.production().run();
+      await DailyScoreBackgroundRunner.production().runPeriodic();
       await runDailyScoreBackgroundPiggybacks();
+    } else if (task == watchRefreshTaskName) {
+      await runWatchRefreshTask(inputData);
     }
     return true;
   });
@@ -362,6 +365,37 @@ Future<void> runDailyScoreBackgroundPiggybacks({
   } catch (_) {}
 }
 
+/// Watch-initiated refresh (DESIGN.md §2.1, Dec 11, 2026): the
+/// [watchRefreshTaskName] branch of the dispatcher — the one-off
+/// run the phone's WatchRefreshListener enqueues per watch ask.
+/// Loads the TabsDayBoundary first (the same belt-and-braces
+/// guard as the periodic branch — this isolate starts with a
+/// fresh singleton), then answers the ask with the task's input
+/// data (`version` / `date` / `sourceNodeId`), wired to the real
+/// capture runner and the real biometrics post. Every leg is
+/// guarded: an ask failure never fails the background task.
+/// The seams are for unit tests; production passes nothing.
+@visibleForTesting
+Future<void> runWatchRefreshTask(
+  Map<String, dynamic>? inputData, {
+  Future<void> Function()? loadBoundary,
+  Future<void> Function(Map<String, dynamic>? inputData)? answer,
+}) async {
+  try {
+    await (loadBoundary ?? () => TabsDayBoundary.instance.load())();
+  } catch (_) {}
+  try {
+    await (answer ??
+        (data) => WearCompanionSync.instance.answerWatchRefresh(
+              inputData: data,
+              runCapture: () async {
+                final result = await DailyScoreBackgroundRunner.production().run();
+                return (ran: result.captureRan, post: result.capturePost);
+              },
+            ))(inputData);
+  } catch (_) {}
+}
+
 /// What one background run did — returned for tests and diagnostics;
 /// the runner never throws, so a failed run is a value, not an error.
 class DailyScoreBackgroundOutcome {
@@ -378,6 +412,7 @@ class DailyScoreBackgroundOutcome {
   /// fallback ran instead).
   final bool captureAttempted;
   final bool captureRan;
+  final Future<bool>? capturePost;
 
   /// Days whose scores THIS run created, ascending.
   final List<String> newlyScoredDates;
@@ -399,6 +434,7 @@ class DailyScoreBackgroundOutcome {
     this.channelAvailable = false,
     this.captureAttempted = false,
     this.captureRan = false,
+    this.capturePost,
     this.newlyScoredDates = const [],
     this.notifiedDate,
     this.skippedReason,
@@ -572,7 +608,8 @@ class DailyScoreBackgroundRunner {
   final HealthHistoryStore _store;
   final Future<bool> Function() _hasBackgroundAccess;
   final Future<bool> Function() _probeChannel;
-  final Future<bool> Function() _runCapture;
+  final Future<({bool ran, Future<bool>? post})> Function(bool skipCapture)
+      _runCapture;
   final Future<int> Function(String beforeDate) _scorePastDays;
   final DailyScoreReadyNotifier _notifier;
   final DateTime Function() _now;
@@ -598,7 +635,9 @@ class DailyScoreBackgroundRunner {
     required HealthHistoryStore store,
     required Future<bool> Function() hasBackgroundAccess,
     required Future<bool> Function() probeChannel,
-    required Future<bool> Function() runCapture,
+    Future<bool> Function()? runCapture,
+    Future<({bool ran, Future<bool>? post})> Function(bool skipCapture)?
+        runCaptureWithPost,
     required Future<int> Function(String beforeDate) scorePastDays,
     required DailyScoreReadyNotifier notifier,
     DateTime Function()? now,
@@ -609,7 +648,8 @@ class DailyScoreBackgroundRunner {
         store,
         hasBackgroundAccess,
         probeChannel,
-        runCapture,
+        runCaptureWithPost ??
+            (skip) async => (ran: !skip && await runCapture!(), post: null),
         scorePastDays,
         notifier,
         now ?? DateTime.now,
@@ -660,13 +700,7 @@ class DailyScoreBackgroundRunner {
       // after the capture settles (never overlapping its reads)
       // and awaited so the wake does not end before it does. The
       // send never throws and never changes the capture's result.
-      runCapture: () async {
-        final capture = sync.captureInBackground();
-        final spikeInput = sync.sendTodaySpikeInput(after: capture);
-        final ran = await capture;
-        await spikeInput;
-        return ran;
-      },
+      runCaptureWithPost: (skip) => captureAndSendSpikeInput(sync, skipCapture: skip),
       // Daily Score server sync (Oct 28, 2026): past-day scores
       // computed in the background queue for upload exactly like
       // foreground ones. The queue is durable + owner-stamped, so
@@ -700,6 +734,21 @@ class DailyScoreBackgroundRunner {
     );
   }
 
+  /// Shared composition for watch and periodic wakes. The light send keeps
+  /// its S2 wait and runs even when the periodic wake skips a fresh capture.
+  @visibleForTesting
+  static Future<({bool ran, Future<bool>? post})> captureAndSendSpikeInput(
+    HealthHistorySync sync, {
+    bool skipCapture = false,
+  }) async {
+    final flight = skipCapture ? null : sync.captureInBackgroundWithPost();
+    final capture = flight?.capture ?? Future.value(false);
+    final spikeInput = sync.sendTodaySpikeInput(after: capture);
+    final ran = await capture;
+    await spikeInput;
+    return (ran: ran, post: flight?.post);
+  }
+
   Future<Set<String>> _scoredDates() async {
     final days = await _store.readAll();
     return {
@@ -711,7 +760,26 @@ class DailyScoreBackgroundRunner {
   /// Runs the pipeline once. Never throws: background work fails
   /// silently by design (no nagging, no error states — the founder
   ///-facing surfaces stay foreground).
-  Future<DailyScoreBackgroundOutcome> run() async {
+  Future<DailyScoreBackgroundOutcome> run() => _run(periodic: false);
+
+  /// The scheduled wake rechecks freshness after acquiring the same claim
+  /// as the watch. Keep the engine and claim alive through the tail receipt.
+  Future<DailyScoreBackgroundOutcome> runPeriodic() async {
+    try {
+      return await withHealthCaptureClaim(() async {
+        final run = await _run(periodic: true);
+        await run.capturePost;
+        return run;
+      });
+    } catch (_) {
+      return const DailyScoreBackgroundOutcome(skippedReason: 'error');
+    }
+  }
+
+  Future<DailyScoreBackgroundOutcome> _run({required bool periodic}) async {
+    var captureAttempted = false;
+    var captureRan = false;
+    Future<bool>? capturePost;
     try {
       // H1-04 part A — resolve the stored session email BEFORE
       // warming, mirroring the foreground bootstrap (main.dart:
@@ -772,6 +840,7 @@ class DailyScoreBackgroundRunner {
           skippedReason: 'no-session',
         );
       }
+      if (periodic) await _store.refreshFromDiskIfChanged();
       // Workout sync (Nov 27, 2026): warm the workout link store
       // + the log-entry outbox owner-bound in this isolate,
       // before the capture below can fire the workout sync at
@@ -812,11 +881,15 @@ class DailyScoreBackgroundRunner {
       }
 
       final today = _dateStr(_now());
-      var captureAttempted = false;
-      var captureRan = false;
       if (channelAvailable) {
-        captureAttempted = true;
-        captureRan = await _runCapture();
+        final completion =
+            periodic ? await _store.readCaptureCompletion() : null;
+        final skipCapture = periodic &&
+            isWatchRefreshCaptureFresh(completion, _now());
+        captureAttempted = !skipCapture;
+        final capture = await _runCapture(skipCapture);
+        captureRan = capture.ran;
+        capturePost = capture.post;
         if (!captureRan) {
           // The pass did not run (gated or failed): past days may
           // still score from store state; today may NOT (no
@@ -850,11 +923,17 @@ class DailyScoreBackgroundRunner {
         channelAvailable: channelAvailable,
         captureAttempted: captureAttempted,
         captureRan: captureRan,
+        capturePost: capturePost,
         newlyScoredDates: newly,
         notifiedDate: notifiedDate,
       );
     } catch (_) {
-      return const DailyScoreBackgroundOutcome(skippedReason: 'error');
+      return DailyScoreBackgroundOutcome(
+        captureAttempted: captureAttempted,
+        captureRan: captureRan,
+        capturePost: capturePost,
+        skippedReason: 'error',
+      );
     }
   }
 }

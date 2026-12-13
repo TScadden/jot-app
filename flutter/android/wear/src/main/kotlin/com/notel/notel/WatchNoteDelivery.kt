@@ -17,7 +17,9 @@ import org.json.JSONObject
 
 private const val NOTE_PATH = "/tabs/log-note"
 private const val ACK_PATH = "/tabs/log-note-ack"
-private const val PHONE_CAPABILITY = "tabs_watch_note_inbox"
+// Shared with WatchRefreshDelivery: the phone app's capability is the
+// phone node resolution for both watch -> phone messages.
+internal const val PHONE_CAPABILITY = "tabs_watch_note_inbox"
 
 internal class StoredWatchNotes(context: Context) : WatchNoteStore {
     val preferences = context.getSharedPreferences("watch_notes", Context.MODE_PRIVATE)
@@ -111,6 +113,9 @@ class WatchNoteEvents : WearableListenerService() {
     override fun onMessageReceived(messageEvent: MessageEvent) {
         if (messageEvent.path == ACK_PATH) {
             WatchNoteQueue(StoredWatchNotes(this)).acknowledge(messageEvent.data.decodeToString())
+        } else if (messageEvent.path == WatchRefreshDelivery.ACK_PATH) {
+            // Watch-initiated refresh: the phone answered an ask.
+            WatchRefreshDelivery.onAckReceived(this, messageEvent.data.decodeToString())
         }
     }
 }

@@ -11,6 +11,7 @@ import 'package:tabs_lab/src/data/health_data.dart'
 import 'package:tabs_lab/src/data/hc_availability.dart';
 import 'package:tabs_lab/src/data/hc_coverage.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
+import 'package:tabs_lab/src/data/health_capture_claim.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart'
     show HistoryMetric;
@@ -501,6 +502,7 @@ class HealthHistorySync {
   // forced run is started by the instance that received the
   // forced call, exactly as before.
   static Future<bool>? _inFlightCapture;
+  static Future<bool>? _inFlightCapturePost;
   static Future<bool>? _inFlightScalarLegs;
   static bool _inFlightForced = false;
 
@@ -511,6 +513,7 @@ class HealthHistorySync {
   /// [_startCapture] clears the milestones when the flight ends.
   static void debugResetFlight() {
     _inFlightCapture = null;
+    _inFlightCapturePost = null;
     _inFlightScalarLegs = null;
     _inFlightForced = false;
   }
@@ -767,10 +770,14 @@ class HealthHistorySync {
   /// itself gated on the verified background grant. Like the
   /// app-open entry, it joins any in-flight run and never
   /// chains; it counts as NON-forced for flight purposes.
-  Future<bool> captureInBackground() {
+  Future<bool> captureInBackground() => captureInBackgroundWithPost().capture;
+
+  /// The caller holds the shared background claim. Keep both futures from
+  /// the same flight even after its tail POST or capture has settled.
+  ({Future<bool> capture, Future<bool> post}) captureInBackgroundWithPost() {
     final inFlight = _inFlightCapture;
-    if (inFlight != null) return inFlight;
-    return _startCapture(force: false, backgroundDoor: true);
+    final capture = inFlight ?? _startCapture(force: false, backgroundDoor: true);
+    return (capture: capture, post: _inFlightCapturePost!);
   }
 
   /// S2 — the LIGHTWEIGHT TODAY-ONLY Spikes input send (DESIGN
@@ -835,27 +842,58 @@ class HealthHistorySync {
     Future<bool>? after,
   }) {
     final scalarLegs = Completer<bool>();
-    Future<bool> start() => _captureFromHealthConnect(
-          force: force,
-          bypassThrottle: bypassThrottle,
-          backgroundDoor: backgroundDoor,
-          onScalarLegsComplete: () => scalarLegs.complete(true),
-        );
-    final run = after == null ? start() : after.then((_) => start());
+    final capture = Completer<bool>();
+    final post = Completer<bool>();
+    final coordinate = !backgroundDoor && usesAndroidHealthCaptureClaim;
+    Future<void> start() async {
+      if (coordinate) {
+        await adoptBackgroundCaptureFromDisk(history: _store, coverage: _coverage);
+      }
+      final ran = await _captureFromHealthConnect(
+        force: force,
+        bypassThrottle: bypassThrottle,
+        backgroundDoor: backgroundDoor,
+        coordinated: coordinate,
+        onScalarLegsComplete: () => scalarLegs.complete(true),
+        onPost: post.complete,
+      );
+      if (!post.isCompleted) post.complete(false);
+      capture.complete(ran);
+      if (coordinate) await post.future;
+    }
+
+    Future<void> execute() async {
+      try {
+        if (after != null) await after;
+        if (coordinate) {
+          await withHealthCaptureClaim(start);
+        } else {
+          await start();
+        }
+      } catch (_) {
+        if (!post.isCompleted) post.complete(false);
+        if (!capture.isCompleted) capture.complete(false);
+      }
+    }
+
+    final run = capture.future;
 
     _inFlightCapture = run;
+    _inFlightCapturePost = post.future;
     _inFlightScalarLegs = scalarLegs.future;
     _inFlightForced = force;
     void finish() {
       if (!scalarLegs.isCompleted) scalarLegs.complete(false);
       if (identical(_inFlightCapture, run)) {
         _inFlightCapture = null;
+        _inFlightCapturePost = null;
         _inFlightScalarLegs = null;
         _inFlightForced = false;
       }
     }
 
-    unawaited(run.then<void>((_) => finish(), onError: (Object _) => finish()));
+    unawaited(run.then<void>((_) => finish()));
+    unawaited(execute());
     return run;
   }
 
@@ -963,7 +1001,9 @@ class HealthHistorySync {
     required bool force,
     required bool bypassThrottle,
     required bool backgroundDoor,
+    bool coordinated = false,
     void Function()? onScalarLegsComplete,
+    void Function(Future<bool>)? onPost,
   }) async {
     try {
       await _store.warmFromDisk();
@@ -972,12 +1012,20 @@ class HealthHistorySync {
           HealthHistoryStore.currentSleepTotalsRuleVersion;
       final now = _now();
       final nowMs = now.millisecondsSinceEpoch;
+      final completion =
+          coordinated ? await _store.readCaptureCompletion() : null;
+      if (!_store.stampIsCurrent(stamp)) return false;
       final isFirst = (await _store.dayCount()) == 0;
       final last = _store.lastCaptureMs;
+      final lastForThrottle = completion == null
+          ? last
+          : completion.date == _historyDateStr(now)
+              ? completion.completedAtMs
+              : null;
       if (!force && bypassThrottle &&
           shouldSkipAppOpenCapture(
               nowMs: now.millisecondsSinceEpoch,
-              lastCaptureMs: last,
+              lastCaptureMs: lastForThrottle,
               isFirst: isFirst)) {
         return false;
       }
@@ -985,8 +1033,8 @@ class HealthHistorySync {
           !bypassThrottle &&
           !backgroundDoor &&
           !isFirst &&
-          last != null) {
-        final age = now.millisecondsSinceEpoch - last;
+          lastForThrottle != null) {
+        final age = now.millisecondsSinceEpoch - lastForThrottle;
         if (age >= 0 && age < throttle.inMilliseconds) return false;
       }
 
@@ -1970,8 +2018,7 @@ class HealthHistorySync {
       captureRowCounts['spikes'] = spikeSummaryDaysFilled;
 
       // A failed read leaves a visible trace even though the
-      // capture itself still completes (merge + throttle stamp
-      // unchanged): the diagnostics record is on the store.
+      // capture itself still completes: the diagnostics record is on the store.
       await _store.recordCaptureDiagnostics(
         captureRows: [...scalarRows, ...byDate.values],
         stamp: stamp,
@@ -2062,11 +2109,9 @@ class HealthHistorySync {
       // set, so a pass that demonstrably landed data (the
       // founder's 10:08 pass: 11 days, 381k samples) left the
       // Heart stamp stale by design when its core legs failed.
-      if (captureSucceeded.isNotEmpty ||
+      final earnedStamp = captureSucceeded.isNotEmpty ||
           captureHadPartial ||
-          spikeSummaryDaysFilled > 0) {
-        await _store.markCaptured(nowMs, stamp: stamp);
-      }
+          spikeSummaryDaysFilled > 0;
       // R70 Daily Score — after-capture compute trigger: any day
       // whose inputs now exist gets its (write-once) score. The
       // engine never throws and never rewrites a scored day.
@@ -2114,16 +2159,6 @@ class HealthHistorySync {
           completeOnlyDate: _historyDateStr(now),
           onlyDate: _historyDateStr(now),
         );
-      }
-      // Daily biometrics server sync (MCP spike-data package):
-      // fire-and-forget after the capture's store writes land —
-      // the sync re-sends the store's full series (idempotent
-      // merge-upsert) and fill-merges the server's rows, so a
-      // dropped or failed run is healed by the next capture. It
-      // never throws and never delays the capture's return.
-      final biometricsSync = _biometricsSync;
-      if (biometricsSync != null) {
-        unawaited(biometricsSync.syncAfterCapture());
       }
       // ── Pass diagnostics (DESIGN §5) ────────────────────────
       // Per-type due / read / failed counts for THIS pass —
@@ -2247,6 +2282,30 @@ class HealthHistorySync {
         }
       }
       await recordPassDiagnostics();
+      if (!_store.stampIsCurrent(stamp)) return false;
+      final completedAt = _now().millisecondsSinceEpoch;
+      if (earnedStamp) {
+        await _store.markCaptured(completedAt,
+            stamp: stamp, captureDate: _historyDateStr(now));
+      }
+      if (!_store.stampIsCurrent(stamp)) return false;
+      // Start the full-series POST once, after the snapshot and completion
+      // stamp have landed. The runner keeps this future through its own tail.
+      final post = _biometricsSync?.syncAfterCapture();
+      if (post != null) {
+        final receipt = post.then((sent) async {
+          if (earnedStamp) {
+            await _store.recordCapturePost(
+              stamp: stamp,
+              captureAtMs: completedAt,
+              sent: sent,
+              atMs: _now().millisecondsSinceEpoch,
+            );
+          }
+          return sent;
+        });
+        onPost?.call(receipt);
+      }
       return true;
     } catch (e, st) {
       // Capture failure must never break a screen. C7 allowlisted

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
@@ -438,6 +439,25 @@ class DailyBiometrics {
       'over120=$minutesOver120, events=${spikeEvents?.length})';
 }
 
+/// Watch-initiated refresh (Dec 11, 2026) — the diagnostics keys
+/// and the post codes [HealthHistoryStore.recordWatchRefreshOutcome]
+/// writes (the run-outcome and capture codes live beside the ask
+/// run in wear_companion_sync.dart). The post codes live here
+/// because the store itself keys the floor's post entry on them.
+const String watchRefreshDiagnosticsKey = 'watchRefresh';
+const String watchRefreshPostDiagnosticsKey = 'watchRefreshPost';
+const String watchRefreshPostSent = 'sent';
+const String watchRefreshPostFailed = 'failed';
+const String watchRefreshPostNotRun = 'not-run';
+
+/// The completed pass, its intended local day, and the POST for that pass.
+typedef HealthCaptureCompletion = ({
+  int completedAtMs,
+  String date,
+  String? postCode,
+  String? rowsDigest,
+});
+
 /// One metric's last capture outcome, recorded by
 /// [HealthHistoryStore.recordCaptureDiagnostics] (HRV capture
 /// visibility fix). Contents are operational metadata only — the
@@ -484,6 +504,16 @@ class CaptureDiagnostic {
   final int? windowsMissing;
   final int? elapsedMs;
 
+  /// Watch-initiated refresh (Dec 11, 2026) — the `watchRefresh`
+  /// entry's two leg codes beside its run-outcome code
+  /// ([errorCode]): the capture leg's code and the biometrics
+  /// post's code (the post is a NAMED step of the run — DESIGN
+  /// §5 amendment). Codes only, exactly like every other field of
+  /// this record; null on every other entry.
+  final String? captureCode;
+  final String? postCode;
+  final int? captureAtMs;
+
   final int atMs; // epoch ms of the capture
 
   const CaptureDiagnostic({
@@ -495,6 +525,9 @@ class CaptureDiagnostic {
     this.windowsLanded,
     this.windowsMissing,
     this.elapsedMs,
+    this.captureCode,
+    this.postCode,
+    this.captureAtMs,
     required this.atMs,
   });
 
@@ -507,6 +540,9 @@ class CaptureDiagnostic {
         if (windowsLanded != null) 'windowsLanded': windowsLanded,
         if (windowsMissing != null) 'windowsMissing': windowsMissing,
         if (elapsedMs != null) 'elapsedMs': elapsedMs,
+        if (captureCode != null) 'capture': captureCode,
+        if (postCode != null) 'post': postCode,
+        if (captureAtMs != null) 'captureAtMs': captureAtMs,
         'atMs': atMs,
       };
 
@@ -529,6 +565,9 @@ class CaptureDiagnostic {
       windowsLanded: asCount(raw['windowsLanded']),
       windowsMissing: asCount(raw['windowsMissing']),
       elapsedMs: asCount(raw['elapsedMs']),
+      captureCode: asCode(raw['capture']),
+      postCode: asCode(raw['post']),
+      captureAtMs: asCount(raw['captureAtMs']),
       atMs: at.toInt(),
     );
   }
@@ -544,17 +583,24 @@ class CaptureDiagnostic {
       other.windowsLanded == windowsLanded &&
       other.windowsMissing == windowsMissing &&
       other.elapsedMs == elapsedMs &&
+      other.captureCode == captureCode &&
+      other.postCode == postCode &&
+      other.captureAtMs == captureAtMs &&
       other.atMs == atMs;
 
   @override
   int get hashCode => Object.hash(errorCode, partialCode, sampleCount,
-      dayCount, windowsTotal, windowsLanded, windowsMissing, elapsedMs, atMs);
+      dayCount, windowsTotal, windowsLanded, windowsMissing, elapsedMs,
+      captureCode, postCode, captureAtMs, atMs);
 
   @override
   String toString() => 'CaptureDiagnostic(code=$errorCode, '
       'partial=$partialCode, samples=$sampleCount, days=$dayCount '
       'windows=$windowsLanded/$windowsTotal missing=$windowsMissing '
-      'elapsedMs=$elapsedMs @ $atMs)';
+      'elapsedMs=$elapsedMs'
+      '${captureCode == null ? '' : ' capture=$captureCode'}'
+      '${postCode == null ? '' : ' post=$postCode'}'
+      ' @ $atMs)';
 }
 
 /// Per-day Daily Score metadata (server sync, Oct 28, 2026):
@@ -760,6 +806,7 @@ typedef HealthHistoryStoreStamp = ({String? email, int generation});
 
 class HealthHistoryStore {
   static const String storageKey = 'health_history_store_v1';
+  static const _captureCompletionKey = 'health_capture_completion_v1';
 
   /// The current version of the rule that computes stored sleep
   /// totals (`sleepMinutes` / `deepSleepMinutes` per night).
@@ -1266,7 +1313,14 @@ class HealthHistoryStore {
     _ownerEmail = owner;
     _requiredOwner = null;
     _warmed = true; // memory is authoritative-empty until next write
-    await _chainDisk(() => _delete(storageKey));
+    await _deleteHistoryFromDisk();
+  }
+
+  Future<void> _deleteHistoryFromDisk() async {
+    await Future.wait([
+      _chainDisk(() => _delete(_captureCompletionKey)),
+      _chainDisk(() => _delete(storageKey)),
+    ]);
   }
 
   // ── Warm / persist ─────────────────────────────────────────────
@@ -1381,7 +1435,7 @@ class HealthHistoryStore {
         _resetMemory();
         _warmed = true;
         _ownerEmail = expected;
-        await _chainDisk(() => _delete(storageKey));
+        await _deleteHistoryFromDisk();
         return;
       }
       if (blobOwner == null && !hasData) _ownerEmail = expected;
@@ -1844,12 +1898,142 @@ class HealthHistoryStore {
     }
   }
 
-  /// Stamps the last-successful-capture time and persists it.
-  Future<void> markCaptured(int epochMs, {HealthHistoryStoreStamp? stamp}) async {
+  /// Stamps the last-successful-capture time and persists it. A production
+  /// pass also records its intended day for the next capture claimant.
+  Future<void> markCaptured(
+    int epochMs, {
+    HealthHistoryStoreStamp? stamp,
+    String? captureDate,
+  }) async {
     await _ensureWarmed();
     if (stamp != null && !stampIsCurrent(stamp)) return;
+    final owner = ownerStamp;
     _lastCaptureMs = epochMs;
-    await persist();
+    final rowsDigest = captureDate == null ? null : _captureRowsDigest(_days);
+    if (await _persistSnapshot() && captureDate != null) {
+      await _writeCaptureCompletion(owner, (
+        completedAtMs: epochMs,
+        date: captureDate,
+        postCode: null,
+        rowsDigest: rowsDigest,
+      ));
+    }
+  }
+
+  static String _captureRowsDigest(Map<String, DailyBiometrics> rows) {
+    final dates = rows.keys.toList()..sort();
+    final json = jsonEncode([
+      for (final date in dates) rows[date]!.toJson(),
+    ]);
+    return sha256.convert(utf8.encode(json)).toString();
+  }
+
+  /// Returns a detached series only when it matches the capture. A held
+  /// conflict can prevent history adoption even when disk still has the
+  /// capture's rows, so check that snapshot without changing the store.
+  Future<List<DailyBiometrics>?> readCaptureRepairRows(
+    HealthCaptureCompletion completion,
+  ) async {
+    final owner = ownerStamp;
+    final digest = completion.rowsDigest;
+    if (owner.email == null || digest == null) return null;
+    final held = await readAll();
+    if (!stampIsCurrent(owner)) return null;
+    if (_captureRowsDigest(held) == digest) return held.values.toList();
+
+    final raw = await _read(storageKey).timeout(const Duration(seconds: 2));
+    if (raw == null || !stampIsCurrent(owner)) return null;
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map || decoded['ownerEmail'] != owner.email) return null;
+    final days = decoded['days'];
+    if (days is! Map) return null;
+    final disk = <String, DailyBiometrics>{};
+    for (final entry in days.entries) {
+      final row = DailyBiometrics.fromJson(entry.value);
+      if (row == null || row.date != entry.key) return null;
+      disk[row.date] = row;
+    }
+    return _captureRowsDigest(disk) == digest ? disk.values.toList() : null;
+  }
+
+  /// Reads the shared completion under the capture claim. History snapshots
+  /// can each retain different rows and can be persisted independently.
+  /// Keep this record outside those snapshots so neither operation can
+  /// change which pass completed or which POST belonged to it.
+  Future<HealthCaptureCompletion?> readCaptureCompletion() =>
+      _readCaptureCompletion(ownerStamp);
+
+  Future<HealthCaptureCompletion?> _readCaptureCompletion(
+    HealthHistoryStoreStamp owner,
+  ) async {
+    if (owner.email == null || !stampIsCurrent(owner)) return null;
+    try {
+      final raw = await _read(_captureCompletionKey)
+          .timeout(const Duration(seconds: 2));
+      if (raw == null || !stampIsCurrent(owner)) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map || decoded['ownerEmail'] != owner.email) return null;
+      final completedAtMs = decoded['completedAtMs'];
+      final date = decoded['date'];
+      final postCode = decoded['postCode'];
+      final rowsDigest = decoded['rowsDigest'];
+      if (completedAtMs is! int || date is! String) return null;
+      return (
+        completedAtMs: completedAtMs,
+        date: date,
+        postCode: postCode == watchRefreshPostSent ||
+                postCode == watchRefreshPostFailed
+            ? postCode as String
+            : null,
+        rowsDigest: rowsDigest is String ? rowsDigest : null,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> _writeCaptureCompletion(
+    HealthHistoryStoreStamp owner,
+    HealthCaptureCompletion completion,
+  ) async {
+    if (owner.email == null) return false;
+    var written = false;
+    await _chainDisk(() async {
+      if (!stampIsCurrent(owner)) return;
+      await _write(_captureCompletionKey, jsonEncode({
+        'ownerEmail': owner.email,
+        'completedAtMs': completion.completedAtMs,
+        'date': completion.date,
+        if (completion.postCode != null) 'postCode': completion.postCode,
+        if (completion.rowsDigest != null) 'rowsDigest': completion.rowsDigest,
+      }));
+      written = true;
+    });
+    return written;
+  }
+
+  Future<bool> _recordCompletionPost(
+    HealthHistoryStoreStamp owner,
+    int captureAtMs,
+    String postCode, {
+    HealthCaptureCompletion? repair,
+  }) async {
+    final completion = await _readCaptureCompletion(owner);
+    if (completion == null || completion.completedAtMs != captureAtMs) {
+      return false;
+    }
+    if (repair != null &&
+        (completion.completedAtMs != repair.completedAtMs ||
+            completion.date != repair.date ||
+            completion.rowsDigest != repair.rowsDigest)) {
+      return false;
+    }
+    return _writeCaptureCompletion(owner, (
+      completedAtMs: completion.completedAtMs,
+      date: completion.date,
+      postCode: postCode,
+      rowsDigest: completion.rowsDigest,
+    ));
   }
 
   /// Stamps the sleep-totals rule version and persists it (see
@@ -2110,6 +2294,140 @@ class HealthHistoryStore {
       if (changed) await persist();
     } catch (_) {
       // A diagnostics write must never fail the push it records.
+    }
+  }
+
+  /// Watch-initiated refresh (Dec 11, 2026; DESIGN §2.1 step 5,
+  /// §5 amendment): the ask run's record, under its OWN
+  /// [watchRefreshDiagnosticsKey] entry in the same diagnostics
+  /// map — the `wearPush` precedent: the run-outcome code in the
+  /// entry's code slot, plus the capture leg's code and the
+  /// biometrics post's code ([CaptureDiagnostic.captureCode] /
+  /// [CaptureDiagnostic.postCode]). Codes only — no account
+  /// identifier, no health value.
+  ///
+  /// A repair supplies the completion whose series it was asked to post.
+  /// A full capture records its own receipt at the capture boundary.
+  ///
+  /// Isolate-global like [recordWearPushOutcome]: the on-disk
+  /// entries are adopted first and the entry with the later atMs
+  /// is kept. Persists only when an entry changed. Never throws.
+  Future<void> recordWatchRefreshOutcome({
+    required String outcomeCode,
+    String? captureCode,
+    String? postCode,
+    int? captureAtMs,
+    HealthCaptureCompletion? repair,
+    required int atMs,
+  }) async {
+    try {
+      await _ensureWarmed();
+      final owner = ownerStamp;
+      await _adoptWatchRefreshDiskState();
+      if (!stampIsCurrent(owner)) return;
+      var changed = false;
+      void keep(String key, CaptureDiagnostic next) {
+        final held = _captureDiagnostics[key];
+        if (held == null || next.atMs >= held.atMs) {
+          if (held != next) {
+            _captureDiagnostics[key] = next;
+            changed = true;
+          }
+        }
+      }
+
+      keep(
+        watchRefreshDiagnosticsKey,
+        CaptureDiagnostic(
+          errorCode: outcomeCode,
+          captureCode: captureCode,
+          postCode: postCode,
+          atMs: atMs,
+        ),
+      );
+      if (captureAtMs != null &&
+          (postCode == watchRefreshPostSent ||
+              postCode == watchRefreshPostFailed)) {
+        final recorded = await _recordCompletionPost(owner, captureAtMs, postCode!,
+            repair: repair);
+        if (!stampIsCurrent(owner)) return;
+        // The run diagnosis describes the transport. Only a recorded
+        // completion can certify the capture in the separate receipt.
+        if (recorded) {
+          keep(
+            watchRefreshPostDiagnosticsKey,
+            CaptureDiagnostic(
+                errorCode: postCode, atMs: atMs, captureAtMs: captureAtMs),
+          );
+        }
+      }
+      if (changed) await persist();
+    } catch (_) {
+      // A diagnostics write must never fail the run it records.
+    }
+  }
+
+  /// Persists the receipt for the exact capture whose tail issued the POST.
+  Future<void> recordCapturePost({
+    required HealthHistoryStoreStamp stamp,
+    required int captureAtMs,
+    required bool sent,
+    required int atMs,
+  }) async {
+    if (!stampIsCurrent(stamp) || _lastCaptureMs != captureAtMs) return;
+    final code = sent ? watchRefreshPostSent : watchRefreshPostFailed;
+    await _recordCompletionPost(stamp, captureAtMs, code);
+    if (!stampIsCurrent(stamp) || _lastCaptureMs != captureAtMs) return;
+    _captureDiagnostics[watchRefreshPostDiagnosticsKey] = CaptureDiagnostic(
+      errorCode: code,
+      captureAtMs: captureAtMs,
+      atMs: atMs,
+    );
+    await persist();
+  }
+
+  /// The last capture-bound POST receipt. Older entries without a capture
+  /// stamp cannot certify that this capture's POST landed.
+  ({String code, int captureAtMs})? get watchRefreshLastPost {
+    final entry = _captureDiagnostics[watchRefreshPostDiagnosticsKey];
+    final code = entry?.errorCode;
+    final captureAtMs = entry?.captureAtMs;
+    if (code == null || captureAtMs == null) return null;
+    return (code: code, captureAtMs: captureAtMs);
+  }
+
+  /// The [_adoptWearPushDiskState] merge, for the two
+  /// watch-refresh entries: a disk entry with a later atMs than
+  /// memory's is adopted. Same owner discipline, bounded, never
+  /// throws.
+  Future<void> _adoptWatchRefreshDiskState() async {
+    try {
+      final raw = await _read(storageKey)
+          .timeout(const Duration(seconds: 2));
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final blobOwner = _normalizeEmail(decoded['ownerEmail']?.toString());
+      if (blobOwner != null &&
+          _ownerEmail != null &&
+          blobOwner != _ownerEmail) {
+        return;
+      }
+      final diag = decoded['lastCaptureDiagnostics'];
+      if (diag is! Map) return;
+      for (final key in const [
+        watchRefreshDiagnosticsKey,
+        watchRefreshPostDiagnosticsKey,
+      ]) {
+        final entry = CaptureDiagnostic.fromJson(diag[key]);
+        if (entry == null) continue;
+        final held = _captureDiagnostics[key];
+        if (held == null || entry.atMs > held.atMs) {
+          _captureDiagnostics[key] = entry;
+        }
+      }
+    } catch (_) {
+      // Best-effort merge; memory stands as it was.
     }
   }
 
