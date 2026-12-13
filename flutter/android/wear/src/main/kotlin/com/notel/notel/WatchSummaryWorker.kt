@@ -11,13 +11,16 @@ import androidx.work.WorkerParameters
 import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 
-/** Fetch completions poke the score complication (PLAN §4): the
- *  complication still never polls; its updates ride fetch completions
- *  and DataItem arrivals. */
+/** Fetch completions and DataItem arrivals poke both score complication
+ *  providers (PLAN §4): neither complication ever polls. */
 internal fun pokeScoreComplication(context: Context) {
     ComplicationDataSourceUpdateRequester.create(
         context,
         ComponentName(context, ScoreComplicationService::class.java),
+    ).requestUpdateAll()
+    ComplicationDataSourceUpdateRequester.create(
+        context,
+        ComponentName(context, ScoreIconComplicationService::class.java),
     ).requestUpdateAll()
 }
 
