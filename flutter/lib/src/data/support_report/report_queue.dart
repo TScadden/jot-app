@@ -145,10 +145,12 @@ class ReportQueue {
 
   /// Returns true when a server response status means the report should be
   /// permanently deleted from the device queue (2xx accepted/idempotent,
-  /// or permanent schema/size rejection 400/413/422).
+  /// permanent schema/size rejection 400/413/422, or 401/403).
   static bool shouldDeleteForHttpStatus(int statusCode) {
     return (statusCode >= 200 && statusCode < 300) ||
         statusCode == 400 ||
+        statusCode == 401 ||
+        statusCode == 403 ||
         statusCode == 413 ||
         statusCode == 422;
   }
