@@ -35,13 +35,36 @@ class WrappedShareService {
     _dirOverride = tempDir;
   }
 
-  static Future<void> _defaultShare(File file) async {
-    await SharePlus.instance.share(
+  /// Whether the system share sheet's [status] means the user
+  /// actually COMPLETED the share. Only `success` counts:
+  /// `dismissed` is an opened-then-cancelled sheet, and
+  /// `unavailable` is a platform that cannot tell a finished share
+  /// from a cancelled one, so it is never treated as completed.
+  static bool isCompleted(ShareResultStatus status) =>
+      status == ShareResultStatus.success;
+
+  /// The production share: opens the system sheet and answers
+  /// whether the user completed the share ([isCompleted]).
+  static Future<bool> _defaultShare(File file) async {
+    final result = await SharePlus.instance.share(
       ShareParams(
         files: [XFile(file.path)],
         fileNameOverrides: [file.path.split(Platform.pathSeparator).last],
       ),
     );
+    return isCompleted(result.status);
+  }
+
+  /// Hands [file] to the sheet (or the test override) and answers
+  /// whether the share completed. The override has no sheet to
+  /// cancel, so an override share counts as completed.
+  static Future<bool> _handOff(File file) async {
+    final override = _shareOverride;
+    if (override != null) {
+      await override(file);
+      return true;
+    }
+    return _defaultShare(file);
   }
 
   /// Renders [boundaryKey]'s RepaintBoundary to a PNG file in the
@@ -78,13 +101,14 @@ class WrappedShareService {
   /// seam the per-slide path uses, so tests record video shares
   /// through [debugSetShareFn] too.
   static Future<void> shareFile(File file) async {
-    final share = _shareOverride ?? _defaultShare;
-    await share(file);
+    await _handOff(file);
   }
 
   /// Renders exactly [card] from [boundaryKey] and hands exactly
   /// that file to the system share sheet. No network call exists
-  /// on this path.
+  /// on this path. Answers true only when the user COMPLETED the
+  /// share (see [isCompleted]); false on a render failure or an
+  /// opened-then-cancelled sheet.
   static Future<bool> shareFromBoundary(
     GlobalKey boundaryKey, {
     required WrappedCard card,
@@ -92,9 +116,7 @@ class WrappedShareService {
   }) async {
     final file = await renderCardPng(boundaryKey, card: card, year: year);
     if (file == null) return false;
-    final share = _shareOverride ?? _defaultShare;
-    await share(file);
-    return true;
+    return _handOff(file);
   }
 }
 
