@@ -509,7 +509,7 @@ class SupportReporter {
     DateTime? failedAt,
   }) {
     try {
-      if (httpStatus < 400 || httpStatus >= 500) return null;
+      if (httpStatus < 400 || httpStatus >= 500 || httpStatus == 401) return null;
       final nowUtc = (failedAt ?? _now()).toUtc();
       final key =
           '${Operation.entrySync.wire}:$httpStatus:${serverCode?.wire ?? ''}';

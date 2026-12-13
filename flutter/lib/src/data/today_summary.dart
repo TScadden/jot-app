@@ -11,6 +11,8 @@ import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
+import 'package:tabs_lab/src/data/support_report/report_vocab.dart';
+import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/features/home/vitals_strip.dart';
@@ -1172,6 +1174,31 @@ class TodaySummaryData {
   });
 }
 
+/// Which leg failed during [TodaySummaryLoader.setHabitCompletedObserved]
+/// (P3 diagnostics design §1.3 H2).
+enum PlanWriteFailedLeg {
+  habitLog,
+  completionEntry,
+  thrown,
+}
+
+/// Observed outcome of [TodaySummaryLoader.setHabitCompletedObserved].
+class PlanWriteResult {
+  const PlanWriteResult({
+    required this.ok,
+    required this.habitLogLanded,
+    this.failedLeg,
+    this.outcome,
+    this.thrownErrorClass,
+  });
+
+  final bool ok;
+  final bool habitLogLanded;
+  final PlanWriteFailedLeg? failedLeg;
+  final WriteOutcome? outcome;
+  final ErrorClass? thrownErrorClass;
+}
+
 /// Orchestrates one summary load + the plan-row actions. Every method
 /// is fail-safe (never throws): the card renders honest empty states
 /// on failure, and last-known values whenever the cache has them.
@@ -1471,31 +1498,36 @@ class TodaySummaryLoader {
   /// that already stands is not duplicated. False when the category
   /// cannot be resolved or the post fails — the caller then treats
   /// the check-off as NOT landed (no phantom completion).
-  Future<bool> _postCompletionEntry(String body, DateTime at) =>
-      _runEntryWrite(() => _postCompletionEntryLocked(body, at));
+  Future<bool> _postCompletionEntry(String body, DateTime at) async =>
+      (await _postCompletionEntryObserved(body, at)).ok;
 
-  /// The body of [_postCompletionEntry], run inside
+  Future<({bool ok, WriteOutcome? outcome})> _postCompletionEntryObserved(
+          String body, DateTime at) =>
+      _runEntryWrite(() => _postCompletionEntryLockedObserved(body, at));
+
+  /// The body of [_postCompletionEntryObserved], run inside
   /// [_runEntryWrite]'s serialized section: its fetch → allocate →
   /// post can never interleave with another entry write.
-  Future<bool> _postCompletionEntryLocked(String body, DateTime at) async {
+  Future<({bool ok, WriteOutcome? outcome})> _postCompletionEntryLockedObserved(
+      String body, DateTime at) async {
     backend.invalidateSyncPull();
     final entries = await backend.fetchLogEntryDtos();
     final categories = await backend.fetchLogCategories();
     final goalsCategoryId = resolveSummaryCategoryId(categories,
         name: 'Goals & Habits', fallbackId: 4);
-    if (goalsCategoryId == null) return false;
+    if (goalsCategoryId == null) return (ok: false, outcome: null);
     final todayStr = dateStrOf(at);
     for (final e in entries) {
       if (e.categoryId == goalsCategoryId &&
           e.body.trim() == body &&
           dateStrOf(DateTime.fromMillisecondsSinceEpoch(e.timestamp)) ==
               todayStr) {
-        return true; // Already logged — exactly one entry stands.
+        return (ok: true, outcome: null); // Already logged — exactly one entry stands.
       }
     }
     // GAP-18: fresh id = a random v4 UUID (was max + 1, the
     // per-device scheme that collided across phones).
-    final ok = await backend.postLogEntries([
+    final outcome = await backend.postLogEntriesObserved([
       QuickLogEntry(
         id: generateUuidV4(),
         categoryId: goalsCategoryId,
@@ -1505,9 +1537,20 @@ class TodaySummaryLoader {
         timestamp: at.millisecondsSinceEpoch,
       ),
     ]);
-    if (ok) backend.invalidateSyncPull();
-    return ok;
+    if (outcome.statusCode != null) {
+      SupportReporter.instance.noteHttpResponse();
+    }
+    SupportReporter.instance.crumb(Crumb.apiEntryWrite, ok: outcome.ok);
+    if (outcome.ok) backend.invalidateSyncPull();
+    return (ok: outcome.ok, outcome: outcome);
   }
+
+  /// Observed variant of [postHabitCompletionEntry] for H1/H2 reporting.
+  Future<({bool ok, WriteOutcome? outcome})> postHabitCompletionEntryObserved(
+          String habitTitle,
+          {DateTime? now}) =>
+      _postCompletionEntryObserved(
+          habitCompletionBody(habitTitle), now ?? DateTime.now());
 
   /// Posts the Round 41 completion entry for [habitTitle] — THE
   /// completion evidence [buildTodayPlan] reads (see
@@ -1520,9 +1563,15 @@ class TodaySummaryLoader {
   /// leaving the habit standing open, then overdue, in Today's
   /// Plan). Idempotent: a standing entry is not duplicated.
   Future<bool> postHabitCompletionEntry(String habitTitle,
+          {DateTime? now}) async =>
+      (await postHabitCompletionEntryObserved(habitTitle, now: now)).ok;
+
+  /// Observed variant of [deleteHabitCompletionEntry] for H1/H2 reporting.
+  Future<({bool ok, WriteOutcome? outcome})> deleteHabitCompletionEntryObserved(
+          String habitTitle,
           {DateTime? now}) =>
-      _postCompletionEntry(
-          habitCompletionBody(habitTitle), now ?? DateTime.now());
+      _runEntryWrite(() => _deleteHabitCompletionEntryLockedObserved(
+          habitTitle, now ?? DateTime.now()));
 
   /// Removes today's standing completion entry for [habitTitle]
   /// (the un-complete mirror of [postHabitCompletionEntry], and
@@ -1531,20 +1580,20 @@ class TodaySummaryLoader {
   /// un-completed state, and reads true. False only when the
   /// category cannot be resolved or the delete fails.
   Future<bool> deleteHabitCompletionEntry(String habitTitle,
-          {DateTime? now}) =>
-      _runEntryWrite(() =>
-          _deleteHabitCompletionEntryLocked(habitTitle, now ?? DateTime.now()));
+          {DateTime? now}) async =>
+      (await deleteHabitCompletionEntryObserved(habitTitle, now: now)).ok;
 
-  /// The body of [deleteHabitCompletionEntry], run inside
+  /// The body of [deleteHabitCompletionEntryObserved], run inside
   /// [_runEntryWrite]'s serialized section.
-  Future<bool> _deleteHabitCompletionEntryLocked(
-      String habitTitle, DateTime at) async {
+  Future<({bool ok, WriteOutcome? outcome})>
+      _deleteHabitCompletionEntryLockedObserved(
+          String habitTitle, DateTime at) async {
     backend.invalidateSyncPull();
     final entries = await backend.fetchLogEntryDtos();
     final categories = await backend.fetchLogCategories();
     final goalsCategoryId = resolveSummaryCategoryId(categories,
         name: 'Goals & Habits', fallbackId: 4);
-    if (goalsCategoryId == null) return false;
+    if (goalsCategoryId == null) return (ok: false, outcome: null);
     final body = habitCompletionBody(habitTitle);
     final todayStr = dateStrOf(at);
     for (final e in entries) {
@@ -1552,69 +1601,71 @@ class TodaySummaryLoader {
           e.body.trim() == body &&
           dateStrOf(DateTime.fromMillisecondsSinceEpoch(e.timestamp)) ==
               todayStr) {
-        final ok = await backend.deleteLogEntry(e.id);
-        if (ok) backend.invalidateSyncPull();
-        return ok;
+        final outcome = await backend.deleteLogEntryObserved(e.id);
+        if (outcome.statusCode != null) {
+          SupportReporter.instance.noteHttpResponse();
+        }
+        SupportReporter.instance.crumb(Crumb.apiEntryWrite, ok: outcome.ok);
+        if (outcome.ok) backend.invalidateSyncPull();
+        return (ok: outcome.ok, outcome: outcome);
       }
     }
-    return true; // Nothing stands — already un-completed.
+    return (ok: true, outcome: null); // Nothing stands — already un-completed.
   }
 
-  // Reminders train (Dec 1, 2026): the loader's reminder
-  // checkbox action (Round 41's setReminderCompleted) is REMOVED
-  // with the reminder plan items themselves — reminders are
-  // notifications only and have no completion path here. The
-  // plan store's per-day reminder set remains readable for
-  // stored-state compatibility; nothing writes it from the
-  // summary anymore.
-
-  /// Habit checkbox — native `toggleHabit` → `POST /api/habits/log`
-  /// (payload byte-identical, kept first: streaks/widgets read the
-  /// habit-side record), PLUS the Round 41 completion entry (see
-  /// [habitCompletionBody]) that makes the check-off a real,
-  /// deletable log entry like a med take. Un-completing removes
-  /// the standing entry again (through
-  /// [deleteHabitCompletionEntry]) — before Dad's field reports
-  /// (Dec 6, 2026) it survived, so the plan kept reading the habit
-  /// complete after any surface un-checked it. False when either
-  /// record's write failed — the row keeps its current state and
-  /// does not dissolve, so a failed check-off never reads as done.
-  Future<bool> setHabitCompleted(TodayPlanItem item, bool completed,
+  /// Observed variant of [setHabitCompleted] (P3 design §1.3 H2).
+  Future<PlanWriteResult> setHabitCompletedObserved(
+      TodayPlanItem item, bool completed,
       {DateTime? now}) async {
     final at = now ?? DateTime.now();
     try {
-      final logged = await backend.logHabit(
+      final logOutcome = await backend.logHabitObserved(
         habitId: item.habitId,
         date: dateStrOf(at),
         completed: completed,
       );
-      if (!logged) return false;
-      // The completion entry lands NEXT — immediately after the
-      // habit-side record, never behind the notification
-      // re-projection below (Dad's field reports, Dec 6, 2026).
-      // The entry is the plan's ONLY completion evidence, and the
-      // re-projection's bridge calls can stall indefinitely (the
-      // settings screen's load-bearing-placement lesson): while
-      // it stalled, the entry never posted, the card's action
-      // chain never drained, and the item came right back on the
-      // next load with the two records split.
-      final entryOk = completed
-          ? await postHabitCompletionEntry(item.title, now: at)
-          : await deleteHabitCompletionEntry(item.title, now: at);
-      // The habit-side write landed, so the habit daily aggregate
-      // reminder re-projects (this path previously triggered no
-      // notification sync at all): completing the last habit
-      // drops tonight's 19:00 one-shot, un-completing re-arms it.
-      // It runs even when the entry write failed — the habit log,
-      // which is what its gate reads, already changed — and it is
-      // bounded, so a stalled bridge can never hold the check-off
-      // (or the card's chain behind it) hostage; the projection
-      // self-heals at the next sync.
+      if (logOutcome.statusCode != null) {
+        SupportReporter.instance.noteHttpResponse();
+      }
+      SupportReporter.instance.crumb(Crumb.apiHabitLog, ok: logOutcome.ok);
+      if (!logOutcome.ok) {
+        return PlanWriteResult(
+          ok: false,
+          habitLogLanded: false,
+          failedLeg: PlanWriteFailedLeg.habitLog,
+          outcome: logOutcome,
+        );
+      }
+      final entryResult = completed
+          ? await postHabitCompletionEntryObserved(item.title, now: at)
+          : await deleteHabitCompletionEntryObserved(item.title, now: at);
       await _resyncHabitDailyReminderBounded(at);
-      return entryOk;
-    } catch (_) {
-      return false;
+      if (!entryResult.ok) {
+        return PlanWriteResult(
+          ok: false,
+          habitLogLanded: true,
+          failedLeg: PlanWriteFailedLeg.completionEntry,
+          outcome: entryResult.outcome,
+        );
+      }
+      return PlanWriteResult(
+        ok: true,
+        habitLogLanded: true,
+        outcome: entryResult.outcome ?? logOutcome,
+      );
+    } catch (e) {
+      return PlanWriteResult(
+        ok: false,
+        habitLogLanded: false,
+        failedLeg: PlanWriteFailedLeg.thrown,
+        thrownErrorClass: ErrorClass.fromObject(e),
+      );
     }
+  }
+
+  Future<bool> setHabitCompleted(TodayPlanItem item, bool completed,
+      {DateTime? now}) async {
+    return (await setHabitCompletedObserved(item, completed, now: now)).ok;
   }
 
   /// [_resyncHabitDailyReminder] with a hard bound (Dad's field

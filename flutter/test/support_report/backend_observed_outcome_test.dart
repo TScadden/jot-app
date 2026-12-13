@@ -140,7 +140,7 @@ void main() {
 
     final backend = TabsBackend(
       client: MockClient((request) async {
-        if (request.url.path == '/api/auth/refresh') {
+        if (request.url.path == '/api/auth/refresh-token') {
           refreshCalls++;
           return http.Response(
             jsonEncode({
