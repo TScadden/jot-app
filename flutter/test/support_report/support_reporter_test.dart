@@ -289,4 +289,71 @@ void main() {
     await connectivityController.close();
     reporter.dispose();
   });
+
+  test('unbootstrapped_reporter_is_inert_for_disk_and_timers', () async {
+    var dirCalls = 0;
+    var settingsWrites = 0;
+    var sendCalls = 0;
+
+    final unbootstrappedSettings = SettingsStore.withStorage(
+      read: (_) async => null,
+      write: (_, _) async {
+        settingsWrites++;
+      },
+      delete: (_) async {
+        settingsWrites++;
+      },
+    );
+
+    final reporter = SupportReporter.forTesting(
+      queue: ReportQueue(directoryProvider: () async {
+        dirCalls++;
+        return tempDir;
+      }),
+      installIdStore: InstallIdStore(
+        directoryProvider: () async {
+          dirCalls++;
+          return tempDir;
+        },
+        excludeFromBackup: (_) async {},
+      ),
+      sender: ReportSender(
+        clientFactory: () => MockClient((_) async {
+          sendCalls++;
+          return http.Response('', 201);
+        }),
+      ),
+      settingsStore: unbootstrappedSettings,
+      bootstrapped: false,
+    );
+
+    reporter.onSignedIn();
+    expect(reporter.captureFailure(sampleFailure()), isNull);
+    expect(
+      reporter.captureOutboxRefusal(
+        httpStatus: 400,
+        serverCode: ServerCode.categoryRefInvalid,
+      ),
+      isNull,
+    );
+    reporter.setAppState(AppState.background);
+    reporter.setAppState(AppState.foreground);
+    await reporter.setAutoSend(true);
+    expect(reporter.autoSend, isTrue);
+    await reporter.setAutoSend(false);
+    expect(reporter.autoSend, isFalse);
+    await reporter.tryFlush();
+    final sendNowResult =
+        await reporter.sendNow(ReportHandle(ReportRef.generate()));
+    expect(sendNowResult.sent, isFalse);
+    final sendSettingsResult = await reporter.sendFromSettings();
+    expect(sendSettingsResult.sent, isFalse);
+    reporter.onSignedOut();
+    await reporter.flushPendingWorkForTest();
+
+    expect(dirCalls, 0);
+    expect(settingsWrites, 0);
+    expect(sendCalls, 0);
+    reporter.dispose();
+  });
 }

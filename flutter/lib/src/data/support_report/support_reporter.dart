@@ -102,7 +102,7 @@ class SupportReporter {
     required this._connectivityStream,
     ReportPlatform? platformOverride,
     bool initialSignedIn = true,
-    this._hasDiskActivity = true,
+    this._bootstrapped = true,
   })  : _platform = platformOverride ?? _defaultPlatform(),
         _signedIn = initialSignedIn;
 
@@ -119,7 +119,7 @@ class SupportReporter {
       deviceInfoLoader: _defaultDeviceInfoLoader,
       connectivityLoader: _defaultConnectivityLoader,
       connectivityStream: _defaultConnectivityStream,
-      hasDiskActivity: false,
+      bootstrapped: false,
     );
   }
 
@@ -141,6 +141,7 @@ class SupportReporter {
     ConnectivityStreamProvider? connectivityStream,
     ReportPlatform? platformOverride,
     bool initialSignedIn = true,
+    bool bootstrapped = true,
   }) {
     return SupportReporter._(
       queue: queue ?? ReportQueue(),
@@ -156,6 +157,7 @@ class SupportReporter {
       connectivityStream: connectivityStream ?? _defaultConnectivityStream,
       platformOverride: platformOverride,
       initialSignedIn: initialSignedIn,
+      bootstrapped: bootstrapped,
     );
   }
 
@@ -244,7 +246,7 @@ class SupportReporter {
 
   Future<void>? _initFuture;
   bool _initialized = false;
-  bool _hasDiskActivity;
+  bool _bootstrapped;
   bool _disposed = false;
   bool _flushing = false;
 
@@ -282,7 +284,7 @@ class SupportReporter {
       final existing = _initFuture;
       if (existing != null) return existing;
 
-      _hasDiskActivity = true;
+      _bootstrapped = true;
       final future = _runInit().catchError((_) {});
       _initFuture = future;
       _trackAsync(future);
@@ -437,10 +439,10 @@ class SupportReporter {
   }) {
     try {
       if (_disposed) return null;
-      _hasDiskActivity = true;
       if (input.httpStatus != null) {
         _lastHttpResponseAt = _now().toUtc();
       }
+      if (!_bootstrapped) return null;
 
       final ref = ReportRef.generate();
       final context = _buildContext(
@@ -514,6 +516,7 @@ class SupportReporter {
     DateTime? failedAt,
   }) {
     try {
+      if (_disposed || !_bootstrapped) return null;
       if (httpStatus < 400 || httpStatus >= 500 || httpStatus == 401) return null;
       final nowUtc = (failedAt ?? _now()).toUtc();
       final key =
@@ -571,6 +574,9 @@ class SupportReporter {
   /// Never throws across the boundary.
   Future<SendActionResult> sendNow(ReportHandle handle) async {
     try {
+      if (_disposed || !_bootstrapped) {
+        return SendActionResult(sent: false, formattedRef: handle.formattedRef);
+      }
       await _drainPendingEnqueuesSafe();
       await _queue.markConsent(handle.wireRef, QueuedReportConsent.manual);
       final sentRef = await _flushInternal(
@@ -592,6 +598,9 @@ class SupportReporter {
   /// Returns the formatted ref of the last report sent. Never throws.
   Future<SendActionResult> sendFromSettings() async {
     try {
+      if (_disposed || !_bootstrapped) {
+        return const SendActionResult(sent: false);
+      }
       await _drainPendingEnqueuesSafe();
       final existing = await _queue.listEntries();
       if (existing.isNotEmpty) {
@@ -655,7 +664,7 @@ class SupportReporter {
     String? ignoreBackoffForRef,
     String? targetRefOnly,
   }) async {
-    if (_disposed || _flushing) return null;
+    if (_disposed || !_bootstrapped || _flushing) return null;
     _flushing = true;
     String? lastSentFormattedRef;
     try {
@@ -728,17 +737,21 @@ class SupportReporter {
     try {
       _autoSend = enabled;
       _publishSettings();
-      try {
-        await _settingsStore.setSupportReportAutoSend(enabled);
-      } catch (_) {}
+      if (_bootstrapped) {
+        try {
+          await _settingsStore.setSupportReportAutoSend(enabled);
+        } catch (_) {}
+      }
 
       if (!enabled) {
         _retryTimer?.cancel();
         _retryTimer = null;
         _sender.abortInFlight();
-        try {
-          await _queue.downgradeAutoToNone();
-        } catch (_) {}
+        if (_bootstrapped) {
+          try {
+            await _queue.downgradeAutoToNone();
+          } catch (_) {}
+        }
       }
     } catch (_) {}
   }
@@ -748,7 +761,7 @@ class SupportReporter {
     try {
       _signedIn = true;
       _breadcrumbs.add(Crumb.authSignIn);
-      if (_cachedInstallId == null) {
+      if (_bootstrapped && _cachedInstallId == null) {
         _trackAsync(_loadInstallIdSafe());
       }
     } catch (_) {}
@@ -773,7 +786,7 @@ class SupportReporter {
       _outboxDedupe.clear();
       _publishSettings();
 
-      if (_hasDiskActivity) {
+      if (_bootstrapped) {
         _trackAsync(_clearPersistedOnSignOutSafe());
       }
     } catch (_) {}
@@ -805,7 +818,9 @@ class SupportReporter {
                 InstallIdStore.rotationInterval)) {
       _cachedInstallId = generateUuidV4();
       _cachedInstallIdLoadedAt = nowUtc;
-      _trackAsync(_loadInstallIdSafe());
+      if (_bootstrapped) {
+        _trackAsync(_loadInstallIdSafe());
+      }
     }
 
     final reachability = _computeReachability(
