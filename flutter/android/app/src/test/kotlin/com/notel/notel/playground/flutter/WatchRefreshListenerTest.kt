@@ -32,6 +32,25 @@ class WatchRefreshListenerTest {
         assertNull(input("""{"v":1,"date":"$today"}"""))
     }
 
+    @Test fun unquotedDateCannotEnqueue() {
+        assertNull(input("""{"v":1,"date":$today,"requestedAtMs":$now}"""))
+    }
+
+    @Test fun octalVersionCannotEnqueue() {
+        assertNull(input("""{"v":01,"date":"$today","requestedAtMs":$now}"""))
+    }
+
+    @Test fun trailingContentCannotEnqueue() {
+        assertNull(input("""{"v":1,"date":"$today","requestedAtMs":$now}extra"""))
+        assertNull(input("""{"v":1,"date":"$today","requestedAtMs":$now} {}"""))
+    }
+
+    @Test fun invalidUtf8CannotEnqueue() {
+        val prefix = """{"v":1,"date":"$today","requestedAtMs":$now,"extra":""" + "\""
+        val bytes = prefix.encodeToByteArray() + byteArrayOf(0xC0.toByte()) + "\"}".encodeToByteArray()
+        assertNull(WatchRefreshListener.askInputData(bytes, "watch-node", receivedAt, zone))
+    }
+
     @Test fun differentLocalDateAndFarFutureTimestampCannotEnqueue() {
         assertNull(input("""{"v":1,"date":"2026-12-13","requestedAtMs":$now}"""))
         assertNull(input("""{"v":1,"date":"$today","requestedAtMs":${now + 60_001}}"""))

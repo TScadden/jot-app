@@ -2,13 +2,17 @@ package com.notel.notel.playground.flutter
 
 import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.WearableListenerService
+import com.google.gson.JsonParser
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import dev.fluttercommunity.workmanager.WorkManagerWrapper
 import dev.fluttercommunity.workmanager.pigeon.ExistingWorkPolicy
 import dev.fluttercommunity.workmanager.pigeon.OneOffTaskRequest
+import java.io.StringReader
 import java.time.Instant
 import java.time.ZoneId
 import java.util.UUID
-import org.json.JSONObject
 
 /**
  * Watch-initiated refresh ("the watch asks the phone", DESIGN.md §2.1,
@@ -74,14 +78,21 @@ class WatchRefreshListener : WearableListenerService() {
         ): Map<String?, Any?>? {
             if (sourceNodeId.isNullOrEmpty()) return null
             return runCatching {
-                val json = JSONObject(data.decodeToString())
-                val version = json.opt("v")
-                if (version !is Int || version != 1) return null
-                val date = json.opt("date")
-                if (date !is String || date != now.atZone(zone).toLocalDate().toString()) return null
-                val timestamp = json.opt("requestedAtMs")
-                if (timestamp !is Int && timestamp !is Long) return null
-                val requestedAtMs = (timestamp as Number).toLong()
+                val payload = data.decodeToString(throwOnInvalidSequence = true)
+                if (payload.startsWith('\uFEFF')) return null
+                val json = JsonReader(StringReader(payload)).use { reader ->
+                    reader.strictness = Strictness.STRICT
+                    val value = JsonParser.parseReader(reader)
+                    if (!value.isJsonObject || reader.peek() != JsonToken.END_DOCUMENT) return null
+                    value.asJsonObject
+                }
+                val version = json.getAsJsonPrimitive("v")?.takeIf { it.isNumber }
+                    ?.asString?.toIntOrNull()
+                if (version != 1) return null
+                val date = json.getAsJsonPrimitive("date")?.takeIf { it.isString }?.asString
+                if (date != now.atZone(zone).toLocalDate().toString()) return null
+                val requestedAtMs = json.getAsJsonPrimitive("requestedAtMs")
+                    ?.takeIf { it.isNumber }?.asString?.toLongOrNull() ?: return null
                 val nowMs = now.toEpochMilli()
                 if (requestedAtMs !in (nowMs - MAX_ASK_AGE_MS)..(nowMs + MAX_FUTURE_SKEW_MS)) {
                     return null
