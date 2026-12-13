@@ -52,7 +52,7 @@ void main() {
       String date = today,
       String? postCode,
     }) =>
-        (completedAtMs: atMs, date: date, postCode: postCode);
+        (completedAtMs: atMs, date: date, postCode: postCode, rowsDigest: null);
 
     test('inside the floor with the post recorded sent → answer-only', () {
       expect(
@@ -191,7 +191,9 @@ void main() {
       return sent;
     }
 
-    Future<bool> Function() postSeam({bool sent = true}) => () async {
+    Future<bool> Function({HealthCaptureCompletion? repair}) postSeam({
+      bool sent = true,
+    }) => ({HealthCaptureCompletion? repair}) async {
           postCalls++;
           return sent;
         };
@@ -764,6 +766,89 @@ void main() {
     });
 
     test(
+      'POST repair cannot certify a newer capture after sending older rows',
+      () async {
+        final foreground = history;
+        await foreground.mergeRefresh([
+          const DailyBiometrics(date: today, restingHrBpm: 60),
+        ]);
+        final captureStore = historyWith();
+        await captureStore.warmFromDisk(currentEmail: email);
+        await captureStore.mergeRefresh([
+          const DailyBiometrics(date: today, restingHrBpm: 65),
+        ]);
+        final capturedAt = now.millisecondsSinceEpoch;
+        await captureStore.markCaptured(capturedAt, captureDate: today);
+        final failedPost = DailyBiometricsSync.withDeps(
+          store: captureStore,
+          ownerProvider: () async => email,
+          rowPoster: (rows) async {
+            expect(rows.map((row) => row['restingHrBpm']), [65]);
+            return false;
+          },
+          fetcher: () async => const [],
+        );
+        expect(await recordFakePost(captureStore, capturedAt,
+            failedPost.syncAfterCapture), isFalse);
+        await foreground.recordWearPushOutcome(
+          outcomeCode: 'sent',
+          atMs: capturedAt + 1,
+        );
+
+        final posted = <Object?>[];
+        Future<WatchRefreshResult> askWith(HealthHistoryStore watch) async {
+          final biometrics = DailyBiometricsSync.withDeps(
+            store: watch,
+            ownerProvider: () async => email,
+            rowPoster: (rows) async {
+              posted.addAll(rows.map((row) => row['restingHrBpm']));
+              return true;
+            },
+            fetcher: () async => const [],
+          );
+          return sync(store: watch).answerWatchRefresh(
+            inputData: askFor(),
+            runCapture: captureSeam(),
+            postBiometrics: biometrics.syncAfterCapture,
+          );
+        }
+
+        final first = await askWith(historyWith());
+        final completion = await captureStore.readCaptureCompletion();
+        final second = await askWith(historyWith());
+        expect(captureCalls, 0);
+        expect(completion?.completedAtMs, capturedAt);
+        if (posted.isNotEmpty) {
+          expect(posted, [65], reason: 'receipt ${completion?.postCode}; '
+              'next ask ${second.outcome}');
+          expect(first.outcome, watchRefreshOutcomePostRepair);
+          expect(completion?.postCode, watchRefreshPostSent);
+          expect(second.outcome, watchRefreshOutcomeAnswerOnly);
+        } else {
+          expect(first.outcome, watchRefreshOutcomeIncompleteRepair);
+          expect(completion?.postCode, watchRefreshPostFailed);
+          expect(second.outcome, watchRefreshOutcomeIncompleteRepair);
+
+          // The capture's own snapshot becomes available on disk again.
+          // A watch worker that kept 60 can repair from it without adopting it.
+          final warmWatch = historyWith();
+          await warmWatch.warmFromDisk(currentEmail: email);
+          await captureStore.persist();
+          final repaired = await askWith(warmWatch);
+          expect(captureCalls, 0);
+          expect(posted, [65]);
+          expect((await warmWatch.readDay(today))?.restingHrBpm, 60);
+          expect(repaired.outcome, watchRefreshOutcomePostRepair);
+          expect((await captureStore.readCaptureCompletion())?.postCode,
+              watchRefreshPostSent);
+          expect((await askWith(historyWith())).outcome,
+              watchRefreshOutcomeAnswerOnly);
+          expect(posted, [65]);
+        }
+      },
+    );
+
+    test(
       'a receipt for an older capture cannot certify a new completion',
       () async {
         final older = now.subtract(const Duration(minutes: 2));
@@ -827,7 +912,7 @@ void main() {
           await Future<void>.delayed(Duration.zero);
           throw StateError('post');
         }),
-        postBiometrics: () async => throw StateError('post'),
+        postBiometrics: ({repair}) async => throw StateError('post'),
       );
       expect(second.outcome, watchRefreshOutcomeIncompletePost);
       expect(second.postCode, watchRefreshPostFailed);

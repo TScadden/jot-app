@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
@@ -454,6 +455,7 @@ typedef HealthCaptureCompletion = ({
   int completedAtMs,
   String date,
   String? postCode,
+  String? rowsDigest,
 });
 
 /// One metric's last capture outcome, recorded by
@@ -1907,13 +1909,51 @@ class HealthHistoryStore {
     if (stamp != null && !stampIsCurrent(stamp)) return;
     final owner = ownerStamp;
     _lastCaptureMs = epochMs;
+    final rowsDigest = captureDate == null ? null : _captureRowsDigest(_days);
     if (await _persistSnapshot() && captureDate != null) {
       await _writeCaptureCompletion(owner, (
         completedAtMs: epochMs,
         date: captureDate,
         postCode: null,
+        rowsDigest: rowsDigest,
       ));
     }
+  }
+
+  static String _captureRowsDigest(Map<String, DailyBiometrics> rows) {
+    final dates = rows.keys.toList()..sort();
+    final json = jsonEncode([
+      for (final date in dates) rows[date]!.toJson(),
+    ]);
+    return sha256.convert(utf8.encode(json)).toString();
+  }
+
+  /// Returns a detached series only when it matches the capture. A held
+  /// conflict can prevent history adoption even when disk still has the
+  /// capture's rows, so check that snapshot without changing the store.
+  Future<List<DailyBiometrics>?> readCaptureRepairRows(
+    HealthCaptureCompletion completion,
+  ) async {
+    final owner = ownerStamp;
+    final digest = completion.rowsDigest;
+    if (owner.email == null || digest == null) return null;
+    final held = await readAll();
+    if (!stampIsCurrent(owner)) return null;
+    if (_captureRowsDigest(held) == digest) return held.values.toList();
+
+    final raw = await _read(storageKey).timeout(const Duration(seconds: 2));
+    if (raw == null || !stampIsCurrent(owner)) return null;
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map || decoded['ownerEmail'] != owner.email) return null;
+    final days = decoded['days'];
+    if (days is! Map) return null;
+    final disk = <String, DailyBiometrics>{};
+    for (final entry in days.entries) {
+      final row = DailyBiometrics.fromJson(entry.value);
+      if (row == null || row.date != entry.key) return null;
+      disk[row.date] = row;
+    }
+    return _captureRowsDigest(disk) == digest ? disk.values.toList() : null;
   }
 
   /// Reads the shared completion under the capture claim. History snapshots
@@ -1936,6 +1976,7 @@ class HealthHistoryStore {
       final completedAtMs = decoded['completedAtMs'];
       final date = decoded['date'];
       final postCode = decoded['postCode'];
+      final rowsDigest = decoded['rowsDigest'];
       if (completedAtMs is! int || date is! String) return null;
       return (
         completedAtMs: completedAtMs,
@@ -1944,6 +1985,7 @@ class HealthHistoryStore {
                 postCode == watchRefreshPostFailed
             ? postCode as String
             : null,
+        rowsDigest: rowsDigest is String ? rowsDigest : null,
       );
     } catch (_) {
       return null;
@@ -1962,6 +2004,7 @@ class HealthHistoryStore {
         'completedAtMs': completion.completedAtMs,
         'date': completion.date,
         if (completion.postCode != null) 'postCode': completion.postCode,
+        if (completion.rowsDigest != null) 'rowsDigest': completion.rowsDigest,
       }));
     });
   }
@@ -1969,14 +2012,21 @@ class HealthHistoryStore {
   Future<void> _recordCompletionPost(
     HealthHistoryStoreStamp owner,
     int captureAtMs,
-    String postCode,
-  ) async {
+    String postCode, {
+    HealthCaptureCompletion? repair,
+  }) async {
     final completion = await _readCaptureCompletion(owner);
     if (completion == null || completion.completedAtMs != captureAtMs) return;
+    if (repair != null &&
+        (completion.date != repair.date ||
+            completion.rowsDigest != repair.rowsDigest)) {
+      return;
+    }
     await _writeCaptureCompletion(owner, (
       completedAtMs: completion.completedAtMs,
       date: completion.date,
       postCode: postCode,
+      rowsDigest: completion.rowsDigest,
     ));
   }
 
@@ -2250,7 +2300,7 @@ class HealthHistoryStore {
   /// [CaptureDiagnostic.postCode]). Codes only — no account
   /// identifier, no health value.
   ///
-  /// A repair can also supply the completion stamp of the capture it posted.
+  /// A repair supplies the completion whose series it was asked to post.
   /// A full capture records its own receipt at the capture boundary.
   ///
   /// Isolate-global like [recordWearPushOutcome]: the on-disk
@@ -2261,6 +2311,7 @@ class HealthHistoryStore {
     String? captureCode,
     String? postCode,
     int? captureAtMs,
+    HealthCaptureCompletion? repair,
     required int atMs,
   }) async {
     try {
@@ -2291,7 +2342,8 @@ class HealthHistoryStore {
       if (captureAtMs != null &&
           (postCode == watchRefreshPostSent ||
               postCode == watchRefreshPostFailed)) {
-        await _recordCompletionPost(owner, captureAtMs, postCode!);
+        await _recordCompletionPost(owner, captureAtMs, postCode!,
+            repair: repair);
         if (!stampIsCurrent(owner)) return;
         keep(
           watchRefreshPostDiagnosticsKey,

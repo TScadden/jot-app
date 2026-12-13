@@ -755,7 +755,7 @@ class WearCompanionSync {
   Future<WatchRefreshResult> answerWatchRefresh({
     required Map<String, dynamic>? inputData,
     required Future<({bool ran, Future<bool>? post})> Function() runCapture,
-    Future<bool> Function()? postBiometrics,
+    Future<bool> Function({HealthCaptureCompletion? repair})? postBiometrics,
   }) async {
     const ignored = WatchRefreshResult(outcome: watchRefreshOutcomeIgnored);
     if (WatchRefreshAsk.fromInputData(inputData, _now()) == null) return ignored;
@@ -777,12 +777,12 @@ class WearCompanionSync {
   Future<WatchRefreshResult> _answerClaimed(
     WatchRefreshAsk ask,
     Future<({bool ran, Future<bool>? post})> Function() runCapture,
-    Future<bool> Function() repairPost,
+    Future<bool> Function({HealthCaptureCompletion? repair}) repairPost,
   ) async {
     WatchRefreshResult? result;
     var captureCode = watchRefreshCaptureSkipped;
     var postCode = watchRefreshPostNotRun;
-    int? repairedCaptureMs;
+    HealthCaptureCompletion? repair;
     HealthHistoryStoreStamp? repairOwner;
     try {
       final email = await _currentEmail();
@@ -829,9 +829,9 @@ class WearCompanionSync {
         case WatchRefreshPath.answerOnly:
           outcome = watchRefreshOutcomeAnswerOnly;
         case WatchRefreshPath.postRepair:
-          repairedCaptureMs = completion!.completedAtMs;
+          repair = completion!;
           repairOwner = owner;
-          postCode = await _namedPost(repairPost);
+          postCode = await _namedPost(() => repairPost(repair: repair));
           outcome = postCode == watchRefreshPostSent
               ? watchRefreshOutcomePostRepair
               : watchRefreshOutcomeIncompleteRepair;
@@ -869,14 +869,16 @@ class WearCompanionSync {
       final recorded = result;
       if (recorded != null) {
         try {
+          final currentRepair =
+              repairOwner != null && _historyStore.stampIsCurrent(repairOwner)
+                  ? repair
+                  : null;
           await _historyStore.recordWatchRefreshOutcome(
             outcomeCode: recorded.outcome,
             captureCode: captureCode,
             postCode: recorded.postCode,
-            captureAtMs:
-                repairOwner != null && _historyStore.stampIsCurrent(repairOwner)
-                    ? repairedCaptureMs
-                    : null,
+            captureAtMs: currentRepair?.completedAtMs,
+            repair: currentRepair,
             atMs: _now().millisecondsSinceEpoch,
           );
         } catch (_) {
