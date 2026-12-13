@@ -9,6 +9,8 @@ import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/medications.dart';
 import 'package:tabs_lab/src/data/quick_log_cache.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/support_report/report_vocab.dart';
+import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/voice_input.dart';
@@ -204,6 +206,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   @override
   void initState() {
     super.initState();
+    SupportReporter.instance.crumb(Crumb.screenQuickLog);
     _outbox.addListener(_onOutboxChanged);
     _manualController.addListener(() {
       // Rebuild on EVERY text change, not only when the

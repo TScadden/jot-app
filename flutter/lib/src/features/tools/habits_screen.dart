@@ -5,9 +5,13 @@ import 'package:tabs_lab/src/data/habit_color.dart';
 import 'package:tabs_lab/src/data/habit_time.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
+import 'package:tabs_lab/src/data/support_report/report_builder.dart';
+import 'package:tabs_lab/src/data/support_report/report_vocab.dart';
+import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/features/home/streak_flame.dart';
+import 'package:tabs_lab/src/features/support_report/report_toasts.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
@@ -281,6 +285,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
   @override
   void initState() {
     super.initState();
+    SupportReporter.instance.crumb(Crumb.screenHabits);
     _backend = widget.backend ?? TabsBackend();
     _entryMirror = TodaySummaryLoader(backend: _backend);
     _notifService =
@@ -450,10 +455,15 @@ class _HabitsScreenState extends State<HabitsScreen> {
     }
   }
 
-  void _showError(String message) {
+  void _showError(String message, {ReportHandle? report}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(duration: kAppSnackBarDuration, content: Text(message)));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        duration: kAppSnackBarDuration,
+        content: Text(message),
+        action: buildSendReportAction(context, report: report),
+      ),
+    );
   }
 
   /// Native add: title (blank rejected, trimmed) → `POST /api/habits`
@@ -1086,16 +1096,40 @@ class _HabitsScreenState extends State<HabitsScreen> {
               h,
         ];
       });
-      final ok = await _backend.logHabit(
+      SupportReporter.instance.crumb(Crumb.habitToggle);
+      final logOutcome = await _backend.logHabitObserved(
         habitId: habit.id,
         date: today,
         completed: !wasChecked,
       );
+      if (logOutcome.statusCode != null) {
+        SupportReporter.instance.noteHttpResponse();
+      }
+      SupportReporter.instance.crumb(Crumb.apiHabitLog, ok: logOutcome.ok);
       if (!mounted) return;
-      if (!ok) {
+      if (!logOutcome.ok) {
         setState(() => _habits = previous);
+        final classified = classifyWriteOutcome(logOutcome);
+        final report = SupportReporter.instance.recordFailure(
+          FailureInput(
+            operation:
+                wasChecked ? Operation.habitUncheck : Operation.habitCheckin,
+            failureKind: classified.failureKind,
+            errorClass: logOutcome.errorClass,
+            errorCode: classified.errorCode,
+            httpStatus: logOutcome.statusCode,
+            serverCode: logOutcome.serverCode,
+            durationMs: logOutcome.durationMs,
+            requestId: RequestId.tryParse(logOutcome.requestId),
+            attempts: logOutcome.attempts,
+            failedAt: DateTime.now().toUtc(),
+          ),
+          authStateOverride: classified.authState,
+        );
         _showError(
-            'Could not update that habit. Check your connection and try again.');
+          'Could not update that habit. Check your connection and try again.',
+          report: report,
+        );
         return;
       }
       // Dad's field reports (Dec 6, 2026) — mirror the completion
@@ -1110,14 +1144,35 @@ class _HabitsScreenState extends State<HabitsScreen> {
       // with the same error as a failed habit write (both writes
       // are idempotent, so a retry converges), never a silent
       // split between the surfaces.
-      final mirrored = wasChecked
-          ? await _entryMirror.deleteHabitCompletionEntry(habit.title)
-          : await _entryMirror.postHabitCompletionEntry(habit.title);
+      final mirrorResult = wasChecked
+          ? await _entryMirror.deleteHabitCompletionEntryObserved(habit.title)
+          : await _entryMirror.postHabitCompletionEntryObserved(habit.title);
       if (!mounted) return;
-      if (!mirrored) {
+      if (!mirrorResult.ok) {
         setState(() => _habits = previous);
+        final mirrorOutcome = mirrorResult.outcome;
+        final classified =
+            classifyWriteOutcome(mirrorOutcome, isPartialWrite: true);
+        final report = SupportReporter.instance.recordFailure(
+          FailureInput(
+            operation:
+                wasChecked ? Operation.habitUncheck : Operation.habitCheckin,
+            failureKind: classified.failureKind,
+            errorClass: mirrorOutcome?.errorClass ?? ErrorClass.none,
+            errorCode: classified.errorCode,
+            httpStatus: mirrorOutcome?.statusCode,
+            serverCode: mirrorOutcome?.serverCode,
+            durationMs: mirrorOutcome?.durationMs,
+            requestId: RequestId.tryParse(mirrorOutcome?.requestId),
+            attempts: mirrorOutcome?.attempts ?? 0,
+            failedAt: DateTime.now().toUtc(),
+          ),
+          authStateOverride: classified.authState,
+        );
         _showError(
-            'Could not update that habit. Check your connection and try again.');
+          'Could not update that habit. Check your connection and try again.',
+          report: report,
+        );
         return;
       }
       _backend.invalidateSyncPull();

@@ -12,6 +12,8 @@ import 'package:tabs_lab/src/data/workout_sync_store.dart';
 import 'package:tabs_lab/src/features/tools/body_workout.dart';
 import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/support_report/report_vocab.dart';
+import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/water_log_mirror.dart';
 import 'package:tabs_lab/src/data/water_strings.dart';
@@ -343,6 +345,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   @override
   void initState() {
     super.initState();
+    SupportReporter.instance.crumb(Crumb.screenHistory);
     _outbox.addListener(_onOutboxChanged);
     _load();
   }

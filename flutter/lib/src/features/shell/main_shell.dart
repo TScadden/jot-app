@@ -9,6 +9,8 @@ import 'package:tabs_lab/src/data/midnight_grace.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
+import 'package:tabs_lab/src/data/support_report/report_vocab.dart';
+import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
 import 'package:tabs_lab/src/data/location_service.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/heart/heart_screen.dart';
@@ -379,6 +381,14 @@ class _MainShellState extends State<MainShell>
   /// screen enum — its name would disclose health content — so it
   /// gets no screen_viewed event, per the allowlist's own rule.
   void _trackTabScreen(DockTab tab) {
+    final crumb = switch (tab) {
+      DockTab.home => Crumb.screenHome,
+      DockTab.quickLog => Crumb.screenQuickLog,
+      DockTab.tools || DockTab.heart => null,
+    };
+    if (crumb != null) {
+      SupportReporter.instance.crumb(crumb);
+    }
     final screen = switch (tab) {
       DockTab.home => AnalyticsScreen.home,
       DockTab.quickLog => AnalyticsScreen.log,
