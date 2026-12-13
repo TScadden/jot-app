@@ -1631,6 +1631,26 @@ class TabsBackend {
     return (url is String && url.isNotEmpty) ? url : null;
   }
 
+  /// Reports a completed share of the Wrapped deck's final
+  /// (closing) card (`POST /api/wrapped/:year/share`, jot-server
+  /// PR #138). The body is empty on purpose: the server derives
+  /// the user, cycle and card from the session and the stored
+  /// deck, and ignores any client-supplied amount, id or flag. It
+  /// answers 200 `{granted: 50}` on the first final-card report
+  /// and 200 `{granted: 0}` for every later one.
+  ///
+  /// One attempt, no app-level retry (the server's idempotency is
+  /// only a backstop). Returns the granted amount on HTTP 200, or
+  /// null on any failure. Callers treat it as failure-silent: the
+  /// reward is a bonus and never surfaces an error.
+  Future<int?> postWrappedShare(int year) async {
+    final result =
+        await _postJsonWithStatus('/api/wrapped/$year/share', const {});
+    if (result.statusCode != 200) return null;
+    final granted = result.body?['granted'];
+    return granted is num ? granted.toInt() : null;
+  }
+
   /// Round 48 — push coach sessions, mirroring native
   /// `SyncManager.syncCoachSessions` → `POST api/sync/coach_sessions`
   /// with `SyncCoachSessionsRequest{sessions}` (JotApi.kt). Callers
