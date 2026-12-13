@@ -237,4 +237,63 @@ void main() {
     expect(backendSource.contains('support_reporter.dart'), isFalse);
     expect(backendSource.contains('SupportReporter'), isFalse);
   });
+
+  test('observed_methods_honor_subclass_bool_overrides', () async {
+    final fake = _SubclassOverrideBackend();
+    final entry = QuickLogEntry(
+      id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      categoryId: '4',
+      body: 'Completed: Walk',
+      chips: '[]',
+      manualText: '',
+      timestamp: 1734048000000,
+    );
+
+    final postOutcome = await fake.postLogEntriesObserved([entry]);
+    expect(postOutcome.ok, isTrue);
+    expect(postOutcome.statusCode, isNull);
+    expect(fake.postedEntries, hasLength(1));
+
+    final habitOutcome = await fake.logHabitObserved(
+      habitId: 'h1',
+      date: '2026-12-13',
+      completed: true,
+    );
+    expect(habitOutcome.ok, isFalse);
+    expect(habitOutcome.statusCode, isNull);
+    expect(fake.loggedHabits, equals(['h1:2026-12-13:true']));
+
+    final deleteOutcome = await fake.deleteLogEntryObserved('e-1');
+    expect(deleteOutcome.ok, isTrue);
+    expect(deleteOutcome.statusCode, isNull);
+    expect(fake.deletedIds, equals(['e-1']));
+  });
+}
+
+class _SubclassOverrideBackend extends TabsBackend {
+  final List<QuickLogEntry> postedEntries = [];
+  final List<String> loggedHabits = [];
+  final List<String> deletedIds = [];
+
+  @override
+  Future<bool> postLogEntries(List<QuickLogEntry> entries) async {
+    postedEntries.addAll(entries);
+    return true;
+  }
+
+  @override
+  Future<bool> logHabit({
+    required String habitId,
+    required String date,
+    required bool completed,
+  }) async {
+    loggedHabits.add('$habitId:$date:$completed');
+    return false;
+  }
+
+  @override
+  Future<bool> deleteLogEntry(String id) async {
+    deletedIds.add(id);
+    return true;
+  }
 }

@@ -78,6 +78,7 @@ class WriteOutcome {
     this.durationMs,
     this.requestId,
     this.serverCode,
+    this.okOverride,
   });
 
   final http.Response? response;
@@ -88,10 +89,17 @@ class WriteOutcome {
   final int? durationMs;
   final String? requestId;
   final ServerCode? serverCode;
+  final bool? okOverride;
 
   int? get statusCode => response?.statusCode;
-  bool get ok => response?.statusCode == 200;
+  bool get ok => okOverride ?? (response?.statusCode == 200);
 }
+
+class _OutcomeCapture {
+  WriteOutcome? outcome;
+}
+
+final Object _outcomeCaptureZoneKey = Object();
 
 String? _headerIgnoreCase(Map<String, String> headers, String name) {
   final exact = headers[name];
@@ -1057,14 +1065,14 @@ class TabsBackend {
     required String habitId,
     required String date,
     required bool completed,
-  }) async {
-    final outcome = await _postJsonObserved('/api/habits/log', {
-      'habit_id': habitId,
-      'completed_date': date,
-      'is_completed': completed,
-    });
-    if (outcome.ok) invalidateHabits();
-    return outcome;
+  }) {
+    return _captureObserved(
+      () => logHabit(
+        habitId: habitId,
+        date: date,
+        completed: completed,
+      ),
+    );
   }
 
   Future<bool> logHabit({
@@ -1072,12 +1080,14 @@ class TabsBackend {
     required String date,
     required bool completed,
   }) async {
-    return (await logHabitObserved(
-      habitId: habitId,
-      date: date,
-      completed: completed,
-    ))
-        .ok;
+    final outcome = await _postJsonObserved('/api/habits/log', {
+      'habit_id': habitId,
+      'completed_date': date,
+      'is_completed': completed,
+    });
+    _recordObservedOutcome(outcome);
+    if (outcome.ok) invalidateHabits();
+    return outcome.ok;
   }
 
   /// Round 47 — create a habit, mirroring native habit creation:
@@ -2789,18 +2799,18 @@ class TabsBackend {
   /// on landing / never cached as fresh, on every instance, so
   /// no reader can allocate an entry id or derive plan state
   /// from a snapshot that predates this write.
-  Future<WriteOutcome> postLogEntriesObserved(
-      List<QuickLogEntry> entries) async {
+  Future<WriteOutcome> postLogEntriesObserved(List<QuickLogEntry> entries) {
+    return _captureObserved(() => postLogEntries(entries));
+  }
+
+  Future<bool> postLogEntries(List<QuickLogEntry> entries) async {
     final outcome = await _postJsonObserved(
       '/api/sync/entries',
       {'entries': entries.map((e) => e.toSyncJson()).toList()},
     );
+    _recordObservedOutcome(outcome);
     if (outcome.ok) _entriesMutationEpoch++;
-    return outcome;
-  }
-
-  Future<bool> postLogEntries(List<QuickLogEntry> entries) async {
-    return (await postLogEntriesObserved(entries)).ok;
+    return outcome.ok;
   }
 
   /// Round 19 — `POST /api/sync/categories` with the FULL category list.
@@ -2831,19 +2841,20 @@ class TabsBackend {
   /// as a post does, so it bumps the same entries-mutation epoch:
   /// a pull that started before the delete must never resurrect
   /// the deleted row as fresh state.
-  Future<WriteOutcome> deleteLogEntryObserved(String id) async {
+  Future<WriteOutcome> deleteLogEntryObserved(String id) {
+    return _captureObserved(() => deleteLogEntry(id));
+  }
+
+  Future<bool> deleteLogEntry(String id) async {
     final outcome = await _deleteObserved('/api/sync/entries/$id');
+    _recordObservedOutcome(outcome);
     if (outcome.ok) {
       _entriesMutationEpoch++;
       // Water intake (Dec 5, 2026): a confirmed delete removes the
       // entry's derived drink (see LogEntryOutbox.deletionListeners).
       LogEntryOutbox.reportDeleted(id);
     }
-    return outcome;
-  }
-
-  Future<bool> deleteLogEntry(String id) async {
-    return (await deleteLogEntryObserved(id)).ok;
+    return outcome.ok;
   }
 
   /// Water intake (Dec 5, 2026) — push changed Tabs-day totals via
@@ -3454,6 +3465,35 @@ class TabsBackend {
     } catch (_) {
       return null;
     }
+  }
+
+  void _recordObservedOutcome(WriteOutcome outcome) {
+    final capture = Zone.current[_outcomeCaptureZoneKey];
+    if (capture is _OutcomeCapture) {
+      capture.outcome = outcome;
+    }
+  }
+
+  /// Runs a primary `bool`-returning write method inside a per-call zone so
+  /// real [TabsBackend] instances surface their full [WriteOutcome] while any
+  /// subclass overriding only the `bool` method still runs its override.
+  Future<WriteOutcome> _captureObserved(Future<bool> Function() call) async {
+    final capture = _OutcomeCapture();
+    final sw = Stopwatch()..start();
+    final ok = await runZoned(
+      call,
+      zoneValues: <Object?, Object?>{_outcomeCaptureZoneKey: capture},
+    );
+    sw.stop();
+    final recorded = capture.outcome;
+    if (recorded != null && recorded.ok == ok) {
+      return recorded;
+    }
+    return WriteOutcome(
+      okOverride: ok,
+      durationMs: sw.elapsedMilliseconds,
+      attempts: 1,
+    );
   }
 
   /// Authenticated POST with a JSON body → true on HTTP 200.
