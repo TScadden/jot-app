@@ -47,13 +47,20 @@ void main() {
   group('freshness floor (pure decision)', () {
     final nowMs = now.millisecondsSinceEpoch;
     int ago(Duration d) => nowMs - d.inMilliseconds;
+    HealthCaptureCompletion completion(
+      int atMs, {
+      String date = today,
+      String? postCode,
+    }) =>
+        (completedAtMs: atMs, date: date, postCode: postCode);
 
     test('inside the floor with the post recorded sent → answer-only', () {
       expect(
         decideWatchRefreshPath(
-          lastCaptureMs: ago(const Duration(minutes: 2)),
-          lastPostCode: watchRefreshPostSent,
-          lastPostedCaptureMs: ago(const Duration(minutes: 2)),
+          completion: completion(
+            ago(const Duration(minutes: 2)),
+            postCode: watchRefreshPostSent,
+          ),
           now: now,
         ),
         WatchRefreshPath.answerOnly,
@@ -63,66 +70,51 @@ void main() {
     test('past the floor → full run', () {
       expect(
         decideWatchRefreshPath(
-          lastCaptureMs: ago(const Duration(minutes: 5)),
-          lastPostCode: watchRefreshPostSent,
-          lastPostedCaptureMs: ago(const Duration(minutes: 4)),
+          completion: completion(
+            ago(const Duration(minutes: 5)),
+            postCode: watchRefreshPostSent,
+          ),
           now: now,
         ),
         WatchRefreshPath.full,
       );
       expect(
-        decideWatchRefreshPath(
-          lastCaptureMs: null,
-          lastPostCode: null,
-          lastPostedCaptureMs: null,
-          now: now,
-        ),
+        decideWatchRefreshPath(completion: null, now: now),
         WatchRefreshPath.full,
       );
     });
 
-    test('a capture stamped on a previous day never satisfies the floor',
-        () {
+    test('a capture stamped on a previous day never satisfies the floor', () {
       final midnight = DateTime(2026, 12, 7, 0, 1);
       expect(
         decideWatchRefreshPath(
-          lastCaptureMs: DateTime(2026, 12, 6, 23, 59).millisecondsSinceEpoch,
-          lastPostCode: watchRefreshPostSent,
-          lastPostedCaptureMs: midnight.millisecondsSinceEpoch,
+          completion: completion(
+            DateTime(2026, 12, 6, 23, 59).millisecondsSinceEpoch,
+            date: '2026-12-06',
+            postCode: watchRefreshPostSent,
+          ),
           now: midnight,
         ),
         WatchRefreshPath.full,
       );
     });
 
-    test('a future-stamped capture (clock skew) never satisfies the floor',
-        () {
+    test('a future-stamped capture (clock skew) never satisfies the floor', () {
       expect(
         decideWatchRefreshPath(
-          lastCaptureMs: nowMs + 60000,
-          lastPostCode: watchRefreshPostSent,
-          lastPostedCaptureMs: nowMs + 60000,
+          completion: completion(nowMs + 60000, postCode: watchRefreshPostSent),
           now: now,
         ),
         WatchRefreshPath.full,
       );
     });
 
-    test(
-        'inside the floor with the post missing, failed, or older than '
-        'the capture → post-repair', () {
+    test('inside the floor with the POST missing or failed takes repair', () {
       final capture = ago(const Duration(minutes: 2));
-      for (final post in <(String?, int?)>[
-        (null, null),
-        (watchRefreshPostFailed, ago(const Duration(minutes: 1))),
-        (watchRefreshPostSent, ago(const Duration(minutes: 3))),
-        (watchRefreshPostSent, ago(const Duration(minutes: 1))),
-      ]) {
+      for (final post in [null, watchRefreshPostFailed]) {
         expect(
           decideWatchRefreshPath(
-            lastCaptureMs: capture,
-            lastPostCode: post.$1,
-            lastPostedCaptureMs: post.$2,
+            completion: completion(capture, postCode: post),
             now: now,
           ),
           WatchRefreshPath.postRepair,
@@ -212,7 +204,7 @@ void main() {
           captureCalls++;
           if (!ran) return (ran: false, post: null);
           final captureAtMs = now.millisecondsSinceEpoch;
-          await history.markCaptured(captureAtMs);
+          await history.markCaptured(captureAtMs, captureDate: today);
           return (
             ran: true,
             post: recordFakePost(history, captureAtMs, post ?? postSeam(sent: sent)),
@@ -412,7 +404,7 @@ void main() {
         if (!firstEntered.isCompleted) firstEntered.complete();
         await finishCapture.future;
         final captureAtMs = clock.millisecondsSinceEpoch;
-        await store.markCaptured(captureAtMs);
+        await store.markCaptured(captureAtMs, captureDate: today);
         return (ran: true, post: recordFakePost(store, captureAtMs, postSeam()));
       }
 
@@ -442,92 +434,166 @@ void main() {
       ]);
     });
 
-    test('a watch ask joins the periodic capture and uses its completion stamp',
-        () async {
-      final waitingStore = historyWith();
-      await waitingStore.warmFromDisk(currentEmail: email);
-      final startedCapture = Completer<void>();
-      final releaseCapture = Completer<void>();
-      final startedPost = Completer<void>();
-      final releasePost = Completer<void>();
-      var clock = now;
+    test(
+      'a watch ask uses the periodic completion despite a held row conflict',
+      () async {
+        await history.mergeRefresh([
+          const DailyBiometrics(date: today, restingHrBpm: 60),
+        ]);
+        final older = now.subtract(const Duration(minutes: 10));
+        await history.markCaptured(older.millisecondsSinceEpoch);
+        final waitingStore = historyWith();
+        await waitingStore.warmFromDisk(currentEmail: email);
+        final startedCapture = Completer<void>();
+        final releaseCapture = Completer<void>();
+        final startedPost = Completer<void>();
+        final releasePost = Completer<void>();
+        var clock = now;
+        final periodic = composedRunner(
+          biometrics: DailyBiometricsSync.withDeps(
+            store: history,
+            ownerProvider: () async => email,
+            rowPoster: (_) async {
+              postCalls++;
+              startedPost.complete();
+              await releasePost.future;
+              return true;
+            },
+            fetcher: () async => throw StateError('GET unavailable after POST'),
+          ),
+          hc: _CaptureHc(
+            restingHistory: const [(date: today, bpm: 65)],
+            beforeRestingRead: () async {
+              startedCapture.complete();
+              await releaseCapture.future;
+            },
+          ),
+          store: history,
+          clock: () => clock,
+        );
+        final periodicRun = periodic.runPeriodic();
+        await startedCapture.future;
+        final useFreshCapture =
+            sync(clock: () => clock, store: waitingStore).answerWatchRefresh(
+          inputData: askFor(),
+          runCapture: captureSeam(),
+          postBiometrics: postSeam(),
+        );
+        clock = now.add(const Duration(minutes: 6));
+        releaseCapture.complete();
+        await startedPost.future;
+        expect(acks, isEmpty);
+        releasePost.complete();
+        final capture = await periodicRun;
+        expect(capture.captureRan, isTrue);
+        expect(await capture.capturePost, isTrue);
+        expect(history.lastCaptureMs, clock.millisecondsSinceEpoch);
+        final watch = await useFreshCapture;
+        expect(watch.outcome, watchRefreshOutcomeAnswerOnly);
+        expect(captureCalls, 0);
+        expect(postCalls, 1);
+        expect((await waitingStore.readDay(today))?.restingHrBpm, 60);
+        expect(waitingStore.lastCaptureMs, older.millisecondsSinceEpoch);
+
+        final nextWaiter = historyWith();
+        final nextAnswer = await sync(clock: () => clock, store: nextWaiter)
+            .answerWatchRefresh(
+          inputData: askFor(),
+          runCapture: captureSeam(),
+          postBiometrics: postSeam(),
+        );
+        expect(nextAnswer.outcome, watchRefreshOutcomeAnswerOnly);
+        expect(captureCalls, 0);
+        expect(postCalls, 1);
+      },
+    );
+
+    test(
+      'a periodic wake arriving during a full watch run skips its capture',
+      () async {
+        await history.mergeRefresh([
+          const DailyBiometrics(date: today, restingHrBpm: 60),
+        ]);
+        final older = now.subtract(const Duration(minutes: 10));
+        await history.markCaptured(older.millisecondsSinceEpoch);
+        final waitingStore = historyWith();
+        await waitingStore.warmFromDisk(currentEmail: email);
+        final enteredCapture = Completer<void>();
+        final finishCapture = Completer<void>();
+        final watchCapture = captureSeam();
+        final watch = sync().answerWatchRefresh(
+          inputData: askFor(),
+          runCapture: () async {
+            enteredCapture.complete();
+            await finishCapture.future;
+            await history.mergeRefresh([
+              const DailyBiometrics(date: today, restingHrBpm: 65),
+            ]);
+            return watchCapture();
+          },
+          postBiometrics: postSeam(),
+        );
+        await enteredCapture.future;
+        final periodic = DailyScoreBackgroundRunner(
+          store: waitingStore,
+          hasBackgroundAccess: () async => true,
+          probeChannel: () async => true,
+          runCapture: () async {
+            captureCalls++;
+            return true;
+          },
+          now: () => now,
+          scorePastDays: (_) async => 0,
+          notifier: _NoopNotifier(),
+          readSessionEmail: () async => email,
+        ).runPeriodic();
+        finishCapture.complete();
+        expect((await watch).outcome, watchRefreshOutcomeFull);
+        expect((await periodic).captureAttempted, isFalse);
+        expect(captureCalls, 1);
+        expect(postCalls, 1);
+        expect((await waitingStore.readDay(today))?.restingHrBpm, 60);
+        expect(waitingStore.lastCaptureMs, older.millisecondsSinceEpoch);
+      },
+    );
+
+    test('a capture crossing midnight cannot certify the new day', () async {
+      var clock = DateTime(2026, 12, 7, 23, 59);
+      final started = Completer<void>();
+      final finish = Completer<void>();
       final periodic = composedRunner(
         biometrics: DailyBiometricsSync.withDeps(
           store: history,
           ownerProvider: () async => email,
-          rowPoster: (_) async {
-            postCalls++;
-            startedPost.complete();
-            await releasePost.future;
-            return true;
-          },
-          fetcher: () async => throw StateError('GET unavailable after POST'),
+          rowPoster: (_) async => true,
+          fetcher: () async => const [],
         ),
-        hc: _CaptureHc(beforeRestingRead: () async {
-          startedCapture.complete();
-          await releaseCapture.future;
-        }),
+        hc: _CaptureHc(
+          beforeRestingRead: () async {
+            started.complete();
+            await finish.future;
+          },
+        ),
         store: history,
         clock: () => clock,
-      );
-      final periodicRun = periodic.runPeriodic();
-      await startedCapture.future;
-      final useFreshCapture = sync(clock: () => clock, store: waitingStore)
-          .answerWatchRefresh(
-        inputData: askFor(),
+      ).runPeriodic();
+      await started.future;
+      clock = DateTime(2026, 12, 8, 0, 1);
+      finish.complete();
+      final previousDay = await periodic;
+      expect(previousDay.captureRan, isTrue);
+      expect(await previousDay.capturePost, isTrue);
+      expect(history.lastCaptureMs, clock.millisecondsSinceEpoch);
+
+      final reopened = historyWith();
+      final nextDay =
+          await sync(clock: () => clock, store: reopened).answerWatchRefresh(
+        inputData: askFor(date: '2026-12-08'),
         runCapture: captureSeam(),
         postBiometrics: postSeam(),
       );
-      clock = now.add(const Duration(minutes: 6));
-      releaseCapture.complete();
-      await startedPost.future;
-      expect(acks, isEmpty);
-      releasePost.complete();
-      final capture = await periodicRun;
-      expect(capture.captureRan, isTrue);
-      expect(await capture.capturePost, isTrue);
-      expect(history.lastCaptureMs, clock.millisecondsSinceEpoch);
-      final watch = await useFreshCapture;
-      expect(watch.outcome, watchRefreshOutcomeAnswerOnly);
-      expect(captureCalls, 0);
-      expect(postCalls, 1);
-    });
-
-    test('a periodic wake arriving during a full watch run skips its capture',
-        () async {
-      final waitingStore = historyWith();
-      await waitingStore.warmFromDisk(currentEmail: email);
-      final enteredCapture = Completer<void>();
-      final finishCapture = Completer<void>();
-      final watchCapture = captureSeam();
-      final watch = sync().answerWatchRefresh(
-        inputData: askFor(),
-        runCapture: () async {
-          enteredCapture.complete();
-          await finishCapture.future;
-          return watchCapture();
-        },
-        postBiometrics: postSeam(),
-      );
-      await enteredCapture.future;
-      final periodic = DailyScoreBackgroundRunner(
-        store: waitingStore,
-        hasBackgroundAccess: () async => true,
-        probeChannel: () async => true,
-        runCapture: () async {
-          captureCalls++;
-          return true;
-        },
-        now: () => now,
-        scorePastDays: (_) async => 0,
-        notifier: _NoopNotifier(),
-        readSessionEmail: () async => email,
-      ).runPeriodic();
-      finishCapture.complete();
-      expect((await watch).outcome, watchRefreshOutcomeFull);
-      expect((await periodic).captureAttempted, isFalse);
+      expect(nextDay.outcome, watchRefreshOutcomeFull);
       expect(captureCalls, 1);
-      expect(postCalls, 1);
     });
 
     group('ask validation', () {
@@ -563,7 +629,7 @@ void main() {
         'answer-only (inside floor, post recorded sent): capture NOT '
         'invoked, still pushes, acks ranCapture: false', () async {
       await history.markCaptured(
-          now.subtract(const Duration(minutes: 2)).millisecondsSinceEpoch);
+          now.subtract(const Duration(minutes: 2)).millisecondsSinceEpoch, captureDate: today);
       await history.recordWatchRefreshOutcome(
         outcomeCode: watchRefreshOutcomeFull,
         captureCode: watchRefreshCaptureRan,
@@ -599,7 +665,7 @@ void main() {
         'itself exactly once, pushes, acks ranCapture: true, records '
         'watchRefresh', () async {
       await history.markCaptured(
-          now.subtract(const Duration(minutes: 30)).millisecondsSinceEpoch);
+          now.subtract(const Duration(minutes: 30)).millisecondsSinceEpoch, captureDate: today);
       final result = await sync().answerWatchRefresh(
         inputData: askFor(),
         runCapture: captureSeam(),
@@ -672,7 +738,7 @@ void main() {
         'a capture that ran outside the ask (no recorded post) inside the '
         'floor is post-repaired, not answered blind', () async {
       await history.markCaptured(
-          now.subtract(const Duration(minutes: 1)).millisecondsSinceEpoch);
+          now.subtract(const Duration(minutes: 1)).millisecondsSinceEpoch, captureDate: today);
       final result = await sync().answerWatchRefresh(
         inputData: askFor(),
         runCapture: captureSeam(),
@@ -686,7 +752,7 @@ void main() {
     test('a failed post-repair reports incomplete with the post named',
         () async {
       await history.markCaptured(
-          now.subtract(const Duration(minutes: 1)).millisecondsSinceEpoch);
+          now.subtract(const Duration(minutes: 1)).millisecondsSinceEpoch, captureDate: today);
       final result = await sync().answerWatchRefresh(
         inputData: askFor(),
         runCapture: captureSeam(),
@@ -696,6 +762,40 @@ void main() {
       expect(result.outcome, watchRefreshOutcomeIncompleteRepair);
       expect(record()?.postCode, watchRefreshPostFailed);
     });
+
+    test(
+      'a receipt for an older capture cannot certify a new completion',
+      () async {
+        final older = now.subtract(const Duration(minutes: 2));
+        await history.markCaptured(
+          older.millisecondsSinceEpoch,
+          captureDate: today,
+        );
+        await history.markCaptured(
+          now.millisecondsSinceEpoch,
+          captureDate: today,
+        );
+        await history.recordWatchRefreshOutcome(
+          outcomeCode: watchRefreshOutcomePostRepair,
+          captureCode: watchRefreshCaptureSkipped,
+          postCode: watchRefreshPostSent,
+          captureAtMs: older.millisecondsSinceEpoch,
+          atMs: now.millisecondsSinceEpoch,
+        );
+        final result = await sync().answerWatchRefresh(
+          inputData: askFor(),
+          runCapture: captureSeam(),
+          postBiometrics: postSeam(),
+        );
+        expect(result.outcome, watchRefreshOutcomePostRepair);
+        expect(captureCalls, 0);
+        expect(postCalls, 1);
+        expect(
+          (await history.readCaptureCompletion())?.postCode,
+          watchRefreshPostSent,
+        );
+      },
+    );
 
     test('a capture that did not run: no post, no push, no ack, recorded',
         () async {
@@ -843,13 +943,14 @@ class _FailingRecheck extends SessionStore {
 }
 
 class _CaptureHc extends HealthConnectService {
-  _CaptureHc({this.beforeRestingRead});
+  _CaptureHc({this.beforeRestingRead, this.restingHistory = const []});
   final Future<void> Function()? beforeRestingRead;
+  final List<({String date, int bpm})> restingHistory;
 
   @override
   Future<List<({String date, int bpm})>> readRestingHrHistory(int days) async {
     await beforeRestingRead?.call();
-    return const [];
+    return restingHistory;
   }
 
   @override

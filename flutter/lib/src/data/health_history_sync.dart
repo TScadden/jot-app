@@ -848,12 +848,12 @@ class HealthHistorySync {
     Future<void> start() async {
       if (coordinate) {
         await adoptBackgroundCaptureFromDisk(history: _store, coverage: _coverage);
-        await _store.readWatchRefreshLastPost();
       }
       final ran = await _captureFromHealthConnect(
         force: force,
         bypassThrottle: bypassThrottle,
         backgroundDoor: backgroundDoor,
+        coordinated: coordinate,
         onScalarLegsComplete: () => scalarLegs.complete(true),
         onPost: post.complete,
       );
@@ -1001,6 +1001,7 @@ class HealthHistorySync {
     required bool force,
     required bool bypassThrottle,
     required bool backgroundDoor,
+    bool coordinated = false,
     void Function()? onScalarLegsComplete,
     void Function(Future<bool>)? onPost,
   }) async {
@@ -1011,12 +1012,20 @@ class HealthHistorySync {
           HealthHistoryStore.currentSleepTotalsRuleVersion;
       final now = _now();
       final nowMs = now.millisecondsSinceEpoch;
+      final completion =
+          coordinated ? await _store.readCaptureCompletion() : null;
+      if (!_store.stampIsCurrent(stamp)) return false;
       final isFirst = (await _store.dayCount()) == 0;
       final last = _store.lastCaptureMs;
+      final lastForThrottle = completion == null
+          ? last
+          : completion.date == _historyDateStr(now)
+              ? completion.completedAtMs
+              : null;
       if (!force && bypassThrottle &&
           shouldSkipAppOpenCapture(
               nowMs: now.millisecondsSinceEpoch,
-              lastCaptureMs: last,
+              lastCaptureMs: lastForThrottle,
               isFirst: isFirst)) {
         return false;
       }
@@ -1024,8 +1033,8 @@ class HealthHistorySync {
           !bypassThrottle &&
           !backgroundDoor &&
           !isFirst &&
-          last != null) {
-        final age = now.millisecondsSinceEpoch - last;
+          lastForThrottle != null) {
+        final age = now.millisecondsSinceEpoch - lastForThrottle;
         if (age >= 0 && age < throttle.inMilliseconds) return false;
       }
 
@@ -2275,7 +2284,10 @@ class HealthHistorySync {
       await recordPassDiagnostics();
       if (!_store.stampIsCurrent(stamp)) return false;
       final completedAt = _now().millisecondsSinceEpoch;
-      if (earnedStamp) await _store.markCaptured(completedAt, stamp: stamp);
+      if (earnedStamp) {
+        await _store.markCaptured(completedAt,
+            stamp: stamp, captureDate: _historyDateStr(now));
+      }
       if (!_store.stampIsCurrent(stamp)) return false;
       // Start the full-series POST once, after the snapshot and completion
       // stamp have landed. The runner keeps this future through its own tail.

@@ -882,8 +882,10 @@ class DailyScoreBackgroundRunner {
 
       final today = _dateStr(_now());
       if (channelAvailable) {
+        final completion =
+            periodic ? await _store.readCaptureCompletion() : null;
         final skipCapture = periodic &&
-            isWatchRefreshCaptureFresh(_store.lastCaptureMs, _now());
+            isWatchRefreshCaptureFresh(completion, _now());
         captureAttempted = !skipCapture;
         final capture = await _runCapture(skipCapture);
         captureRan = capture.ran;

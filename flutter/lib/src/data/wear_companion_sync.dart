@@ -102,44 +102,33 @@ const String watchRefreshCaptureSkipped = 'skipped';
 /// Which path an ask takes (see [decideWatchRefreshPath]).
 enum WatchRefreshPath { full, answerOnly, postRepair }
 
-/// The freshness-floor decision — PURE, from two persisted inputs
-/// (DESIGN §2.3 + the §5 amendment):
-///
-/// - [lastCaptureMs]: the history store's last-completed-capture
-///   stamp (`lastCaptureMs`, persisted in the store blob, readable
-///   from the background isolate).
-/// - [lastPostCode] / [lastPostedCaptureMs]: the capture-bound
-///   receipt ([HealthHistoryStore.watchRefreshLastPost]).
-///
-/// FULL unless the capture finished today, not in the future, and
-/// under [watchRefreshFreshnessFloor] ago. Inside the floor,
+/// The freshness-floor decision uses the claimed [completion].
+/// FULL unless the pass targeted today and completed within
+/// [watchRefreshFreshnessFloor]. Inside the floor,
 /// ANSWER-ONLY only when that capture's post settled SENT;
 /// otherwise POST-REPAIR — the capture computed fresh
 /// data whose post is missing or failed: the Dec 11 11:30 PM shape,
 /// where compute and post came apart.
 WatchRefreshPath decideWatchRefreshPath({
-  required int? lastCaptureMs,
-  required String? lastPostCode,
-  required int? lastPostedCaptureMs,
+  required HealthCaptureCompletion? completion,
   required DateTime now,
 }) {
-  if (!isWatchRefreshCaptureFresh(lastCaptureMs, now)) {
+  if (!isWatchRefreshCaptureFresh(completion, now)) {
     return WatchRefreshPath.full;
   }
-  if (lastPostCode == watchRefreshPostSent &&
-      lastPostedCaptureMs == lastCaptureMs) {
+  if (completion?.postCode == watchRefreshPostSent) {
     return WatchRefreshPath.answerOnly;
   }
   return WatchRefreshPath.postRepair;
 }
 
-bool isWatchRefreshCaptureFresh(int? captureMs, DateTime now) {
-  if (captureMs == null) return false;
-  final age = now.millisecondsSinceEpoch - captureMs;
+bool isWatchRefreshCaptureFresh(
+    HealthCaptureCompletion? completion, DateTime now) {
+  if (completion == null) return false;
+  final age = now.millisecondsSinceEpoch - completion.completedAtMs;
   return age >= 0 &&
       age < watchRefreshFreshnessFloor.inMilliseconds &&
-      tabsDayFormat(DateTime.fromMillisecondsSinceEpoch(captureMs)) ==
-          tabsDayFormat(now.toLocal());
+      completion.date == tabsDayFormat(now.toLocal());
 }
 
 /// A validated ask: the phone-local [date] it asked for and the
@@ -794,6 +783,7 @@ class WearCompanionSync {
     var captureCode = watchRefreshCaptureSkipped;
     var postCode = watchRefreshPostNotRun;
     int? repairedCaptureMs;
+    HealthHistoryStoreStamp? repairOwner;
     try {
       final email = await _currentEmail();
       if (email == null || email.isEmpty) {
@@ -810,13 +800,15 @@ class WearCompanionSync {
             const WatchRefreshResult(outcome: wearPushOutcomeNoneOwner);
       }
 
+      final owner = _historyStore.ownerStamp;
       await _historyStore.refreshFromDiskIfChanged();
-      final lastPost = await _historyStore.readWatchRefreshLastPost();
-      final lastCaptureMs = _historyStore.lastCaptureMs;
+      final completion = await _historyStore.readCaptureCompletion();
+      if (!_historyStore.stampIsCurrent(owner)) {
+        return result =
+            const WatchRefreshResult(outcome: wearPushOutcomeNoneOwner);
+      }
       final path = decideWatchRefreshPath(
-        lastCaptureMs: lastCaptureMs,
-        lastPostCode: lastPost?.code,
-        lastPostedCaptureMs: lastPost?.captureAtMs,
+        completion: completion,
         now: _now(),
       );
 
@@ -837,7 +829,8 @@ class WearCompanionSync {
         case WatchRefreshPath.answerOnly:
           outcome = watchRefreshOutcomeAnswerOnly;
         case WatchRefreshPath.postRepair:
-          repairedCaptureMs = lastCaptureMs;
+          repairedCaptureMs = completion!.completedAtMs;
+          repairOwner = owner;
           postCode = await _namedPost(repairPost);
           outcome = postCode == watchRefreshPostSent
               ? watchRefreshOutcomePostRepair
@@ -880,7 +873,10 @@ class WearCompanionSync {
             outcomeCode: recorded.outcome,
             captureCode: captureCode,
             postCode: recorded.postCode,
-            captureAtMs: repairedCaptureMs,
+            captureAtMs:
+                repairOwner != null && _historyStore.stampIsCurrent(repairOwner)
+                    ? repairedCaptureMs
+                    : null,
             atMs: _now().millisecondsSinceEpoch,
           );
         } catch (_) {
