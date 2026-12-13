@@ -102,6 +102,7 @@ class SupportReporter {
     required this._connectivityStream,
     ReportPlatform? platformOverride,
     bool initialSignedIn = true,
+    this._hasDiskActivity = true,
   })  : _platform = platformOverride ?? _defaultPlatform(),
         _signedIn = initialSignedIn;
 
@@ -118,6 +119,7 @@ class SupportReporter {
       deviceInfoLoader: _defaultDeviceInfoLoader,
       connectivityLoader: _defaultConnectivityLoader,
       connectivityStream: _defaultConnectivityStream,
+      hasDiskActivity: false,
     );
   }
 
@@ -242,6 +244,7 @@ class SupportReporter {
 
   Future<void>? _initFuture;
   bool _initialized = false;
+  bool _hasDiskActivity;
   bool _disposed = false;
   bool _flushing = false;
 
@@ -279,6 +282,7 @@ class SupportReporter {
       final existing = _initFuture;
       if (existing != null) return existing;
 
+      _hasDiskActivity = true;
       final future = _runInit().catchError((_) {});
       _initFuture = future;
       _trackAsync(future);
@@ -433,6 +437,7 @@ class SupportReporter {
   }) {
     try {
       if (_disposed) return null;
+      _hasDiskActivity = true;
       if (input.httpStatus != null) {
         _lastHttpResponseAt = _now().toUtc();
       }
@@ -768,7 +773,9 @@ class SupportReporter {
       _outboxDedupe.clear();
       _publishSettings();
 
-      _trackAsync(_clearPersistedOnSignOutSafe());
+      if (_hasDiskActivity) {
+        _trackAsync(_clearPersistedOnSignOutSafe());
+      }
     } catch (_) {}
   }
 

@@ -1498,9 +1498,6 @@ class TodaySummaryLoader {
   /// that already stands is not duplicated. False when the category
   /// cannot be resolved or the post fails — the caller then treats
   /// the check-off as NOT landed (no phantom completion).
-  Future<bool> _postCompletionEntry(String body, DateTime at) async =>
-      (await _postCompletionEntryObserved(body, at)).ok;
-
   Future<({bool ok, WriteOutcome? outcome})> _postCompletionEntryObserved(
           String body, DateTime at) =>
       _runEntryWrite(() => _postCompletionEntryLockedObserved(body, at));
