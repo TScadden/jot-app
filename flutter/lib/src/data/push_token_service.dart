@@ -190,12 +190,27 @@ class PushNotificationHandler {
   final FriendNotificationSurfacer _surfacer;
   final Future<bool> Function(int notificationId) _markReadOne;
   final void Function(int notificationId) _onTapRoute;
+  final void Function(int? year)? _onWrappedTap;
 
   PushNotificationHandler({
     required this._surfacer,
     required this._markReadOne,
     required this._onTapRoute,
+    this._onWrappedTap,
   });
+
+  /// The server's Tabs Wrapped push type (jot-server
+  /// wrappedTick.js, J-13 copy; J-9 data payload = type + year).
+  static const String wrappedReadyType = 'wrapped_ready';
+
+  /// The Wrapped year carried in a wrapped_ready data payload
+  /// (`year`, a string per J-9), or null when absent/unparseable.
+  static int? wrappedYearOf(RemoteMessage message) {
+    final raw = message.data['year'];
+    if (raw is num) return raw.toInt();
+    if (raw is String) return int.tryParse(raw);
+    return null;
+  }
 
   /// The server notification id carried in the message's data
   /// payload (`notification_id`), or null when absent/unparseable.
@@ -226,8 +241,10 @@ class PushNotificationHandler {
 
   /// Push tap (D-6), in order: (1) write the id into the shared
   /// dedupe set, (2) mark the row read server-side via read-one,
-  /// (3) route to Community. Bookkeeping failures never block the
-  /// route — the Community panel's all-read is the backstop.
+  /// (3) route — a wrapped_ready tap to the Wrapped viewer (via
+  /// [_onWrappedTap]), every other type to Community. Bookkeeping
+  /// failures never block the route — the Community panel's
+  /// all-read is the backstop.
   Future<void> handleTap(RemoteMessage message) async {
     final id = notificationIdOf(message);
     if (id != null) {
@@ -235,6 +252,12 @@ class PushNotificationHandler {
       try {
         await _markReadOne(id);
       } catch (_) {}
+    }
+    final onWrappedTap = _onWrappedTap;
+    if (onWrappedTap != null &&
+        message.data['type']?.toString() == wrappedReadyType) {
+      onWrappedTap(wrappedYearOf(message));
+      return;
     }
     _onTapRoute(id ?? 0);
   }
