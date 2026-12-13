@@ -231,6 +231,13 @@ class WrappedPayload {
     required this.cards,
   });
 
+  static const closingPlaceholderRows = [
+    WrappedRow(label: 'entries logged', value: '—'),
+    WrappedRow(label: 'longest streak', value: '—'),
+    WrappedRow(label: 'heart spikes', value: '—'),
+    WrappedRow(label: 'hours slept', value: '—'),
+  ];
+
   /// Older decks send an empty closing row list. Fill the four summary
   /// tiles from the counts already available on their shareable faces.
   List<WrappedRow> get closingSummaryRows {
@@ -255,11 +262,15 @@ class WrappedPayload {
     // The legacy sleep hero is in full days. Its ruled body opens with
     // the exact total hours, which avoids rounding up a tile from days.
     final sleepHours = hours.firstMatch(sleep?.body ?? '')?.group(1);
+    final values = [
+      logs != null && integer.hasMatch(logs) ? logs : null,
+      streak,
+      heart != null && integer.hasMatch(heart) ? heart : null,
+      sleepHours,
+    ];
     return [
-      WrappedRow(label: 'entries logged', value: logs != null && integer.hasMatch(logs) ? logs : '—'),
-      WrappedRow(label: 'longest streak', value: streak ?? '—'),
-      WrappedRow(label: 'heart spikes', value: heart != null && integer.hasMatch(heart) ? heart : '—'),
-      WrappedRow(label: 'hours slept', value: sleepHours ?? '—'),
+      for (final (index, row) in closingPlaceholderRows.indexed)
+        WrappedRow(label: row.label, value: values[index] ?? row.value),
     ];
   }
 

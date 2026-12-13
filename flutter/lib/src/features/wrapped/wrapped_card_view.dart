@@ -20,9 +20,12 @@ const _topicIcons = <String, AssetImage>{
   'g4': _heartgem,
   'g5': AssetImage('assets/wrapped/moon_topic.png'),
   'g6': AssetImage('assets/wrapped/star.png'),
+  'g7': AssetImage('assets/wrapped/star.png'),
   'g8': _heartgem,
+  'g9': AssetImage('assets/wrapped/regimen.png'),
   'g10': AssetImage('assets/wrapped/fire_blue.png'),
   'g11': AssetImage('assets/wrapped/star.png'),
+  'g13': AssetImage('assets/wrapped/water.png'),
   'g14': AssetImage('assets/wrapped/labs.png'),
 };
 
@@ -287,16 +290,32 @@ class WrappedCardView extends StatelessWidget {
   }
 
   Widget _closing() {
-    final rows = (card.rows.isEmpty ? closingRows : card.rows).take(4).toList();
+    final tiles = [
+      for (final (index, row) in card.rows.take(_tileIcons.length).indexed)
+        (row: row, icon: _tileIcons[index]),
+    ];
+    final fallbacks = [
+      ...closingRows.take(_tileIcons.length).indexed,
+      ...WrappedPayload.closingPlaceholderRows.indexed,
+    ];
+    for (final (index, row) in fallbacks) {
+      if (tiles.length == _tileIcons.length) break;
+      if (tiles.any((tile) => tile.row.label == row.label)) continue;
+      tiles.add((row: row, icon: _tileIcons[index]));
+    }
     return Stack(
         alignment: Alignment.topCenter,
         children: [
-          Positioned(left: 62, top: 96, child: Text('tabs', style: _type(78, family: 'Anton'))),
+          Positioned(
+            left: 62,
+            top: 96,
+            child: Text('tabs', style: _type(64, weight: FontWeight.w800)),
+          ),
           Positioned(
             right: 62,
             top: 110,
             child: Text('$year YEAR IN REVIEW',
-                style: _type(38, family: 'Anton', color: _lavender, tracking: 2.2)),
+                style: _type(28, weight: FontWeight.w700, color: _lavender, tracking: 2.2)),
           ),
           Positioned(top: 230, child: _glyph(_heartgem, 420)),
           Positioned(
@@ -318,7 +337,7 @@ class WrappedCardView extends StatelessWidget {
                 width: 870,
                 child: _highlighted(
                   card.body,
-                  _type(74, family: 'Anton', height: 1.28),
+                  _type(60, weight: FontWeight.w800, height: 1.34),
                   key: ValueKey('wrappedBody_${card.cardId}'),
                 ),
               ),
@@ -330,17 +349,13 @@ class WrappedCardView extends StatelessWidget {
             right: 62,
             child: Column(
               children: [
-                for (var index = 0; index < rows.length; index += 2) ...[
+                for (var index = 0; index < tiles.length; index += 2) ...[
                   if (index > 0) const SizedBox(height: 30),
                   Row(
                     children: [
-                      Expanded(child: _tile(rows[index], index)),
+                      Expanded(child: _tile(tiles[index].row, tiles[index].icon)),
                       const SizedBox(width: 24),
-                      Expanded(
-                        child: index + 1 < rows.length
-                            ? _tile(rows[index + 1], index + 1)
-                            : const SizedBox.shrink(),
-                      ),
+                      Expanded(child: _tile(tiles[index + 1].row, tiles[index + 1].icon)),
                     ],
                   ),
                 ],
@@ -352,7 +367,7 @@ class WrappedCardView extends StatelessWidget {
       );
   }
 
-  Widget _tile(WrappedRow row, int index) {
+  Widget _tile(WrappedRow row, AssetImage icon) {
     return Container(
       key: ValueKey('wrappedRow_${card.cardId}_${row.label}'),
       height: 230,
@@ -364,14 +379,14 @@ class WrappedCardView extends StatelessWidget {
       ),
       child: Row(
         children: [
-          _glyph(_tileIcons[index], 90),
+          _glyph(icon, 90),
           const SizedBox(width: 20),
           Expanded(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                FittedBox(fit: BoxFit.scaleDown, child: Text(row.value, style: _type(67, family: 'Anton'))),
+                FittedBox(fit: BoxFit.scaleDown, child: Text(row.value, style: _type(54, weight: FontWeight.w800))),
                 Text(row.label, maxLines: 2, overflow: TextOverflow.ellipsis, style: _type(34, color: _quietColor)),
               ],
             ),

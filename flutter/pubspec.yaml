@@ -239,6 +239,7 @@ flutter:
 
   assets:
     - assets/wrapped/
+    - assets/wrapped/icons/
     - assets/fonts/Anton-OFL.txt
     - assets/fonts/Montserrat-OFL.txt
     # Opening splash (Dec 1, 2026) — the single heartbeat clip.
