@@ -108,5 +108,28 @@ void main() {
       greaterThanOrEqualTo(2),
       reason: 'Both cloud-backup and device-transfer must exclude file/support_report/',
     );
+
+    // iOS native backup-exclusion channel handler (NSURLIsExcludedFromBackupKey).
+    final appDelegate = File('ios/Runner/AppDelegate.swift');
+    expect(appDelegate.existsSync(), isTrue);
+    final swiftText = appDelegate.readAsStringSync();
+    expect(swiftText, contains('com.notel.tabs/support_report_backup'));
+    expect(swiftText, contains('excludeFromBackup'));
+    expect(swiftText, contains('isExcludedFromBackup'));
+  });
+
+  test('install_id_invokes_backup_exclusion_on_mint', () async {
+    final excludedPaths = <String>[];
+    final store = InstallIdStore(
+      directoryProvider: () async => tempDir,
+      now: () => DateTime.utc(2026, 12, 13, 10, 0, 0),
+      excludeFromBackup: (path) async {
+        excludedPaths.add(path);
+      },
+    );
+
+    await store.getOrCreate();
+    expect(excludedPaths.length, equals(1));
+    expect(excludedPaths.single, endsWith('support_report'));
   });
 }
