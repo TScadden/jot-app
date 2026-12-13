@@ -1992,12 +1992,13 @@ class HealthHistoryStore {
     }
   }
 
-  Future<void> _writeCaptureCompletion(
+  Future<bool> _writeCaptureCompletion(
     HealthHistoryStoreStamp owner,
     HealthCaptureCompletion completion,
-  ) {
-    if (owner.email == null) return Future.value();
-    return _chainDisk(() async {
+  ) async {
+    if (owner.email == null) return false;
+    var written = false;
+    await _chainDisk(() async {
       if (!stampIsCurrent(owner)) return;
       await _write(_captureCompletionKey, jsonEncode({
         'ownerEmail': owner.email,
@@ -2006,23 +2007,28 @@ class HealthHistoryStore {
         if (completion.postCode != null) 'postCode': completion.postCode,
         if (completion.rowsDigest != null) 'rowsDigest': completion.rowsDigest,
       }));
+      written = true;
     });
+    return written;
   }
 
-  Future<void> _recordCompletionPost(
+  Future<bool> _recordCompletionPost(
     HealthHistoryStoreStamp owner,
     int captureAtMs,
     String postCode, {
     HealthCaptureCompletion? repair,
   }) async {
     final completion = await _readCaptureCompletion(owner);
-    if (completion == null || completion.completedAtMs != captureAtMs) return;
-    if (repair != null &&
-        (completion.date != repair.date ||
-            completion.rowsDigest != repair.rowsDigest)) {
-      return;
+    if (completion == null || completion.completedAtMs != captureAtMs) {
+      return false;
     }
-    await _writeCaptureCompletion(owner, (
+    if (repair != null &&
+        (completion.completedAtMs != repair.completedAtMs ||
+            completion.date != repair.date ||
+            completion.rowsDigest != repair.rowsDigest)) {
+      return false;
+    }
+    return _writeCaptureCompletion(owner, (
       completedAtMs: completion.completedAtMs,
       date: completion.date,
       postCode: postCode,
@@ -2342,14 +2348,18 @@ class HealthHistoryStore {
       if (captureAtMs != null &&
           (postCode == watchRefreshPostSent ||
               postCode == watchRefreshPostFailed)) {
-        await _recordCompletionPost(owner, captureAtMs, postCode!,
+        final recorded = await _recordCompletionPost(owner, captureAtMs, postCode!,
             repair: repair);
         if (!stampIsCurrent(owner)) return;
-        keep(
-          watchRefreshPostDiagnosticsKey,
-          CaptureDiagnostic(
-              errorCode: postCode, atMs: atMs, captureAtMs: captureAtMs),
-        );
+        // The run diagnosis describes the transport. Only a recorded
+        // completion can certify the capture in the separate receipt.
+        if (recorded) {
+          keep(
+            watchRefreshPostDiagnosticsKey,
+            CaptureDiagnostic(
+                errorCode: postCode, atMs: atMs, captureAtMs: captureAtMs),
+          );
+        }
       }
       if (changed) await persist();
     } catch (_) {

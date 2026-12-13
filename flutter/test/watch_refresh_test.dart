@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/daily_biometrics_sync.dart';
 import 'package:tabs_lab/src/data/daily_score_background.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
@@ -847,6 +849,100 @@ void main() {
         }
       },
     );
+
+    group('POST repair receipt', () {
+      const completionKey = 'health_capture_completion_v1';
+      late Future<http.Response> Function(http.Request) handleRequest;
+      // The production sync singleton keeps its client across tests.
+      final client = MockClient((request) => handleRequest(request));
+      tearDownAll(client.close);
+
+      const replacements = <String, MapEntry<String, Object>?>{
+        'preserves a matching capture': null,
+        'rejects a swapped row digest':
+            MapEntry('rowsDigest', 'replacement-digest'),
+        'rejects a swapped intended date': MapEntry('date', '2026-12-06'),
+        'rejects a swapped completion time': MapEntry('completedAtMs', 1),
+      };
+      for (final MapEntry(key: name, value: replacement) in replacements.entries) {
+        test(name, () async {
+          const storage = FlutterSecureStorage();
+          await storage.write(key: 'auth_token', value: 'test-token');
+          final capture = HealthHistoryStore.instance;
+          capture.debugReset();
+          addTearDown(capture.debugReset);
+          await capture.warmFromDisk(currentEmail: email);
+          await capture.mergeRefresh([
+            const DailyBiometrics(date: today, restingHrBpm: 65),
+          ]);
+          final capturedAt = now.subtract(const Duration(minutes: 1))
+              .millisecondsSinceEpoch;
+          await capture.markCaptured(capturedAt, captureDate: today);
+          await capture.recordCapturePost(
+            stamp: capture.ownerStamp,
+            captureAtMs: capturedAt,
+            sent: false,
+            atMs: capturedAt,
+          );
+
+          final posted = <Object?>[];
+          handleRequest = (request) async {
+            expect(request.url.path, '/api/sync/daily-biometrics');
+            if (request.method == 'GET') {
+              return http.Response('{"days":[]}', 200);
+            }
+            expect(request.method, 'POST');
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            final rows = body['days'] as List<dynamic>;
+            posted.add(rows.map((row) => row['restingHrBpm']).toList());
+            if (replacement != null) {
+              // Replace exactly one field after the old rows reached HTTP.
+              final raw = (await storage.read(key: completionKey))!;
+              final completion = jsonDecode(raw) as Map<String, dynamic>;
+              completion[replacement.key] = replacement.value;
+              await storage.write(
+                key: completionKey,
+                value: jsonEncode(completion),
+              );
+            }
+            return http.Response('{"synced":1}', 200);
+          };
+
+          Future<WatchRefreshResult> ask() => http.runWithClient(
+                () => sync(store: HealthHistoryStore.testInstance())
+                    .answerWatchRefresh(
+                  inputData: askFor(),
+                  runCapture: () async => throw StateError('unexpected capture'),
+                ),
+                () => client,
+              );
+
+          final result = await ask();
+          expect(posted, [
+            [65]
+          ]);
+          expect(result.postCode, watchRefreshPostSent,
+              reason: 'the HTTP POST succeeded');
+
+          final fresh = HealthHistoryStore.testInstance();
+          await fresh.warmFromDisk(currentEmail: email);
+          final completion = await fresh.readCaptureCompletion();
+          if (replacement != null) {
+            expect(completion?.postCode, watchRefreshPostFailed);
+            expect(fresh.watchRefreshLastPost?.code,
+                isNot(watchRefreshPostSent));
+          } else {
+            expect(completion?.postCode, watchRefreshPostSent);
+            expect(fresh.watchRefreshLastPost,
+                (code: watchRefreshPostSent, captureAtMs: capturedAt));
+            expect((await ask()).outcome, watchRefreshOutcomeAnswerOnly);
+            expect(posted, [
+              [65]
+            ]);
+          }
+        });
+      }
+    });
 
     test(
       'a receipt for an older capture cannot certify a new completion',
