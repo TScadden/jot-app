@@ -159,20 +159,70 @@ class ReportQueue {
   final DateTime Function() _now;
   final Random _random;
 
-  Future<void> _lockTail = Future<void>.value();
+  bool _lockBusy = false;
+  final List<Completer<void>> _lockWaiters = <Completer<void>>[];
 
   Future<T> _withLock<T>(Future<T> Function() action) async {
-    final previous = _lockTail;
-    final completer = Completer<void>();
-    _lockTail = completer.future;
-    try {
-      await previous.timeout(lockTimeout);
-      return await action().timeout(lockTimeout);
-    } finally {
-      if (!completer.isCompleted) {
-        completer.complete();
+    while (_lockBusy) {
+      final waiter = Completer<void>();
+      _lockWaiters.add(waiter);
+      Timer? waitTimer;
+      try {
+        waitTimer = Timer(lockTimeout, () {
+          _lockWaiters.remove(waiter);
+          if (!waiter.isCompleted) {
+            waiter.completeError(
+              TimeoutException('ReportQueue lock wait timed out', lockTimeout),
+            );
+          }
+        });
+        await waiter.future;
+      } finally {
+        waitTimer?.cancel();
       }
     }
+    _lockBusy = true;
+    try {
+      return await _withTimeout(action, lockTimeout);
+    } finally {
+      _lockBusy = false;
+      while (_lockWaiters.isNotEmpty) {
+        final next = _lockWaiters.removeAt(0);
+        if (!next.isCompleted) {
+          next.complete();
+          break;
+        }
+      }
+    }
+  }
+
+  static Future<T> _withTimeout<T>(
+    Future<T> Function() action,
+    Duration timeout,
+  ) {
+    final completer = Completer<T>();
+    final timer = Timer(timeout, () {
+      if (!completer.isCompleted) {
+        completer.completeError(
+          TimeoutException('ReportQueue operation timed out', timeout),
+        );
+      }
+    });
+    Future<T>.sync(action).then(
+      (value) {
+        timer.cancel();
+        if (!completer.isCompleted) {
+          completer.complete(value);
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        timer.cancel();
+        if (!completer.isCompleted) {
+          completer.completeError(error, stackTrace);
+        }
+      },
+    );
+    return completer.future;
   }
 
   Future<Directory> _supportDir() async {
