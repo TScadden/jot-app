@@ -94,7 +94,10 @@ Future<List<QueuedReport>> _flushAndListQueue(
   _TestReporterHarness harness,
 ) async {
   await _bridgeRealAsync(tester);
-  return (await tester.runAsync(() => harness.queue.listEntries()))!;
+  return (await tester.runAsync(() async {
+    await harness.reporter.flushPendingWorkForTest();
+    return harness.queue.listEntries();
+  }))!;
 }
 
 /// Wires the account-bound cache singletons to an in-memory map so
