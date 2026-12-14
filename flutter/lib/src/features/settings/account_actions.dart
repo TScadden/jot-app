@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:tabs_lab/src/data/coach_memory_store.dart';
 import 'package:tabs_lab/src/data/daily_score_refresh_owner.dart';
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
+import 'package:tabs_lab/src/data/energy_battery_store.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/knowledge_documents.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
@@ -231,6 +232,10 @@ class AccountActions {
     // is account-bound all-time health data — logout / account
     // deletion must leave none of it on device.
     await _bounded(HealthHistoryStore.instance.clear(), cacheStepTimeout);
+    // Energy Battery v1: account-bound device-local battery state —
+    // logout / account deletion must invalidate its owner stamp and
+    // delete its blob alongside the health history store.
+    await _bounded(EnergyBatteryStore.instance.clear(), cacheStepTimeout);
     // Daily Score server sync (Oct 28, 2026): the pending-push
     // queue is owner-stamped account data — the same wipe covers
     // it, and its generation bump aborts any in-flight hydration
