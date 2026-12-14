@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/data/patterns_cache_session.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart' show dateStrOf;
@@ -748,57 +749,79 @@ class IntakePresets {
 //   SettingsStore.intakeTargetsKey  ('intake_targets_v1')
 //   SettingsStore.intakePresetsKey  ('intake_presets_v1')
 
-/// Loads/saves intake targets + presets through a [SettingsStore].
-/// Every method is fail-safe: a read failure degrades to the honest
-/// empty state (no targets; seeded presets only when NOTHING was
-/// ever stored), never a throw, never an invented value.
+/// The stored target history cannot be attributed to the active session.
+class UnverifiedIntakeTargetHistory implements Exception {
+  const UnverifiedIntakeTargetHistory();
+}
+
+/// Loads and saves session-bound targets and device-local presets.
 class IntakeSettings {
   final SettingsStore store;
 
   const IntakeSettings(this.store);
 
-  Future<List<IntakeTargetVersion>> loadTargets() async =>
-      await loadTargetsOrNull() ?? const [];
+  Future<List<IntakeTargetVersion>> loadTargets() async {
+    try {
+      return await loadTargetsOrNull() ?? const [];
+    } on UnverifiedIntakeTargetHistory {
+      return const [];
+    }
+  }
 
-  /// The failure-distinguishing form of [loadTargets] (D-T01):
-  /// returns null when the stored targets could NOT be read —
-  /// the store read threw, the stored blob is not valid JSON,
-  /// or its top level is not a list (corrupt storage) — and a
-  /// real list (possibly empty) when the read SUCCEEDED.
-  /// Genuinely-empty storage (nothing stored, or an empty blob)
-  /// is a successful empty list, NOT a failure. [loadTargets]
-  /// keeps its degrade-to-empty contract for its existing
-  /// fail-safe callers (Home, append/save flows); consumers that
-  /// persist state derived from the targets (the correlation
-  /// refresher, via SettingsIntakeTargetHistoryProvider) use
-  /// this form so a failed read can never masquerade as "the
-  /// user has no targets".
+  /// Returns null on a read or decode failure and an empty list for a
+  /// verified empty history. Foreign or unstamped populated history raises
+  /// [UnverifiedIntakeTargetHistory] so a refresh can skip both writes.
   Future<List<IntakeTargetVersion>?> loadTargetsOrNull() async {
     try {
-      final raw = await store.getIntakeTargetsJsonOrThrow();
-      if (raw == null || raw.isEmpty) return const [];
-      final decoded = jsonDecode(raw);
-      if (decoded is! List) return null;
-      final out = <IntakeTargetVersion>[];
-      for (final row in decoded) {
-        if (row is Map<String, dynamic>) {
-          final v = IntakeTargetVersion.fromJson(row);
-          if (v != null) out.add(v);
-        }
-      }
-      out.sort((a, b) => a.effectiveFromDayMs.compareTo(b.effectiveFromDayMs));
-      return out;
+      return await PatternsCacheSession.read((epoch) async {
+        final raw = await store.getIntakeTargetsJsonOrThrow();
+        return _decodeTargets(raw, epoch);
+      });
+    } on UnverifiedIntakeTargetHistory {
+      rethrow;
     } catch (_) {
       return null;
     }
   }
 
-  Future<void> saveTargets(List<IntakeTargetVersion> versions) async {
+  static List<IntakeTargetVersion> _decodeTargets(
+    String? raw,
+    PatternsCacheEpoch epoch,
+  ) {
+    if (raw == null || raw.isEmpty) return const [];
+    final decoded = jsonDecode(raw);
+    if (decoded is List && decoded.isEmpty) return const [];
+    if (decoded is List) throw const UnverifiedIntakeTargetHistory();
+    if (decoded is! Map<String, dynamic> || decoded['versions'] is! List) {
+      throw const FormatException('Invalid intake target history');
+    }
+    if (decoded['owner'] != epoch.owner ||
+        decoded['generation'] != epoch.generation) {
+      throw const UnverifiedIntakeTargetHistory();
+    }
+    final out = <IntakeTargetVersion>[];
+    for (final row in decoded['versions'] as List) {
+      if (row is Map<String, dynamic>) {
+        final version = IntakeTargetVersion.fromJson(row);
+        if (version != null) out.add(version);
+      }
+    }
+    out.sort((a, b) => a.effectiveFromDayMs.compareTo(b.effectiveFromDayMs));
+    return out;
+  }
+
+  static List<IntakeTargetVersion> _appendVersion(
+    String? raw,
+    PatternsCacheEpoch epoch,
+    IntakeTargetVersion version,
+  ) {
     try {
-      await store.setIntakeTargetsJson(
-        jsonEncode(versions.map((v) => v.toJson()).toList()),
-      );
-    } catch (_) {}
+      return [..._decodeTargets(raw, epoch), version];
+    } on UnverifiedIntakeTargetHistory {
+      return [version];
+    } on FormatException {
+      return [version];
+    }
   }
 
   /// Appends a target version effective the CURRENT energy day —
@@ -817,15 +840,35 @@ class IntakeSettings {
     if (fluidTargetMl == null && sodiumTargetMg == null) {
       return loadTargets();
     }
-    final versions = [...await loadTargets()];
-    versions.add(IntakeTargetVersion(
+    final version = IntakeTargetVersion(
       fluidTargetMl: fluidTargetMl,
       sodiumTargetMg: sodiumTargetMg,
       effectiveFromDayMs:
           feelingDayStart(now ?? DateTime.now()).millisecondsSinceEpoch,
-    ));
-    await saveTargets(versions);
-    return versions;
+    );
+    try {
+      final epoch = await PatternsCacheSession.capture();
+      if (epoch == null) return const [];
+      final snapshot = await store.getIntakeTargetsJsonOrThrow();
+      var versions = _appendVersion(snapshot, epoch, version);
+      final saved = await PatternsCacheSession.runIfCurrent(epoch, () async {
+        // Merge any intervening save from the same session under the lock.
+        final latest = await store.getIntakeTargetsJsonOrThrow();
+        if (latest != snapshot) {
+          versions = _appendVersion(latest, epoch, version);
+        }
+        await store.setIntakeTargetsJson(
+          jsonEncode({
+            'owner': epoch.owner,
+            'generation': epoch.generation,
+            'versions': [for (final target in versions) target.toJson()],
+          }),
+        );
+      });
+      return saved ? versions : const [];
+    } catch (_) {
+      return const [];
+    }
   }
 
   /// Loads the remembered presets. Nothing stored → the R4 seed.

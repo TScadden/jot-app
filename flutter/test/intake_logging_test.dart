@@ -1,12 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+import 'package:tabs_lab/src/data/patterns_cache_session.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
@@ -22,6 +26,26 @@ import 'test_helpers.dart';
 /// Numbers in test names map to the spec's §9 items.
 
 const _owner = 'founder@example.com';
+
+// Windows file operations complete outside the widget test's fake clock.
+// The session regression suite exercises the real lock separately.
+class _WidgetLockFile extends Fake implements File {
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async =>
+      _WidgetLockHandle();
+}
+
+class _WidgetLockHandle extends Fake implements RandomAccessFile {
+  @override
+  Future<RandomAccessFile> lock([
+    FileLock mode = FileLock.exclusive,
+    int start = 0,
+    int end = -1,
+  ]) async => this;
+
+  @override
+  Future<void> close() async {}
+}
 
 Map<String, dynamic> _catJson(int id, String name) => {
       'id': id,
@@ -159,6 +183,7 @@ Future<void> _pumpUntil(
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late Map<String, String> disk;
   late Map<String, String> settingsDisk;
   late bool diskWriteFails;
@@ -169,7 +194,21 @@ void main() {
         delete: (key) async => settingsDisk.remove(key),
       );
 
-  setUp(() {
+  setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final directory = await Directory.systemTemp.createTemp('intake-logging-');
+    PatternsCacheSession.debugLockFile = Platform.isWindows
+        ? _WidgetLockFile()
+        : File('${directory.path}/cache.lock');
+    addTearDown(() async {
+      PatternsCacheSession.debugLockFile = null;
+      await directory.delete(recursive: true);
+    });
+    await SessionStore().saveSession(
+      token: 'token',
+      refreshToken: 'refresh',
+      email: _owner,
+    );
     TabsBackend.debugResetSharedCaches();
     disk = <String, String>{};
     settingsDisk = <String, String>{};
@@ -201,6 +240,7 @@ void main() {
         tabsBackend: server.backend(),
         logEntryOutbox: LogEntryOutbox.instance,
         settingsStore: settingsStore(),
+        dailyScoreSnapshotCapture: ({bool force = false}) async => false,
       ),
     ));
     await _pumpUntil(
@@ -1087,14 +1127,10 @@ void main() {
 
     testWidgets('13 (Home): with targets the S4 line and S6 render, '
         'with no hit/miss language', (tester) async {
-      settingsDisk[SettingsStore.intakeTargetsKey] = jsonEncode([
-        {
-          'fluidTargetMl': 3785,
-          'sodiumTargetMg': 6000,
-          'effectiveFromDay':
-              feelingDayStart(DateTime.now()).millisecondsSinceEpoch,
-        },
-      ]);
+      await tester.runAsync(() => IntakeSettings(settingsStore()).appendTarget(
+            fluidTargetMl: 3785,
+            sodiumTargetMg: 6000,
+          ));
       final server = _Server([], categories: _catsHydration);
       await pumpHome(tester, server);
       await tester.tap(find.text('+ Water 16 fl oz'));
@@ -1131,6 +1167,7 @@ void main() {
           tabsBackend: server.backend(),
           logEntryOutbox: LogEntryOutbox.instance,
           settingsStore: settingsStore(),
+          dailyScoreSnapshotCapture: ({bool force = false}) async => false,
         ),
       ));
       await _pumpUntil(
@@ -1178,6 +1215,7 @@ void main() {
           tabsBackend: server.backend(),
           logEntryOutbox: LogEntryOutbox.instance,
           settingsStore: settingsStore(),
+          dailyScoreSnapshotCapture: ({bool force = false}) async => false,
         ),
       ));
       await _pumpUntil(
@@ -1252,6 +1290,7 @@ void main() {
           tabsBackend: server.backend(),
           logEntryOutbox: LogEntryOutbox.instance,
           settingsStore: settingsStore(),
+          dailyScoreSnapshotCapture: ({bool force = false}) async => false,
         ),
       ));
       await _pumpUntil(
@@ -1307,11 +1346,11 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       // Both fields empty: save as-is.
       await tester.tap(find.text('Save'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      for (var i = 0; i < 5; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-      }
+      await _pumpUntil(
+        tester,
+        () => find.byType(IntakeTargetsSheet).evaluate().isEmpty,
+      );
+      expect(find.byType(IntakeTargetsSheet), findsNothing);
       // History unchanged (nothing was ever written) and the S5
       // state — prompt included — persists.
       expect(settingsDisk[SettingsStore.intakeTargetsKey], isNull);

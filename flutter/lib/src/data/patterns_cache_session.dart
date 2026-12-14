@@ -142,33 +142,43 @@ class PatternsCacheSession {
     int? expectedGeneration,
     Future<bool> Function()? isRejectedPair,
   }) async {
+    Future<bool> invalidateAndWipe() async {
+      var shouldClear = isRejectedPair == null;
+      try {
+        final saved = await _load();
+        final generation = saved?.generation ?? 0;
+        if (isRejectedPair != null &&
+            (generation != expectedGeneration ||
+                (saved != null && saved.owner == null) ||
+                !await isRejectedPair())) {
+          return false;
+        }
+        shouldClear = true;
+        await _save((generation: generation + 1, owner: null));
+      } catch (error) {
+        _reportWipeFailure(error);
+      }
+      if (!shouldClear) return false;
+      try {
+        await Future.wait([_wipe(), clearAuth()]);
+      } catch (error) {
+        _reportWipeFailure(error);
+      }
+      return true;
+    }
+
+    var started = false;
     try {
-      return await _locked(() async {
-        var shouldClear = isRejectedPair == null;
-        try {
-          final saved = await _load();
-          final generation = saved?.generation ?? 0;
-          if (isRejectedPair != null &&
-              (generation != expectedGeneration ||
-                  (saved != null && saved.owner == null) ||
-                  !await isRejectedPair())) {
-            return false;
-          }
-          shouldClear = true;
-          await _save((generation: generation + 1, owner: null));
-        } catch (error) {
-          _reportWipeFailure(error);
-        }
-        if (!shouldClear) return false;
-        try {
-          await Future.wait([_wipe(), clearAuth()]);
-        } catch (error) {
-          _reportWipeFailure(error);
-        }
-        return true;
+      return await _locked(() {
+        started = true;
+        return invalidateAndWipe();
       });
     } catch (error) {
       _reportWipeFailure(error);
+      // Explicit teardown must invalidate and clear storage even when the
+      // lock cannot be opened. Conditional expiry needs the lock to identify
+      // the rejected pair and must never fall back to an unlocked clear.
+      if (!started && isRejectedPair == null) return invalidateAndWipe();
       return false;
     }
   }
@@ -186,8 +196,7 @@ class PatternsCacheSession {
   static Future<void> _wipe() => Future.wait([
     PatternSurfaceStore.instance.deleteForSession(),
     CorrelationInsightStore.instance.deleteForSession(),
-    // Intake target history is read straight from disk without an owner
-    // stamp. Clear departing targets before the next generation can read.
+    // Clear the departing session's intake target history too.
     _storage.delete(key: SettingsStore.intakeTargetsKey),
   ]);
 }

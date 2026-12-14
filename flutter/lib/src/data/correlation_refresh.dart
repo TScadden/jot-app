@@ -94,6 +94,8 @@ class EmptyMedicationListProvider implements MedicationListProvider {
 /// read of genuinely-empty storage still returns an empty list
 /// and F2 recomputes its honest no-target state exactly as
 /// before. A loader that throws is likewise reported as null.
+/// Unverified target history instead ends the refresh, like unverified
+/// warmed health history.
 class SettingsIntakeTargetHistoryProvider
     implements IntakeTargetHistoryProvider {
   final Future<List<IntakeTargetVersion>?> Function() _loadVersions;
@@ -109,6 +111,8 @@ class SettingsIntakeTargetHistoryProvider
     final List<IntakeTargetVersion>? versions;
     try {
       versions = await _loadVersions();
+    } on UnverifiedIntakeTargetHistory {
+      rethrow;
     } catch (_) {
       return null;
     }
@@ -372,6 +376,15 @@ class CorrelationRefresher {
           ? await _historyStore.readAll()
           : await _historyStore.readAllForOwner(epoch.owner!);
       if (history == null) return ended;
+      final List<IntakeTargetHistoryEntry>? targetHistory;
+      try {
+        targetHistory = await _readForSession(
+          epoch,
+          _targetProvider.loadTargetHistory,
+        );
+      } on UnverifiedIntakeTargetHistory {
+        return ended;
+      }
 
       // The Today Summary pattern: entries + categories from the
       // sync pull, biometrics from the local history store.
@@ -395,16 +408,14 @@ class CorrelationRefresher {
         () => Future.wait<Object?>([
           _backend.fetchLogEntryDtosOrNull(),
           _backend.fetchLogCategoriesOrNull(),
-          _targetProvider.loadTargetHistory(),
           _medEventProvider.loadMedChangeEvents(),
           _medListProvider.loadMedications(),
         ]),
       );
       final entries = results[0] as List<QuickLogEntry>?;
       final categories = results[1] as List<QuickLogCategory>?;
-      final targetHistory = results[2] as List<IntakeTargetHistoryEntry>?;
-      final medEvents = results[3] as List<MedChangeEventInput>?;
-      final medications = results[4] as List<MedicationEntry>?;
+      final medEvents = results[2] as List<MedChangeEventInput>?;
+      final medications = results[3] as List<MedicationEntry>?;
       // Family → input dependency map (the engine's
       // derivations): F2/F3/F4 read the log entries (intake,
       // flare, migraine, feeling series) and the categories those
