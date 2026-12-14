@@ -1,10 +1,15 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/run_file_parser.dart';
 import 'package:tabs_lab/src/data/run_file_picker.dart';
 import 'package:tabs_lab/src/data/run_import_service.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
+import 'package:tabs_lab/src/data/runs_list_merge.dart';
+import 'package:tabs_lab/src/data/workout_sync.dart';
+import 'package:tabs_lab/src/data/workout_sync_store.dart';
+import 'package:tabs_lab/src/features/tools/run_auto_detail_screen.dart';
 import 'package:tabs_lab/src/features/tools/run_detail_screen.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
@@ -46,6 +51,11 @@ const String kRunDuplicateBody =
 const String kRunsEmptyState =
     'No runs imported yet. Upload a GPX or TCX file to see a run here.';
 
+/// Runs Auto — empty state when Health Connect exercise read is granted.
+/// PROPOSED copy — Juno rules finally before the sign.
+const String kRunsEmptyStateWithAuto =
+    'No runs yet. Upload a GPX or TCX file to see a run here. Runs and walks from Health Connect appear here on their own.';
+
 /// Juno §E — upload action label (verbatim).
 const String kRunUploadLabel = 'Upload run file';
 
@@ -53,18 +63,40 @@ class RunsToolScreen extends StatefulWidget {
   final RunStore? store;
   final RunImportService? service;
   final RunFilePicker? picker;
+  final WorkoutSyncStore? syncStore;
+  final Future<bool> Function()? exerciseGrantedProbe;
 
-  const RunsToolScreen({super.key, this.store, this.service, this.picker});
+  const RunsToolScreen({
+    super.key,
+    this.store,
+    this.service,
+    this.picker,
+    this.syncStore,
+    this.exerciseGrantedProbe,
+  });
 
   @override
   State<RunsToolScreen> createState() => _RunsToolScreenState();
 }
 
+Future<bool> _defaultExerciseGranted() async {
+  try {
+    final hc = HealthConnectService();
+    final probe = await hc.probeAvailability();
+    if (!probe.serviceAvailable || !probe.grantKnown) return false;
+    return (await hc.getGrantedPermissions()).contains(kReadExercisePermission);
+  } catch (_) {
+    return false;
+  }
+}
+
 class _RunsToolScreenState extends State<RunsToolScreen> {
-  late final RunStore _store;
-  late final RunImportService _service;
-  late final RunFilePicker _picker;
-  List<RunRecord> _runs = const [];
+  late RunStore _store;
+  late RunImportService _service;
+  late RunFilePicker _picker;
+  late WorkoutSyncStore _syncStore;
+  List<RunsListRow> _rows = const [];
+  bool _autoPossible = false;
   bool _loaded = false;
   bool _picking = false;
 
@@ -74,15 +106,90 @@ class _RunsToolScreenState extends State<RunsToolScreen> {
     _store = widget.store ?? RunStore.instance;
     _service = widget.service ?? RunImportService.instance;
     _picker = widget.picker ?? RunFilePicker();
+    _syncStore = widget.syncStore ?? WorkoutSyncStore.instance;
     unawaited(_load());
+  }
+
+  @override
+  void didUpdateWidget(covariant RunsToolScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final storesChanged =
+        widget.store != oldWidget.store || widget.syncStore != oldWidget.syncStore;
+    if (storesChanged ||
+        widget.service != oldWidget.service ||
+        widget.picker != oldWidget.picker ||
+        widget.exerciseGrantedProbe != oldWidget.exerciseGrantedProbe) {
+      _store = widget.store ?? RunStore.instance;
+      _service = widget.service ?? RunImportService.instance;
+      _picker = widget.picker ?? RunFilePicker();
+      _syncStore = widget.syncStore ?? WorkoutSyncStore.instance;
+      unawaited(_load());
+      if (storesChanged) {
+        final route = ModalRoute.of(context);
+        if (route != null && !route.isCurrent) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            Navigator.of(context).popUntil((r) => r == route);
+          });
+        }
+      }
+    }
   }
 
   Future<void> _load() async {
     await _store.warmFromDisk();
+    if (_syncStore.isWarmed) {
+      await _syncStore.warmFromDisk();
+    } else {
+      unawaited(_warmSyncStoreAndRefresh());
+    }
+    final rows = mergeRunsList(
+      records: _store.runs,
+      links: _syncStore.links,
+      summaries: _syncStore.summaries,
+    );
+    var autoPossible = false;
+    if (rows.isEmpty) {
+      if (widget.exerciseGrantedProbe != null) {
+        try {
+          autoPossible = await widget.exerciseGrantedProbe!();
+        } catch (_) {
+          autoPossible = false;
+        }
+      } else {
+        unawaited(_probeExerciseGrantedAndRefresh());
+      }
+    }
     if (!mounted) return;
     setState(() {
-      _runs = _store.runs;
+      _rows = rows;
+      _autoPossible = autoPossible;
       _loaded = true;
+    });
+  }
+
+  Future<void> _warmSyncStoreAndRefresh() async {
+    await _syncStore.warmFromDisk();
+    if (!mounted) return;
+    final rows = mergeRunsList(
+      records: _store.runs,
+      links: _syncStore.links,
+      summaries: _syncStore.summaries,
+    );
+    setState(() {
+      _rows = rows;
+      _loaded = true;
+    });
+    if (rows.isEmpty) {
+      unawaited(_probeExerciseGrantedAndRefresh());
+    }
+  }
+
+  Future<void> _probeExerciseGrantedAndRefresh() async {
+    final granted = await _defaultExerciseGranted();
+    if (!mounted || _rows.isNotEmpty || _autoPossible == granted) return;
+    setState(() {
+      _autoPossible = granted;
     });
   }
 
@@ -197,6 +304,16 @@ class _RunsToolScreenState extends State<RunsToolScreen> {
     );
   }
 
+  Future<void> _openAutoDetail(WorkoutSessionSummary summary) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => RunAutoDetailScreen(summary: summary),
+      ),
+    );
+    if (!mounted) return;
+    await _load();
+  }
+
   Future<void> _undoDelete(RunDeleteSnapshot snapshot) async {
     final ok = await _service.undoDelete(snapshot);
     if (!mounted) return;
@@ -249,12 +366,14 @@ class _RunsToolScreenState extends State<RunsToolScreen> {
           Expanded(
             child: !_loaded
                 ? const SizedBox.shrink()
-                : _runs.isEmpty
+                : _rows.isEmpty
                     ? Center(
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 32),
                           child: Text(
-                            kRunsEmptyState,
+                            _autoPossible
+                                ? kRunsEmptyStateWithAuto
+                                : kRunsEmptyState,
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 14,
@@ -265,11 +384,18 @@ class _RunsToolScreenState extends State<RunsToolScreen> {
                       )
                     : ListView.separated(
                         padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                        itemCount: _runs.length,
+                        itemCount: _rows.length,
                         separatorBuilder: (_, _) =>
                             const SizedBox(height: 10),
-                        itemBuilder: (context, i) =>
-                            _RunRow(record: _runs[i], onTap: _openDetail),
+                        itemBuilder: (context, i) => switch (_rows[i]) {
+                          FileRunsRow(:final record) =>
+                            _RunRow(record: record, onTap: _openDetail),
+                          AutoRunsRow(:final summary) => _AutoRunRow(
+                              summary: summary,
+                              onTap: _openAutoDetail,
+                            ),
+                          _ => const SizedBox.shrink(),
+                        },
                       ),
           ),
         ],
@@ -336,6 +462,10 @@ class _RunRow extends StatelessWidget {
                         color: NotelColors.textSecondary,
                       ),
                     ),
+                    const Padding(
+                      padding: EdgeInsets.only(top: 6),
+                      child: _SourceChip(kRunSourceFileChip),
+                    ),
                   ],
                 ),
               ),
@@ -343,6 +473,103 @@ class _RunRow extends StatelessWidget {
                   size: 20, color: NotelColors.textSecondary),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AutoRunRow extends StatelessWidget {
+  final WorkoutSessionSummary summary;
+  final void Function(WorkoutSessionSummary summary) onTap;
+
+  const _AutoRunRow({required this.summary, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final durationSec = ((summary.endMs - summary.startMs) / 1000).round();
+    final parts = <String>[
+      formatRunDate(summary.startMs),
+      formatRunDuration(durationSec),
+      if (summary.hrAvg != null) 'avg HR ${summary.hrAvg}',
+    ];
+    return Material(
+      color: NotelColors.surface,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => onTap(summary),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: NotelColors.cardBorder),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                summary.exerciseType == 79
+                    ? Icons.directions_walk
+                    : Icons.directions_run,
+                size: 22,
+                color: NotelColors.primary,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      workoutExerciseTypeLabel(summary.exerciseType),
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        color: NotelColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      parts.join(' · '),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: NotelColors.textSecondary,
+                      ),
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.only(top: 6),
+                      child: _SourceChip(kRunSourceHealthConnectChip),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right,
+                  size: 20, color: NotelColors.textSecondary),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SourceChip extends StatelessWidget {
+  final String label;
+
+  const _SourceChip(this.label);
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: NotelColors.cardBorder),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 10,
+          color: NotelColors.textSecondary,
         ),
       ),
     );
