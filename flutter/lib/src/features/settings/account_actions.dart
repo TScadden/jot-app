@@ -22,6 +22,12 @@ import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot_cache.dart';
 
+/// Logout's bool reports the server revoke. This error reports an incomplete
+/// local teardown, including when its confirmation deadline expires.
+class LocalTeardownIncomplete implements Exception {
+  const LocalTeardownIncomplete();
+}
+
 /// Round 29 — logout / delete-account flows (plus the Oct 2026
 /// founder-fix [resetAccountStatus], which deliberately diverges
 /// from native — see its doc), mirroring native
@@ -71,8 +77,8 @@ import 'package:tabs_lab/src/data/weekly_snapshot_cache.dart';
 /// concurrently), [revokeTimeout] on the revoke call (which
 /// [TabsBackend.logoutAccount] also bounds internally), and a
 /// per-leg bound on each wipe step in [_clearEverything] /
-/// [_clearDefaultCaches]. A leg that hits its bound degrades to
-/// background completion on the funnel's own unawaited precedent
+/// [_clearDefaultCaches]. The session leg reports incomplete on timeout.
+/// Other legs continue in the background on the funnel's unawaited precedent
 /// (see the LeanTestSessionStore note in [_clearDefaultCaches]):
 /// every store drops its in-memory / owner state synchronously
 /// when its clear starts, so the account boundary holds even when
@@ -118,9 +124,9 @@ class AccountActions {
   /// sign-out deadline even if a future backend leg regresses.
   static const Duration revokeTimeout = Duration(seconds: 2);
 
-  /// Per-leg bound for the session/settings clears in
-  /// [_clearEverything]: a wedged storage channel degrades that
-  /// leg to background completion instead of parking the wipe.
+  /// Per-leg bound for the session/settings clears in [_clearEverything].
+  /// The session leg must confirm persistence within this bound for the
+  /// account action to report local teardown complete.
   static const Duration wipeLegTimeout = Duration(seconds: 1);
 
   /// Bound for the whole cache funnel leg in [_clearEverything].
@@ -320,28 +326,34 @@ class AccountActions {
         retainUnconfirmedLogEntries: retainUnconfirmedLogEntries,
       );
 
-  /// Fault-isolated wipe (R29b Vera fix): every step is independently
-  /// best-effort. Previously four sequential awaits meant a throw in
-  /// [SessionStore.clear] (the only clear that did not swallow storage
-  /// errors) skipped the caches + settings wipe entirely — leaving
-  /// account data on device after "logout", and, after a server-side
-  /// account delete, a live local session.
-  Future<void> _clearEverything({
+  Future<int?> _departingGeneration() async {
+    try {
+      return await _sessionStore.teardownGeneration().timeout(wipeLegTimeout);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> _confirmSessionClear(int generation) async {
+    try {
+      return await _sessionStore
+          .clear(expectedGeneration: generation)
+          .timeout(wipeLegTimeout, onTimeout: () => false);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Start each wipe leg independently. Only the session leg has to confirm
+  /// its result. Its background continuation retains the departing generation.
+  Future<bool> _clearEverything(
+    int generation, {
     bool retainUnconfirmedLogEntries = false,
   }) async {
     try {
       _backend.invalidateSyncPull();
     } catch (_) {}
-    // Logout-sync (Nov 24, 2026): the three legs START together
-    // and are awaited under per-leg bounds. Starting a leg runs
-    // its synchronous prefix immediately. The session leg acquires
-    // the Patterns lock before clearing credentials. A wedged
-    // channel future in any one leg degrades that leg to background
-    // completion while the other legs can still finish. [_bounded]
-    // swallows throws and timeouts.
-    // The session leg also invalidates and wipes both Patterns caches under
-    // their shared lock, irrespective of the outbox retention decision.
-    final sessionLeg = _startLeg(_sessionStore.clear, wipeLegTimeout);
+    final sessionLeg = _confirmSessionClear(generation);
     final cachesLeg = _startLeg(
       () => retainUnconfirmedLogEntries && _usesDefaultCaches
           ? _clearDefaultCaches(retainUnconfirmedLogEntries: true)
@@ -349,7 +361,8 @@ class AccountActions {
       cachesLegTimeout,
     );
     final settingsLeg = _startLeg(_settingsStore.clear, wipeLegTimeout);
-    await Future.wait([sessionLeg, cachesLeg, settingsLeg]);
+    await Future.wait([cachesLeg, settingsLeg]);
+    return sessionLeg;
   }
 
   /// Starts a wipe leg and bounds its await (see [_clearEverything]):
@@ -368,9 +381,9 @@ class AccountActions {
     return _bounded(future, bound);
   }
 
-  /// Native-parity logout. Always completes the local wipe (the server
-  /// revoke is best-effort, exactly as native). Returns true when the
-  /// server acknowledged the revoke.
+  /// Logout returns the best-effort server revoke acknowledgement after the
+  /// local wipe is confirmed. An incomplete local wipe throws
+  /// [LocalTeardownIncomplete].
   ///
   /// Single-flight (logout-sync fix): a second invocation while a
   /// run is in flight JOINS it — the same future is returned, so
@@ -390,6 +403,8 @@ class AccountActions {
   }
 
   Future<bool> _logoutInternal() async {
+    final generation = await _departingGeneration();
+    if (generation == null) throw const LocalTeardownIncomplete();
     // Native push-first parity: give unconfirmed log entries their
     // last chance to reach the server before the token is revoked.
     // Best-effort, exactly like the revoke — and time-bounded, so a
@@ -459,8 +474,11 @@ class AccountActions {
     } catch (_) {
       revoked = false;
     }
-    await _clearEverything(
-        retainUnconfirmedLogEntries: !flushed || !onboardingFlushed);
+    final cleared = await _clearEverything(
+      generation,
+      retainUnconfirmedLogEntries: !flushed || !onboardingFlushed,
+    );
+    if (!cleared) throw const LocalTeardownIncomplete();
     return revoked;
   }
 
@@ -529,14 +547,19 @@ class AccountActions {
     // the flush's recency/merge guards treat the stale payload
     // as superseded).
     unawaited(OnboardingSyncOutbox.instance.clear());
-    await logout();
+    try {
+      await logout();
+    } on LocalTeardownIncomplete {
+      return false;
+    }
     return true;
   }
 
-  /// Native-parity delete: server first. On success, wipe locally and
-  /// return true. On failure, change NOTHING locally and return false
-  /// (the caller shows native's error state).
+  /// Delete returns true after both server acknowledgement and confirmed
+  /// local teardown. False uses the caller's existing error state.
   Future<bool> deleteAccount() async {
+    final generation = await _departingGeneration();
+    if (generation == null) return false;
     var ok = false;
     try {
       ok = await _backend.deleteAccount();
@@ -547,7 +570,6 @@ class AccountActions {
     // Native restartOnboarding also revokes via /api/auth/logout
     // before deleting; after a successful delete the token is dead,
     // so a revoke attempt is skipped and the local wipe proceeds.
-    await _clearEverything();
-    return true;
+    return _clearEverything(generation);
   }
 }

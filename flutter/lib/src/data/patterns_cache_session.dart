@@ -14,8 +14,7 @@ import 'settings_store.dart';
 
 typedef PatternsCacheEpoch = ({int generation, String? owner});
 
-/// Shared write authority for both derived Patterns caches. Every epoch read,
-/// write check, and wipe uses the same lock in both Flutter engines.
+/// Shared session and persistence authority across Flutter engines.
 class PatternsCacheSession {
   static const _key = 'patterns_cache_session_v1';
   static const _storage = FlutterSecureStorage();
@@ -23,10 +22,32 @@ class PatternsCacheSession {
   @visibleForTesting
   static File? debugLockFile;
 
-  static Future<T> _locked<T>(Future<T> Function() action) async {
-    final file = debugLockFile ?? File(
-      '${(await getApplicationSupportDirectory()).path}/patterns_cache.lock',
-    );
+  @visibleForTesting
+  static File? debugCommitLockFile;
+
+  static Future<File> _lockFile(String name) async =>
+      File('${(await getApplicationSupportDirectory()).path}/$name');
+
+  static Future<T> _locked<T>(Future<T> Function() action) async =>
+      _withFileLock(
+        debugLockFile ?? await _lockFile('patterns_cache.lock'),
+        action,
+      );
+
+  // Keep storage mutations mutually exclusive even when the primary lock
+  // cannot be opened. Normal paths acquire the primary lock first. The
+  // fallback takes only this lock, and waits for writes already submitted to
+  // storage. The lock file carries no session data.
+  static Future<T> _commitLocked<T>(Future<T> Function() action) async =>
+      _withFileLock(
+        debugCommitLockFile ?? await _lockFile('patterns_cache_commit.lock'),
+        action,
+      );
+
+  static Future<T> _withFileLock<T>(
+    File file,
+    Future<T> Function() action,
+  ) async {
     if (Platform.isWindows) {
       final handle = await file.open(mode: FileMode.append);
       try {
@@ -59,22 +80,28 @@ class PatternsCacheSession {
     value: jsonEncode({'generation': epoch.generation, 'owner': epoch.owner}),
   );
 
+  static PatternsCacheEpoch? _patternsEpoch(PatternsCacheEpoch saved) {
+    final owner = saved.owner;
+    return owner == null || owner.isEmpty ? null : saved;
+  }
+
   static Future<PatternsCacheEpoch?> _current() async {
     final session = SessionStore();
     final token = await session.readToken();
     if (token == null || token.trim().isEmpty) return null;
     final saved = await _load();
-    if (saved != null) {
-      final owner = saved.owner;
-      return owner == null || owner.isEmpty ? null : saved;
-    }
+    if (saved != null) return _patternsEpoch(saved);
 
     // Adopt credentials from installations that predate the session marker.
-    final owner = _normalize(await session.readEmail());
-    if (owner == null) return null;
-    final initial = (generation: 0, owner: owner);
-    await _save(initial);
-    return initial;
+    return _commitLocked(() async {
+      final current = await _load();
+      if (current != null) return _patternsEpoch(current);
+      final owner = _normalize(await session.readEmail());
+      if (owner == null) return null;
+      final initial = (generation: 0, owner: owner);
+      await _save(initial);
+      return initial;
+    });
   }
 
   static Future<PatternsCacheEpoch?> capture() => _locked(_current);
@@ -82,51 +109,74 @@ class PatternsCacheSession {
   static Future<T?> read<T>(Future<T> Function(PatternsCacheEpoch) action) =>
       _locked(() async {
         final epoch = await _current();
-        return epoch == null ? null : action(epoch);
+        if (epoch == null) return null;
+        return _commitLocked(
+          () async => await _load() == epoch ? action(epoch) : null,
+        );
       });
 
   static Future<bool> runIfCurrent(
     PatternsCacheEpoch epoch,
-    Future<void> Function() action,
-  ) => _locked(() async {
+    Future<void> Function() action, {
+    Future<void> Function()? prepare,
+  }) => _locked(() async {
     if (await _current() != epoch) return false;
-    await action();
-    return true;
+    if (prepare != null) await prepare();
+    return _commitLocked(() async {
+      if (await _load() != epoch) return false;
+      await action();
+      return true;
+    });
   });
 
   /// Serialize credential reads and rotation with interactive sign-in and
   /// invalidation. A missing marker is the initial legacy generation.
   static Future<T> withAuthGeneration<T>(Future<T> Function(int?) action) =>
-      _locked(() async {
-        final saved = await _load();
-        if (saved == null) return action(0);
-        return action(saved.owner == null ? null : saved.generation);
-      });
+      _locked(() async => action(await _authGeneration()));
+
+  static Future<int?> _authGeneration() async {
+    final saved = await _load();
+    if (saved == null) return 0;
+    return saved.owner == null ? null : saved.generation;
+  }
+
+  /// Called under the primary lock, after checking the presented credentials.
+  static Future<bool> persistAuthIfCurrent(
+    int generation,
+    Future<void> Function() write,
+  ) => _commitLocked(() async {
+    if (await _authGeneration() != generation) return false;
+    await write();
+    return true;
+  });
 
   /// The owner becomes active only after its credentials have been written.
   /// A tombstone survives a partial write, so a claim cannot adopt mixed keys.
   static Future<void> signIn(String email, Future<void> Function() saveAuth) =>
-      _locked(() async {
-        final saved = await _load();
-        final previous = saved == null
-            ? _normalize(await SessionStore().readEmail())
-            : saved.owner;
-        // Some social sign-ins can omit email. Keep auth usable in that
-        // generation while withholding Patterns authority.
-        final owner = _normalize(email) ?? '';
-        final generation = (saved?.generation ?? 0) + 1;
-        await _save((generation: generation, owner: null));
-        if (previous != owner) await _wipe();
-        await saveAuth();
-        await _save((generation: generation, owner: owner));
-      });
+      _locked(
+        () => _commitLocked(() async {
+          final saved = await _load();
+          final previous = saved == null
+              ? _normalize(await SessionStore().readEmail())
+              : saved.owner;
+          // Some social sign-ins can omit email. Keep auth usable in that
+          // generation while withholding Patterns authority.
+          final owner = _normalize(email) ?? '';
+          final departing = saved?.generation ?? 0;
+          // Allocate the new generation only when its credentials are ready.
+          await _save((generation: departing, owner: null));
+          if (previous != owner) await _wipe();
+          await saveAuth();
+          await _save((generation: departing + 1, owner: owner));
+        }),
+      );
 
   /// Called by register, login, and restored-session owner claims.
   static Future<void> claim(String? email) async {
     try {
-      await _locked(() async {
+      await read((epoch) async {
         final owner = _normalize(email);
-        if (owner == null || owner != (await _current())?.owner) return;
+        if (owner == null || owner != epoch.owner) return;
         await PatternSurfaceStore.instance.clearIfOwnerMismatch(owner);
         await CorrelationInsightStore.instance.clearIfOwnerMismatch(owner);
       });
@@ -135,57 +185,65 @@ class PatternsCacheSession {
     }
   }
 
+  /// Capture the departing generation before waiting for the primary lock or
+  /// the server. Legacy sessions start at generation zero.
+  static Future<int> teardownGeneration() async =>
+      (await _load())?.generation ?? 0;
+
   /// Conditional expiry can clear only the generation and refresh token
   /// whose rejection the server reported.
   static Future<bool> end(
-    Future<void> Function() clearAuth, {
+    Iterable<Future<void> Function()> clearAuth, {
     int? expectedGeneration,
     Future<bool> Function()? isRejectedPair,
   }) async {
-    Future<bool> invalidateAndWipe() async {
-      var shouldClear = isRejectedPair == null;
-      try {
+    try {
+      final departing = expectedGeneration ?? await teardownGeneration();
+      Future<bool> invalidateAndWipe() => _commitLocked(() async {
         final saved = await _load();
-        final generation = saved?.generation ?? 0;
+        if ((saved?.generation ?? 0) != departing) return false;
         if (isRejectedPair != null &&
-            (generation != expectedGeneration ||
-                (saved != null && saved.owner == null) ||
+            ((saved != null && saved.owner == null) ||
                 !await isRejectedPair())) {
           return false;
         }
-        shouldClear = true;
-        await _save((generation: generation + 1, owner: null));
-      } catch (error) {
-        _reportWipeFailure(error);
-      }
-      if (!shouldClear) return false;
-      try {
-        await Future.wait([_wipe(), clearAuth()]);
-      } catch (error) {
-        _reportWipeFailure(error);
-      }
-      return true;
-    }
 
-    var started = false;
-    try {
-      return await _locked(() {
-        started = true;
-        return invalidateAndWipe();
+        // Tombstone this generation in place. A retry can finish its cleanup,
+        // while the next activation always allocates a higher generation.
+        final tombstone = (generation: departing, owner: null);
+        if (saved != tombstone) await _save(tombstone);
+        final deletes = [...clearAuth, ..._cacheDeletes.values];
+        await Future.wait(deletes.map((delete) async {
+          if (await _load() != tombstone) {
+            throw StateError('Session tombstone changed before cleanup');
+          }
+          await delete();
+        }));
+        for (final key in _cacheDeletes.keys) {
+          if (await _storage.containsKey(key: key)) {
+            throw StateError('Account data remains after session cleanup');
+          }
+        }
+        return true;
       });
+
+      var started = false;
+      try {
+        return await _locked(() {
+          started = true;
+          return invalidateAndWipe();
+        });
+      } catch (_) {
+        // Explicit teardown can use the commit lock alone after a primary
+        // setup failure. Expiry still requires the primary lock and token check.
+        if (started || isRejectedPair != null) rethrow;
+        return await invalidateAndWipe();
+      }
     } catch (error) {
-      _reportWipeFailure(error);
-      // Explicit teardown must invalidate and clear storage even when the
-      // lock cannot be opened. Conditional expiry needs the lock to identify
-      // the rejected pair and must never fall back to an unlocked clear.
-      if (!started && isRejectedPair == null) return invalidateAndWipe();
+      debugPrint('Patterns cache session wipe failed: ${error.runtimeType}');
+      forget();
       return false;
     }
-  }
-
-  static void _reportWipeFailure(Object error) {
-    debugPrint('Patterns cache session wipe failed: ${error.runtimeType}');
-    forget();
   }
 
   static void forget() {
@@ -193,12 +251,17 @@ class PatternsCacheSession {
     CorrelationInsightStore.instance.forgetSession();
   }
 
-  static Future<void> _wipe() => Future.wait([
-    PatternSurfaceStore.instance.deleteForSession(),
-    CorrelationInsightStore.instance.deleteForSession(),
-    // Clear the departing session's intake target history too.
-    _storage.delete(key: SettingsStore.intakeTargetsKey),
-  ]);
+  static final _cacheDeletes = <String, Future<void> Function()>{
+    PatternSurfaceStore.storageKey:
+        PatternSurfaceStore.instance.deleteForSession,
+    CorrelationInsightStore.storageKey:
+        CorrelationInsightStore.instance.deleteForSession,
+    SettingsStore.intakeTargetsKey:
+        () => _storage.delete(key: SettingsStore.intakeTargetsKey),
+  };
+
+  static Future<void> _wipe() =>
+      Future.wait(_cacheDeletes.values.map((delete) => delete()));
 }
 
 // Dart File.lock uses process-owned fcntl locks on Android/Linux. flock

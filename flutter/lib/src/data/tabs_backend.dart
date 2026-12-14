@@ -561,11 +561,11 @@ class TabsBackend {
               await _sessionStore.readRefreshToken() != refreshToken) {
             return false;
           }
-          await _sessionStore.saveRotatedTokens(
+          return _sessionStore.saveRotatedTokensIfCurrent(
+            generation: session.generation,
             token: result.token,
             refreshToken: result.refreshToken,
           );
-          return true;
         }).timeout(refreshStorageTimeout);
         if (saved) return const _RefreshSucceeded();
       } else if (result is RefreshDefinitiveFailure) {

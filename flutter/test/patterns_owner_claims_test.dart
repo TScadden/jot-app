@@ -47,11 +47,12 @@ void main() {
     final expiry = _callbackBody(backend, '_definitiveFailure');
     final session = _source('lib/src/data/session_store.dart');
     expect(expiry, matches(r'await _sessionStore\.clearIfRejected\(generation, refreshToken\)[\s\S]*callback\(\);'));
-    expect(_callbackBody(session, 'clear'), contains('await PatternsCacheSession.end(_clearAuthKeys);'));
-    expect(session, matches(r'clearIfRejected[\s\S]*PatternsCacheSession\.end\('));
+    expect(session, matches(r'Future<bool> clear\([^)]*\)\s*=>\s*PatternsCacheSession\.end\('));
+    expect(session, matches(r'clearIfRejected[\s\S]*PatternsCacheSession\.end\([\s\S]*isRejectedPair:.*readRefreshToken\(\) == refreshToken'));
     for (final store in _stores) {
-      expect(cacheSession, contains('$store.instance.deleteForSession()'));
+      expect(cacheSession, contains('$store.instance.deleteForSession,'));
     }
+    expect(cacheSession, contains('...clearAuth, ..._cacheDeletes'));
     expect(body, contains('PatternsCacheSession.forget();'));
   });
 }

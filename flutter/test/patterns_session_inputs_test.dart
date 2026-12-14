@@ -171,8 +171,10 @@ void main() {
   setUp(() async {
     final directory = await Directory.systemTemp.createTemp('patterns-inputs-');
     PatternsCacheSession.debugLockFile = File('${directory.path}/cache.lock');
+    PatternsCacheSession.debugCommitLockFile = File('${directory.path}/commit.lock');
     addTearDown(() async {
       PatternsCacheSession.debugLockFile = null;
+      PatternsCacheSession.debugCommitLockFile = null;
       await directory.delete(recursive: true);
     });
     FlutterSecureStorage.setMockInitialValues({});

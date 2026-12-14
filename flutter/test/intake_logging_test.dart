@@ -200,8 +200,12 @@ void main() {
     PatternsCacheSession.debugLockFile = Platform.isWindows
         ? _WidgetLockFile()
         : File('${directory.path}/cache.lock');
+    PatternsCacheSession.debugCommitLockFile = Platform.isWindows
+        ? _WidgetLockFile()
+        : File('${directory.path}/commit.lock');
     addTearDown(() async {
       PatternsCacheSession.debugLockFile = null;
+      PatternsCacheSession.debugCommitLockFile = null;
       await directory.delete(recursive: true);
     });
     await SessionStore().saveSession(

@@ -50,8 +50,8 @@ class SessionStore {
     userId: userId,
   );
 
-  /// The callback reads or mutates credentials while the generation is
-  /// stable across isolates. A null generation marks an inactive session.
+  /// Read credentials under the primary session lock. A null generation
+  /// marks an inactive session. Rotation rechecks the marker before writing.
   Future<T> withCredentials<T>(Future<T> Function(int?) action) =>
       PatternsCacheSession.withAuthGeneration(action);
 
@@ -62,7 +62,7 @@ class SessionStore {
     bool? emailVerified,
     String? userId,
   }) => PatternsCacheSession.signIn(email, () async {
-    await saveRotatedTokens(token: token, refreshToken: refreshToken);
+    await _writeTokens(token: token, refreshToken: refreshToken);
     await _storage.write(key: _emailKey, value: email);
     // VC 100134 — the verified flag is written LAST, after the
     // email, and only when the caller carries one: it is a
@@ -90,10 +90,16 @@ class SessionStore {
   /// VC 100134 — persist ONLY the verified flag (post-verify
   /// success). Touches nothing else in the session.
   Future<void> saveEmailVerified(bool verified) async {
-    await _storage.write(
-      key: _emailVerifiedKey,
-      value: verified ? 'true' : 'false',
-    );
+    await withCredentials((generation) async {
+      if (generation == null) return;
+      await PatternsCacheSession.persistAuthIfCurrent(
+        generation,
+        () => _storage.write(
+          key: _emailVerifiedKey,
+          value: verified ? 'true' : 'false',
+        ),
+      );
+    });
   }
 
   /// VC 100134 — the stored verified flag, or null when absent or
@@ -105,10 +111,19 @@ class SessionStore {
     return null;
   }
 
-  /// Write the refresh token first. If the process dies between writes
-  /// during rotation, the resulting stale access token can 401 and recover
-  /// using the new refresh token. Call under the session lock.
-  Future<void> saveRotatedTokens({
+  /// Call under the session lock after checking the presented token.
+  Future<bool> saveRotatedTokensIfCurrent({
+    required int generation,
+    required String token,
+    required String refreshToken,
+  }) => PatternsCacheSession.persistAuthIfCurrent(
+    generation,
+    () => _writeTokens(token: token, refreshToken: refreshToken),
+  );
+
+  /// Write the refresh token first so a failed access-token write can recover
+  /// on the next 401 with the new refresh token.
+  Future<void> _writeTokens({
     required String token,
     required String refreshToken,
   }) async {
@@ -128,36 +143,33 @@ class SessionStore {
   /// install that predates this key, until its next sign-in).
   Future<String?> readUserId() => _storage.read(key: _userIdKey);
 
-  Future<void> clear() async {
-    await PatternsCacheSession.end(_clearAuthKeys);
-  }
+  Future<int> teardownGeneration() => PatternsCacheSession.teardownGeneration();
+
+  Future<bool> clear({int? expectedGeneration}) => PatternsCacheSession.end(
+    _authDeletes,
+    expectedGeneration: expectedGeneration,
+  );
 
   Future<bool> clearIfRejected(int generation, String refreshToken) =>
       PatternsCacheSession.end(
-        _clearAuthKeys,
+        _authDeletes,
         expectedGeneration: generation,
         isRejectedPair: () async => await readRefreshToken() == refreshToken,
       );
 
-  Future<void> _clearAuthKeys() async {
-    // Each delete isolated (R29b): one failing storage delete must
-    // not leave the other session values behind, and must not throw
-    // into the logout/delete wipe and skip the cache clears that
-    // follow it.
-    try {
-      await _storage.delete(key: _tokenKey);
-    } catch (_) {}
-    try {
-      await _storage.delete(key: _refreshTokenKey);
-    } catch (_) {}
-    try {
-      await _storage.delete(key: _emailKey);
-    } catch (_) {}
-    try {
-      await _storage.delete(key: _emailVerifiedKey);
-    } catch (_) {}
-    try {
-      await _storage.delete(key: _userIdKey);
-    } catch (_) {}
-  }
+  Iterable<Future<void> Function()> get _authDeletes => [
+    for (final key in const [
+      _tokenKey,
+      _refreshTokenKey,
+      _emailKey,
+      _emailVerifiedKey,
+      _userIdKey,
+    ])
+      () async {
+        await _storage.delete(key: key);
+        if (await _storage.containsKey(key: key)) {
+          throw StateError('Credential remains after session cleanup');
+        }
+      },
+  ];
 }

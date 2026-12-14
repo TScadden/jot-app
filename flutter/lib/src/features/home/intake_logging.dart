@@ -852,11 +852,6 @@ class IntakeSettings {
       final snapshot = await store.getIntakeTargetsJsonOrThrow();
       var versions = _appendVersion(snapshot, epoch, version);
       final saved = await PatternsCacheSession.runIfCurrent(epoch, () async {
-        // Merge any intervening save from the same session under the lock.
-        final latest = await store.getIntakeTargetsJsonOrThrow();
-        if (latest != snapshot) {
-          versions = _appendVersion(latest, epoch, version);
-        }
         await store.setIntakeTargetsJson(
           jsonEncode({
             'owner': epoch.owner,
@@ -864,6 +859,13 @@ class IntakeSettings {
             'versions': [for (final target in versions) target.toJson()],
           }),
         );
+      }, prepare: () async {
+        // Merge any intervening save from the same session under the primary
+        // lock, before rechecking the marker and beginning persistence.
+        final latest = await store.getIntakeTargetsJsonOrThrow();
+        if (latest != snapshot) {
+          versions = _appendVersion(latest, epoch, version);
+        }
       });
       return saved ? versions : const [];
     } catch (_) {

@@ -108,7 +108,7 @@ class FakeSettingsBackend extends TabsBackend {
 /// failure in the middle of the account wipe (R29b fault isolation).
 class ThrowingSessionStore extends FakeSessionStore {
   @override
-  Future<void> clear() async {
+  Future<bool> clear({int? expectedGeneration}) async {
     throw StateError('secure storage unavailable');
   }
 }
@@ -908,8 +908,7 @@ void main() {
         sessionStore: session,
         settingsStore: fakeStore(storeMap),
       );
-      final revoked = await actions.logout();
-      expect(revoked, isTrue);
+      await expectLater(actions.logout(), throwsA(isA<LocalTeardownIncomplete>()));
       expectRealCachesEmpty();
       expect(storeMap, isEmpty);
     });
@@ -1289,7 +1288,7 @@ void main() {
     });
 
     testWidgets(
-        'logout dialog: session clear throws → onLogout still fires, caches cleared',
+        'logout dialog allows retry when the session clear throws',
         (tester) async {
       // R29b: a storage throw during the wipe must not wedge the
       // logout dialog in its logging-out state or skip the rest of
@@ -1318,7 +1317,11 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('confirm_logout')));
       await tester.pumpAndSettle();
-      expect(loggedOut, isTrue);
+      expect(loggedOut, isFalse);
+      final confirm = tester.widget<TextButton>(
+        find.byKey(const ValueKey('confirm_logout')),
+      );
+      expect(confirm.onPressed, isNotNull);
       expectRealCachesEmpty();
     });
 
