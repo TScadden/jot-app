@@ -128,9 +128,17 @@ Future<void> _bootstrap() async {
   // start can never seed one account's rows into another's session.
   // The login-success hook enforces the same check again. Never
   // throws; an unreadable session just warms unbound.
-  ({String? email})? bootstrapSession;
+  ({String? email, String? userId})? bootstrapSession;
   try {
-    bootstrapSession = (email: await SessionStore().readEmail());
+    final sessionStore = SessionStore();
+    final email = await sessionStore.readEmail();
+    String? userId;
+    try {
+      userId = await sessionStore.readUserId();
+    } catch (_) {
+      // Fail-soft: an unreadable account ID must not discard a readable email.
+    }
+    bootstrapSession = (email: email, userId: userId);
   } catch (e, st) {
     // C7 allowlisted call site (CRASH_REPORTING_CALLSITES.md #1):
     // type + static message only — the store error can embed the
@@ -215,8 +223,11 @@ Future<void> _bootstrap() async {
         // profile payload is seeded into CosmeticsService BEFORE the
         // first frame, so a cold start paints the real look instead
         // of the defaults while the profile pull is still in flight.
-        // Local read only, zero network; never throws.
-        CosmeticsService.instance.hydrateFromDisk(currentEmail: sessionEmail),
+        // Local read first, never throws; a foreign-blob wipe may queue a recovery refresh.
+        CosmeticsService.instance.hydrateFromDisk(
+          currentEmail: sessionEmail,
+          currentAccountId: bootstrapSession?.userId,
+        ),
       ]);
       LaunchTrace.instance.mark(LaunchTrace.cachesWarmed);
     },
@@ -330,7 +341,13 @@ Future<void> _bootstrap() async {
   DailyScoreRefreshOwner.instance.onRefreshed = () {
     unawaited(WearCompanionSync.instance.pushToday());
   };
-  runApp(TabsLabApp(bootstrapSession: bootstrapSession));
+  runApp(
+    TabsLabApp(
+      bootstrapSession: bootstrapSession == null
+          ? null
+          : (email: bootstrapSession.email),
+    ),
+  );
   LaunchTrace.instance.mark(LaunchTrace.runAppCalled);
   unawaited(WearCompanionSync.instance.pushToday());
   WidgetsBinding.instance.addPostFrameCallback((_) {
