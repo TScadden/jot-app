@@ -8,7 +8,17 @@ import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/energy_battery.dart';
 import 'package:tabs_lab/src/data/energy_battery_features.dart';
 import 'package:tabs_lab/src/data/energy_battery_store.dart';
+import 'package:tabs_lab/src/data/hc_coverage.dart' show kHcCoverageTypes;
+import 'package:tabs_lab/src/data/hc_coverage_store.dart' show HcCoverageStore;
+import 'package:tabs_lab/src/data/health_connect_service.dart'
+    show HcReadOutcome, HealthConnectService, HrWindowLedger;
 import 'package:tabs_lab/src/data/health_data.dart' show HrSample;
+import 'package:tabs_lab/src/data/health_history_store.dart'
+    show DailyBiometrics, HealthHistoryStore;
+import 'package:tabs_lab/src/data/health_history_sync.dart'
+    show HealthHistorySync;
+import 'package:tabs_lab/src/data/heart_day_series_store.dart'
+    show HeartDaySeriesStore;
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/settings/account_actions.dart';
 
@@ -166,6 +176,178 @@ Map<String, dynamic> _blob(Map<String, String> disk) =>
 
 Future<List<HrSample>> _unexpectedSamples(String date) async =>
     throw StateError('Closed day $date requested raw HR');
+
+class _CaptureHc extends HealthConnectService {
+  _CaptureHc({this.samplesByDate = const {}});
+
+  final Map<String, List<HrSample>> samplesByDate;
+
+  @override
+  Future<List<({String date, int bpm})>> readRestingHrHistory(int days) async =>
+      const [];
+
+  @override
+  Future<List<({String date, int mins, int deep})>> readSleepHistory(
+    int days,
+  ) async => const [];
+
+  @override
+  Future<List<({String date, int kcal})>> readCaloriesHistory(int days) async =>
+      const [];
+
+  @override
+  Future<List<({String date, int count})>> readSpikeCounts(int days) async =>
+      const [];
+
+  @override
+  Future<List<({int t, double ms, int tier})>> readHrvSamples(int days) async =>
+      const [];
+
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrDayChunked({
+    required DateTime day,
+    void Function(List<HrSample> accumulated, HrWindowLedger ledger)?
+    onProgress,
+    Duration windowTimeout = HealthConnectService.chunkedWindowTimeout,
+    Duration budget = HealthConnectService.chunkedDayBudget,
+    DateTime Function()? clock,
+    int? fromMs,
+    int? untilMs,
+    bool runToCompletion = false,
+  }) async {
+    final dateStr = batteryDateKey(DateTime.utc(day.year, day.month, day.day));
+    return HcReadOutcome(value: samplesByDate[dateStr] ?? const []);
+  }
+}
+
+Future<EnergyBatteryStore> _seedCalibratedStore({
+  required Map<String, String> disk,
+  required double initialB0,
+  required String setOnDate,
+  required double recentEuSpent,
+  required BatteryDaySummary yesterday,
+}) async {
+  final store = await _openStore(disk);
+  final stamp = store.ownerStamp;
+  final setOn = batteryCalendarDate(setOnDate);
+  // Seed 7 valid calibration days before setOnDate so initial B0 = initialB0.
+  for (var i = 1; i <= CALIBRATION_VALID_DAYS; i++) {
+    final date = batteryDateKey(setOn.subtract(Duration(days: i)));
+    await store.finalizeDay(
+      _summary(
+        date: date,
+        euSpent: initialB0,
+        remaining: 25,
+        crash: false,
+        calibrationValid: true,
+      ),
+      stamp: stamp,
+    );
+  }
+  await store.updateCalibration(asOfDate: setOnDate, stamp: stamp);
+  expect(store.calibration?.b0, initialB0);
+
+  // Seed recent valid days between setOnDate and yesterday so the trailing
+  // 28-day median pulls refinement toward recentEuSpent.
+  final yDate = batteryCalendarDate(yesterday.date);
+  for (
+    var d = setOn;
+    d.isBefore(yDate);
+    d = d.add(const Duration(days: 1))
+  ) {
+    final date = batteryDateKey(d);
+    await store.finalizeDay(
+      _summary(
+        date: date,
+        euSpent: recentEuSpent,
+        remaining: 25,
+        crash: false,
+        calibrationValid: true,
+      ),
+      stamp: stamp,
+    );
+  }
+  await store.finalizeDay(yesterday, stamp: stamp);
+  return store;
+}
+
+Future<HealthHistorySync> _buildCaptureSync({
+  required EnergyBatteryStore batteryStore,
+  required DateTime now,
+  required DailyBiometrics todayBiometrics,
+  Map<String, List<HrSample>> samplesByDate = const {},
+}) async {
+  final historyDisk = <String, String>{};
+  final historyStore = HealthHistoryStore.testInstance();
+  historyStore.debugSetStore(
+    read: (k) async => historyDisk[k],
+    write: (k, v) async => historyDisk[k] = v,
+    delete: (k) async => historyDisk.remove(k),
+  );
+  await historyStore.warmFromDisk(currentEmail: _owner);
+
+  // Seed 10 prior days of baseline biometrics so computeDailyScore has a
+  // valid RHR baseline (62 bpm) and HRV baseline (50 ms).
+  final todayDate = DateTime.utc(now.year, now.month, now.day);
+  final rows = <DailyBiometrics>[
+    for (var i = 10; i >= 1; i--)
+      DailyBiometrics(
+        date: batteryDateKey(todayDate.subtract(Duration(days: i))),
+        restingHrBpm: 62,
+        sleepMinutes: 480,
+        hrvRmssdMs: 50,
+      ),
+    todayBiometrics,
+  ];
+  await historyStore.mergeCaptureLeg(
+    rows,
+    stamp: historyStore.ownerStamp,
+    obtainedAtMs: now.millisecondsSinceEpoch,
+  );
+
+  // Mark all past days covered so the capture seam walks only today.
+  final coverageDisk = <String, String>{};
+  final coverageStore = HcCoverageStore.testInstance();
+  coverageStore.debugSetStore(
+    read: (k) async => coverageDisk[k],
+    write: (k, v) async => coverageDisk[k] = v,
+    delete: (k) async => coverageDisk.remove(k),
+  );
+  await coverageStore.warmFromDisk(currentEmail: _owner);
+  final pastDates = [
+    for (var i = 1; i <= 180; i++)
+      batteryDateKey(todayDate.subtract(Duration(days: i))),
+  ];
+  final coveredAtMs = now.add(const Duration(days: 2)).millisecondsSinceEpoch;
+  for (final type in kHcCoverageTypes) {
+    await coverageStore.markRead(
+      dates: pastDates,
+      type: type,
+      readAtMs: coveredAtMs,
+      now: now,
+    );
+  }
+
+  final seriesFiles = <String, String>{};
+  String? seriesIndex;
+  final seriesStore = HeartDaySeriesStore.testInstance();
+  seriesStore.debugSetIO(
+    readDay: (d) async => seriesFiles[d],
+    writeDay: (d, json) async => seriesFiles[d] = json,
+    deleteDay: (d) async => seriesFiles.remove(d),
+    readIndex: () async => seriesIndex,
+    writeIndex: (json) async => seriesIndex = json,
+  );
+
+  return HealthHistorySync.withDeps(
+    hc: _CaptureHc(samplesByDate: samplesByDate),
+    store: historyStore,
+    now: () => now,
+    coverageStore: coverageStore,
+    seriesStore: seriesStore,
+    batteryStore: batteryStore,
+  );
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -503,4 +685,315 @@ void main() {
       );
     }
   });
+
+  test(
+    'g3-1 crash yesterday with flat tier today blocks upward B0 refinement and records crash hold',
+    () async {
+      const yesterday = '2026-12-14';
+      const today = '2026-12-15';
+      final seeded = await _seedCalibratedStore(
+        disk: disk,
+        initialB0: 50.0,
+        setOnDate: '2026-12-08',
+        recentEuSpent: 80.0,
+        yesterday: BatteryDaySummary(
+          date: yesterday,
+          rhrBaselineUsed: 62,
+          tHigh: 92,
+          tPeak: 112,
+          b0InForce: 50,
+          startPercent: 75,
+          hold: BatteryHold.none,
+          scoreValue: 60,
+          legsPresent: 3,
+          startTimestampMs: _time(yesterday, 0),
+          euSpent: 80,
+          zoneMinutesRest: 400,
+          zoneMinutesSteady: 80,
+          zoneMinutesHigh: 0,
+          zoneMinutesPeak: 0,
+          endRemainingPercent: -5,
+          crashFlag: true,
+          calibrationValidFlag: true,
+          computedAtMs: _time(yesterday, 60),
+        ),
+      );
+
+      // Sleep 250m + baseline RHR 62 + HRV 42 -> score in 50..64 (tier 75, flat vs 75).
+      final sync = await _buildCaptureSync(
+        batteryStore: seeded,
+        now: DateTime(2026, 12, 15, 9),
+        todayBiometrics: const DailyBiometrics(
+          date: today,
+          restingHrBpm: 62,
+          sleepMinutes: 250,
+          hrvRmssdMs: 42,
+        ),
+        samplesByDate: {today: [_sample(today, 0, 80)]},
+      );
+
+      await sync.captureInBackground();
+
+      final todaySummary = seeded.peekDay(today)!;
+      expect(todaySummary.scoreValue, inInclusiveRange(50, 64));
+      expect(todaySummary.startPercent, 75);
+      expect(todaySummary.hold, BatteryHold.crash);
+      expect(seeded.calibration!.b0, 50.0);
+    },
+  );
+
+  test(
+    'g3-2 crash yesterday with cut tier today still blocks upward B0 refinement',
+    () async {
+      const yesterday = '2026-12-14';
+      const today = '2026-12-15';
+      final seeded = await _seedCalibratedStore(
+        disk: disk,
+        initialB0: 50.0,
+        setOnDate: '2026-12-08',
+        recentEuSpent: 80.0,
+        yesterday: BatteryDaySummary(
+          date: yesterday,
+          rhrBaselineUsed: 62,
+          tHigh: 92,
+          tPeak: 112,
+          b0InForce: 50,
+          startPercent: 90,
+          hold: BatteryHold.none,
+          scoreValue: 75,
+          legsPresent: 3,
+          startTimestampMs: _time(yesterday, 0),
+          euSpent: 80,
+          zoneMinutesRest: 400,
+          zoneMinutesSteady: 80,
+          zoneMinutesHigh: 0,
+          zoneMinutesPeak: 0,
+          endRemainingPercent: -5,
+          crashFlag: true,
+          calibrationValidFlag: true,
+          computedAtMs: _time(yesterday, 60),
+        ),
+      );
+
+      // Sleep 180m + baseline RHR 62 + HRV 36 -> score in 35..49 (tier 60, cut vs 90).
+      final sync = await _buildCaptureSync(
+        batteryStore: seeded,
+        now: DateTime(2026, 12, 15, 9),
+        todayBiometrics: const DailyBiometrics(
+          date: today,
+          restingHrBpm: 62,
+          sleepMinutes: 180,
+          hrvRmssdMs: 36,
+        ),
+        samplesByDate: {today: [_sample(today, 0, 80)]},
+      );
+
+      await sync.captureInBackground();
+
+      final todaySummary = seeded.peekDay(today)!;
+      expect(todaySummary.scoreValue, inInclusiveRange(35, 49));
+      expect(todaySummary.startPercent, 60);
+      expect(seeded.calibration!.b0, 50.0);
+    },
+  );
+
+  test(
+    'g3-4 day closing at exact zero persists crashFlag and applies crash hold next morning',
+    () async {
+      const yesterday = '2026-12-14';
+      const today = '2026-12-15';
+      final seeded = await _seedCalibratedStore(
+        disk: disk,
+        initialB0: 50.0,
+        setOnDate: '2026-12-08',
+        recentEuSpent: 80.0,
+        yesterday: BatteryDaySummary(
+          date: yesterday,
+          rhrBaselineUsed: 62,
+          tHigh: 92,
+          tPeak: 112,
+          b0InForce: 50,
+          startPercent: 75,
+          hold: BatteryHold.none,
+          scoreValue: 60,
+          legsPresent: 3,
+          startTimestampMs: _time(yesterday, 0),
+          euSpent: 0,
+          zoneMinutesRest: 0,
+          zoneMinutesSteady: 0,
+          zoneMinutesHigh: 0,
+          zoneMinutesPeak: 0,
+          endRemainingPercent: 75,
+          crashFlag: false,
+          calibrationValidFlag: false,
+          computedAtMs: _time(yesterday, 0),
+        ),
+      );
+
+      // 37 High min (92 bpm = 37 EU) + 2 Steady min (80 bpm = 0.5 EU) = 37.5 EU.
+      // 75 - 37.5 / 50 * 100 == 0.0 exactly.
+      final exactZeroSamples = <HrSample>[
+        for (var m = 0; m < 37; m++) _sample(yesterday, m, 92),
+        _sample(yesterday, 37, 80),
+        _sample(yesterday, 38, 80),
+      ];
+      await seeded.writeSamples(
+        daySeed: seeded.peekDay(yesterday)!,
+        samples: exactZeroSamples,
+        computedAtMs: _time(yesterday, 38),
+        stamp: seeded.ownerStamp,
+        samplesAreComplete: true,
+      );
+
+      final closedYesterday = (await seeded.readSummary(yesterday))!;
+      expect(closedYesterday.endRemainingPercent, 0.0);
+      expect(closedYesterday.crashFlag, isTrue);
+
+      // Next morning: high score (>= 80 -> tier 100) should be capped at 75
+      // with BatteryHold.crash and upward B0 refinement blocked.
+      final sync = await _buildCaptureSync(
+        batteryStore: seeded,
+        now: DateTime(2026, 12, 15, 9),
+        todayBiometrics: const DailyBiometrics(
+          date: today,
+          restingHrBpm: 62,
+          sleepMinutes: 480,
+          hrvRmssdMs: 65,
+        ),
+        samplesByDate: {today: [_sample(today, 0, 80)]},
+      );
+
+      await sync.captureInBackground();
+
+      final todaySummary = seeded.peekDay(today)!;
+      expect(todaySummary.scoreValue, greaterThanOrEqualTo(80));
+      expect(todaySummary.startPercent, 75);
+      expect(todaySummary.hold, BatteryHold.crash);
+      expect(seeded.calibration!.b0, 50.0);
+    },
+  );
+
+  test(
+    'g3-8 downward refinement on a crash morning moves B0 by no more than 5 percent',
+    () async {
+      const yesterday = '2026-12-14';
+      const today = '2026-12-15';
+      final seeded = await _seedCalibratedStore(
+        disk: disk,
+        initialB0: 80.0,
+        setOnDate: '2026-12-08',
+        recentEuSpent: 20.0,
+        yesterday: BatteryDaySummary(
+          date: yesterday,
+          rhrBaselineUsed: 62,
+          tHigh: 92,
+          tPeak: 112,
+          b0InForce: 80,
+          startPercent: 75,
+          hold: BatteryHold.none,
+          scoreValue: 60,
+          legsPresent: 3,
+          startTimestampMs: _time(yesterday, 0),
+          euSpent: 64,
+          zoneMinutesRest: 400,
+          zoneMinutesSteady: 80,
+          zoneMinutesHigh: 0,
+          zoneMinutesPeak: 0,
+          endRemainingPercent: -5,
+          crashFlag: true,
+          calibrationValidFlag: true,
+          computedAtMs: _time(yesterday, 60),
+        ),
+      );
+
+      // Flat tier (75 == 75) on a crash morning with downward refinement pressure
+      // (median 20 EU < current B0 80 EU -> capped at -5% = 76.0 EU).
+      final sync = await _buildCaptureSync(
+        batteryStore: seeded,
+        now: DateTime(2026, 12, 15, 9),
+        todayBiometrics: const DailyBiometrics(
+          date: today,
+          restingHrBpm: 62,
+          sleepMinutes: 250,
+          hrvRmssdMs: 42,
+        ),
+        samplesByDate: {today: [_sample(today, 0, 80)]},
+      );
+
+      await sync.captureInBackground();
+
+      final todaySummary = seeded.peekDay(today)!;
+      expect(todaySummary.scoreValue, inInclusiveRange(50, 64));
+      expect(todaySummary.hold, BatteryHold.crash);
+      expect(seeded.calibration!.b0, closeTo(76.0, 1e-9));
+    },
+  );
+
+  test(
+    'g4-4 initial calibration and learning count admit only trailing 28-day summaries',
+    () async {
+      const asOfDate = '2026-12-15';
+      final asOf = batteryCalendarDate(asOfDate);
+      final stamp = store.ownerStamp;
+
+      // 7 valid days dated 29 to 35 days ago (outside trailing 28 days).
+      for (var daysAgo = 29; daysAgo <= 35; daysAgo++) {
+        final date = batteryDateKey(asOf.subtract(Duration(days: daysAgo)));
+        await store.finalizeDay(
+          _summary(date: date, euSpent: 60, calibrationValid: true),
+          stamp: stamp,
+        );
+      }
+
+      // 6 valid days inside the trailing 28 days.
+      for (var daysAgo = 1; daysAgo <= 6; daysAgo++) {
+        final date = batteryDateKey(asOf.subtract(Duration(days: daysAgo)));
+        await store.finalizeDay(
+          _summary(date: date, euSpent: 40, calibrationValid: true),
+          stamp: stamp,
+        );
+      }
+
+      expect(store.validCalibrationDayCount(beforeDate: asOfDate), 6);
+
+      await store.updateCalibration(asOfDate: asOfDate, stamp: stamp);
+      expect(store.calibration, isNull);
+    },
+  );
+
+  test(
+    'g4-5 refinement candidate uses trailing 28-day summaries only (regression pin)',
+    () async {
+      const setOnDate = '2026-12-08';
+      const asOfDate = '2026-12-15';
+      final asOf = batteryCalendarDate(asOfDate);
+      final stamp = store.ownerStamp;
+
+      // Calibrate at 80.0 EU on 2026-12-08 using 7 valid days just before setOn.
+      final setOn = batteryCalendarDate(setOnDate);
+      for (var i = 1; i <= CALIBRATION_VALID_DAYS; i++) {
+        final date = batteryDateKey(setOn.subtract(Duration(days: i)));
+        await store.finalizeDay(
+          _summary(date: date, euSpent: 80.0, calibrationValid: true),
+          stamp: stamp,
+        );
+      }
+      await store.updateCalibration(asOfDate: setOnDate, stamp: stamp);
+      expect(store.calibration?.b0, 80.0);
+
+      // Seed 15 extreme days dated 29..43 days before asOfDate (outside 28-day window).
+      for (var daysAgo = 29; daysAgo <= 43; daysAgo++) {
+        final date = batteryDateKey(asOf.subtract(Duration(days: daysAgo)));
+        await store.finalizeDay(
+          _summary(date: date, euSpent: 180.0, calibrationValid: true),
+          stamp: stamp,
+        );
+      }
+
+      // Update calibration on 2026-12-15 (1 full week elapsed): only the 7
+      // in-window 80.0 EU days qualify, so B0 stays at 80.0.
+      await store.updateCalibration(asOfDate: asOfDate, stamp: stamp);
+      expect(store.calibration!.b0, 80.0);
+    },
+  );
 }

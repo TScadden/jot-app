@@ -315,4 +315,63 @@ void main() {
       }
     },
   );
+
+  test(
+    'g4-1 waking coverage clips pre-window intervals at the 07:00 boundary',
+    () {
+      final endingAtStart = _accrue([_sample(-5, 80), _sample(0, 80)]);
+      expect(endingAtStart.wakingCoverageMinutes, 0.0);
+
+      final crossingStart = _accrue([_sample(-2, 80), _sample(3, 80)]);
+      expect(crossingStart.wakingCoverageMinutes, 3.0);
+    },
+  );
+
+  test(
+    'g4-2 waking coverage clips evening intervals at 23:00 and excludes post-window',
+    () {
+      final beforeBoundary = _accrue([_sample(958, 80)]);
+      final crossingEnd = _accrue([_sample(958, 80), _sample(963, 80)]);
+      expect(
+        crossingEnd.wakingCoverageMinutes -
+            beforeBoundary.wakingCoverageMinutes,
+        2.0,
+      );
+      expect(crossingEnd.wakingCoverageMinutes, 3.0);
+
+      final afterEnd = _accrue([_sample(965, 80), _sample(970, 80)]);
+      expect(afterEnd.wakingCoverageMinutes, 0.0);
+    },
+  );
+
+  test(
+    'g4-3 480-minute calibration threshold applies to clipped waking coverage at both boundaries',
+    () {
+      // 06:55 -> 07:00 adds 5 pre-window minutes + 475 in-window minutes = 475 waking min.
+      final preWindowInflated = _accrue([
+        _sample(-5, 80),
+        _sample(0, 80),
+        ..._series(475, 80, startMinute: 1),
+      ]);
+      expect(preWindowInflated.wakingCoverageMinutes, 475.0);
+      expect(preWindowInflated.calibrationValid, isFalse);
+
+      // 06:58 -> 07:03 adds 3 in-window minutes + 477 in-window minutes = 480 waking min.
+      final exactMorningBoundary = _accrue([
+        _sample(-2, 80),
+        _sample(3, 80),
+        ..._series(477, 80, startMinute: 4),
+      ]);
+      expect(exactMorningBoundary.wakingCoverageMinutes, 480.0);
+      expect(exactMorningBoundary.calibrationValid, isTrue);
+
+      // 478 in-window minutes ending at 22:58 + 22:58 -> 23:03 (2 waking min) = 480 waking min.
+      final exactEveningBoundary = _accrue([
+        ..._series(478, 80, startMinute: 481),
+        _sample(963, 80),
+      ]);
+      expect(exactEveningBoundary.wakingCoverageMinutes, 480.0);
+      expect(exactEveningBoundary.calibrationValid, isTrue);
+    },
+  );
 }
