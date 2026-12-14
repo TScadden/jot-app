@@ -138,7 +138,7 @@ class BatteryBreakdownData {
     if (euSpent <= 0 && scoreValue != null && startPercent != null) {
       return "Your score of $scoreValue set today's start at $startPercent%.";
     }
-    if (remainingPercent <= 0) {
+    if (batteryIsOver(remainingPercent)) {
       return 'Over budget for today';
     }
     if (remainingPercent >= 70) {
@@ -182,7 +182,7 @@ class EnergyBatteryScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final isActive = data.isActive;
     final remaining = data.remainingPercent ?? 0.0;
-    final isOver = isActive && remaining <= 0;
+    final isOver = isActive && batteryIsOver(remaining);
     final bandColor = isActive
         ? EnergyBatteryColors.bandColorFor(remaining)
         : NotelColors.surfaceHigh;

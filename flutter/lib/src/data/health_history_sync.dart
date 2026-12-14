@@ -2410,7 +2410,9 @@ class HealthHistorySync {
       await batteryStore.updateCalibration(
         asOfDate: dateStr,
         stamp: batteryStamp,
-        crashHold: morning.hold == BatteryHold.crash,
+        crashHold:
+            morning.hold == BatteryHold.crash ||
+            batteryStore.previousDayCrashed(dateStr),
       );
       if (!_store.stampIsCurrent(historyStamp) ||
           !batteryStore.stampIsCurrent(batteryStamp)) {
@@ -2529,7 +2531,9 @@ class HealthHistorySync {
         await batteryStore.updateCalibration(
           asOfDate: todayStr,
           stamp: batteryStamp,
-          crashHold: todayMorning.hold == BatteryHold.crash,
+          crashHold:
+              todayMorning.hold == BatteryHold.crash ||
+              batteryStore.previousDayCrashed(todayStr),
         );
       }
     } catch (_) {
