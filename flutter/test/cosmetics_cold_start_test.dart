@@ -98,7 +98,7 @@ String _blob({
   required Map<String, dynamic> cosmetics,
 }) => jsonEncode({
   'ownerEmail': owner,
-  if (ownerAccountId != null) 'ownerAccountId': ownerAccountId,
+  'ownerAccountId': ?ownerAccountId,
   'source': CosmeticsService.hydrationSourceTag,
   'cosmetics': cosmetics,
 });
