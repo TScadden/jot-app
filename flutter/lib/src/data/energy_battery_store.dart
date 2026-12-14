@@ -405,6 +405,11 @@ class EnergyBatteryStore {
       )
       .length;
 
+  /// Returns live (not yet finalized) dates strictly earlier than [today],
+  /// sorted ascending.
+  List<String> unfinalizedPastDates(String today) =>
+      _live.keys.where((date) => date.compareTo(today) < 0).toList()..sort();
+
   BatteryCalibrationState? get calibration => _calibration;
 
   Future<BatteryFeatureDay?> readFeatureDay(String date) async =>
@@ -460,6 +465,26 @@ class EnergyBatteryStore {
     _days[date] = summary;
     _features[date] = feature;
   });
+
+  /// Capture-seam write entry point accepting engine-typed [BatteryHrSample]s.
+  Future<void> writeBatterySamples({
+    required BatteryDaySummary daySeed,
+    required List<BatteryHrSample> samples,
+    required int computedAtMs,
+    required EnergyBatteryStoreStamp stamp,
+    bool samplesAreComplete = false,
+    int? spikeCount,
+  }) => writeSamples(
+    daySeed: daySeed,
+    samples: [
+      for (final sample in samples)
+        HrSample(timeMs: sample.timeMs, bpm: sample.bpm),
+    ],
+    computedAtMs: computedAtMs,
+    stamp: stamp,
+    samplesAreComplete: samplesAreComplete,
+    spikeCount: spikeCount,
+  );
 
   /// Ingests a delta, or replaces the retained series with an authoritative
   /// snapshot. A summary-only import requires a full series on its first repair.

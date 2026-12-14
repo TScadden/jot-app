@@ -6,6 +6,10 @@ import 'package:tabs_lab/src/data/crash_reporting.dart';
 import 'package:tabs_lab/src/data/daily_score.dart';
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
 import 'package:tabs_lab/src/data/daily_biometrics_sync.dart';
+import 'package:tabs_lab/src/data/energy_battery.dart'
+    show BatteryHold, BatteryHrSample;
+import 'package:tabs_lab/src/data/energy_battery_store.dart'
+    show BatteryDaySummary, EnergyBatteryStore;
 import 'package:tabs_lab/src/data/health_data.dart'
     show HrSample, HrSpikeEvent, computeDailyHrSpikeSummary;
 import 'package:tabs_lab/src/data/hc_availability.dart';
@@ -258,6 +262,7 @@ class HealthHistorySync {
         _coverage = HcCoverageStore.instance,
         _seriesStore = HeartDaySeriesStore.instance,
         _detailStore = HeartDayDetailStore.instance,
+        _batteryStore = EnergyBatteryStore.instance,
         _readTimeout = HealthConnectService.readTimeout;
 
   /// Injectable for tests / WS2 wiring. [readTimeoutOverride]
@@ -286,6 +291,7 @@ class HealthHistorySync {
     HcCoverageStore? coverageStore,
     HeartDaySeriesStore? seriesStore,
     HeartDayDetailStore? detailStore,
+    EnergyBatteryStore? batteryStore,
   }) =>
       HealthHistorySync._(
           hc ?? HealthConnectService(),
@@ -297,7 +303,8 @@ class HealthHistorySync {
           workoutSync,
           coverageStore ?? HcCoverageStore.instance,
           seriesStore ?? HeartDaySeriesStore.instance,
-          detailStore);
+          detailStore,
+          batteryStore);
 
   HealthHistorySync._(
       this._hc,
@@ -309,7 +316,8 @@ class HealthHistorySync {
       this._workoutSync,
       this._coverage,
       this._seriesStore,
-      this._detailStore);
+      this._detailStore,
+      this._batteryStore);
 
   HealthConnectService _hc;
   HealthHistoryStore _store;
@@ -335,6 +343,11 @@ class HealthHistorySync {
   /// test constructions that leave it null run no backfill —
   /// the workout-leg pattern.
   final HeartDayDetailStore? _detailStore;
+
+  /// Energy Battery v1 — on-phone battery store updated on the capture write
+  /// path as each heart day's HR samples land. Injectable like [_detailStore];
+  /// [instance] passes [EnergyBatteryStore.instance].
+  final EnergyBatteryStore? _batteryStore;
 
   /// The Daily Score server-sync hook handed to the post-capture
   /// engine run (see the factory doc). Null = sync off.
@@ -1745,7 +1758,21 @@ class HealthHistorySync {
               ownerEmail: historyOwner,
             );
           } catch (_) {}
+          // Energy Battery v1 capture seam: update the battery store on the
+          // write path only as each heart day's samples land.
+          await _updateBatteryForDay(
+            dateStr: dateStr,
+            todayStr: todayStr,
+            samples: dayOutcome.value,
+            nowMs: nowMs,
+            historyStamp: stamp,
+            spikeCount: summary?.spikeCount,
+          );
         }
+        await _finalizePendingBatteryDays(
+          todayStr: todayStr,
+          historyStamp: stamp,
+        );
       }
       final String? spikeSummaryErrorCode =
           spikeSummaryDaysFailed > 0 && spikeSummaryDaysClean == 0
@@ -2076,6 +2103,169 @@ class HealthHistorySync {
     }
   }
 
+  /// Energy Battery v1 capture seam: converts app [HrSample]s to engine
+  /// [BatteryHrSample]s and updates [EnergyBatteryStore] through its write
+  /// path only. Today accrues incrementally; past days finalize once and
+  /// accept late batches through the same write path.
+  Future<void> _updateBatteryForDay({
+    required String dateStr,
+    required String todayStr,
+    required List<HrSample> samples,
+    required int nowMs,
+    required HealthHistoryStoreStamp historyStamp,
+    int? spikeCount,
+  }) async {
+    final batteryStore = _batteryStore;
+    if (batteryStore == null) return;
+    final owner = _store.ownerEmail;
+    if (owner == null || !_store.stampIsCurrent(historyStamp)) return;
+    try {
+      if (!batteryStore.isLoaded || batteryStore.ownerEmail != owner) {
+        await batteryStore.warmFromDisk(currentEmail: owner);
+      }
+      final batteryStamp = batteryStore.ownerStamp;
+      if (!_store.stampIsCurrent(historyStamp) || batteryStamp.email != owner) {
+        return;
+      }
+
+      final scoreInputs = await batteryStore.readScoreInputs(
+        dateStr,
+        history: _store,
+      );
+      if (scoreInputs == null ||
+          !_store.stampIsCurrent(historyStamp) ||
+          !batteryStore.stampIsCurrent(batteryStamp)) {
+        return;
+      }
+
+      final morning = batteryStore.morningStartFor(dateStr, scoreInputs);
+      await batteryStore.updateCalibration(
+        asOfDate: dateStr,
+        stamp: batteryStamp,
+        crashHold: morning.hold == BatteryHold.crash,
+      );
+      if (!_store.stampIsCurrent(historyStamp) ||
+          !batteryStore.stampIsCurrent(batteryStamp)) {
+        return;
+      }
+
+      final existing = batteryStore.peekDay(dateStr);
+      final closedSummary = await batteryStore.readSummary(dateStr);
+      final isToday = dateStr == todayStr;
+      final startTimestampMs = morning.startPercent == null
+          ? null
+          : (existing?.startTimestampMs ?? nowMs);
+
+      final daySeed = BatteryDaySummary(
+        date: dateStr,
+        rhrBaselineUsed: scoreInputs.rhrBaseline,
+        tHigh: null,
+        tPeak: null,
+        b0InForce: batteryStore.calibration?.b0,
+        startPercent: morning.startPercent,
+        hold: morning.hold,
+        scoreValue: scoreInputs.scoreValue,
+        legsPresent: scoreInputs.legsPresent,
+        startTimestampMs: startTimestampMs,
+        euSpent: 0,
+        zoneMinutesRest: 0,
+        zoneMinutesSteady: 0,
+        zoneMinutesHigh: 0,
+        zoneMinutesPeak: 0,
+        endRemainingPercent: null,
+        crashFlag: false,
+        calibrationValidFlag: false,
+        computedAtMs: nowMs,
+      );
+
+      // Convert app HrSample values to the engine's own sample type at this
+      // wiring layer (the engine imports nothing from the data layer).
+      final engineSamples = <BatteryHrSample>[
+        for (final s in samples)
+          if (s.bpm > 0) BatteryHrSample(timeMs: s.timeMs, bpm: s.bpm),
+      ];
+
+      await batteryStore.writeBatterySamples(
+        daySeed: daySeed,
+        samples: engineSamples,
+        computedAtMs: nowMs,
+        stamp: batteryStamp,
+        samplesAreComplete: !isToday,
+        spikeCount: spikeCount,
+      );
+
+      if (!isToday && closedSummary == null) {
+        final computed = batteryStore.peekDay(dateStr);
+        if (computed != null) {
+          await batteryStore.finalizeDay(
+            computed,
+            stamp: batteryStamp,
+            spikeCount: spikeCount,
+          );
+        }
+      } else if (isToday && scoreInputs.legsPresent >= 2) {
+        await batteryStore.recordMorningScore(
+          dateStr,
+          (
+            scoreValue: scoreInputs.scoreValue,
+            legsPresent: scoreInputs.legsPresent,
+          ),
+          stamp: batteryStamp,
+        );
+      }
+    } catch (_) {
+      // Best-effort by design: battery persistence must never fail a Health
+      // Connect capture pass.
+    }
+  }
+
+  /// Finalizes any past live battery days that rolled over midnight without
+  /// being re-walked in this pass, then refreshes calibration as of [todayStr].
+  Future<void> _finalizePendingBatteryDays({
+    required String todayStr,
+    required HealthHistoryStoreStamp historyStamp,
+  }) async {
+    final batteryStore = _batteryStore;
+    if (batteryStore == null) return;
+    final owner = _store.ownerEmail;
+    if (owner == null || !_store.stampIsCurrent(historyStamp)) return;
+    try {
+      if (!batteryStore.isLoaded || batteryStore.ownerEmail != owner) {
+        await batteryStore.warmFromDisk(currentEmail: owner);
+      }
+      final batteryStamp = batteryStore.ownerStamp;
+      if (!_store.stampIsCurrent(historyStamp) || batteryStamp.email != owner) {
+        return;
+      }
+
+      for (final pastDate in batteryStore.unfinalizedPastDates(todayStr)) {
+        final live = batteryStore.peekDay(pastDate);
+        if (live != null) {
+          await batteryStore.finalizeDay(live, stamp: batteryStamp);
+        }
+      }
+
+      final todayInputs = await batteryStore.readScoreInputs(
+        todayStr,
+        history: _store,
+      );
+      if (todayInputs != null &&
+          _store.stampIsCurrent(historyStamp) &&
+          batteryStore.stampIsCurrent(batteryStamp)) {
+        final todayMorning = batteryStore.morningStartFor(
+          todayStr,
+          todayInputs,
+        );
+        await batteryStore.updateCalibration(
+          asOfDate: todayStr,
+          stamp: batteryStamp,
+          crashHold: todayMorning.hold == BatteryHold.crash,
+        );
+      }
+    } catch (_) {
+      // Best-effort by design.
+    }
+  }
 }
 
 String _historyDateStr(DateTime d) =>
