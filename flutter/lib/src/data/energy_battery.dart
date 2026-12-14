@@ -4,6 +4,7 @@ import 'dart:math' as math;
 // ignore: constant_identifier_names
 const int CALIBRATION_VALID_DAYS = 7;
 
+const int batteryCalibrationWindowDays = 28;
 const _minuteMs = Duration.millisecondsPerMinute;
 const _minimumB0 = 15.0;
 const _startTiers = [45, 60, 75, 90, 100];
@@ -117,7 +118,9 @@ BatteryAccrual accrueBatteryDay({
   )) {
     hasData = true;
     zoneMs[zone.index] += representedMs;
-    if (ms >= wakingStartMs && ms < wakingEndMs) wakingMs += representedMs;
+    final overlapStart = math.max(ms - representedMs, wakingStartMs);
+    final overlapEnd = math.min(ms, wakingEndMs);
+    if (overlapEnd > overlapStart) wakingMs += overlapEnd - overlapStart;
   }
 
   return BatteryAccrual._(
@@ -150,6 +153,11 @@ Iterable<(int, BatteryZone, int)> batteryAccrualSegments(
     previousMs = ms;
   }
 }
+
+bool isBatteryCalibrationValid({
+  required bool hasData,
+  required double wakingCoverageMinutes,
+}) => _isCalibrationValid(hasData, wakingCoverageMinutes);
 
 bool _isCalibrationValid(bool hasData, double wakingMinutes) =>
     hasData && wakingMinutes >= 480;
@@ -197,6 +205,17 @@ DateTime batteryCalendarDate(String date) =>
 
 String batteryDateKey(DateTime date) => date.toIso8601String().split('T').first;
 
+String batteryTrailingWindowStart(String asOfDate) => batteryDateKey(
+  batteryCalendarDate(
+    asOfDate,
+  ).subtract(const Duration(days: batteryCalibrationWindowDays)),
+);
+
+bool isDateInBatteryTrailingWindow(String date, String asOfDate) {
+  final first = batteryTrailingWindowStart(asOfDate);
+  return date.compareTo(first) >= 0 && date.compareTo(asOfDate) < 0;
+}
+
 double refineBatteryB0({
   required double currentB0,
   required Iterable<BatteryCalibrationDay> days,
@@ -208,9 +227,7 @@ double refineBatteryB0({
   final floorAdjusted = math.max(_minimumB0, currentB0);
   if (fullWeeks <= 0) return floorAdjusted;
 
-  final first = batteryDateKey(
-    batteryCalendarDate(asOfDate).subtract(const Duration(days: 28)),
-  );
+  final first = batteryTrailingWindowStart(asOfDate);
   final totals = [
     for (final day in days)
       if (day.isValid &&

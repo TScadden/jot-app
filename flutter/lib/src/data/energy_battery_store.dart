@@ -40,6 +40,7 @@ class BatteryDaySummary {
     required this.crashFlag,
     required this.calibrationValidFlag,
     required this.computedAtMs,
+    this.aggregateDerived = false,
     this.version = currentVersion,
   });
 
@@ -64,6 +65,7 @@ class BatteryDaySummary {
   final bool crashFlag;
   final bool calibrationValidFlag;
   final int computedAtMs;
+  final bool aggregateDerived;
   final String version;
 
   double get _coverageMinutes =>
@@ -89,6 +91,7 @@ class BatteryDaySummary {
     'crashFlag': crashFlag,
     'calibrationValidFlag': calibrationValidFlag,
     'computedAtMs': computedAtMs,
+    if (aggregateDerived) 'aggregateDerived': true,
     'version': version,
   };
 
@@ -115,6 +118,7 @@ class BatteryDaySummary {
       crashFlag: json['crashFlag'] as bool,
       calibrationValidFlag: json['calibrationValidFlag'] as bool,
       computedAtMs: json['computedAtMs'] as int,
+      aggregateDerived: json['aggregateDerived'] as bool? ?? false,
       version: json['version'] as String,
     );
   }
@@ -449,6 +453,8 @@ class EnergyBatteryStore {
         useLocal = true;
       } else if (localDay == null) {
         useLocal = false;
+      } else if (diskDay.aggregateDerived != localDay.aggregateDerived) {
+        useLocal = !localDay.aggregateDerived;
       } else if (localDay.computedAtMs > diskDay.computedAtMs) {
         useLocal = true;
       } else if (diskDay.computedAtMs > localDay.computedAtMs) {
@@ -477,6 +483,8 @@ class EnergyBatteryStore {
         useLocal = true;
       } else if (localDay == null) {
         useLocal = false;
+      } else if (diskDay.aggregateDerived != localDay.aggregateDerived) {
+        useLocal = !localDay.aggregateDerived;
       } else if (localDay.computedAtMs > diskDay.computedAtMs) {
         useLocal = true;
       } else if (diskDay.computedAtMs > localDay.computedAtMs) {
@@ -608,11 +616,17 @@ class EnergyBatteryStore {
 
   bool get isLoaded => _loaded;
 
+  bool hasStoredSamples(String date) {
+    final rows = _samples[date];
+    return rows != null && rows.isNotEmpty;
+  }
+
   int validCalibrationDayCount({String? beforeDate}) => _days.values
       .where(
         (day) =>
             day.calibrationValidFlag &&
-            (beforeDate == null || day.date.compareTo(beforeDate) < 0),
+            (beforeDate == null ||
+                isDateInBatteryTrailingWindow(day.date, beforeDate)),
       )
       .length;
 
@@ -667,6 +681,33 @@ class EnergyBatteryStore {
     );
   });
 
+  /// Seeds aggregate-derived summaries for past dates that have neither a
+  /// persisted/live summary nor stored sample pairs. Idempotent: never
+  /// duplicates an existing summary or downgrades a walked summary.
+  Future<void> seedAggregateSummaries(
+    List<BatteryDaySummary> summaries, {
+    required EnergyBatteryStoreStamp stamp,
+  }) => _enqueue(() async {
+    if (!_accepts(stamp)) return;
+    final touched = <String>{};
+    for (final summary in summaries) {
+      if (summary.version != BatteryDaySummary.currentVersion ||
+          !summary.aggregateDerived) {
+        continue;
+      }
+      final date = summary.date;
+      if (_days.containsKey(date) ||
+          _live.containsKey(date) ||
+          hasStoredSamples(date)) {
+        continue;
+      }
+      _days[date] = summary;
+      touched.add(date);
+    }
+    if (touched.isEmpty) return;
+    await _persist(stamp, touchedDates: touched);
+  });
+
   Future<void> finalizeDay(
     BatteryDaySummary summary, {
     required EnergyBatteryStoreStamp stamp,
@@ -674,8 +715,10 @@ class EnergyBatteryStore {
   }) => _mutate(
     stamp,
     () {
+      final existing = _days[summary.date];
       if (summary.version != BatteryDaySummary.currentVersion ||
-          _days.containsKey(summary.date)) {
+          (existing != null &&
+              (!existing.aggregateDerived || summary.aggregateDerived))) {
         return;
       }
       final date = summary.date;
@@ -730,7 +773,9 @@ class EnergyBatteryStore {
       final retained = _samples[date];
       final batch = _mergeSamples(date, samples);
       if (closed != null && batch.isEmpty && !samplesAreComplete) return;
+      if (closed != null && closed.aggregateDerived && batch.isEmpty) return;
       if (closed != null &&
+          !closed.aggregateDerived &&
           (closed._coverageMinutes > 0 || closed.euSpent > 0) &&
           retained == null &&
           !samplesAreComplete) {
@@ -740,7 +785,8 @@ class EnergyBatteryStore {
           ? batch
           : _mergeSamples(date, [...retained, ...batch]);
       final atMs = math.max(previous?.computedAtMs ?? computedAtMs, computedAtMs);
-      final summary = (closed ?? daySeed)._withSamples(merged, atMs);
+      final base = closed == null || closed.aggregateDerived ? daySeed : closed;
+      final summary = base._withSamples(merged, atMs);
       if (closed == null) {
         _live[date] = summary;
       } else {
@@ -953,13 +999,16 @@ class EnergyBatteryStore {
   }) => _mutate(
     stamp,
     () {
+      final first = batteryTrailingWindowStart(asOfDate);
       final days = [
         for (final day in _days.values)
-          if (day.calibrationValidFlag && day.date.compareTo(asOfDate) < 0)
+          if (day.calibrationValidFlag &&
+              day.date.compareTo(first) >= 0 &&
+              day.date.compareTo(asOfDate) < 0)
             BatteryCalibrationDay(
               date: day.date,
               hasData: true,
-              wakingCoverageMinutes: day._coverageMinutes,
+              wakingCoverageMinutes: math.max(480.0, day._coverageMinutes),
               euSpent: day.euSpent,
             ),
       ];

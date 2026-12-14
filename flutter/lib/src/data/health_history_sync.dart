@@ -7,7 +7,12 @@ import 'package:tabs_lab/src/data/daily_score.dart';
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
 import 'package:tabs_lab/src/data/daily_biometrics_sync.dart';
 import 'package:tabs_lab/src/data/energy_battery.dart'
-    show BatteryHold, BatteryHrSample;
+    show
+        BatteryHold,
+        BatteryHrSample,
+        aggregateBatteryEu,
+        isBatteryCalibrationValid,
+        isDateInBatteryTrailingWindow;
 import 'package:tabs_lab/src/data/energy_battery_store.dart'
     show BatteryDaySummary, EnergyBatteryStore;
 import 'package:tabs_lab/src/data/health_data.dart'
@@ -2197,6 +2202,11 @@ class HealthHistorySync {
             spikeCount: walked.spikeCount,
           );
         }
+        await _backfillBatteryFromHistory(
+          todayStr: todayStr,
+          nowMs: nowMs,
+          historyStamp: stamp,
+        );
         await _finalizePendingBatteryDays(
           todayStr: todayStr,
           historyStamp: stamp,
@@ -2488,6 +2498,138 @@ class HealthHistorySync {
     } catch (_) {
       // Best-effort by design: battery persistence must never fail a Health
       // Connect capture pass.
+    }
+  }
+
+  /// Seeds aggregate-derived battery summaries from sanitized Health History
+  /// aggregates for covered trailing-window dates that have no battery summary
+  /// and no stored sample pairs. Evaluates waking validity independently from
+  /// Health Connect's waking-window minute aggregates (480-minute threshold).
+  Future<void> _backfillBatteryFromHistory({
+    required String todayStr,
+    required int nowMs,
+    required HealthHistoryStoreStamp historyStamp,
+  }) async {
+    final batteryStore = _batteryStore;
+    if (batteryStore == null) return;
+    final owner = _store.ownerEmail;
+    if (owner == null || !_store.stampIsCurrent(historyStamp)) return;
+    try {
+      if (!batteryStore.isLoaded || batteryStore.ownerEmail != owner) {
+        await batteryStore.warmFromDisk(currentEmail: owner);
+      }
+      final batteryStamp = batteryStore.ownerStamp;
+      if (!_store.stampIsCurrent(historyStamp) || batteryStamp.email != owner) {
+        return;
+      }
+
+      final rows = await _store.readAll();
+      if (!_store.stampIsCurrent(historyStamp) ||
+          !batteryStore.stampIsCurrent(batteryStamp)) {
+        return;
+      }
+
+      final candidateDates = rows.keys
+          .where((date) => isDateInBatteryTrailingWindow(date, todayStr))
+          .toList()
+        ..sort();
+      if (candidateDates.isEmpty) return;
+
+      final seeded = <BatteryDaySummary>[];
+      for (final dateStr in candidateDates) {
+        if (batteryStore.peekDay(dateStr) != null ||
+            batteryStore.hasStoredSamples(dateStr)) {
+          continue;
+        }
+        final row = rows[dateStr];
+        if (row == null) continue;
+        final m100 = row.minutesOver100;
+        final m120 = row.minutesOver120;
+        final spikes = row.spikeCount;
+        if (m100 == null || m120 == null || spikes == null) continue;
+        if (m100 < 0 || m120 < 0 || spikes < 0 || m120 > m100) continue;
+
+        final eu = aggregateBatteryEu(
+          minutesOver100: m100,
+          minutesOver120: m120,
+          spikeCount: spikes,
+        );
+        if (!eu.isFinite || eu <= 0) continue;
+
+        final day = DateTime.parse(dateStr);
+        final wakingStartMs = DateTime(
+          day.year,
+          day.month,
+          day.day,
+          7,
+        ).millisecondsSinceEpoch;
+        final wakingEndMs = DateTime(
+          day.year,
+          day.month,
+          day.day,
+          23,
+        ).millisecondsSinceEpoch;
+
+        final aggOutcome = await _hc.readHrMinuteAggregates(
+          startMs: wakingStartMs,
+          endMs: wakingEndMs,
+        );
+        if (!_store.stampIsCurrent(historyStamp) ||
+            !batteryStore.stampIsCurrent(batteryStamp)) {
+          return;
+        }
+        if (aggOutcome.errorCode != null) continue;
+
+        final occupiedMinutes = <int>{
+          for (final b in aggOutcome.value)
+            if (b.avgBpm > 0 &&
+                b.timeMs >= wakingStartMs &&
+                b.timeMs < wakingEndMs)
+              b.timeMs ~/ Duration.millisecondsPerMinute,
+        };
+        final wakingMinutes = occupiedMinutes.length.toDouble();
+        final legsPresent = row.dailyScore == null
+            ? 0
+            : [
+                row.scoreSleep,
+                row.scoreHrv,
+                row.scoreRestingHr,
+              ].nonNulls.length;
+
+        seeded.add(
+          BatteryDaySummary(
+            date: dateStr,
+            rhrBaselineUsed: null,
+            tHigh: null,
+            tPeak: null,
+            b0InForce: null,
+            startPercent: null,
+            hold: BatteryHold.none,
+            scoreValue: row.dailyScore,
+            legsPresent: legsPresent,
+            startTimestampMs: null,
+            euSpent: eu,
+            zoneMinutesRest: 0,
+            zoneMinutesSteady: 0,
+            zoneMinutesHigh: 0,
+            zoneMinutesPeak: 0,
+            endRemainingPercent: null,
+            crashFlag: false,
+            calibrationValidFlag: isBatteryCalibrationValid(
+              hasData: true,
+              wakingCoverageMinutes: wakingMinutes,
+            ),
+            computedAtMs: nowMs,
+            aggregateDerived: true,
+          ),
+        );
+      }
+
+      if (seeded.isNotEmpty) {
+        await batteryStore.seedAggregateSummaries(seeded, stamp: batteryStamp);
+      }
+    } catch (_) {
+      // Best-effort by design: backfill must never fail a capture pass.
     }
   }
 
