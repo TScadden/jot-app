@@ -5,7 +5,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../features/home/daily_score_vocabulary.dart'
     show chipNormalDeadbandPercent;
-import 'daily_score.dart' show computeDailyScore;
+import 'daily_score.dart' show baselineMinDays, baselineWindowDays, medianOf;
 import 'energy_battery.dart';
 import 'energy_battery_features.dart';
 import 'health_data.dart' show HrSample;
@@ -629,32 +629,55 @@ class EnergyBatteryStore {
     );
   }
 
-  /// Extracts today's battery score inputs from an already-loaded history map
-  /// using the live Daily Score computation (including partial-leg mornings).
+  static double? _historicalRhrBaseline(
+    Map<String, DailyBiometrics> rows,
+    String date,
+  ) {
+    final dates = rows.keys.where((d) => d.compareTo(date) < 0).toList()
+      ..sort((a, b) => b.compareTo(a));
+    final values = <double>[];
+    for (final d in dates) {
+      final bpm = rows[d]?.restingHrBpm;
+      if (bpm == null || bpm <= 0) continue;
+      values.add(bpm.toDouble());
+      if (values.length >= baselineWindowDays) break;
+    }
+    if (values.length < baselineMinDays) return null;
+    final baseline = medianOf(values);
+    return baseline > 0 ? baseline : null;
+  }
+
+  /// Extracts a day's battery score inputs from an already-loaded history map
+  /// using the landed [DailyBiometrics.dailyScore] and its persisted leg
+  /// components, plus the sanitized trailing historical RHR baseline.
   static BatteryScoreInputs scoreInputsFromHistory(
     Map<String, DailyBiometrics> rows,
     String date,
   ) {
-    final score = computeDailyScore(rows, date);
-    final baseline = score?.restingHrBaselineBpm;
-    final rhr = score?.restingHrBpm;
+    final row = rows[date];
+    final landedScore = row?.dailyScore;
+    final legsPresent = landedScore == null
+        ? 0
+        : [
+            row?.scoreSleep,
+            row?.scoreHrv,
+            row?.scoreRestingHr,
+          ].nonNulls.length;
+    final baseline = _historicalRhrBaseline(rows, date);
+    final rhr = row?.restingHrBpm;
     return (
-      scoreValue: score?.dailyScore,
-      legsPresent: [
-        score?.sleepScore,
-        score?.hrvScore,
-        score?.restingHrScore,
-      ].nonNulls.length,
-      rhrBaseline: baseline != null && baseline > 0 ? baseline : null,
+      scoreValue: landedScore,
+      legsPresent: legsPresent,
+      rhrBaseline: baseline,
       rhrAboveBaseline:
           baseline != null &&
-          baseline > 0 &&
           rhr != null &&
+          rhr > 0 &&
           (rhr - baseline) / baseline * 100 > chipNormalDeadbandPercent,
     );
   }
 
-  /// Uses the live Daily Score computation, including partial-leg mornings.
+  /// Reads a day's landed Daily Score inputs and historical RHR baseline.
   Future<BatteryScoreInputs?> readScoreInputs(
     String date, {
     HealthHistoryStore? history,
