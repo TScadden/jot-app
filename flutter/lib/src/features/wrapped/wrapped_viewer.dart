@@ -40,8 +40,6 @@ class WrappedViewerScreen extends StatefulWidget {
   final TabsBackend? backend; // [TabsBackend()]
   final Future<String?> Function(List<File> frames)? videoUploader;
   final Future<File?> Function(String url)? videoDownloader;
-  /// Answers true only when the user COMPLETED the share (not on
-  /// an opened-then-cancelled sheet).
   final Future<bool> Function(GlobalKey key, WrappedCard card)?
       shareExecutor; // [WrappedShareService.shareFromBoundary]
 
@@ -122,8 +120,7 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
 
   Future<void> _shareCurrent() async {
     if (_sharing) return;
-    final index = _index;
-    final card = _payload.cards[index];
+    final card = _payload.cards[_index];
     if (!card.isShareable) return;
     setState(() => _sharing = true);
     try {
@@ -133,28 +130,11 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
                 card: c,
                 year: _payload.year,
               ));
-      final completed = await executor(_boundaryKeys[index], card);
-      // Share reward (jot-server PR #138): exactly one report per
-      // COMPLETED share of the deck's final (closing) card. None
-      // on a cancelled sheet, none for any other card.
-      if (completed && index == _payload.cards.length - 1) {
-        unawaited(_reportFinalCardShare());
-      }
+      await executor(_boundaryKeys[_index], card);
     } catch (_) {
       // A share failure keeps the deck up (the streak rule).
     } finally {
       if (mounted) setState(() => _sharing = false);
-    }
-  }
-
-  /// One fire-and-forget attempt, no retry. Any failure is
-  /// swallowed: the reward is a bonus, so it never blocks the
-  /// share flow or shows the user an error.
-  Future<void> _reportFinalCardShare() async {
-    try {
-      await widget._backendOrDefault.postWrappedShare(_payload.year);
-    } catch (_) {
-      // Failure-silent by design.
     }
   }
 

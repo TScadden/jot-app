@@ -164,40 +164,6 @@ class WrappedPresentationService {
     }
   }
 
-  /// Claims the stage for the wrapped_ready push-tap entry screen
-  /// (C-1): while claimed, [isShowing] is true, so the app-root
-  /// [WrappedPresenter] declines to present a deck it holds in the
-  /// meantime. Returns false — no claim — when the presenter
-  /// already holds or is showing the deck.
-  bool claimForPushTap() {
-    if (_showing || _pending != null) return false;
-    _showing = true;
-    return true;
-  }
-
-  /// Ends a [claimForPushTap] claim. When the entry screen opened
-  /// [shown], that (email, year) settles as presented and a hold of
-  /// the same deck that landed during the claim is dropped — the
-  /// user just saw it. Any other hold is handed to the presenter.
-  void releasePushTapClaim({WrappedPayload? shown, String? email}) {
-    _showing = false;
-    if (shown != null) {
-      final who = email?.trim().toLowerCase();
-      if (who != null && who.isNotEmpty) {
-        _presentedKeys.add('$who:${shown.year}');
-      }
-      final held = _pending;
-      final heldWho = (_pendingEmail ?? '').trim().toLowerCase();
-      if (held != null &&
-          held.year == shown.year &&
-          (who == null || who.isEmpty || heldWho == who)) {
-        _pending = null;
-        _pendingEmail = null;
-      }
-    }
-    if (_pending != null) _presenter?.call();
-  }
-
   @visibleForTesting
   void debugReset() {
     _pending = null;

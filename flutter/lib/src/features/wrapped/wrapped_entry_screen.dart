@@ -4,9 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
-import 'package:tabs_lab/src/theme/slide_page_route.dart';
 
-import 'wrapped_models.dart';
 import 'wrapped_service.dart';
 import 'wrapped_viewer.dart';
 
@@ -20,48 +18,7 @@ class WrappedEntryScreen extends StatefulWidget {
   final WrappedService? wrappedService;
   final SessionStore? sessionStore;
 
-  /// Set only on the push-tap route: the presentation service this
-  /// screen claimed in [routeForPushTap]. The screen releases the
-  /// claim when its viewer closes (or it leaves without one).
-  final WrappedPresentationService? pushTapClaim;
-
-  const WrappedEntryScreen({
-    super.key,
-    this.wrappedService,
-    this.sessionStore,
-    this.pushTapClaim,
-  });
-
-  /// The wrapped_ready push-tap destination (J-13: "Tap to see
-  /// your year, card by card"): the same entry screen the drawer
-  /// and Tools tile open — it fetches the year's payload, opens
-  /// the viewer and stamps it viewed (or shows the not-ready
-  /// state). Returns null — open nothing — when the app-root
-  /// [WrappedPresenter] already holds or is showing the deck, so
-  /// a tap that lands while the presented moment is up never
-  /// stacks a second viewer. Otherwise the route claims the
-  /// service ([WrappedPresentationService.claimForPushTap]) so a
-  /// hold that lands while this screen fetches or shows its deck
-  /// is declined by the presenter (C-1: never two viewers, in
-  /// either fetch order).
-  static Route<void>? routeForPushTap({
-    WrappedPresentationService? presentation,
-    WrappedService? wrappedService,
-    SessionStore? sessionStore,
-    bool reducedMotion = false,
-  }) {
-    final held = presentation ?? WrappedPresentationService.instance;
-    if (held.isShowing || held.pending != null) return null;
-    if (!held.claimForPushTap()) return null;
-    return SlidePageRoute<void>(
-      reducedMotion: reducedMotion,
-      builder: (_) => WrappedEntryScreen(
-        wrappedService: wrappedService,
-        sessionStore: sessionStore,
-        pushTapClaim: held,
-      ),
-    );
-  }
+  const WrappedEntryScreen({super.key, this.wrappedService, this.sessionStore});
 
   @override
   State<WrappedEntryScreen> createState() => _WrappedEntryScreenState();
@@ -70,7 +27,6 @@ class WrappedEntryScreen extends StatefulWidget {
 class _WrappedEntryScreenState extends State<WrappedEntryScreen> {
   bool _loading = true;
   bool _opened = false;
-  bool _claimReleased = false;
 
   WrappedService get _wrapped => widget.wrappedService ?? WrappedService();
 
@@ -80,24 +36,10 @@ class _WrappedEntryScreenState extends State<WrappedEntryScreen> {
     unawaited(_load());
   }
 
-  @override
-  void dispose() {
-    _releaseClaim();
-    super.dispose();
-  }
-
-  /// Ends the push-tap claim once; no-op off the push-tap route.
-  void _releaseClaim({WrappedPayload? shown, String? email}) {
-    if (_claimReleased) return;
-    _claimReleased = true;
-    widget.pushTapClaim?.releasePushTapClaim(shown: shown, email: email);
-  }
-
   Future<void> _load() async {
     final payload = await _wrapped.fetchAvailable();
     if (!mounted) return;
     if (payload == null) {
-      _releaseClaim();
       setState(() => _loading = false);
       return;
     }
@@ -119,7 +61,6 @@ class _WrappedEntryScreenState extends State<WrappedEntryScreen> {
         }
       },
     );
-    _releaseClaim(shown: payload, email: email);
     if (mounted) Navigator.of(context).maybePop();
   }
 
