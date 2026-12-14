@@ -9,10 +9,11 @@ import 'package:tabs_lab/src/theme/notel_colors.dart';
 /// View-model for [EnergyBatteryScreen].
 class BatteryBreakdownData {
   const BatteryBreakdownData({
-    required this.remainingPercent,
-    required this.startPercent,
-    required this.spentPercent,
-    required this.pace,
+    this.mode = BatteryStackMode.active,
+    this.remainingPercent,
+    this.startPercent,
+    this.spentPercent,
+    this.pace,
     required this.zoneMinutesRest,
     required this.zoneMinutesSteady,
     required this.zoneMinutesHigh,
@@ -27,17 +28,7 @@ class BatteryBreakdownData {
     double? paceTickPercent,
     String? sentence,
   }) {
-    final start = summary.startPercent ?? 0;
-    final remaining = summary.endRemainingPercent ?? start.toDouble();
-    final double spent;
-    if (summary.startPercent != null && summary.endRemainingPercent != null) {
-      spent = math.max(0.0, summary.startPercent! - summary.endRemainingPercent!);
-    } else if (summary.b0InForce != null && summary.b0InForce! > 0) {
-      spent = math.max(0.0, summary.euSpent / summary.b0InForce! * 100);
-    } else {
-      spent = 0.0;
-    }
-
+    final start = summary.startPercent;
     final totalZoneMinutes =
         summary.zoneMinutesRest +
         summary.zoneMinutesSteady +
@@ -45,7 +36,51 @@ class BatteryBreakdownData {
         summary.zoneMinutesPeak;
     final hasWatchData = totalZoneMinutes > 0 || summary.euSpent > 0;
 
+    if (start == null) {
+      return BatteryBreakdownData(
+        mode: BatteryStackMode.preStart,
+        zoneMinutesRest: summary.zoneMinutesRest,
+        zoneMinutesSteady: summary.zoneMinutesSteady,
+        zoneMinutesHigh: summary.zoneMinutesHigh,
+        zoneMinutesPeak: summary.zoneMinutesPeak,
+        sentence:
+            sentence ??
+            "Waiting for today's Daily Score to set your starting battery.",
+      );
+    }
+
+    if (!hasWatchData) {
+      return BatteryBreakdownData(
+        mode: BatteryStackMode.noData,
+        zoneMinutesRest: 0,
+        zoneMinutesSteady: 0,
+        zoneMinutesHigh: 0,
+        zoneMinutesPeak: 0,
+        sentence:
+            sentence ??
+            resolveSentence(
+              hold: summary.hold,
+              startPercent: start,
+              scoreValue: summary.scoreValue,
+              euSpent: 0,
+              remainingPercent: start.toDouble(),
+              hasWatchData: false,
+            ),
+      );
+    }
+
+    final remaining = summary.endRemainingPercent ?? start.toDouble();
+    final double spent;
+    if (summary.endRemainingPercent != null) {
+      spent = math.max(0.0, start - summary.endRemainingPercent!);
+    } else if (summary.b0InForce != null && summary.b0InForce! > 0) {
+      spent = math.max(0.0, summary.euSpent / summary.b0InForce! * 100);
+    } else {
+      spent = 0.0;
+    }
+
     return BatteryBreakdownData(
+      mode: BatteryStackMode.active,
       remainingPercent: remaining,
       startPercent: start,
       spentPercent: spent,
@@ -59,25 +94,28 @@ class BatteryBreakdownData {
           sentence ??
           resolveSentence(
             hold: summary.hold,
-            startPercent: summary.startPercent,
+            startPercent: start,
             scoreValue: summary.scoreValue,
             euSpent: summary.euSpent,
             remainingPercent: remaining,
-            hasWatchData: hasWatchData,
+            hasWatchData: true,
           ),
     );
   }
 
-  final double remainingPercent;
-  final int startPercent;
-  final double spentPercent;
-  final BatteryPace pace;
+  final BatteryStackMode mode;
+  final double? remainingPercent;
+  final int? startPercent;
+  final double? spentPercent;
+  final BatteryPace? pace;
   final double? paceTickPercent;
   final double zoneMinutesRest;
   final double zoneMinutesSteady;
   final double zoneMinutesHigh;
   final double zoneMinutesPeak;
   final String sentence;
+
+  bool get isActive => mode == BatteryStackMode.active;
 
   /// Interim member-facing sentence selector pending the founder copy pass.
   static String resolveSentence({
@@ -95,7 +133,7 @@ class BatteryBreakdownData {
       return "Your resting heart rate ran high overnight, so today's start stays at yesterday's level.";
     }
     if (!hasWatchData && startPercent != null) {
-      return 'No watch data yet today. Your battery will update when your watch syncs.';
+      return 'No watch data yet today, so your battery will update when your watch syncs.';
     }
     if (euSpent <= 0 && scoreValue != null && startPercent != null) {
       return "Your score of $scoreValue set today's start at $startPercent%.";
@@ -142,9 +180,12 @@ class EnergyBatteryScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final remaining = data.remainingPercent;
-    final isOver = remaining <= 0;
-    final bandColor = EnergyBatteryColors.bandColorFor(remaining);
+    final isActive = data.isActive;
+    final remaining = data.remainingPercent ?? 0.0;
+    final isOver = isActive && remaining <= 0;
+    final bandColor = isActive
+        ? EnergyBatteryColors.bandColorFor(remaining)
+        : NotelColors.surfaceHigh;
 
     final zones = [
       (
@@ -202,24 +243,26 @@ class EnergyBatteryScreen extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const SizedBox(height: 12),
-              Center(
-                child: Text(
-                  isOver ? 'Over' : '${remaining.round()}%',
-                  style: TextStyle(
-                    fontSize: 56,
-                    height: 1.05,
-                    fontWeight: FontWeight.w800,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                    color: isOver ? bandColor : NotelColors.textPrimary,
+              if (isActive) ...[
+                Center(
+                  child: Text(
+                    isOver ? 'Over' : '${remaining.round()}%',
+                    style: TextStyle(
+                      fontSize: 56,
+                      height: 1.05,
+                      fontWeight: FontWeight.w800,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                      color: isOver ? bandColor : NotelColors.textPrimary,
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(height: 20),
+                const SizedBox(height: 20),
+              ],
               _BatteryBar(
-                startPercent: data.startPercent,
-                remainingPercent: remaining,
+                startPercent: isActive ? (data.startPercent ?? 0) : 100,
+                remainingPercent: isActive ? remaining : 0,
                 fillColor: bandColor,
-                paceTickPercent: data.paceTickPercent,
+                paceTickPercent: isActive ? data.paceTickPercent : null,
               ),
               const SizedBox(height: 14),
               Text(
@@ -232,110 +275,112 @@ class EnergyBatteryScreen extends StatelessWidget {
                   color: NotelColors.textSecondary,
                 ),
               ),
-              const SizedBox(height: 28),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 16,
-                ),
-                decoration: BoxDecoration(
-                  color: NotelColors.surface,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: NotelColors.divider, width: 1),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: _RichFigureColumn(
-                        key: startedKey,
-                        label: 'Started',
-                        value: '${data.startPercent}%',
-                        labelStyle: figureLabelStyle,
-                        valueStyle: figureValueStyle,
+              if (isActive) ...[
+                const SizedBox(height: 28),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 16,
+                  ),
+                  decoration: BoxDecoration(
+                    color: NotelColors.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: NotelColors.divider, width: 1),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _RichFigureColumn(
+                          key: startedKey,
+                          label: 'Started',
+                          value: '${data.startPercent ?? 0}%',
+                          labelStyle: figureLabelStyle,
+                          valueStyle: figureValueStyle,
+                        ),
                       ),
-                    ),
-                    Expanded(
-                      child: _RichFigureColumn(
-                        key: spentKey,
-                        label: 'Spent',
-                        value: '${data.spentPercent.round()}%',
-                        labelStyle: figureLabelStyle,
-                        valueStyle: figureValueStyle,
+                      Expanded(
+                        child: _RichFigureColumn(
+                          key: spentKey,
+                          label: 'Spent',
+                          value: '${(data.spentPercent ?? 0).round()}%',
+                          labelStyle: figureLabelStyle,
+                          valueStyle: figureValueStyle,
+                        ),
                       ),
-                    ),
-                    Expanded(
-                      child: Column(
-                        key: paceKey,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text('Pace', style: figureLabelStyle),
-                          const SizedBox(height: 4),
-                          Text(
-                            _paceLabel(data.pace),
-                            style: figureValueStyle,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 28),
-              _ZoneStrip(zones: zones),
-              const SizedBox(height: 16),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 14,
-                ),
-                decoration: BoxDecoration(
-                  color: NotelColors.surface,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: NotelColors.divider, width: 1),
-                ),
-                child: Column(
-                  children: [
-                    for (var i = 0; i < zones.length; i++) ...[
-                      if (i > 0) const SizedBox(height: 10),
-                      Row(
-                        key: ValueKey('energy-battery-legend-${zones[i].id}'),
-                        children: [
-                          Container(
-                            width: 10,
-                            height: 10,
-                            decoration: BoxDecoration(
-                              color: zones[i].color,
-                              borderRadius: BorderRadius.circular(3),
+                      Expanded(
+                        child: Column(
+                          key: paceKey,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text('Pace', style: figureLabelStyle),
+                            const SizedBox(height: 4),
+                            Text(
+                              _paceLabel(data.pace ?? BatteryPace.onPace),
+                              style: figureValueStyle,
                             ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              zones[i].name,
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w500,
-                                color: NotelColors.textPrimary,
-                              ),
-                            ),
-                          ),
-                          Text(
-                            formatZoneMinutes(zones[i].minutes),
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                              color: NotelColors.textSecondary,
-                            ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ],
-                  ],
+                  ),
                 ),
-              ),
+                const SizedBox(height: 28),
+                _ZoneStrip(zones: zones),
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
+                  decoration: BoxDecoration(
+                    color: NotelColors.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: NotelColors.divider, width: 1),
+                  ),
+                  child: Column(
+                    children: [
+                      for (var i = 0; i < zones.length; i++) ...[
+                        if (i > 0) const SizedBox(height: 10),
+                        Row(
+                          key: ValueKey('energy-battery-legend-${zones[i].id}'),
+                          children: [
+                            Container(
+                              width: 10,
+                              height: 10,
+                              decoration: BoxDecoration(
+                                color: zones[i].color,
+                                borderRadius: BorderRadius.circular(3),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                zones[i].name,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w500,
+                                  color: NotelColors.textPrimary,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              formatZoneMinutes(zones[i].minutes),
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                                color: NotelColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
             ],
           ),
         ),
