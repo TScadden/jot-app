@@ -71,6 +71,7 @@ HcAvailability fakeHcSnapshot({
 /// In-memory stand-in for [SessionStore] so widget tests never touch
 /// platform channels (flutter_secure_storage) or real credentials.
 class FakeSessionStore extends SessionStore {
+  int _generation = 0;
   String? token;
   String? refreshToken;
   String? email;
@@ -85,6 +86,19 @@ class FakeSessionStore extends SessionStore {
   String? userId;
 
   @override
+  Future<T> withCredentials<T>(Future<T> Function(int?) action) =>
+      action(_generation);
+
+  @override
+  Future<bool> clearIfRejected(int generation, String refreshToken) async {
+    if (generation != _generation || refreshToken != this.refreshToken) {
+      return false;
+    }
+    await clear();
+    return true;
+  }
+
+  @override
   Future<void> saveSession({
     required String token,
     required String refreshToken,
@@ -92,6 +106,7 @@ class FakeSessionStore extends SessionStore {
     bool? emailVerified,
     String? userId,
   }) async {
+    _generation++;
     this.token = token;
     this.refreshToken = refreshToken;
     this.email = email;
@@ -132,6 +147,7 @@ class FakeSessionStore extends SessionStore {
 
   @override
   Future<void> clear() async {
+    _generation++;
     token = null;
     refreshToken = null;
     email = null;

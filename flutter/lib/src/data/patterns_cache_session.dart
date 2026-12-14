@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'correlation_insight_store.dart';
 import 'pattern_surface_store.dart';
 import 'session_store.dart';
+import 'settings_store.dart';
 
 typedef PatternsCacheEpoch = ({int generation, String? owner});
 
@@ -43,13 +44,6 @@ class PatternsCacheSession {
     return owner == null || owner.isEmpty ? null : owner;
   }
 
-  static Future<String?> _authenticatedOwner() async {
-    final session = SessionStore();
-    final token = await session.readToken();
-    if (token == null || token.trim().isEmpty) return null;
-    return _normalize(await session.readEmail());
-  }
-
   static Future<PatternsCacheEpoch?> _load() async {
     final raw = await _storage.read(key: _key);
     if (raw == null) return null;
@@ -66,12 +60,18 @@ class PatternsCacheSession {
   );
 
   static Future<PatternsCacheEpoch?> _current() async {
-    final owner = await _authenticatedOwner();
-    if (owner == null) return null;
+    final session = SessionStore();
+    final token = await session.readToken();
+    if (token == null || token.trim().isEmpty) return null;
     final saved = await _load();
-    if (saved != null) return saved.owner == owner ? saved : null;
+    if (saved != null) {
+      final owner = saved.owner;
+      return owner == null || owner.isEmpty ? null : saved;
+    }
 
-    // Adopt installations that already have an authenticated session.
+    // Adopt credentials from installations that predate the session marker.
+    final owner = _normalize(await session.readEmail());
+    if (owner == null) return null;
     final initial = (generation: 0, owner: owner);
     await _save(initial);
     return initial;
@@ -94,68 +94,88 @@ class PatternsCacheSession {
     return true;
   });
 
-  /// Close the old write authority before an interactive sign-in can start
-  /// replacing the auth keys. Token refreshes do not enter this path.
-  static Future<void> prepareSignIn(String email) async {
-    try {
-      await _locked(() async {
+  /// Serialize credential reads and rotation with interactive sign-in and
+  /// invalidation. A missing marker is the initial legacy generation.
+  static Future<T> withAuthGeneration<T>(Future<T> Function(int?) action) =>
+      _locked(() async {
+        final saved = await _load();
+        if (saved == null) return action(0);
+        return action(saved.owner == null ? null : saved.generation);
+      });
+
+  /// The owner becomes active only after its credentials have been written.
+  /// A tombstone survives a partial write, so a claim cannot adopt mixed keys.
+  static Future<void> signIn(String email, Future<void> Function() saveAuth) =>
+      _locked(() async {
         final saved = await _load();
         final previous = saved == null
             ? _normalize(await SessionStore().readEmail())
             : saved.owner;
-        if (previous == null || previous == _normalize(email)) return;
-        await _save((generation: (saved?.generation ?? 0) + 1, owner: null));
-        await _wipe();
+        // Some social sign-ins can omit email. Keep auth usable in that
+        // generation while withholding Patterns authority.
+        final owner = _normalize(email) ?? '';
+        final generation = (saved?.generation ?? 0) + 1;
+        await _save((generation: generation, owner: null));
+        if (previous != owner) await _wipe();
+        await saveAuth();
+        await _save((generation: generation, owner: owner));
       });
-    } catch (error) {
-      debugPrint('Patterns cache account switch failed: ${error.runtimeType}');
-    }
-  }
 
   /// Called by register, login, and restored-session owner claims.
   static Future<void> claim(String? email) async {
     try {
       await _locked(() async {
         final owner = _normalize(email);
-        if (owner == null || owner != await _authenticatedOwner()) return;
-        final saved = await _load();
-        var generation = saved?.generation ?? 0;
-        if (saved != null && saved.owner != owner) {
-          if (saved.owner != null) {
-            await _save((generation: ++generation, owner: null));
-          }
-          // A tombstone also lets the next sign-in retry an interrupted wipe.
-          await _wipe();
-        }
+        if (owner == null || owner != (await _current())?.owner) return;
         await PatternSurfaceStore.instance.clearIfOwnerMismatch(owner);
         await CorrelationInsightStore.instance.clearIfOwnerMismatch(owner);
-        await _save((generation: generation, owner: owner));
       });
     } catch (error) {
       debugPrint('Patterns cache owner claim failed: ${error.runtimeType}');
     }
   }
 
-  /// Start deleting auth keys immediately, even if an in-progress commit
-  /// holds the lock. Keep the lock until auth clears so a queued claim cannot
-  /// reopen the session between the tombstone and the auth deletion.
-  static Future<void> end(Future<void> Function() clearAuth) async {
-    final clearingAuth = clearAuth();
+  /// Conditional expiry can clear only the generation and refresh token
+  /// whose rejection the server reported.
+  static Future<bool> end(
+    Future<void> Function() clearAuth, {
+    int? expectedGeneration,
+    Future<bool> Function()? isRejectedPair,
+  }) async {
     try {
-      await _locked(() async {
+      return await _locked(() async {
+        var shouldClear = isRejectedPair == null;
         try {
-          final generation = (await _load())?.generation ?? 0;
+          final saved = await _load();
+          final generation = saved?.generation ?? 0;
+          if (isRejectedPair != null &&
+              (generation != expectedGeneration ||
+                  (saved != null && saved.owner == null) ||
+                  !await isRejectedPair())) {
+            return false;
+          }
+          shouldClear = true;
           await _save((generation: generation + 1, owner: null));
-          await _wipe();
-        } finally {
-          await clearingAuth;
+        } catch (error) {
+          _reportWipeFailure(error);
         }
+        if (!shouldClear) return false;
+        try {
+          await Future.wait([_wipe(), clearAuth()]);
+        } catch (error) {
+          _reportWipeFailure(error);
+        }
+        return true;
       });
     } catch (error) {
-      debugPrint('Patterns cache session wipe failed: ${error.runtimeType}');
-      forget();
-      await clearingAuth;
+      _reportWipeFailure(error);
+      return false;
     }
+  }
+
+  static void _reportWipeFailure(Object error) {
+    debugPrint('Patterns cache session wipe failed: ${error.runtimeType}');
+    forget();
   }
 
   static void forget() {
@@ -166,6 +186,9 @@ class PatternsCacheSession {
   static Future<void> _wipe() => Future.wait([
     PatternSurfaceStore.instance.deleteForSession(),
     CorrelationInsightStore.instance.deleteForSession(),
+    // Intake target history is read straight from disk without an owner
+    // stamp. Clear departing targets before the next generation can read.
+    _storage.delete(key: SettingsStore.intakeTargetsKey),
   ]);
 }
 

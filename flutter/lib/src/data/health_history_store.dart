@@ -1859,6 +1859,22 @@ class HealthHistoryStore {
 
   Future<Map<String, DailyBiometrics>> readAll() async {
     await _ensureWarmed();
+    return _snapshotDays();
+  }
+
+  /// For derived caches that already captured an authenticated owner.
+  /// Reject foreign or unverified rows without changing or deleting the
+  /// backing history. An empty, successfully warmed store is safe to read.
+  Future<Map<String, DailyBiometrics>?> readAllForOwner(String owner) async {
+    await _ensureWarmed();
+    if (!_warmed ||
+        (_ownerEmail != owner && (_ownerEmail != null || _days.isNotEmpty))) {
+      return null;
+    }
+    return _snapshotDays();
+  }
+
+  Map<String, DailyBiometrics> _snapshotDays() {
     final dates = _days.keys.toList()..sort();
     return {for (final d in dates) d: _days[d]!};
   }

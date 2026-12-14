@@ -334,16 +334,11 @@ class AccountActions {
     } catch (_) {}
     // Logout-sync (Nov 24, 2026): the three legs START together
     // and are awaited under per-leg bounds. Starting a leg runs
-    // its synchronous prefix immediately — SessionStore.clear's
-    // first delete, every cache's in-memory reset, SettingsStore
-    // .clear's first delete — so all in-memory account state drops
-    // NOW, and a wedged channel future in any one leg degrades
-    // that leg to background completion instead of parking the
-    // legs behind it (the pre-fix sequential chain let one wedge
-    // starve every later clear, and the logout with it). The legs
-    // touch disjoint stores, and each remains fault-isolated
-    // exactly as in the sequential version (R29b): [_bounded]
-    // swallows throws and timeouts alike.
+    // its synchronous prefix immediately. The session leg acquires
+    // the Patterns lock before clearing credentials. A wedged
+    // channel future in any one leg degrades that leg to background
+    // completion while the other legs can still finish. [_bounded]
+    // swallows throws and timeouts.
     // The session leg also invalidates and wipes both Patterns caches under
     // their shared lock, irrespective of the outbox retention decision.
     final sessionLeg = _startLeg(_sessionStore.clear, wipeLegTimeout);

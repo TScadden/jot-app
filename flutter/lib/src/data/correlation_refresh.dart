@@ -308,6 +308,11 @@ class CorrelationRefresher {
     return current;
   }
 
+  Future<T> _readForSession<T>(
+    PatternsCacheEpoch? epoch,
+    Future<T> Function() read,
+  ) => epoch == null ? read() : TabsBackend.forSession(epoch.generation, read);
+
   /// Computes and writes the Patterns surface snapshot. Runs in its
   /// own guard so it can never disturb the insight-record path. The
   /// H1-01 rule applies whole: if ANY input the surface reads failed
@@ -331,7 +336,7 @@ class CorrelationRefresher {
       );
       if (!warmed) return;
       if (!inputsComplete) return;
-      final habits = await loadHabits();
+      final habits = await _readForSession(epoch, loadHabits);
       if (habits == null) return;
       final snapshot = computePatternSurface(
         inputs,
@@ -363,6 +368,11 @@ class CorrelationRefresher {
       );
       if (!warmed) return ended;
 
+      final history = epoch == null
+          ? await _historyStore.readAll()
+          : await _historyStore.readAllForOwner(epoch.owner!);
+      if (history == null) return ended;
+
       // The Today Summary pattern: entries + categories from the
       // sync pull, biometrics from the local history store.
       //
@@ -380,19 +390,21 @@ class CorrelationRefresher {
       // untouched, so the next successful refresh behaves
       // normally. Successful-but-empty loads are non-null and
       // recompute exactly as before.
-      final results = await Future.wait<Object?>([
-        _backend.fetchLogEntryDtosOrNull(),
-        _backend.fetchLogCategoriesOrNull(),
-        _historyStore.readAll(),
-        _targetProvider.loadTargetHistory(),
-        _medEventProvider.loadMedChangeEvents(),
-        _medListProvider.loadMedications(),
-      ]);
+      final results = await _readForSession(
+        epoch,
+        () => Future.wait<Object?>([
+          _backend.fetchLogEntryDtosOrNull(),
+          _backend.fetchLogCategoriesOrNull(),
+          _targetProvider.loadTargetHistory(),
+          _medEventProvider.loadMedChangeEvents(),
+          _medListProvider.loadMedications(),
+        ]),
+      );
       final entries = results[0] as List<QuickLogEntry>?;
       final categories = results[1] as List<QuickLogCategory>?;
-      final targetHistory = results[3] as List<IntakeTargetHistoryEntry>?;
-      final medEvents = results[4] as List<MedChangeEventInput>?;
-      final medications = results[5] as List<MedicationEntry>?;
+      final targetHistory = results[2] as List<IntakeTargetHistoryEntry>?;
+      final medEvents = results[3] as List<MedChangeEventInput>?;
+      final medications = results[4] as List<MedicationEntry>?;
       // Family → input dependency map (the engine's
       // derivations): F2/F3/F4 read the log entries (intake,
       // flare, migraine, feeling series) and the categories those
@@ -421,7 +433,7 @@ class CorrelationRefresher {
       final inputs = CorrelationInputs(
         entries: entries ?? const [],
         categories: categories ?? const [],
-        biometrics: results[2] as Map<String, DailyBiometrics>,
+        biometrics: history,
         targetHistory: targetHistory ?? const [],
         medEvents: medEvents ?? const [],
         medications: medications ?? const [],
