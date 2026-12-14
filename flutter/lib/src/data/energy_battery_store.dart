@@ -238,9 +238,11 @@ class EnergyBatteryStore {
   BatteryCalibrationState? _calibration;
   String? _ownerEmail;
   int _generation = 0;
+  int _loadedPersistedGeneration = 0;
   bool _loaded = false;
   bool _deletePending = false;
-  Future<void> _disk = Future.value();
+  Future<void>? _disk;
+  int _diskPending = 0;
 
   EnergyBatteryStoreStamp get ownerStamp =>
       (email: _ownerEmail, generation: _generation);
@@ -251,7 +253,24 @@ class EnergyBatteryStore {
       _loaded && stamp.email != null && stampIsCurrent(stamp);
 
   Future<T> _enqueue<T>(Future<T> Function() operation) {
-    final queued = _disk.then((_) => operation());
+    Future<T> body() async {
+      try {
+        return await operation();
+      } finally {
+        _diskPending--;
+        if (_diskPending == 0) {
+          _disk = null;
+        }
+      }
+    }
+
+    // Start an idle queue from a fresh microtask in the caller's zone rather
+    // than chaining off a retained completed tail future from an earlier zone
+    // (e.g., an earlier widget test's FakeAsync zone).
+    final queued = _diskPending == 0
+        ? Future<T>.microtask(body)
+        : _disk!.then((_) => body());
+    _diskPending++;
     _disk = queued.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     return queued;
   }
@@ -259,6 +278,7 @@ class EnergyBatteryStore {
   void _reset(String? owner) {
     _ownerEmail = owner;
     _generation++;
+    _loadedPersistedGeneration = 0;
     _loaded = false;
     _days.clear();
     _live.clear();
@@ -316,7 +336,14 @@ class EnergyBatteryStore {
   static Map<String, dynamic> _object(Object? value) =>
       value is Map<String, dynamic> ? value : const {};
 
-  void _adopt(Map<String, dynamic> blob) {
+  static _BatteryBlobSnapshot _parseBlob(Map<String, dynamic> blob) {
+    final days = <String, BatteryDaySummary>{};
+    final live = <String, BatteryDaySummary>{};
+    final samples = <String, List<HrSample>>{};
+    final features = <String, BatteryFeatureDay>{};
+    final startOverrides = <String, int>{};
+    BatteryCalibrationState? calibrationState;
+
     void restore<T>(
       String key,
       Map<String, T> destination,
@@ -339,10 +366,10 @@ class EnergyBatteryStore {
       return decoded?.date == date ? decoded : null;
     }
 
-    restore('days', _days, summary);
-    restore('live', _live, summary);
-    restore('samples', _samples, (date, data) {
-      if (!_days.containsKey(date) && !_live.containsKey(date)) return null;
+    restore('days', days, summary);
+    restore('live', live, summary);
+    restore('samples', samples, (date, data) {
+      if (!days.containsKey(date) && !live.containsKey(date)) return null;
       return [
         for (final pair in data as List<dynamic>)
           if (pair is List<dynamic> &&
@@ -353,39 +380,223 @@ class EnergyBatteryStore {
             HrSample(timeMs: pair[0] as int, bpm: pair[1] as int),
       ];
     });
-    restore('features', _features, (date, data) {
-      final day = _days[date];
+    restore('features', features, (date, data) {
+      final day = days[date];
       return day == null
           ? null
           : BatteryFeatureDay.fromJson(_object(data), day);
     });
-    restore('startOverrides', _startOverrides, (_, data) => data as int);
+    restore('startOverrides', startOverrides, (_, data) => data as int);
     final calibration = _object(blob['calibration']);
     if (calibration['b0'] case final num b0 when b0.isFinite && b0 >= 15) {
       if (calibration['setOn'] is String &&
           (calibration['lastRefinementDate'] == null ||
               calibration['lastRefinementDate'] is String)) {
-        _calibration = BatteryCalibrationState._fromJson(calibration);
+        calibrationState = BatteryCalibrationState._fromJson(calibration);
       }
     }
+    final rawGen = blob['persistedGeneration'];
+    final persistedGeneration = rawGen is int && rawGen > 0 ? rawGen : 1;
+    return _BatteryBlobSnapshot(
+      days: days,
+      live: live,
+      samples: samples,
+      features: features,
+      startOverrides: startOverrides,
+      calibration: calibrationState,
+      persistedGeneration: persistedGeneration,
+    );
   }
 
-  Future<void> _persist() => _write(
-    storageKey,
-    jsonEncode({
-      'ownerEmail': _ownerEmail,
-      'days': _days.map((date, day) => MapEntry(date, day.toJson())),
-      'live': _live.map((date, day) => MapEntry(date, day.toJson())),
-      'samples': _samples.map(
-        (date, rows) => MapEntry(date, [
-          for (final row in rows) [row.timeMs, row.bpm],
-        ]),
-      ),
-      'features': _features.map((date, day) => MapEntry(date, day.toJson())),
-      'startOverrides': _startOverrides,
-      'calibration': _calibration?._toJson(),
-    }),
-  );
+  void _adopt(Map<String, dynamic> blob) {
+    final snapshot = _parseBlob(blob);
+    _days
+      ..clear()
+      ..addAll(snapshot.days);
+    _live
+      ..clear()
+      ..addAll(snapshot.live);
+    _samples
+      ..clear()
+      ..addAll(snapshot.samples);
+    _features
+      ..clear()
+      ..addAll(snapshot.features);
+    _startOverrides
+      ..clear()
+      ..addAll(snapshot.startOverrides);
+    _calibration = snapshot.calibration;
+    _loadedPersistedGeneration = snapshot.persistedGeneration;
+  }
+
+  void _mergeFromDisk(
+    _BatteryBlobSnapshot disk, {
+    required Set<String> touchedDates,
+    required bool touchedCalibration,
+    String? overrideDate,
+  }) {
+    final mergedDays = <String, BatteryDaySummary>{};
+    final mergedLive = <String, BatteryDaySummary>{};
+    final mergedSamples = <String, List<HrSample>>{};
+    final mergedFeatures = <String, BatteryFeatureDay>{};
+
+    final closedDates = <String>{...disk.days.keys, ..._days.keys};
+    for (final date in closedDates) {
+      final diskDay = disk.days[date];
+      final localDay = _days[date];
+      final bool useLocal;
+      if (diskDay == null) {
+        useLocal = true;
+      } else if (localDay == null) {
+        useLocal = false;
+      } else if (localDay.computedAtMs > diskDay.computedAtMs) {
+        useLocal = true;
+      } else if (diskDay.computedAtMs > localDay.computedAtMs) {
+        useLocal = false;
+      } else {
+        useLocal = touchedDates.contains(date);
+      }
+      mergedDays[date] = useLocal ? localDay! : diskDay!;
+      final samples = useLocal
+          ? (_samples[date] ?? disk.samples[date])
+          : (disk.samples[date] ?? _samples[date]);
+      if (samples != null) mergedSamples[date] = samples;
+      final feature = useLocal
+          ? (_features[date] ?? disk.features[date])
+          : (disk.features[date] ?? _features[date]);
+      if (feature != null) mergedFeatures[date] = feature;
+    }
+
+    final liveDates = <String>{...disk.live.keys, ..._live.keys}
+      ..removeAll(closedDates);
+    for (final date in liveDates) {
+      final diskDay = disk.live[date];
+      final localDay = _live[date];
+      final bool useLocal;
+      if (diskDay == null) {
+        useLocal = true;
+      } else if (localDay == null) {
+        useLocal = false;
+      } else if (localDay.computedAtMs > diskDay.computedAtMs) {
+        useLocal = true;
+      } else if (diskDay.computedAtMs > localDay.computedAtMs) {
+        useLocal = false;
+      } else {
+        useLocal = touchedDates.contains(date);
+      }
+      mergedLive[date] = useLocal ? localDay! : diskDay!;
+      final samples = useLocal
+          ? (_samples[date] ?? disk.samples[date])
+          : (disk.samples[date] ?? _samples[date]);
+      if (samples != null) mergedSamples[date] = samples;
+    }
+
+    final mergedOverrides = Map<String, int>.of(disk.startOverrides);
+    if (overrideDate != null) {
+      if (_startOverrides.containsKey(overrideDate)) {
+        mergedOverrides[overrideDate] = _startOverrides[overrideDate]!;
+      } else {
+        mergedOverrides.remove(overrideDate);
+      }
+    }
+    mergedOverrides.removeWhere((date, _) => mergedDays.containsKey(date));
+
+    final BatteryCalibrationState? mergedCalibration;
+    if (disk.calibration == null) {
+      mergedCalibration = _calibration;
+    } else if (_calibration == null) {
+      mergedCalibration = disk.calibration;
+    } else if (touchedCalibration) {
+      final diskDate =
+          disk.calibration!.lastRefinementDate ?? disk.calibration!.setOn;
+      final localDate =
+          _calibration!.lastRefinementDate ?? _calibration!.setOn;
+      mergedCalibration = localDate.compareTo(diskDate) >= 0
+          ? _calibration
+          : disk.calibration;
+    } else {
+      mergedCalibration = disk.calibration;
+    }
+
+    _days
+      ..clear()
+      ..addAll(mergedDays);
+    _live
+      ..clear()
+      ..addAll(mergedLive);
+    _samples
+      ..clear()
+      ..addAll(mergedSamples);
+    _features
+      ..clear()
+      ..addAll(mergedFeatures);
+    _startOverrides
+      ..clear()
+      ..addAll(mergedOverrides);
+    _calibration = mergedCalibration;
+  }
+
+  /// Cross-isolate fenced persist choke point shared by foreground and
+  /// WorkManager writers. Re-reads the persisted stamp before writing: aborts
+  /// without resurrecting if the key was cleared or reassigned to another
+  /// owner, and reloads + merges per-date updates if another isolate advanced
+  /// the persisted generation.
+  Future<void> _persist(
+    EnergyBatteryStoreStamp stamp, {
+    Set<String> touchedDates = const {},
+    bool touchedCalibration = false,
+    String? overrideDate,
+  }) async {
+    if (!_accepts(stamp)) return;
+    final raw = await _read(storageKey);
+    if (!_accepts(stamp)) return;
+
+    final int nextGeneration;
+    if (raw == null) {
+      if (_loadedPersistedGeneration > 0) {
+        _reset(null);
+        return;
+      }
+      nextGeneration = 1;
+    } else {
+      final diskBlob = _decodeBlob(raw);
+      if (diskBlob == null || diskBlob['ownerEmail'] != _ownerEmail) {
+        _reset(null);
+        return;
+      }
+      final disk = _parseBlob(diskBlob);
+      if (disk.persistedGeneration > _loadedPersistedGeneration) {
+        _mergeFromDisk(
+          disk,
+          touchedDates: touchedDates,
+          touchedCalibration: touchedCalibration,
+          overrideDate: overrideDate,
+        );
+      }
+      nextGeneration = disk.persistedGeneration + 1;
+    }
+
+    await _write(
+      storageKey,
+      jsonEncode({
+        'ownerEmail': _ownerEmail,
+        'persistedGeneration': nextGeneration,
+        'days': _days.map((date, day) => MapEntry(date, day.toJson())),
+        'live': _live.map((date, day) => MapEntry(date, day.toJson())),
+        'samples': _samples.map(
+          (date, rows) => MapEntry(date, [
+            for (final row in rows) [row.timeMs, row.bpm],
+          ]),
+        ),
+        'features': _features.map((date, day) => MapEntry(date, day.toJson())),
+        'startOverrides': _startOverrides,
+        'calibration': _calibration?._toJson(),
+      }),
+    );
+    if (_accepts(stamp)) {
+      _loadedPersistedGeneration = nextGeneration;
+    }
+  }
 
   Future<BatteryDaySummary?> readSummary(String date) async => _days[date];
 
@@ -439,32 +650,46 @@ class EnergyBatteryStore {
     return BatteryDayView(summary: summary, isClosed: false);
   }
 
-  Future<void> _mutate(EnergyBatteryStoreStamp stamp, void Function() change) =>
-      _enqueue(() async {
-        if (!_accepts(stamp)) return;
-        change();
-        await _persist();
-      });
+  Future<void> _mutate(
+    EnergyBatteryStoreStamp stamp,
+    void Function() change, {
+    Set<String> touchedDates = const {},
+    bool touchedCalibration = false,
+    String? overrideDate,
+  }) => _enqueue(() async {
+    if (!_accepts(stamp)) return;
+    change();
+    await _persist(
+      stamp,
+      touchedDates: touchedDates,
+      touchedCalibration: touchedCalibration,
+      overrideDate: overrideDate,
+    );
+  });
 
   Future<void> finalizeDay(
     BatteryDaySummary summary, {
     required EnergyBatteryStoreStamp stamp,
     int? spikeCount,
-  }) => _mutate(stamp, () {
-    if (summary.version != BatteryDaySummary.currentVersion ||
-        _days.containsKey(summary.date)) {
-      return;
-    }
-    final date = summary.date;
-    final feature = _buildFeature(
-      summary,
-      _samples[date] ?? const [],
-      spikeCount,
-    );
-    _live.remove(date);
-    _days[date] = summary;
-    _features[date] = feature;
-  });
+  }) => _mutate(
+    stamp,
+    () {
+      if (summary.version != BatteryDaySummary.currentVersion ||
+          _days.containsKey(summary.date)) {
+        return;
+      }
+      final date = summary.date;
+      final feature = _buildFeature(
+        summary,
+        _samples[date] ?? const [],
+        spikeCount,
+      );
+      _live.remove(date);
+      _days[date] = summary;
+      _features[date] = feature;
+    },
+    touchedDates: {summary.date},
+  );
 
   /// Capture-seam write entry point accepting engine-typed [BatteryHrSample]s.
   Future<void> writeBatterySamples({
@@ -495,38 +720,42 @@ class EnergyBatteryStore {
     required EnergyBatteryStoreStamp stamp,
     bool samplesAreComplete = false,
     int? spikeCount,
-  }) => _mutate(stamp, () {
-    if (daySeed.version != BatteryDaySummary.currentVersion) return;
-    final date = daySeed.date;
-    final closed = _days[date];
-    final previous = closed ?? _live[date];
-    final retained = _samples[date];
-    final batch = _mergeSamples(date, samples);
-    if (closed != null && batch.isEmpty && !samplesAreComplete) return;
-    if (closed != null &&
-        (closed._coverageMinutes > 0 || closed.euSpent > 0) &&
-        retained == null &&
-        !samplesAreComplete) {
-      throw StateError('A complete HR series is required to revise $date.');
-    }
-    final merged = retained == null || samplesAreComplete
-        ? batch
-        : _mergeSamples(date, [...retained, ...batch]);
-    final atMs = math.max(previous?.computedAtMs ?? computedAtMs, computedAtMs);
-    final summary = (closed ?? daySeed)._withSamples(merged, atMs);
-    if (closed == null) {
-      _live[date] = summary;
-    } else {
-      final feature = _buildFeature(
-        summary,
-        merged,
-        spikeCount ?? _features[date]?.labels.spikeCount,
-      );
-      _days[date] = summary;
-      _features[date] = feature;
-    }
-    _samples[date] = merged;
-  });
+  }) => _mutate(
+    stamp,
+    () {
+      if (daySeed.version != BatteryDaySummary.currentVersion) return;
+      final date = daySeed.date;
+      final closed = _days[date];
+      final previous = closed ?? _live[date];
+      final retained = _samples[date];
+      final batch = _mergeSamples(date, samples);
+      if (closed != null && batch.isEmpty && !samplesAreComplete) return;
+      if (closed != null &&
+          (closed._coverageMinutes > 0 || closed.euSpent > 0) &&
+          retained == null &&
+          !samplesAreComplete) {
+        throw StateError('A complete HR series is required to revise $date.');
+      }
+      final merged = retained == null || samplesAreComplete
+          ? batch
+          : _mergeSamples(date, [...retained, ...batch]);
+      final atMs = math.max(previous?.computedAtMs ?? computedAtMs, computedAtMs);
+      final summary = (closed ?? daySeed)._withSamples(merged, atMs);
+      if (closed == null) {
+        _live[date] = summary;
+      } else {
+        final feature = _buildFeature(
+          summary,
+          merged,
+          spikeCount ?? _features[date]?.labels.spikeCount,
+        );
+        _days[date] = summary;
+        _features[date] = feature;
+      }
+      _samples[date] = merged;
+    },
+    touchedDates: {daySeed.date},
+  );
 
   static List<HrSample> _mergeSamples(String date, Iterable<HrSample> samples) {
     final start = DateTime.parse(date);
@@ -578,34 +807,44 @@ class EnergyBatteryStore {
     String date,
     BatteryScore score, {
     required EnergyBatteryStoreStamp stamp,
-  }) => _mutate(stamp, () {
+  }) {
     final previous = batteryDateKey(
       batteryCalendarDate(date).subtract(const Duration(days: 1)),
     );
-    final feature = _features[previous];
-    if (feature == null) return;
-    _features[previous] = feature.withLabels(
-      BatteryFeatureLabels(
-        nextDayScoreValue: score.scoreValue,
-        nextDayLegsPresent: score.legsPresent,
-        spikeCount: feature.labels.spikeCount,
-        finalSummary: feature.labels.finalSummary,
-      ),
+    return _mutate(
+      stamp,
+      () {
+        final feature = _features[previous];
+        if (feature == null) return;
+        _features[previous] = feature.withLabels(
+          BatteryFeatureLabels(
+            nextDayScoreValue: score.scoreValue,
+            nextDayLegsPresent: score.legsPresent,
+            spikeCount: feature.labels.spikeCount,
+            finalSummary: feature.labels.finalSummary,
+          ),
+        );
+      },
+      touchedDates: {previous},
     );
-  });
+  }
 
   Future<void> setStartOverride(
     String date,
     int tierSteps, {
     required EnergyBatteryStoreStamp stamp,
-  }) => _mutate(stamp, () {
-    if (_days.containsKey(date)) return;
-    if (tierSteps == 0) {
-      _startOverrides.remove(date);
-    } else {
-      _startOverrides[date] = tierSteps;
-    }
-  });
+  }) => _mutate(
+    stamp,
+    () {
+      if (_days.containsKey(date)) return;
+      if (tierSteps == 0) {
+        _startOverrides.remove(date);
+      } else {
+        _startOverrides[date] = tierSteps;
+      }
+    },
+    overrideDate: date,
+  );
 
   /// Whether the finalized day immediately preceding [date] closed Over
   /// (remaining at or below zero, or persisted with [BatteryDaySummary.crashFlag]).
@@ -711,43 +950,67 @@ class EnergyBatteryStore {
     required EnergyBatteryStoreStamp stamp,
     bool crashHold = false,
     int requiredDays = CALIBRATION_VALID_DAYS,
-  }) => _mutate(stamp, () {
-    final days = [
-      for (final day in _days.values)
-        if (day.calibrationValidFlag && day.date.compareTo(asOfDate) < 0)
-          BatteryCalibrationDay(
-            date: day.date,
-            hasData: true,
-            wakingCoverageMinutes: day._coverageMinutes,
-            euSpent: day.euSpent,
-          ),
-    ];
-    final current = _calibration;
-    if (current == null) {
-      final b0 = calibrateBatteryB0(days, requiredDays: requiredDays);
-      if (b0 != null) {
-        _calibration = BatteryCalibrationState(b0: b0, setOn: asOfDate);
+  }) => _mutate(
+    stamp,
+    () {
+      final days = [
+        for (final day in _days.values)
+          if (day.calibrationValidFlag && day.date.compareTo(asOfDate) < 0)
+            BatteryCalibrationDay(
+              date: day.date,
+              hasData: true,
+              wakingCoverageMinutes: day._coverageMinutes,
+              euSpent: day.euSpent,
+            ),
+      ];
+      final current = _calibration;
+      if (current == null) {
+        final b0 = calibrateBatteryB0(days, requiredDays: requiredDays);
+        if (b0 != null) {
+          _calibration = BatteryCalibrationState(b0: b0, setOn: asOfDate);
+        }
+        return;
       }
-      return;
-    }
-    final prior = batteryCalendarDate(
-      current.lastRefinementDate ?? current.setOn,
-    );
-    final elapsed = batteryCalendarDate(asOfDate).difference(prior);
-    final weeks = elapsed.inDays ~/ DateTime.daysPerWeek;
-    if (weeks <= 0) return;
-    _calibration = BatteryCalibrationState(
-      b0: refineBatteryB0(
-        currentB0: current.b0,
-        days: days,
-        asOfDate: asOfDate,
-        elapsed: elapsed,
-        crashHold: crashHold || previousDayCrashed(asOfDate),
-      ),
-      setOn: current.setOn,
-      lastRefinementDate: batteryDateKey(
-        prior.add(Duration(days: weeks * DateTime.daysPerWeek)),
-      ),
-    );
+      final prior = batteryCalendarDate(
+        current.lastRefinementDate ?? current.setOn,
+      );
+      final elapsed = batteryCalendarDate(asOfDate).difference(prior);
+      final weeks = elapsed.inDays ~/ DateTime.daysPerWeek;
+      if (weeks <= 0) return;
+      _calibration = BatteryCalibrationState(
+        b0: refineBatteryB0(
+          currentB0: current.b0,
+          days: days,
+          asOfDate: asOfDate,
+          elapsed: elapsed,
+          crashHold: crashHold || previousDayCrashed(asOfDate),
+        ),
+        setOn: current.setOn,
+        lastRefinementDate: batteryDateKey(
+          prior.add(Duration(days: weeks * DateTime.daysPerWeek)),
+        ),
+      );
+    },
+    touchedCalibration: true,
+  );
+}
+
+class _BatteryBlobSnapshot {
+  const _BatteryBlobSnapshot({
+    required this.days,
+    required this.live,
+    required this.samples,
+    required this.features,
+    required this.startOverrides,
+    required this.calibration,
+    required this.persistedGeneration,
   });
+
+  final Map<String, BatteryDaySummary> days;
+  final Map<String, BatteryDaySummary> live;
+  final Map<String, List<HrSample>> samples;
+  final Map<String, BatteryFeatureDay> features;
+  final Map<String, int> startOverrides;
+  final BatteryCalibrationState? calibration;
+  final int persistedGeneration;
 }

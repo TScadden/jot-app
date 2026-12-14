@@ -70,12 +70,32 @@ class BatteryResolvedToday {
 /// Resolves today's Home battery stack state and breakdown screen data from the
 /// store's persisted/live state and today's Daily Score inputs without
 /// recomputing raw HR samples.
+///
+/// When [expectedOwnerEmail] is supplied, serving fails closed if [store] is
+/// not loaded or is bound to a different owner.
 BatteryResolvedToday resolveTodayBattery({
   required EnergyBatteryStore store,
   required String today,
+  String? expectedOwnerEmail,
   BatteryScoreInputs? scoreInputs,
   DateTime? now,
 }) {
+  final expectedOwner = expectedOwnerEmail?.trim().toLowerCase();
+  if (expectedOwner != null &&
+      expectedOwner.isNotEmpty &&
+      (!store.isLoaded || store.ownerEmail != expectedOwner)) {
+    return const BatteryResolvedToday(
+      stackState: BatteryStackState.noData(),
+      breakdownData: BatteryBreakdownData(
+        mode: BatteryStackMode.noData,
+        zoneMinutesRest: 0,
+        zoneMinutesSteady: 0,
+        zoneMinutesHigh: 0,
+        zoneMinutesPeak: 0,
+        sentence: '',
+      ),
+    );
+  }
   final clock = now ?? DateTime.now();
   final calibration = store.calibration;
   final summary = store.peekDay(today);
