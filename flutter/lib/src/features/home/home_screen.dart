@@ -709,9 +709,14 @@ class _HomeScreenState extends State<HomeScreen>
       return;
     }
 
-    final capture =
-        HealthHistorySync.withDeps(store: store, scoreSync: _scoreSync)
-            .captureForScoreRepaint();
+    final capture = HealthHistorySync.withDeps(
+      store: store,
+      scoreSync: _scoreSync,
+      batteryStore: widget.energyBatteryStore ??
+          (widget.healthHistoryStore == null
+              ? EnergyBatteryStore.instance
+              : null),
+    ).captureForScoreRepaint();
     final scalarPaint = capture.scalarLegs.then((landed) async {
       if (!landed) return;
       try {
