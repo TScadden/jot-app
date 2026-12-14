@@ -996,4 +996,97 @@ void main() {
       expect(store.calibration!.b0, 80.0);
     },
   );
+
+  group('group 1 landed-score gate (scoreInputsFromHistory)', () {
+    Map<String, DailyBiometrics> priorBaselineRows(String anchor) {
+      final anchorDate = batteryCalendarDate(anchor);
+      return {
+        for (var i = 28; i >= 1; i--)
+          batteryDateKey(anchorDate.subtract(Duration(days: i))):
+              DailyBiometrics(
+                date: batteryDateKey(anchorDate.subtract(Duration(days: i))),
+                restingHrBpm: 62,
+                sleepMinutes: 480,
+                hrvRmssdMs: 50,
+              ),
+      };
+    }
+
+    test(
+      'g1-1 two calculable raw legs with null landed dailyScore reports no landed score',
+      () {
+        final rows = <String, DailyBiometrics>{
+          ...priorBaselineRows(_date),
+          // Raw sleep + HRV inputs are enough for computeDailyScore to produce
+          // a 2-leg score, but the landed DailyBiometrics.dailyScore is null.
+          _date: const DailyBiometrics(
+            date: _date,
+            sleepMinutes: 480,
+            hrvRmssdMs: 50,
+          ),
+        };
+
+        final inputs = EnergyBatteryStore.scoreInputsFromHistory(rows, _date);
+        expect(inputs.scoreValue, isNull);
+        expect(store.morningStartFor(_date, inputs).startPercent, isNull);
+      },
+    );
+
+    test(
+      'g1-2 landed dailyScore is consumed as-is instead of recomputing raw legs',
+      () {
+        final rows = <String, DailyBiometrics>{
+          ...priorBaselineRows(_date),
+          // Raw legs (sleep 480, HRV 65, RHR 56 vs 480/50/62 baselines) would
+          // recompute to ~100 (tier 100%), while the landed dailyScore is 42
+          // (tier 60%). The battery must consume the landed value.
+          _date: const DailyBiometrics(
+            date: _date,
+            sleepMinutes: 480,
+            hrvRmssdMs: 65,
+            restingHrBpm: 56,
+            dailyScore: 42,
+            scoreSleep: 40,
+            scoreHrv: 45,
+            scoreRestingHr: 41,
+          ),
+        };
+
+        final inputs = EnergyBatteryStore.scoreInputsFromHistory(rows, _date);
+        expect(inputs.scoreValue, 42);
+        expect(inputs.legsPresent, 3);
+        expect(store.morningStartFor(_date, inputs).startPercent, 60);
+      },
+    );
+
+    test(
+      'g1-6 landed score without today RHR resolves RHR baseline from history',
+      () {
+        final rows = <String, DailyBiometrics>{
+          ...priorBaselineRows(_date),
+          // Landed 2-leg score (sleep + HRV), today's restingHrBpm is absent,
+          // while 10 prior days carry restingHrBpm: 62.
+          _date: const DailyBiometrics(
+            date: _date,
+            sleepMinutes: 480,
+            hrvRmssdMs: 50,
+            dailyScore: 86,
+            scoreSleep: 100,
+            scoreHrv: 70,
+          ),
+        };
+
+        final inputs = EnergyBatteryStore.scoreInputsFromHistory(rows, _date);
+        expect(inputs.scoreValue, 86);
+        expect(inputs.legsPresent, 2);
+        expect(inputs.rhrBaseline, isNotNull);
+        expect(inputs.rhrBaseline, closeTo(62.0, 1e-9));
+        expect(inputs.rhrAboveBaseline, isFalse);
+
+        final zones = batteryThresholds(inputs.rhrBaseline!);
+        expect(zones.tHigh, closeTo(92.0, 1e-9));
+        expect(zones.tPeak, closeTo(112.0, 1e-9));
+      },
+    );
+  });
 }
