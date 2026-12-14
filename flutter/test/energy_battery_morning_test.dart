@@ -218,4 +218,56 @@ void main() {
     expect(today.accrual.euSpent, 15.75);
     expect(today.remainingPercent, 43.5);
   });
+
+  test(
+    'g3-5 overnight-HR hold with downward override keeps held value and hold',
+    () {
+      final cutNominal = computeBatteryMorningStart(
+        scoreValue: 64,
+        legsPresent: 3,
+        previousStartPercent: 90,
+        previousEndRemainingPercent: 12,
+        rhrAboveBaseline: true,
+        tierSteps: -1,
+      );
+      expect(cutNominal.startPercent, 90);
+      expect(cutNominal.hold, BatteryHold.overnightHr);
+
+      final flatNominal = computeBatteryMorningStart(
+        scoreValue: 79,
+        legsPresent: 3,
+        previousStartPercent: 90,
+        previousEndRemainingPercent: 12,
+        rhrAboveBaseline: true,
+        tierSteps: -1,
+      );
+      expect(flatNominal.startPercent, 90);
+      expect(flatNominal.hold, BatteryHold.overnightHr);
+    },
+  );
+
+  test(
+    'g3-6 crash hold with upward override does not exceed previous day start',
+    () {
+      final negativeClose = computeBatteryMorningStart(
+        scoreValue: 64,
+        legsPresent: 3,
+        previousStartPercent: 75,
+        previousEndRemainingPercent: -5,
+        tierSteps: 1,
+      );
+      expect(negativeClose.startPercent, lessThanOrEqualTo(75));
+      expect(negativeClose.hold, BatteryHold.crash);
+
+      final zeroClose = computeBatteryMorningStart(
+        scoreValue: 64,
+        legsPresent: 3,
+        previousStartPercent: 75,
+        previousEndRemainingPercent: 0,
+        tierSteps: 1,
+      );
+      expect(zeroClose.startPercent, lessThanOrEqualTo(75));
+      expect(zeroClose.hold, BatteryHold.crash);
+    },
+  );
 }
