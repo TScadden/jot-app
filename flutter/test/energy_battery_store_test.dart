@@ -62,7 +62,8 @@ void _mockSecureStorage() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   final platformDisk = <String, String>{};
   messenger.setMockMethodCallHandler(channel, (call) async {
-    final key = call.argument<String>('key');
+    final args = call.arguments as Map<Object?, Object?>?;
+    final key = args?['key'] as String?;
     switch (call.method) {
       case 'read':
         return platformDisk[key];
@@ -71,7 +72,7 @@ void _mockSecureStorage() {
       case 'containsKey':
         return platformDisk.containsKey(key);
       case 'write':
-        platformDisk[key!] = call.argument<String>('value')!;
+        platformDisk[key!] = args?['value'] as String;
         return null;
       case 'delete':
         platformDisk.remove(key);
