@@ -1,5 +1,9 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/energy_battery.dart';
+import 'package:tabs_lab/src/data/energy_battery_store.dart';
+import 'package:tabs_lab/src/features/home/energy_battery_screen.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// Band and zone colors shared between the Home battery stack and the
@@ -49,6 +53,181 @@ class BatteryStackState {
 
   bool get isOver =>
       mode == BatteryStackMode.active && (remainingPercent ?? 0) <= 0;
+}
+
+/// Resolved Home stack and breakdown screen view-models for today.
+class BatteryResolvedToday {
+  const BatteryResolvedToday({
+    required this.stackState,
+    required this.breakdownData,
+  });
+
+  final BatteryStackState stackState;
+  final BatteryBreakdownData breakdownData;
+}
+
+/// Resolves today's Home battery stack state and breakdown screen data from the
+/// store's persisted/live state and today's Daily Score inputs without
+/// recomputing raw HR samples.
+BatteryResolvedToday resolveTodayBattery({
+  required EnergyBatteryStore store,
+  required String today,
+  BatteryScoreInputs? scoreInputs,
+  DateTime? now,
+}) {
+  final clock = now ?? DateTime.now();
+  final calibration = store.calibration;
+  final summary = store.peekDay(today);
+  final validDays = store.validCalibrationDayCount(beforeDate: today);
+
+  final zoneRest = summary?.zoneMinutesRest ?? 0.0;
+  final zoneSteady = summary?.zoneMinutesSteady ?? 0.0;
+  final zoneHigh = summary?.zoneMinutesHigh ?? 0.0;
+  final zonePeak = summary?.zoneMinutesPeak ?? 0.0;
+  final totalZoneMinutes = zoneRest + zoneSteady + zoneHigh + zonePeak;
+  final euSpent = summary?.euSpent ?? 0.0;
+  final hasWatchData = totalZoneMinutes > 0 || euSpent > 0;
+
+  if (calibration == null) {
+    final clampedValidDays = validDays.clamp(0, CALIBRATION_VALID_DAYS - 1);
+    return BatteryResolvedToday(
+      stackState: BatteryStackState.learning(validDays: clampedValidDays),
+      breakdownData: BatteryBreakdownData(
+        remainingPercent: 0,
+        startPercent: 0,
+        spentPercent: 0,
+        pace: BatteryPace.onPace,
+        zoneMinutesRest: zoneRest,
+        zoneMinutesSteady: zoneSteady,
+        zoneMinutesHigh: zoneHigh,
+        zoneMinutesPeak: zonePeak,
+        sentence:
+            'Learning your baseline. Day ${clampedValidDays + 1} of $CALIBRATION_VALID_DAYS.',
+      ),
+    );
+  }
+
+  final morning = scoreInputs != null
+      ? store.morningStartFor(today, scoreInputs)
+      : null;
+  final int? startPercent = morning?.startPercent ?? summary?.startPercent;
+  final BatteryHold hold = morning != null
+      ? morning.hold
+      : (summary?.hold ?? BatteryHold.none);
+  final int? scoreValue = scoreInputs?.scoreValue ?? summary?.scoreValue;
+
+  if (startPercent == null) {
+    return BatteryResolvedToday(
+      stackState: const BatteryStackState.preStart(),
+      breakdownData: BatteryBreakdownData(
+        remainingPercent: 0,
+        startPercent: 0,
+        spentPercent: 0,
+        pace: BatteryPace.onPace,
+        zoneMinutesRest: zoneRest,
+        zoneMinutesSteady: zoneSteady,
+        zoneMinutesHigh: zoneHigh,
+        zoneMinutesPeak: zonePeak,
+        sentence:
+            "Waiting for today's Daily Score to set your starting battery.",
+      ),
+    );
+  }
+
+  // Pace window follows the existing Heart waking window: device-local 07:00
+  // through 22:59 ([07:00, 23:00)).
+  final day = DateTime.parse(today);
+  final wakingStartMs = DateTime(
+    day.year,
+    day.month,
+    day.day,
+    7,
+  ).millisecondsSinceEpoch;
+  final wakingEndMs = DateTime(
+    day.year,
+    day.month,
+    day.day,
+    23,
+  ).millisecondsSinceEpoch;
+  final tickPercent = batteryPaceTickPercent(
+    startPercent: startPercent,
+    nowMs: clock.millisecondsSinceEpoch,
+    wakingStartMs: wakingStartMs,
+    wakingEndMs: wakingEndMs,
+  );
+
+  if (!hasWatchData) {
+    final remaining = startPercent.toDouble();
+    final pace = batteryPace(
+      remainingPercent: remaining,
+      tickPercent: tickPercent,
+    );
+    return BatteryResolvedToday(
+      stackState: const BatteryStackState.noData(),
+      breakdownData: BatteryBreakdownData(
+        remainingPercent: remaining,
+        startPercent: startPercent,
+        spentPercent: 0,
+        pace: pace,
+        paceTickPercent: tickPercent,
+        zoneMinutesRest: 0,
+        zoneMinutesSteady: 0,
+        zoneMinutesHigh: 0,
+        zoneMinutesPeak: 0,
+        sentence: BatteryBreakdownData.resolveSentence(
+          hold: hold,
+          startPercent: startPercent,
+          scoreValue: scoreValue,
+          euSpent: 0,
+          remainingPercent: remaining,
+          hasWatchData: false,
+        ),
+      ),
+    );
+  }
+
+  final b0 = summary?.b0InForce ?? calibration.b0;
+  final double remaining;
+  if (summary != null &&
+      summary.endRemainingPercent != null &&
+      summary.startPercent == startPercent &&
+      summary.b0InForce == b0) {
+    remaining = summary.endRemainingPercent!;
+  } else {
+    remaining = batteryRemainingPercent(
+      startPercent: startPercent,
+      euSpent: euSpent,
+      b0: b0,
+    );
+  }
+  final spent = math.max(0.0, startPercent - remaining);
+  final pace = batteryPace(
+    remainingPercent: remaining,
+    tickPercent: tickPercent,
+  );
+
+  return BatteryResolvedToday(
+    stackState: BatteryStackState.active(remainingPercent: remaining),
+    breakdownData: BatteryBreakdownData(
+      remainingPercent: remaining,
+      startPercent: startPercent,
+      spentPercent: spent,
+      pace: pace,
+      paceTickPercent: tickPercent,
+      zoneMinutesRest: zoneRest,
+      zoneMinutesSteady: zoneSteady,
+      zoneMinutesHigh: zoneHigh,
+      zoneMinutesPeak: zonePeak,
+      sentence: BatteryBreakdownData.resolveSentence(
+        hold: hold,
+        startPercent: startPercent,
+        scoreValue: scoreValue,
+        euSpent: euSpent,
+        remainingPercent: remaining,
+        hasWatchData: true,
+      ),
+    ),
+  );
 }
 
 /// Home screen Energy Battery stack: a small horizontal battery glyph stacked

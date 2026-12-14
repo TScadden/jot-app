@@ -9,7 +9,7 @@ import 'daily_score.dart' show computeDailyScore;
 import 'energy_battery.dart';
 import 'energy_battery_features.dart';
 import 'health_data.dart' show HrSample;
-import 'health_history_store.dart' show HealthHistoryStore;
+import 'health_history_store.dart' show DailyBiometrics, HealthHistoryStore;
 
 typedef EnergyBatteryStoreStamp = ({String? email, int generation});
 typedef BatteryScoreInputs = ({
@@ -389,6 +389,22 @@ class EnergyBatteryStore {
 
   Future<BatteryDaySummary?> readSummary(String date) async => _days[date];
 
+  /// Read-only in-memory lookup of a day's persisted or live summary. Never
+  /// recomputes from raw samples.
+  BatteryDaySummary? peekDay(String date) => _days[date] ?? _live[date];
+
+  String? get ownerEmail => _ownerEmail;
+
+  bool get isLoaded => _loaded;
+
+  int validCalibrationDayCount({String? beforeDate}) => _days.values
+      .where(
+        (day) =>
+            day.calibrationValidFlag &&
+            (beforeDate == null || day.date.compareTo(beforeDate) < 0),
+      )
+      .length;
+
   BatteryCalibrationState? get calibration => _calibration;
 
   Future<BatteryFeatureDay?> readFeatureDay(String date) async =>
@@ -588,17 +604,12 @@ class EnergyBatteryStore {
     );
   }
 
-  /// Uses the live Daily Score computation, including partial-leg mornings.
-  Future<BatteryScoreInputs?> readScoreInputs(
-    String date, {
-    HealthHistoryStore? history,
-  }) async {
-    final stamp = ownerStamp;
-    final source = history ?? HealthHistoryStore.instance;
-    final historyStamp = source.ownerStamp;
-    if (!_accepts(stamp) || historyStamp.email != stamp.email) return null;
-    final rows = await source.readAll();
-    if (!_accepts(stamp) || !source.stampIsCurrent(historyStamp)) return null;
+  /// Extracts today's battery score inputs from an already-loaded history map
+  /// using the live Daily Score computation (including partial-leg mornings).
+  static BatteryScoreInputs scoreInputsFromHistory(
+    Map<String, DailyBiometrics> rows,
+    String date,
+  ) {
     final score = computeDailyScore(rows, date);
     final baseline = score?.restingHrBaselineBpm;
     final rhr = score?.restingHrBpm;
@@ -616,6 +627,20 @@ class EnergyBatteryStore {
           rhr != null &&
           (rhr - baseline) / baseline * 100 > chipNormalDeadbandPercent,
     );
+  }
+
+  /// Uses the live Daily Score computation, including partial-leg mornings.
+  Future<BatteryScoreInputs?> readScoreInputs(
+    String date, {
+    HealthHistoryStore? history,
+  }) async {
+    final stamp = ownerStamp;
+    final source = history ?? HealthHistoryStore.instance;
+    final historyStamp = source.ownerStamp;
+    if (!_accepts(stamp) || historyStamp.email != stamp.email) return null;
+    final rows = await source.readAll();
+    if (!_accepts(stamp) || !source.stampIsCurrent(historyStamp)) return null;
+    return scoreInputsFromHistory(rows, date);
   }
 
   Future<void> updateCalibration({
