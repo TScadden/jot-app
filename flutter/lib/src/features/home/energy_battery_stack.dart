@@ -93,37 +93,33 @@ BatteryResolvedToday resolveTodayBattery({
     return BatteryResolvedToday(
       stackState: BatteryStackState.learning(validDays: clampedValidDays),
       breakdownData: BatteryBreakdownData(
-        remainingPercent: 0,
-        startPercent: 0,
-        spentPercent: 0,
-        pace: BatteryPace.onPace,
+        mode: BatteryStackMode.learning,
         zoneMinutesRest: zoneRest,
         zoneMinutesSteady: zoneSteady,
         zoneMinutesHigh: zoneHigh,
         zoneMinutesPeak: zonePeak,
         sentence:
-            'Learning your baseline. Day ${clampedValidDays + 1} of $CALIBRATION_VALID_DAYS.',
+            'Learning your baseline on day ${clampedValidDays + 1} of $CALIBRATION_VALID_DAYS.',
       ),
     );
   }
 
-  final morning = scoreInputs != null
+  final hasLandedGate =
+      scoreInputs != null &&
+      scoreInputs.scoreValue != null &&
+      scoreInputs.legsPresent >= 2;
+  final morning = hasLandedGate
       ? store.morningStartFor(today, scoreInputs)
       : null;
-  final int? startPercent = morning?.startPercent ?? summary?.startPercent;
-  final BatteryHold hold = morning != null
-      ? morning.hold
-      : (summary?.hold ?? BatteryHold.none);
-  final int? scoreValue = scoreInputs?.scoreValue ?? summary?.scoreValue;
+  final int? startPercent = morning?.startPercent;
+  final BatteryHold hold = morning?.hold ?? BatteryHold.none;
+  final int? scoreValue = hasLandedGate ? scoreInputs.scoreValue : null;
 
   if (startPercent == null) {
     return BatteryResolvedToday(
       stackState: const BatteryStackState.preStart(),
       breakdownData: BatteryBreakdownData(
-        remainingPercent: 0,
-        startPercent: 0,
-        spentPercent: 0,
-        pace: BatteryPace.onPace,
+        mode: BatteryStackMode.preStart,
         zoneMinutesRest: zoneRest,
         zoneMinutesSteady: zoneSteady,
         zoneMinutesHigh: zoneHigh,
@@ -157,19 +153,10 @@ BatteryResolvedToday resolveTodayBattery({
   );
 
   if (!hasWatchData) {
-    final remaining = startPercent.toDouble();
-    final pace = batteryPace(
-      remainingPercent: remaining,
-      tickPercent: tickPercent,
-    );
     return BatteryResolvedToday(
       stackState: const BatteryStackState.noData(),
       breakdownData: BatteryBreakdownData(
-        remainingPercent: remaining,
-        startPercent: startPercent,
-        spentPercent: 0,
-        pace: pace,
-        paceTickPercent: tickPercent,
+        mode: BatteryStackMode.noData,
         zoneMinutesRest: 0,
         zoneMinutesSteady: 0,
         zoneMinutesHigh: 0,
@@ -179,7 +166,7 @@ BatteryResolvedToday resolveTodayBattery({
           startPercent: startPercent,
           scoreValue: scoreValue,
           euSpent: 0,
-          remainingPercent: remaining,
+          remainingPercent: startPercent.toDouble(),
           hasWatchData: false,
         ),
       ),
