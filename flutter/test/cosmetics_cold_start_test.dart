@@ -92,17 +92,23 @@ BanditSelection _selectionB() => const BanditSelection(
 
 /// A persisted hydration blob in the exact shape
 /// CosmeticsService._persist writes.
-String _blob({required String? owner, required Map<String, dynamic> cosmetics}) =>
-    jsonEncode({
-      'ownerEmail': owner,
-      'source': CosmeticsService.hydrationSourceTag,
-      'cosmetics': cosmetics,
-    });
+String _blob({
+  required String? owner,
+  String? ownerAccountId,
+  required Map<String, dynamic> cosmetics,
+}) => jsonEncode({
+  'ownerEmail': owner,
+  if (ownerAccountId != null) 'ownerAccountId': ownerAccountId,
+  'source': CosmeticsService.hydrationSourceTag,
+  'cosmetics': cosmetics,
+});
 
 /// A CosmeticsService wired to an in-memory disk + counting
 /// profile pull. Purchase/equip are inert stubs.
 class _Harness {
-  final Map<String, String> disk = {};
+  _Harness({Map<String, String>? disk}) : disk = disk ?? {};
+
+  final Map<String, String> disk;
   int pullCalls = 0;
   Map<String, dynamic>? pullBody;
   bool pullThrows = false;
@@ -354,6 +360,122 @@ void main() {
         }
       },
     );
+  });
+
+  group('owner binding fix (Dec 13, 2026)', () {
+    test(
+      'null-owner blob under a claim is adopted and restamped, never deleted',
+      () async {
+        final h = _Harness();
+        h.disk[CosmeticsService.storageKey] = _blob(
+          owner: null,
+          cosmetics: _lookA(),
+        );
+
+        await h.service.hydrateFromDisk(currentEmail: _email);
+        await _flushMicrotasks();
+
+        expect(h.service.equipped, _selectionA());
+        expect(h.disk.containsKey(CosmeticsService.storageKey), isTrue);
+        final persisted =
+            jsonDecode(h.disk[CosmeticsService.storageKey]!)
+                as Map<String, dynamic>;
+        expect(persisted['ownerEmail'], _email);
+      },
+    );
+
+    test(
+      'a no-claim session never restamps a stamped blob ownerless',
+      () async {
+        final sharedDisk = <String, String>{
+          CosmeticsService.storageKey: _blob(
+            owner: _email,
+            cosmetics: _lookA(),
+          ),
+        };
+        final h1 = _Harness(disk: sharedDisk);
+
+        h1.service.adoptCosmetics(_lookB());
+        await _flushMicrotasks();
+
+        final persisted =
+            jsonDecode(sharedDisk[CosmeticsService.storageKey]!)
+                as Map<String, dynamic>;
+        expect(persisted['ownerEmail'], isNotNull);
+        expect(persisted['ownerEmail'], _email);
+
+        final h2 = _Harness(disk: sharedDisk);
+        await h2.service.hydrateFromDisk(currentEmail: _email);
+        expect(h2.service.equipped, _selectionB());
+      },
+    );
+
+    test('a no-claim first adoption writes no ownerless blob', () async {
+      final h = _Harness();
+
+      h.service.adoptCosmetics(_lookA());
+      await _flushMicrotasks();
+
+      final raw = h.disk[CosmeticsService.storageKey];
+      if (raw != null) {
+        final decoded = jsonDecode(raw) as Map<String, dynamic>;
+        expect(decoded['ownerEmail'], isNotNull);
+      }
+    });
+
+    test(
+      'legacy email-only blob still wipes under a different-account claim',
+      () async {
+        final h = _Harness();
+        h.disk[CosmeticsService.storageKey] = _blob(
+          owner: 'someone-else@tabs.app',
+          cosmetics: _lookA(),
+        );
+
+        await h.service.clearIfOwnerMismatch(_email);
+        await _flushMicrotasks();
+
+        expect(h.service.equipped, BanditSelection.defaults);
+        expect(h.disk.containsKey(CosmeticsService.storageKey), isFalse);
+      },
+    );
+
+    test('same account, new email string, no wipe', () async {
+      final h = _Harness();
+      h.disk[CosmeticsService.storageKey] = _blob(
+        owner: 'e1@tabs.app',
+        ownerAccountId: 'acct-a',
+        cosmetics: _lookA(),
+      );
+
+      await h.service.hydrateFromDisk(
+        currentEmail: 'e2@tabs.app',
+        currentAccountId: 'acct-a',
+      );
+      await _flushMicrotasks();
+
+      expect(h.service.equipped, _selectionA());
+      expect(h.disk.containsKey(CosmeticsService.storageKey), isTrue);
+    });
+
+    test('genuine account change still wipes (id-keyed)', () async {
+      final h = _Harness();
+      h.disk[CosmeticsService.storageKey] = _blob(
+        owner: 'e1@tabs.app',
+        ownerAccountId: 'acct-a',
+        cosmetics: _lookA(),
+      );
+
+      await h.service.hydrateFromDisk(
+        currentEmail: 'e2@tabs.app',
+        currentAccountId: 'acct-b',
+      );
+      await _flushMicrotasks();
+
+      expect(h.service.equipped, BanditSelection.defaults);
+      expect(h.service.loaded, isFalse);
+      expect(h.disk.containsKey(CosmeticsService.storageKey), isFalse);
+    });
   });
 }
 
