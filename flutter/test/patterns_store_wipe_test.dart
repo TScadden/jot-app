@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,12 +9,12 @@ import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/onboarding_sync_outbox.dart';
 import 'package:tabs_lab/src/data/pattern_surface.dart';
 import 'package:tabs_lab/src/data/pattern_surface_store.dart';
+import 'package:tabs_lab/src/data/patterns_cache_session.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/settings/account_actions.dart';
-
-import 'test_helpers.dart';
 
 const _owner = 'a@example.com';
 const _surfaceKey = 'pattern_surface_v1';
@@ -68,10 +69,19 @@ void main() {
   final logOutbox = LogEntryOutbox.instance;
   final onboardingOutbox = OnboardingSyncOutbox.instance;
   late Map<String, String> disk;
+  late SessionStore session;
 
   setUp(() async {
     // Sibling caches in the real wipe funnel also use secure storage.
     FlutterSecureStorage.setMockInitialValues({});
+    final directory = await Directory.systemTemp.createTemp('patterns-wipe-');
+    PatternsCacheSession.debugLockFile = File('${directory.path}/cache.lock');
+    addTearDown(() async {
+      PatternsCacheSession.debugLockFile = null;
+      await directory.delete(recursive: true);
+    });
+    session = SessionStore();
+    await session.saveSession(token: 'token', refreshToken: 'refresh', email: _owner);
     disk = <String, String>{};
     Future<String?> read(String key) async => disk[key];
     Future<void> write(String key, String value) async => disk[key] = value;
@@ -86,8 +96,9 @@ void main() {
     logOutbox.debugReset();
     onboardingOutbox.debugReset();
 
-    expect(await surface.clearIfOwnerMismatch(_owner), isFalse);
-    expect(await insights.clearIfOwnerMismatch(_owner), isFalse);
+    await PatternsCacheSession.claim(_owner);
+    expect(await surface.read(), isNull);
+    expect(await insights.readAll(), isEmpty);
     await surface.write(_snapshot);
     await insights.writeRecords([_record]);
 
@@ -101,7 +112,7 @@ void main() {
     final settings = <String, String>{};
     return AccountActions(
       backend: backend,
-      sessionStore: FakeSessionStore()..email = _owner,
+      sessionStore: session,
       settingsStore: SettingsStore.withStorage(
         read: (key) async => settings[key],
         write: (key, value) async => settings[key] = value,

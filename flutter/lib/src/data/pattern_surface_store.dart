@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'pattern_surface.dart';
+import 'patterns_cache_session.dart';
 
 /// On-device cache for the Patterns surface snapshot
 /// (patterns-surface package). The house pattern of
@@ -18,8 +19,12 @@ class PatternSurfaceStore {
   static const String storageKey = 'pattern_surface_v1';
   static const int blobVersion = 1;
 
-  static final PatternSurfaceStore instance = PatternSurfaceStore._internal();
-  PatternSurfaceStore._internal();
+  static final PatternSurfaceStore instance =
+      PatternSurfaceStore._internal(foreground: true);
+  PatternSurfaceStore._internal({this._foreground = false});
+
+  /// Refresh-local memory. The refresher holds the session fence for disk access.
+  factory PatternSurfaceStore.forRefresh() => PatternSurfaceStore._internal();
 
   /// Fresh non-singleton instance for tests.
   factory PatternSurfaceStore.testInstance() => PatternSurfaceStore._internal();
@@ -46,6 +51,8 @@ class PatternSurfaceStore {
   bool _warmed = false;
   bool _loadFailed = false;
   String? _ownerEmail;
+  final bool _foreground;
+  PatternsCacheEpoch? _epoch;
 
   bool get loadFailed => _loadFailed;
   String? get ownerEmail => _ownerEmail;
@@ -63,7 +70,19 @@ class PatternSurfaceStore {
   }
 
   @visibleForTesting
-  void debugReset() => _resetMemory();
+  void debugReset() => forgetSession();
+
+  void forgetSession() {
+    _epoch = null;
+    _resetMemory();
+  }
+
+  /// Called with the shared session lock held. Let a failed delete surface
+  /// so the session tombstone stays in place until the wipe can be retried.
+  Future<void> deleteForSession() async {
+    forgetSession();
+    await _delete(storageKey);
+  }
 
   /// Wipes memory + disk. Never throws.
   Future<void> clear() async {
@@ -138,14 +157,29 @@ class PatternSurfaceStore {
 
   /// The stored snapshot, or null. Never throws.
   Future<PatternSurfaceSnapshot?> read() async {
-    if (!_warmed) await warmFromDisk();
-    return _snapshot;
+    try {
+      return await readOrThrow();
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Like [read], but throws when the disk warm hit a genuine
   /// read/decode failure.
   Future<PatternSurfaceSnapshot?> readOrThrow() async {
+    if (_foreground) {
+      return PatternsCacheSession.read<PatternSurfaceSnapshot?>((epoch) async {
+        if (_epoch != epoch) forgetSession();
+        _epoch = epoch;
+        if (!_warmed) await warmFromDisk(currentEmail: epoch.owner);
+        return _readSnapshot();
+      });
+    }
     if (!_warmed) await warmFromDisk();
+    return _readSnapshot();
+  }
+
+  PatternSurfaceSnapshot? _readSnapshot() {
     if (_loadFailed) {
       throw StateError('PatternSurfaceStore: snapshot could not be read.');
     }

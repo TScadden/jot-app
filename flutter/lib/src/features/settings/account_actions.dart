@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:tabs_lab/src/data/coach_memory_store.dart';
-import 'package:tabs_lab/src/data/correlation_insight_store.dart';
 import 'package:tabs_lab/src/data/daily_score_refresh_owner.dart';
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
@@ -12,7 +11,6 @@ import 'package:tabs_lab/src/data/onboarding_sync_outbox.dart';
 import 'package:tabs_lab/src/data/lean_test_session.dart';
 import 'package:tabs_lab/src/data/migraine_attack_store.dart';
 import 'package:tabs_lab/src/data/migraine_notification.dart';
-import 'package:tabs_lab/src/data/pattern_surface_store.dart';
 import 'package:tabs_lab/src/data/push_token_service.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
@@ -233,8 +231,6 @@ class AccountActions {
     // is account-bound all-time health data — logout / account
     // deletion must leave none of it on device.
     await _bounded(HealthHistoryStore.instance.clear(), cacheStepTimeout);
-    await _bounded(PatternSurfaceStore.instance.clear(), cacheStepTimeout);
-    await _bounded(CorrelationInsightStore.instance.clear(), cacheStepTimeout);
     // Daily Score server sync (Oct 28, 2026): the pending-push
     // queue is owner-stamped account data — the same wipe covers
     // it, and its generation bump aborts any in-flight hydration
@@ -348,6 +344,8 @@ class AccountActions {
     // touch disjoint stores, and each remains fault-isolated
     // exactly as in the sequential version (R29b): [_bounded]
     // swallows throws and timeouts alike.
+    // The session leg also invalidates and wipes both Patterns caches under
+    // their shared lock, irrespective of the outbox retention decision.
     final sessionLeg = _startLeg(_sessionStore.clear, wipeLegTimeout);
     final cachesLeg = _startLeg(
       () => retainUnconfirmedLogEntries && _usesDefaultCaches

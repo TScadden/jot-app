@@ -6,6 +6,7 @@ import 'medication_change_events.dart';
 import 'medications.dart';
 import 'pattern_surface.dart';
 import 'pattern_surface_store.dart';
+import 'patterns_cache_session.dart';
 import 'quick_log_models.dart';
 import 'settings_store.dart';
 import 'tabs_backend.dart';
@@ -247,6 +248,7 @@ class CorrelationRefresher {
   final MedicationListProvider _medListProvider;
   final Future<String?> Function() _readEmail;
   final DateTime Function() _now;
+  final bool _fenceSession;
 
   /// Patterns surface (patterns-surface package): where the
   /// outcome-tab snapshot is written, and the habits read it needs.
@@ -264,6 +266,7 @@ class CorrelationRefresher {
     this._medListProvider = const EmptyMedicationListProvider(),
     Future<String?> Function()? readEmail,
     DateTime Function()? now,
+    this._fenceSession = false,
     this._surfaceStore,
     this._habitsLoader,
   }) : _backend = backend,
@@ -275,7 +278,8 @@ class CorrelationRefresher {
     return CorrelationRefresher(
       backend: backend,
       historyStore: HealthHistoryStore.instance,
-      insightStore: CorrelationInsightStore.instance,
+      insightStore: CorrelationInsightStore.forRefresh(),
+      fenceSession: true,
       // VC 100109 combine: the real read paths behind the seams
       // (item 4's target store; the item 2b med-event GET). The
       // med-list seam joined them with the F5 seeded-bounds fix
@@ -283,9 +287,25 @@ class CorrelationRefresher {
       targetProvider: SettingsIntakeTargetHistoryProvider(),
       medEventProvider: BackendMedChangeEventProvider(backend: backend),
       medListProvider: BackendMedicationListProvider(backend: backend),
-      surfaceStore: PatternSurfaceStore.instance,
+      surfaceStore: PatternSurfaceStore.forRefresh(),
       habitsLoader: backend.fetchHabitsOrNull,
     );
+  }
+
+  Future<bool> _withEpoch(
+    PatternsCacheEpoch? epoch,
+    Future<void> Function() action,
+  ) async {
+    if (epoch == null) {
+      await action();
+      return true;
+    }
+    final current = await PatternsCacheSession.runIfCurrent(epoch, action);
+    if (!current) {
+      _insightStore.forgetSession();
+      _surfaceStore?.forgetSession();
+    }
+    return current;
   }
 
   /// Computes and writes the Patterns surface snapshot. Runs in its
@@ -296,6 +316,7 @@ class CorrelationRefresher {
   Future<void> _refreshSurface({
     required CorrelationInputs inputs,
     required String? email,
+    required PatternsCacheEpoch? epoch,
     required bool inputsComplete,
   }) async {
     final store = _surfaceStore;
@@ -304,17 +325,20 @@ class CorrelationRefresher {
     try {
       // Owner rebind runs on EVERY refresh (as the insight store's
       // does), before any input gate can skip the run.
-      await store.warmFromDisk(currentEmail: email);
+      final warmed = await _withEpoch(
+        epoch,
+        () => store.warmFromDisk(currentEmail: email),
+      );
+      if (!warmed) return;
       if (!inputsComplete) return;
       final habits = await loadHabits();
       if (habits == null) return;
-      await store.write(
-        computePatternSurface(
-          inputs,
-          habits: habits,
-          computedAtMs: _now().millisecondsSinceEpoch,
-        ),
+      final snapshot = computePatternSurface(
+        inputs,
+        habits: habits,
+        computedAtMs: _now().millisecondsSinceEpoch,
       );
+      await _withEpoch(epoch, () => store.write(snapshot));
     } catch (_) {
       // Background work fails silently; the stored snapshot stays.
     }
@@ -324,13 +348,20 @@ class CorrelationRefresher {
   /// fingerprint changed, and writes those records. Never throws.
   Future<CorrelationRefreshOutcome> refreshIfStale() async {
     try {
-      String? email;
-      try {
-        email = await _readEmail();
-      } catch (_) {
-        email = null;
+      const ended = CorrelationRefreshOutcome(skippedReason: 'session_changed');
+      final epoch = _fenceSession ? await PatternsCacheSession.capture() : null;
+      if (_fenceSession && epoch == null) return ended;
+      var email = epoch?.owner;
+      if (epoch == null) {
+        try {
+          email = await _readEmail();
+        } catch (_) {}
       }
-      await _insightStore.warmFromDisk(currentEmail: email);
+      final warmed = await _withEpoch(
+        epoch,
+        () => _insightStore.warmFromDisk(currentEmail: email),
+      );
+      if (!warmed) return ended;
 
       // The Today Summary pattern: entries + categories from the
       // sync pull, biometrics from the local history store.
@@ -400,6 +431,7 @@ class CorrelationRefresher {
       await _refreshSurface(
         inputs: inputs,
         email: email,
+        epoch: epoch,
         // Biometrics: HealthHistoryStore.readAll() returns {} on a
         // transient read failure and leaves the store UNWARMED (H1-04
         // part B) — that unwarmed state is its failure signal, so an
@@ -412,7 +444,12 @@ class CorrelationRefresher {
       );
 
       final fresh = computeCorrelationFingerprints(inputs);
-      final stored = await _insightStore.readAll();
+      late Map<String, InsightRecord> stored;
+      if (!await _withEpoch(epoch, () async {
+        stored = await _insightStore.readAll();
+      })) {
+        return ended;
+      }
       final staleKeys = <String>{
         for (final e in fresh.entries)
           if (!blockedFamilies.contains(e.key.split('/').first) &&
@@ -430,7 +467,9 @@ class CorrelationRefresher {
         computedAtMs: _now().millisecondsSinceEpoch,
         onlySplitKeys: staleKeys,
       );
-      await _insightStore.writeRecords(recomputed);
+      if (!await _withEpoch(epoch, () => _insightStore.writeRecords(recomputed))) {
+        return ended;
+      }
       return CorrelationRefreshOutcome(
         ran: true,
         recomputedCount: recomputed.length,

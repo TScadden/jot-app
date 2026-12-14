@@ -8,7 +8,7 @@ String _callbackBody(String source, String name) {
   // The callbacks are class members indented two spaces, including their
   // closing braces. Ignore comments when looking for executable statements.
   final callback = RegExp(
-    '^  (?:void|Future<void>) $name'
+    '^  (?:static )?(?:void|Future<void>|Future<_RefreshOutcome>) $name'
         r'\([^\n]*\) (?:async )?\{\n'
         r'([\s\S]*?)^  \}',
     multiLine: true,
@@ -18,18 +18,11 @@ String _callbackBody(String source, String name) {
       .replaceAll(RegExp(r'/\*[\s\S]*?\*/|//[^\n]*'), '');
 }
 
-List<String> _storesMissingCall(String body, String call) => [
-  for (final store in _stores)
-    if (!RegExp(
-      r'^\s*unawaited\(\s*' + store + r'\.instance\.' +
-          RegExp.escape(call) + r'\s*\);',
-      multiLine: true,
-    ).hasMatch(body))
-      store,
-];
+String _source(String path) => File(path).readAsStringSync().replaceAll('\r\n', '\n');
 
 void main() {
-  final source = File('lib/main.dart').readAsStringSync().replaceAll('\r\n', '\n');
+  final source = _source('lib/main.dart');
+  final cacheSession = _source('lib/src/data/patterns_cache_session.dart');
 
   // Pin the wiring of the private callbacks. The store tests exercise the
   // owner-mismatch behavior directly, without bringing up the app shell.
@@ -40,12 +33,24 @@ void main() {
   ]) {
     test('$callback claims both Patterns stores for the session owner', () {
       final body = _callbackBody(source, callback);
-      expect(_storesMissingCall(body, 'clearIfOwnerMismatch(email)'), isEmpty);
+      final claim = _callbackBody(cacheSession, 'claim');
+      expect(body, contains('unawaited(PatternsCacheSession.claim(email));'));
+      for (final store in _stores) {
+        expect(claim, contains('await $store.instance.clearIfOwnerMismatch(owner);'));
+      }
     });
   }
 
-  test('_onSessionExpired clears both Patterns stores', () {
+  test('expiry wipes both Patterns stores before notifying the shell', () {
     final body = _callbackBody(source, '_onSessionExpired');
-    expect(_storesMissingCall(body, 'clear()'), isEmpty);
+    final backend = _source('lib/src/data/tabs_backend.dart');
+    final expiry = _callbackBody(backend, '_definitiveFailure');
+    final session = _source('lib/src/data/session_store.dart');
+    expect(expiry, matches(r'await _sessionStore\.clear\(\);[\s\S]*callback\(\);'));
+    expect(session, contains('clear() => PatternsCacheSession.end(_clearAuthKeys);'));
+    for (final store in _stores) {
+      expect(cacheSession, contains('$store.instance.deleteForSession()'));
+    }
+    expect(body, contains('PatternsCacheSession.forget();'));
   });
 }

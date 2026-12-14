@@ -1,5 +1,7 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'patterns_cache_session.dart';
+
 /// Round 5 — secure session persistence.
 ///
 /// The native app encrypts the access/refresh tokens with `NotelCrypto`
@@ -33,6 +35,23 @@ class SessionStore {
 
   SessionStore({FlutterSecureStorage? storage})
       : _storage = storage ?? const FlutterSecureStorage();
+
+  Future<void> saveAuthenticatedSession({
+    required String token,
+    required String refreshToken,
+    required String email,
+    bool? emailVerified,
+    String? userId,
+  }) async {
+    await PatternsCacheSession.prepareSignIn(email);
+    await saveSession(
+      token: token,
+      refreshToken: refreshToken,
+      email: email,
+      emailVerified: emailVerified,
+      userId: userId,
+    );
+  }
 
   Future<void> saveSession({
     required String token,
@@ -135,7 +154,9 @@ class SessionStore {
   /// install that predates this key, until its next sign-in).
   Future<String?> readUserId() => _storage.read(key: _userIdKey);
 
-  Future<void> clear() async {
+  Future<void> clear() => PatternsCacheSession.end(_clearAuthKeys);
+
+  Future<void> _clearAuthKeys() async {
     // Each delete isolated (R29b): one failing storage delete must
     // not leave the other session values behind, and must not throw
     // into the logout/delete wipe and skip the cache clears that
