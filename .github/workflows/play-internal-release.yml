@@ -63,10 +63,6 @@
 name: Play internal release
 
 on:
-  push:
-    branches: [main, playground]
-  pull_request:
-    branches: [main] # so the required "build-and-release" check runs on PRs
   workflow_dispatch: # manual run; takes no inputs, so the track cannot change
 
 permissions:
