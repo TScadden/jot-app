@@ -264,6 +264,8 @@ int applyBatteryTierSteps(int startPercent, int steps) {
   )];
 }
 
+bool batteryIsOver(double remainingPercent) => remainingPercent <= 0;
+
 BatteryMorningStart computeBatteryMorningStart({
   required int? scoreValue,
   required int legsPresent,
@@ -274,20 +276,19 @@ BatteryMorningStart computeBatteryMorningStart({
 }) {
   if (legsPresent < 2 || scoreValue == null) return const BatteryMorningStart();
 
-  var start = _scoreTier(scoreValue);
+  var start = applyBatteryTierSteps(_scoreTier(scoreValue), tierSteps);
   var hold = BatteryHold.none;
   final previous = previousStartPercent;
+  final crashed =
+      previousEndRemainingPercent != null &&
+      batteryIsOver(previousEndRemainingPercent);
+  if (previous != null && crashed && start >= previous) {
+    start = previous;
+    hold = BatteryHold.crash;
+  }
   if (previous != null && rhrAboveBaseline && start < previous) {
     start = previous;
     hold = BatteryHold.overnightHr;
-  }
-  start = applyBatteryTierSteps(start, tierSteps);
-  if (previous != null &&
-      previousEndRemainingPercent != null &&
-      previousEndRemainingPercent < 0 &&
-      start > previous) {
-    start = previous;
-    hold = BatteryHold.crash;
   }
   return BatteryMorningStart(
     startPercent: math.max(_startTiers.first, start),

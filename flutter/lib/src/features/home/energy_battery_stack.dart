@@ -20,7 +20,7 @@ abstract final class EnergyBatteryColors {
   static const Color zonePeak = Color(0xFFEF6C6C); // coral
 
   static Color bandColorFor(double remainingPercent) {
-    if (remainingPercent <= 0) return overOutline;
+    if (batteryIsOver(remainingPercent)) return overOutline;
     if (remainingPercent >= 70) return highBand;
     if (remainingPercent >= 30) return midBand;
     return lowBand;
@@ -52,7 +52,8 @@ class BatteryStackState {
   final int? validDays;
 
   bool get isOver =>
-      mode == BatteryStackMode.active && (remainingPercent ?? 0) <= 0;
+      mode == BatteryStackMode.active &&
+      batteryIsOver(remainingPercent ?? 0);
 }
 
 /// Resolved Home stack and breakdown screen view-models for today.

@@ -67,8 +67,17 @@ void main() {
       previousStartPercent: 75,
       previousEndRemainingPercent: 0,
     );
-    expect(atZero.startPercent, 100);
-    expect(atZero.hold, BatteryHold.none);
+    expect(atZero.startPercent, 75);
+    expect(atZero.hold, BatteryHold.crash);
+
+    final aboveZero = computeBatteryMorningStart(
+      scoreValue: 80,
+      legsPresent: 3,
+      previousStartPercent: 75,
+      previousEndRemainingPercent: 0.01,
+    );
+    expect(aboveZero.startPercent, 100);
+    expect(aboveZero.hold, BatteryHold.none);
   });
 
   test('m3 yesterday below zero still allows a cut', () {

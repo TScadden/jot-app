@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:tabs_lab/src/data/daily_score.dart' show computeDailyScore;
 import 'package:tabs_lab/src/data/energy_battery.dart';
 import 'package:tabs_lab/src/data/energy_battery_features.dart';
 import 'package:tabs_lab/src/data/energy_battery_store.dart';
@@ -310,6 +311,21 @@ Future<HealthHistorySync> _buildCaptureSync({
     stamp: historyStore.ownerStamp,
     obtainedAtMs: now.millisecondsSinceEpoch,
   );
+  // Group 1 landed-score gate: persist the seeded day's Daily Score so the
+  // battery capture reads a landed score rather than recomputing raw legs.
+  final computed = computeDailyScore(
+    await historyStore.readAll(),
+    todayBiometrics.date,
+  );
+  if (computed != null) {
+    await historyStore.persistScore(
+      todayBiometrics.date,
+      dailyScore: computed.dailyScore,
+      scoreSleep: computed.sleepScoreRounded,
+      scoreHrv: computed.hrvScoreRounded,
+      scoreRestingHr: computed.restingHrScoreRounded,
+    );
+  }
 
   // Mark all past days covered so the capture seam walks only today.
   final coverageDisk = <String, String>{};

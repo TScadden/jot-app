@@ -165,7 +165,7 @@ class BatteryDaySummary {
       zoneMinutesHigh: accrual?.zoneMinutesHigh ?? 0,
       zoneMinutesPeak: accrual?.zoneMinutesPeak ?? 0,
       endRemainingPercent: remaining,
-      crashFlag: remaining != null && remaining < 0,
+      crashFlag: remaining != null && batteryIsOver(remaining),
       calibrationValidFlag: accrual?.calibrationValid ?? false,
       computedAtMs: atMs,
     );
@@ -607,6 +607,19 @@ class EnergyBatteryStore {
     }
   });
 
+  /// Whether the finalized day immediately preceding [date] closed Over
+  /// (remaining at or below zero, or persisted with [BatteryDaySummary.crashFlag]).
+  bool previousDayCrashed(String date) {
+    final previousDate = batteryDateKey(
+      batteryCalendarDate(date).subtract(const Duration(days: 1)),
+    );
+    final previous = _days[previousDate];
+    if (previous == null) return false;
+    return previous.crashFlag ||
+        (previous.endRemainingPercent != null &&
+            batteryIsOver(previous.endRemainingPercent!));
+  }
+
   BatteryMorningStart morningStartFor(String date, BatteryScoreInputs inputs) {
     final closed = _days[date];
     if (closed != null) {
@@ -624,7 +637,9 @@ class EnergyBatteryStore {
       legsPresent: inputs.legsPresent,
       rhrAboveBaseline: inputs.rhrAboveBaseline,
       previousStartPercent: previous?.startPercent,
-      previousEndRemainingPercent: previous?.endRemainingPercent,
+      previousEndRemainingPercent:
+          previous?.endRemainingPercent ??
+          (previous?.crashFlag == true ? 0.0 : null),
       tierSteps: _startOverrides[date] ?? 0,
     );
   }
@@ -727,7 +742,7 @@ class EnergyBatteryStore {
         days: days,
         asOfDate: asOfDate,
         elapsed: elapsed,
-        crashHold: crashHold,
+        crashHold: crashHold || previousDayCrashed(asOfDate),
       ),
       setOn: current.setOn,
       lastRefinementDate: batteryDateKey(
