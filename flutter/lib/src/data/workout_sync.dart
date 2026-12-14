@@ -433,6 +433,7 @@ class WorkoutSyncService {
                   } else {
                     entriesRepaired++;
                     repairedAny = true;
+                    await store.updateSummaryFromSession(key, session);
                   }
                 }
               }
@@ -451,14 +452,23 @@ class WorkoutSyncService {
           // 2. Manual-overlap match → link, don't create.
           final match = _overlapMatch(session, merged);
           if (match != null) {
+            final origin = isSyncedWorkoutEntry(match)
+                ? WorkoutLinkOrigin.synced
+                : WorkoutLinkOrigin.manual;
             await store.recordLink(
               key: key,
               entryId: match.id,
               state: WorkoutLinkState.adopted,
-              origin: isSyncedWorkoutEntry(match)
-                  ? WorkoutLinkOrigin.synced
-                  : WorkoutLinkOrigin.manual,
+              origin: origin,
               hcId: session.hcId.isEmpty ? null : session.hcId,
+            );
+            await store.recordSummary(
+              key,
+              WorkoutSessionSummary.fromSession(
+                session,
+                entryId: match.id,
+                origin: origin,
+              ),
             );
             entriesAdopted++;
             continue;
@@ -489,6 +499,14 @@ class WorkoutSyncService {
             state: WorkoutLinkState.linked,
             origin: WorkoutLinkOrigin.synced,
             hcId: session.hcId.isEmpty ? null : session.hcId,
+          );
+          await store.recordSummary(
+            key,
+            WorkoutSessionSummary.fromSession(
+              session,
+              entryId: id,
+              origin: WorkoutLinkOrigin.synced,
+            ),
           );
           entriesCreated++;
           createdAny = true;
