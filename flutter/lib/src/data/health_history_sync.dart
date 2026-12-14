@@ -1804,6 +1804,8 @@ class HealthHistorySync {
       // failed.
       final spikeWalkAttemptedDates = <String>{};
       final spikeWalkFailedDates = <String>{};
+      final batteryWalkDays =
+          <({String dateStr, List<HrSample> samples, int? spikeCount})>[];
       {
         // Intraday heart-read fix (Dec 4, 2026) — the leg is
         // DAY-GRANULAR: each due day is read with the chunked
@@ -1969,21 +1971,15 @@ class HealthHistorySync {
               ownerEmail: historyOwner,
             );
           } catch (_) {}
-          // Energy Battery v1 capture seam: update the battery store on the
-          // write path only as each heart day's samples land.
-          await _updateBatteryForDay(
+          // Energy Battery v1 capture seam: stage each clean heart day's
+          // samples here so battery start evaluation runs after the
+          // score-write phase of this same pass.
+          batteryWalkDays.add((
             dateStr: dateStr,
-            todayStr: todayStr,
             samples: dayOutcome.value,
-            nowMs: nowMs,
-            historyStamp: stamp,
             spikeCount: summary?.spikeCount,
-          );
+          ));
         }
-        await _finalizePendingBatteryDays(
-          todayStr: todayStr,
-          historyStamp: stamp,
-        );
       }
       final String? spikeSummaryErrorCode =
           spikeSummaryDaysFailed > 0 && spikeSummaryDaysClean == 0
@@ -2186,6 +2182,36 @@ class HealthHistorySync {
           completeOnlyDate: _historyDateStr(now),
           onlyDate: _historyDateStr(now),
         );
+      }
+      if (!_store.stampIsCurrent(stamp)) return false;
+      if (_batteryStore != null) {
+        final todayStr = _historyDateStr(now);
+        for (final walked in batteryWalkDays) {
+          if (walked.dateStr == todayStr) continue;
+          await _updateBatteryForDay(
+            dateStr: walked.dateStr,
+            todayStr: todayStr,
+            samples: walked.samples,
+            nowMs: nowMs,
+            historyStamp: stamp,
+            spikeCount: walked.spikeCount,
+          );
+        }
+        await _finalizePendingBatteryDays(
+          todayStr: todayStr,
+          historyStamp: stamp,
+        );
+        for (final walked in batteryWalkDays) {
+          if (walked.dateStr != todayStr) continue;
+          await _updateBatteryForDay(
+            dateStr: walked.dateStr,
+            todayStr: todayStr,
+            samples: walked.samples,
+            nowMs: nowMs,
+            historyStamp: stamp,
+            spikeCount: walked.spikeCount,
+          );
+        }
       }
       // ── Pass diagnostics (DESIGN §5) ────────────────────────
       // Per-type due / read / failed counts for THIS pass —
@@ -2445,7 +2471,9 @@ class HealthHistorySync {
             spikeCount: spikeCount,
           );
         }
-      } else if (isToday && scoreInputs.legsPresent >= 2) {
+      } else if (isToday &&
+          scoreInputs.scoreValue != null &&
+          scoreInputs.legsPresent >= 2) {
         await batteryStore.recordMorningScore(
           dateStr,
           (
