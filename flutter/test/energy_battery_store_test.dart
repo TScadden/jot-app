@@ -2,8 +2,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/energy_battery.dart';
 import 'package:tabs_lab/src/data/energy_battery_features.dart';
@@ -13,6 +15,8 @@ import 'package:tabs_lab/src/data/hc_coverage_store.dart' show HcCoverageStore;
 import 'package:tabs_lab/src/data/health_connect_service.dart'
     show HcReadOutcome, HealthConnectService, HrWindowLedger;
 import 'package:tabs_lab/src/data/health_data.dart' show HrSample;
+import 'package:tabs_lab/src/data/health_history_queries.dart'
+    show historyDateStr;
 import 'package:tabs_lab/src/data/health_history_store.dart'
     show DailyBiometrics, HealthHistoryStore;
 import 'package:tabs_lab/src/data/health_history_sync.dart'
@@ -20,6 +24,8 @@ import 'package:tabs_lab/src/data/health_history_sync.dart'
 import 'package:tabs_lab/src/data/heart_day_series_store.dart'
     show HeartDaySeriesStore;
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/weather_api.dart';
+import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/settings/account_actions.dart';
 
 import 'test_helpers.dart' show FakeSessionStore;
@@ -1086,6 +1092,270 @@ void main() {
         final zones = batteryThresholds(inputs.rhrBaseline!);
         expect(zones.tHigh, closeTo(92.0, 1e-9));
         expect(zones.tPeak, closeTo(112.0, 1e-9));
+      },
+    );
+  });
+
+  group('group 2 production owner isolation (two isolates over shared backend)', () {
+    test(
+      'g2-4 background pending update after foreground logout does not resurrect A blob',
+      () async {
+        const dayInitial = '2026-12-14';
+        const dayPending = '2026-12-15';
+        final sharedDisk = <String, String>{};
+
+        // Foreground instance seeds account A blob on shared backend.
+        final fg = await _openStore(sharedDisk, owner: _owner);
+        await fg.finalizeDay(_summary(date: dayInitial), stamp: fg.ownerStamp);
+        expect(sharedDisk, contains(EnergyBatteryStore.storageKey));
+
+        // Background isolate loads account A blob and holds its stamp + pending update.
+        final bg = await _openStore(sharedDisk, owner: _owner);
+        final bgStamp = bg.ownerStamp;
+        expect(await bg.readSummary(dayInitial), isNotNull);
+
+        // Foreground logout clears the shared backend.
+        await fg.clear();
+        expect(sharedDisk, isNot(contains(EnergyBatteryStore.storageKey)));
+
+        // Background persists its pending day update using its warmed instance.
+        await bg.finalizeDay(_summary(date: dayPending), stamp: bgStamp);
+
+        // Shared backend must NOT contain A's blob afterward (no resurrection).
+        expect(
+          sharedDisk,
+          isNot(contains(EnergyBatteryStore.storageKey)),
+          reason:
+              'Warmed background writer must not resurrect account A blob after foreground clear',
+        );
+      },
+    );
+
+    test(
+      'g2-5 foreground day X and stale background day Y both survive in persisted blob',
+      () async {
+        const dayAnchor = '2026-12-13';
+        const dayX = '2026-12-14';
+        const dayY = '2026-12-15';
+        final sharedDisk = <String, String>{};
+
+        // Seed initial account A blob and warm both isolates from it.
+        final fg = await _openStore(sharedDisk, owner: _owner);
+        await fg.finalizeDay(_summary(date: dayAnchor), stamp: fg.ownerStamp);
+        final bg = await _openStore(sharedDisk, owner: _owner);
+
+        // Foreground persists a summary for day X.
+        await fg.finalizeDay(
+          _summary(date: dayX, euSpent: 44.0),
+          stamp: fg.ownerStamp,
+        );
+
+        // Stale background instance persists a summary for day Y.
+        await bg.finalizeDay(
+          _summary(date: dayY, euSpent: 55.0),
+          stamp: bg.ownerStamp,
+        );
+
+        // Cold read of the shared backend must contain BOTH day X and day Y.
+        final cold = await _openStore(sharedDisk, owner: _owner);
+        final loadedX = await cold.readSummary(dayX);
+        final loadedY = await cold.readSummary(dayY);
+        expect(
+          loadedX,
+          isNotNull,
+          reason: 'Background write for day Y must not drop foreground day X',
+        );
+        expect(loadedX!.euSpent, 44.0);
+        expect(loadedY, isNotNull);
+        expect(loadedY!.euSpent, 55.0);
+      },
+    );
+
+    test(
+      'g2-6 background late-sample update on closed day and foreground newer day both survive',
+      () async {
+        const dayClosed = '2026-12-14';
+        const dayNewer = '2026-12-15';
+        final sharedDisk = <String, String>{};
+
+        // Foreground writes initial samples and finalizes dayClosed.
+        final fg = await _openStore(sharedDisk, owner: _owner);
+        final first = [_sample(dayClosed, 0, 92), _sample(dayClosed, 1, 92)];
+        final late = [_sample(dayClosed, 2, 112), _sample(dayClosed, 3, 80)];
+        final seed = _summary(
+          date: dayClosed,
+          euSpent: 0,
+          rest: 0,
+          steady: 0,
+          high: 0,
+          peak: 0,
+          remaining: 75,
+          crash: false,
+          calibrationValid: false,
+        );
+        await fg.writeSamples(
+          daySeed: seed,
+          samples: first,
+          computedAtMs: _time(dayClosed, 1),
+          stamp: fg.ownerStamp,
+        );
+        await fg.finalizeDay(
+          _summary(
+            date: dayClosed,
+            euSpent: 2,
+            rest: 0,
+            steady: 0,
+            high: 2,
+            peak: 0,
+            remaining: 71,
+            crash: false,
+            calibrationValid: false,
+          ),
+          stamp: fg.ownerStamp,
+        );
+
+        // Background isolate loads the blob with dayClosed finalized.
+        final bg = await _openStore(sharedDisk, owner: _owner);
+
+        // Foreground persists a newer summary for dayNewer.
+        await fg.finalizeDay(
+          _summary(date: dayNewer, euSpent: 61.5),
+          stamp: fg.ownerStamp,
+        );
+
+        // Background persists its late-sample update for dayClosed.
+        await bg.writeSamples(
+          daySeed: seed,
+          samples: late,
+          computedAtMs: _time('2026-12-16', 1),
+          stamp: bg.ownerStamp,
+        );
+
+        // Cold read of the shared backend must preserve dayNewer AND land the late samples on dayClosed.
+        final cold = await _openStore(sharedDisk, owner: _owner);
+        final loadedNewer = await cold.readSummary(dayNewer);
+        final loadedClosed = await cold.readSummary(dayClosed);
+        expect(
+          loadedNewer,
+          isNotNull,
+          reason:
+              'Late-sample update on closed day must not drop foreground dayNewer',
+        );
+        expect(loadedNewer!.euSpent, 61.5);
+        expect(loadedClosed, isNotNull);
+        expect(loadedClosed!.euSpent, 4.25);
+      },
+    );
+
+    testWidgets(
+      'g2-2 store loaded and bound to account A serves none of A summaries or calibration to account B through production refresh/bind path',
+      (tester) async {
+        final today = historyDateStr(DateTime.now());
+        final todayDate = batteryCalendarDate(today);
+        final sharedDisk = <String, String>{};
+
+        // Load and bind store to account A with calibration + today summary.
+        final aStore = await _openStore(sharedDisk, owner: _owner);
+        final aStamp = aStore.ownerStamp;
+        for (var i = 1; i <= CALIBRATION_VALID_DAYS; i++) {
+          final date = batteryDateKey(todayDate.subtract(Duration(days: i)));
+          await aStore.finalizeDay(
+            _summary(date: date, euSpent: 50, calibrationValid: true),
+            stamp: aStamp,
+          );
+        }
+        await aStore.updateCalibration(asOfDate: today, stamp: aStamp);
+        await aStore.finalizeDay(
+          _summary(date: today, euSpent: 20, remaining: 35, crash: false),
+          stamp: aStamp,
+        );
+        expect(aStore.isLoaded, isTrue);
+        expect(aStore.ownerEmail, _owner);
+        expect(aStore.calibration, isNotNull);
+        expect(aStore.peekDay(today), isNotNull);
+
+        // Account B has its own HealthHistoryStore with B's landed score.
+        final bHistoryDisk = <String, String>{};
+        final bHistory = HealthHistoryStore.testInstance();
+        bHistory.debugSetStore(
+          read: (k) async => bHistoryDisk[k],
+          write: (k, v) async => bHistoryDisk[k] = v,
+          delete: (k) async => bHistoryDisk.remove(k),
+        );
+        await bHistory.warmFromDisk(currentEmail: _otherOwner);
+        await bHistory.mergeCaptureLeg(
+          [
+            for (var i = 10; i >= 1; i--)
+              DailyBiometrics(
+                date: batteryDateKey(todayDate.subtract(Duration(days: i))),
+                restingHrBpm: 60,
+                sleepMinutes: 480,
+                hrvRmssdMs: 50,
+              ),
+            DailyBiometrics(
+              date: today,
+              restingHrBpm: 60,
+              sleepMinutes: 480,
+              hrvRmssdMs: 50,
+            ),
+          ],
+          stamp: bHistory.ownerStamp,
+          obtainedAtMs: DateTime.now().millisecondsSinceEpoch,
+        );
+        await bHistory.persistScore(
+          today,
+          dailyScore: 85,
+          scoreSleep: 100,
+          scoreHrv: 70,
+          scoreRestingHr: 70,
+        );
+
+        final weatherApi = WeatherApiClient(
+          client: MockClient((request) async {
+            if (request.url.host == 'ipinfo.io') {
+              return http.Response(
+                '{"city":"Orem","loc":"40.2969,-111.6946","country":"US"}',
+                200,
+              );
+            }
+            return http.Response(
+              '{"current":{"temperature_2m":55.0,"weather_code":2,"is_day":1}}',
+              200,
+            );
+          }),
+        );
+
+        // Drive the production Home refresh/bind path for account B with the A-loaded store.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MediaQuery(
+              data: const MediaQueryData(disableAnimations: true),
+              child: HomeScreen(
+                email: _otherOwner,
+                weatherApi: weatherApi,
+                healthHistoryStore: bHistory,
+                energyBatteryStore: aStore,
+                dailyScoreSnapshotCapture: ({bool force = false}) async => true,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+
+        // The refresh/bind path must rebind the store to B and serve none of A's
+        // calibration or summaries.
+        expect(aStore.ownerEmail, _otherOwner);
+        expect(aStore.calibration, isNull);
+        expect(aStore.peekDay(today), isNull);
+        expect(
+          await aStore.readSummary(
+            batteryDateKey(todayDate.subtract(const Duration(days: 1))),
+          ),
+          isNull,
+        );
       },
     );
   });
