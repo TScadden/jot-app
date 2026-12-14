@@ -195,6 +195,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: RunsToolScreen(
+          key: UniqueKey(),
           store: runStore1,
           syncStore: syncStore1,
           exerciseGrantedProbe: () async => true,
@@ -250,9 +251,11 @@ void main() {
       ),
     );
 
+    await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpWidget(
       MaterialApp(
         home: RunsToolScreen(
+          key: UniqueKey(),
           store: runStore2,
           syncStore: syncStore2,
           exerciseGrantedProbe: () async => true,
@@ -277,6 +280,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: RunsToolScreen(
+          key: UniqueKey(),
           store: runStore1,
           syncStore: syncStore1,
           exerciseGrantedProbe: () async => true,
@@ -289,9 +293,11 @@ void main() {
     final runStore2 = await _makeRunStore({});
     final syncStore2 = await _makeSyncStore({});
 
+    await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpWidget(
       MaterialApp(
         home: RunsToolScreen(
+          key: UniqueKey(),
           store: runStore2,
           syncStore: syncStore2,
           exerciseGrantedProbe: () async => false,

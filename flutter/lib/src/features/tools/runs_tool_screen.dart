@@ -91,10 +91,10 @@ Future<bool> _defaultExerciseGranted() async {
 }
 
 class _RunsToolScreenState extends State<RunsToolScreen> {
-  late RunStore _store;
-  late RunImportService _service;
-  late RunFilePicker _picker;
-  late WorkoutSyncStore _syncStore;
+  late final RunStore _store;
+  late final RunImportService _service;
+  late final RunFilePicker _picker;
+  late final WorkoutSyncStore _syncStore;
   List<RunsListRow> _rows = const [];
   bool _autoPossible = false;
   bool _loaded = false;
@@ -108,32 +108,6 @@ class _RunsToolScreenState extends State<RunsToolScreen> {
     _picker = widget.picker ?? RunFilePicker();
     _syncStore = widget.syncStore ?? WorkoutSyncStore.instance;
     unawaited(_load());
-  }
-
-  @override
-  void didUpdateWidget(covariant RunsToolScreen oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    final storesChanged =
-        widget.store != oldWidget.store || widget.syncStore != oldWidget.syncStore;
-    if (storesChanged ||
-        widget.service != oldWidget.service ||
-        widget.picker != oldWidget.picker ||
-        widget.exerciseGrantedProbe != oldWidget.exerciseGrantedProbe) {
-      _store = widget.store ?? RunStore.instance;
-      _service = widget.service ?? RunImportService.instance;
-      _picker = widget.picker ?? RunFilePicker();
-      _syncStore = widget.syncStore ?? WorkoutSyncStore.instance;
-      unawaited(_load());
-      if (storesChanged) {
-        final route = ModalRoute.of(context);
-        if (route != null && !route.isCurrent) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted) return;
-            Navigator.of(context).popUntil((r) => r == route);
-          });
-        }
-      }
-    }
   }
 
   Future<void> _load() async {
