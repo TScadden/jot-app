@@ -11,6 +11,8 @@ Release 100273 base repair for Packages A, B, and C.
 
 The merge on `crew/forward-merge-100272` completed with zero conflicts. Its first parent is the recorded `origin/main` and its second parent is the VC 100272 ship head.
 
+The observations below describe the original merge at the recorded test head. Fix round 1 documents the subsequent restorations.
+
 - Every tracked path outside `.github/workflows/` has the same Git content as the ship head.
 - `.github/workflows/` and `.github/scripts/baseline_gate.py` match `origin/main`. Only `flutter-pr-check.yml`, `ios-build.yml`, and `play-internal-release.yml` differ from the ship tree.
 - Both parents use `1.0.0+1` in `flutter/pubspec.yaml`. The merge retains the ship head's manifest and lockfile, including the additive local `wear_bridge` dependency. Main has no manifest or lockfile edits after the merge base. The shipped Wear `versionCode` is `1100272`. The phone build receives VC `100272` through the production build input.
@@ -85,3 +87,56 @@ All test paths below are relative to `flutter/test/`.
 | `wear_companion_sync_test.dart` | 25 | 0 | 0 |
 
 GitHub's Flutter PR check and the separately scheduled Vera sign are the merge gates.
+
+## Fix round 1 (post NO SIGN)
+
+The ship branch's revert `1faec168` (`revert: undo the wholesale main merge 51ea0dec`) rode the three-way merge. It removed five GitHub configuration files from main and backed out main's legacy Android sync fix across four files. The original record disclosed the GitHub removals and omitted the Android regression. This round restores all nine paths from main at `522ab132008fa66bacdb7487b88b91547fb05763`.
+
+GitHub configuration and templates (5)
+
+- `.github/ISSUE_TEMPLATE/bug_report.yml`
+- `.github/ISSUE_TEMPLATE/config.yml`
+- `.github/ISSUE_TEMPLATE/feature_request.yml`
+- `.github/dependabot.yml`
+- `.github/pull_request_template.md`
+
+Legacy Android app (4)
+
+- `app/src/main/java/com/notel/notel/data/preferences/NotelPreferences.kt`
+- `app/src/main/java/com/notel/notel/data/repository/ReminderRepository.kt`
+- `app/src/main/java/com/notel/notel/data/repository/UserListRepository.kt`
+- `app/src/main/java/com/notel/notel/data/sync/SyncManager.kt`
+
+The four Kotlin files preserve main's merge-on-pull sync fix from `a67fd53b`, including deletion tombstones, the profile-push retry flag, and `SyncManager` merge logic.
+
+### Verification
+
+The `.github/` and `app/` diff against main was empty.
+
+```text
+$ git diff --exit-code 522ab132 -- .github/ app/
+[no output, exit 0]
+```
+
+The name-status diff against the VC 100272 ship head contained exactly 13 paths.
+
+```text
+$ git diff --name-status aa9df55c
+A	.github/ISSUE_TEMPLATE/bug_report.yml
+A	.github/ISSUE_TEMPLATE/config.yml
+A	.github/ISSUE_TEMPLATE/feature_request.yml
+A	.github/dependabot.yml
+A	.github/pull_request_template.md
+A	.github/workflows/flutter-pr-check.yml
+M	.github/workflows/ios-build.yml
+M	.github/workflows/play-internal-release.yml
+A	MERGE-RECORD.md
+M	app/src/main/java/com/notel/notel/data/preferences/NotelPreferences.kt
+M	app/src/main/java/com/notel/notel/data/repository/ReminderRepository.kt
+M	app/src/main/java/com/notel/notel/data/repository/UserListRepository.kt
+M	app/src/main/java/com/notel/notel/data/sync/SyncManager.kt
+```
+
+`git diff --quiet aa9df55c -- flutter/` exited 0. The entire `flutter/` tree, including the shipped `WearBridge.kt` relocation, matches the ship head. The original Flutter slice tallies of 601 passed, 0 failed, 0 skipped, and 0 suite-load errors still apply. The Flutter suites were not rerun for this restoration.
+
+The legacy compile check was not run in this round because Gradle's disk usage triggered the previous BLOCKED-DISK stop. This change touches no Flutter source, and the entire `flutter/` tree matches the ship head. The PR's own checks cover the branch.
