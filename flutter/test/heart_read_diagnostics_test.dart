@@ -6,6 +6,7 @@ import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/wear_companion_sync.dart';
 import 'package:tabs_lab/src/features/settings/heart_read_diagnostics.dart';
 
 /// R1 (Dec 3, 2026) — Heart read diagnostics card pins: the
@@ -76,6 +77,13 @@ void main() {
       spikeSummarySampleCount: 42,
       spikeSummaryDayCount: 3,
       backgroundScheduleStateCode: 'ENQUEUED',
+    );
+    // HOTFIX wear-push-spikes: the last watch push's outcome
+    // record, in the shape pushToday writes it.
+    await store.recordWearPushOutcome(
+      outcomeCode: wearPushOutcomeSeries,
+      spikeCount: 7,
+      atMs: 1700000000000,
     );
     return store;
   }
@@ -158,6 +166,12 @@ void main() {
     // code renders on the card.
     expect(find.textContaining('Background schedule: ENQUEUED'),
         findsOneWidget);
+    // HOTFIX wear-push-spikes: the recorded push outcome renders
+    // with its Juno-ruled lines (source phrase + count + time).
+    expect(find.textContaining('Watch push at:'), findsOneWidget);
+    expect(find.textContaining('Watch push spikes: 7'), findsOneWidget);
+    expect(find.textContaining('Watch push source: day series'),
+        findsOneWidget);
     expect(find.textContaining('999'), findsNothing,
         reason: 'no health values anywhere on the card');
   });
@@ -169,11 +183,16 @@ void main() {
     final fake = FakeHc();
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
-        body: HeartReadDiagnosticsCard(
-          historyStore: history,
-          coverageStore: coverage,
-          healthConnectService: fake,
-          clock: () => DateTime(2026, 12, 3, 18, 0),
+        // The card's production placement is the scrollable
+        // settings page; the probe's added lines (and the
+        // wear-push block) need the same scroll room here.
+        body: SingleChildScrollView(
+          child: HeartReadDiagnosticsCard(
+            historyStore: history,
+            coverageStore: coverage,
+            healthConnectService: fake,
+            clock: () => DateTime(2026, 12, 3, 18, 0),
+          ),
         ),
       ),
     ));
@@ -245,5 +264,6 @@ void main() {
         findsOneWidget);
     expect(find.textContaining('Last pass: no pass recorded yet'),
         findsOneWidget);
+    expect(find.textContaining('Watch push: no record yet'), findsOneWidget);
   });
 }

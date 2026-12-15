@@ -798,7 +798,16 @@ void main() {
       await store.mergeRefresh([
         DailyBiometrics(date: today, sleepMinutes: 420),
       ]);
-      final written = await DailyScoreEngine(store: store)
+      // Morning fix (Dec 10, 2026): this test pins the gate
+      // BEFORE the provisional cutoff, so its engine clock
+      // is pinned to 07:00 local — with the real (evening) clock
+      // the same run now scores today provisionally, by design.
+      // (The cutoff itself moved 10:00 → 08:00 on Dec 11, 2026.)
+      final morning = DateTime.now();
+      final written = await DailyScoreEngine(
+              store: store,
+              now: () =>
+                  DateTime(morning.year, morning.month, morning.day, 7))
           .computeMissingScores(completeOnlyDate: today);
       expect(written, greaterThan(0)); // past days still scored
       final row = (await store.readAll())[today]!;
@@ -853,7 +862,15 @@ void main() {
       await store.mergeRefresh([
         DailyBiometrics(date: today, sleepMinutes: 420),
       ]);
-      await DailyScoreEngine(store: store)
+      // Pre-cutoff engine clock (Dec 10, 2026 morning fix; the
+      // cutoff moved to 08:00 on Dec 11, 2026): the
+      // fallback half of this test is unchanged, and today must
+      // stay pending — after 08:00 it would score provisionally.
+      final morning = DateTime.now();
+      await DailyScoreEngine(
+              store: store,
+              now: () =>
+                  DateTime(morning.year, morning.month, morning.day, 7))
           .computeMissingScores(completeOnlyDate: today);
       final all = await store.readAll();
       // Yesterday scored sleep-only (480 of 480 need → 100), its
@@ -893,7 +910,11 @@ void main() {
         () async {
       final fake = _FakeStore();
       final store = _fakeStore(fake);
-      var now = DateTime(2026, 10, 20, 8);
+      // 07:00 — BEFORE the provisional cutoff (08:00 since
+      // Dec 11, 2026; the post-capture engine now reads the
+      // capture's own clock, so the staged hour is the gate's
+      // hour): a sleep-only today stays pending here.
+      var now = DateTime(2026, 10, 20, 7);
       const today = '2026-10-20';
       await store.mergeRefresh([
         for (final d in _priorDates(today, 28))
@@ -1056,8 +1077,14 @@ void main() {
         DailyBiometrics(date: todayStr, sleepMinutes: 420),
       ]);
       // Past days score (plain run, past dates only matter here);
-      // today stays unscored — the gate's pending state.
-      await DailyScoreEngine(store: store)
+      // today stays unscored — the gate's pending state. The
+      // engine clock is pinned pre-cutoff (07:00 local; the
+      // cutoff moved to 08:00 on Dec 11, 2026): after
+      // the Dec 10, 2026 morning fix, an evening gated run would
+      // score this sleep-only today provisionally instead.
+      await DailyScoreEngine(
+              store: store,
+              now: () => DateTime(now.year, now.month, now.day, 7))
           .computeMissingScores(completeOnlyDate: todayStr);
       assert((await store.readAll())[todayStr]!.dailyScore == null);
       return store;
@@ -1097,16 +1124,19 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
       }
       // Redesign: the bare face renders the pending state as its
-      // '--' null number; the pairing's visible 'Waiting' text is
-      // gone, and the pending state reaches assistive tech via
-      // the semantics label instead.
+      // '--' null number; the pairing's visible 'Waiting' chip
+      // text is gone. Since the Dec 10, 2026 morning fix the
+      // pending state names its missing components instead: the
+      // visible line under the face and the semantics label both
+      // carry "Waiting on HRV and resting heart rate" (this seed
+      // has sleep only) — the exact-text 'Waiting' finds nothing.
       expect(find.byType(DailyScoreCircle), findsNothing);
       expect(find.byType(DailyScoreFace), findsOneWidget);
       expect(find.text('Waiting'), findsNothing);
       expect(find.text('Building'), findsNothing);
       expect(
-        find.bySemanticsLabel(
-            RegExp(r"^Daily Score, waiting for today's health data")),
+        find.bySemanticsLabel(RegExp(
+            r'^Daily Score, Waiting on HRV and resting heart rate')),
         findsOneWidget,
       );
       expect((await store.readAll())[todayStr]!.dailyScore, isNull);
@@ -1126,11 +1156,8 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       expect(
-          find.text('Today\'s score is waiting for today\'s health '
-              'data. Tabs can score today once sleep, HRV, and '
-              'resting heart rate are all available and counted. You '
-              'can also tap refresh to score it now from the data '
-              'already stored.'),
+          find.text('The score for today is waiting on HRV and '
+              'resting heart rate.'),
           findsOneWidget);
       expect(find.text('No score stored for this day.'), findsNothing);
       expect(find.byKey(const ValueKey('daily-score-refresh')),

@@ -6,6 +6,7 @@ import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/wear_companion_sync.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// Developer Terminal "Heart read diagnostics" card (R1,
@@ -30,6 +31,13 @@ import 'package:tabs_lab/src/theme/notel_colors.dart';
 /// CLASS carried in the outcome's details, and elapsed ms. The
 /// step-A aggregate control prints only ok/failed + code and
 /// discards the aggregate values it read.
+///
+/// HOTFIX wear-push-spikes (Dec 10, 2026): the card also renders
+/// the wear companion push's last recorded outcome (the
+/// `wearPush` diagnostics entry — source phrase, spike count,
+/// time; Juno-ruled lines in HOTFIX-JUNO-RULING), so the push's
+/// formerly silent failure branches are convictable from this
+/// card.
 class HeartReadDiagnosticsCard extends StatefulWidget {
   final HealthHistoryStore? historyStore;
   final HcCoverageStore? coverageStore;
@@ -75,11 +83,20 @@ class _HeartReadDiagnosticsCardState
 
   /// Read-only surface: unbound warms just load the blobs as-is
   /// so the last recorded outcomes can render.
+  ///
+  /// HOTFIX wear-push-spikes-regression (Dec 11, 2026): the warm
+  /// alone is not enough for the wear-push record — a warm is a
+  /// no-op once the store stands warmed, so a push recorded by
+  /// the BACKGROUND isolate after this process warmed never
+  /// reached the card (FOUNDER-SPIKES-WATCHSIDE §1). The refresh
+  /// therefore also adopts the on-disk wear-push outcome, so the
+  /// card renders the true last push from any isolate.
   Future<void> _refresh() async {
     if (_loading) return;
     setState(() => _loading = true);
     try {
       await widget._history.warmFromDisk();
+      await widget._history.adoptWearPushOutcomeFromDisk();
       await widget._coverage.warmFromDisk();
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -87,6 +104,25 @@ class _HeartReadDiagnosticsCardState
   }
 
   DateTime get _now => widget.clock?.call() ?? DateTime.now();
+
+  /// The Juno-ruled plain phrase for a recorded watch-push
+  /// outcome code (HOTFIX-JUNO-RULING, Dec 10, 2026; the
+  /// `none-regression` phrase from HOTFIX2-JUNO-RULING,
+  /// Dec 11, 2026). An unrecognized code renders as itself —
+  /// this card is a developer surface, and a future code must
+  /// stay visible rather than collapse into a wrong phrase.
+  static String _wearPushSourcePhrase(String? code) => switch (code) {
+        wearPushOutcomeDetail => 'detail bundle',
+        wearPushOutcomeSeries => 'day series',
+        wearPushOutcomeCapture => 'capture walk',
+        wearPushOutcomeNoneSession => 'none, no session',
+        wearPushOutcomeNoneOwner => 'none, series owner mismatch',
+        wearPushOutcomeNoneUnserved => 'none, series not served',
+        wearPushOutcomeNoData => 'none, no data',
+        wearPushOutcomeNoneRegression => 'none, count already sent',
+        wearPushOutcomePutFailed => 'send failed',
+        _ => code ?? 'unknown',
+      };
 
   static String _dateStr(DateTime d) =>
       '${d.year.toString().padLeft(4, '0')}-'
@@ -287,6 +323,34 @@ class _HeartReadDiagnosticsCardState
             '${history.lastCaptureDiagnostics['backgroundSchedule']?.errorCode ?? 'unknown'}',
             style: style,
           ),
+        const SizedBox(height: 8),
+        // HOTFIX wear-push-spikes (Dec 10, 2026): the wear
+        // companion push's last recorded outcome — which source
+        // supplied the spike count, or the exact branch that
+        // yielded none (Juno-ruled lines, HOTFIX-JUNO-RULING:
+        // codes and counts only, never an account identifier,
+        // never exception text).
+        if (history.lastCaptureDiagnostics['wearPush'] == null)
+          Text('Watch push: no record yet', style: style)
+        else ...[
+          Text(
+            'Watch push at: '
+            '${_time(history.lastCaptureDiagnostics['wearPush']?.atMs)}',
+            style: style,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Watch push spikes: '
+            '${history.lastCaptureDiagnostics['wearPush']?.sampleCount ?? 'none'}',
+            style: style,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Watch push source: '
+            '${_wearPushSourcePhrase(history.lastCaptureDiagnostics['wearPush']?.errorCode)}',
+            style: style,
+          ),
+        ],
         const SizedBox(height: 8),
         Row(
           children: [

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Same launcher-icon background as the phone app (app module colors.xml). -->
+    <color name="tabs_icon_background">#1A1240</color>
+</resources>

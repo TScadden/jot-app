@@ -1363,6 +1363,13 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "15.3.0"
+  wear_bridge:
+    dependency: "direct main"
+    description:
+      path: "plugins/wear_bridge"
+      relative: true
+    source: path
+    version: "0.0.1"
   web:
     dependency: transitive
     description:

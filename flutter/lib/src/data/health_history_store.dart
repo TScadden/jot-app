@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
@@ -438,6 +439,25 @@ class DailyBiometrics {
       'over120=$minutesOver120, events=${spikeEvents?.length})';
 }
 
+/// Watch-initiated refresh (Dec 11, 2026) — the diagnostics keys
+/// and the post codes [HealthHistoryStore.recordWatchRefreshOutcome]
+/// writes (the run-outcome and capture codes live beside the ask
+/// run in wear_companion_sync.dart). The post codes live here
+/// because the store itself keys the floor's post entry on them.
+const String watchRefreshDiagnosticsKey = 'watchRefresh';
+const String watchRefreshPostDiagnosticsKey = 'watchRefreshPost';
+const String watchRefreshPostSent = 'sent';
+const String watchRefreshPostFailed = 'failed';
+const String watchRefreshPostNotRun = 'not-run';
+
+/// The completed pass, its intended local day, and the POST for that pass.
+typedef HealthCaptureCompletion = ({
+  int completedAtMs,
+  String date,
+  String? postCode,
+  String? rowsDigest,
+});
+
 /// One metric's last capture outcome, recorded by
 /// [HealthHistoryStore.recordCaptureDiagnostics] (HRV capture
 /// visibility fix). Contents are operational metadata only — the
@@ -484,6 +504,16 @@ class CaptureDiagnostic {
   final int? windowsMissing;
   final int? elapsedMs;
 
+  /// Watch-initiated refresh (Dec 11, 2026) — the `watchRefresh`
+  /// entry's two leg codes beside its run-outcome code
+  /// ([errorCode]): the capture leg's code and the biometrics
+  /// post's code (the post is a NAMED step of the run — DESIGN
+  /// §5 amendment). Codes only, exactly like every other field of
+  /// this record; null on every other entry.
+  final String? captureCode;
+  final String? postCode;
+  final int? captureAtMs;
+
   final int atMs; // epoch ms of the capture
 
   const CaptureDiagnostic({
@@ -495,6 +525,9 @@ class CaptureDiagnostic {
     this.windowsLanded,
     this.windowsMissing,
     this.elapsedMs,
+    this.captureCode,
+    this.postCode,
+    this.captureAtMs,
     required this.atMs,
   });
 
@@ -507,6 +540,9 @@ class CaptureDiagnostic {
         if (windowsLanded != null) 'windowsLanded': windowsLanded,
         if (windowsMissing != null) 'windowsMissing': windowsMissing,
         if (elapsedMs != null) 'elapsedMs': elapsedMs,
+        if (captureCode != null) 'capture': captureCode,
+        if (postCode != null) 'post': postCode,
+        if (captureAtMs != null) 'captureAtMs': captureAtMs,
         'atMs': atMs,
       };
 
@@ -529,6 +565,9 @@ class CaptureDiagnostic {
       windowsLanded: asCount(raw['windowsLanded']),
       windowsMissing: asCount(raw['windowsMissing']),
       elapsedMs: asCount(raw['elapsedMs']),
+      captureCode: asCode(raw['capture']),
+      postCode: asCode(raw['post']),
+      captureAtMs: asCount(raw['captureAtMs']),
       atMs: at.toInt(),
     );
   }
@@ -544,17 +583,24 @@ class CaptureDiagnostic {
       other.windowsLanded == windowsLanded &&
       other.windowsMissing == windowsMissing &&
       other.elapsedMs == elapsedMs &&
+      other.captureCode == captureCode &&
+      other.postCode == postCode &&
+      other.captureAtMs == captureAtMs &&
       other.atMs == atMs;
 
   @override
   int get hashCode => Object.hash(errorCode, partialCode, sampleCount,
-      dayCount, windowsTotal, windowsLanded, windowsMissing, elapsedMs, atMs);
+      dayCount, windowsTotal, windowsLanded, windowsMissing, elapsedMs,
+      captureCode, postCode, captureAtMs, atMs);
 
   @override
   String toString() => 'CaptureDiagnostic(code=$errorCode, '
       'partial=$partialCode, samples=$sampleCount, days=$dayCount '
       'windows=$windowsLanded/$windowsTotal missing=$windowsMissing '
-      'elapsedMs=$elapsedMs @ $atMs)';
+      'elapsedMs=$elapsedMs'
+      '${captureCode == null ? '' : ' capture=$captureCode'}'
+      '${postCode == null ? '' : ' post=$postCode'}'
+      ' @ $atMs)';
 }
 
 /// Per-day Daily Score metadata (server sync, Oct 28, 2026):
@@ -595,11 +641,38 @@ class DailyScoreMeta {
   /// `'rmssd'` | `'sdnn'` | null — see the class doc.
   final String? hrvSeries;
 
+  /// WATCH V2 pull-before-score provenance (Dec 9, 2026): epoch ms
+  /// of the Health Connect capture (the store's `lastCaptureMs`)
+  /// in force when this score was computed — the pull the
+  /// computation followed. Stamped ONLY by the local compute
+  /// paths (the engine's [HealthHistoryStore.persistScore] and
+  /// the refresher's [HealthHistoryStore.replaceScore]) from the
+  /// capture stamp in force at compute time; null when no capture
+  /// had ever landed before the computation (import/hydration-only
+  /// data) and on every pre-V2 record. The wear payload gate
+  /// (wear_companion_sync.dart) carries a score only when this
+  /// stamp proves pull-then-compute order for the day. Hydrated
+  /// (server) records deliberately carry NO local pull stamp:
+  /// their computation did not follow THIS phone's pull.
+  final int? pulledAtMs;
+
+  /// Provisional flag (Daily Score morning fix, Dec 10, 2026):
+  /// true only for a score the engine wrote for TODAY after the
+  /// morning cutoff from an incomplete component set — a real
+  /// number that can still change when the missing component
+  /// lands. The JSON key is written ONLY when true; absent or
+  /// unrecognized on read = false, so every legacy row is final.
+  /// A provisional score is never queued for sync: it exists
+  /// only in this local sidecar until it finalizes.
+  final bool provisional;
+
   const DailyScoreMeta({
     required this.source,
     required this.computedAt,
     required this.algorithmVersion,
     this.hrvSeries,
+    this.pulledAtMs,
+    this.provisional = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -607,6 +680,8 @@ class DailyScoreMeta {
         'computedAt': computedAt,
         'algorithmVersion': algorithmVersion,
         if (hrvSeries != null) 'hrvSeries': hrvSeries,
+        if (pulledAtMs != null) 'pulledAtMs': pulledAtMs,
+        if (provisional) 'provisional': true,
       };
 
   static DailyScoreMeta? fromJson(dynamic raw) {
@@ -621,11 +696,14 @@ class DailyScoreMeta {
     // as absent (legacy), never guessed: the label falls back
     // to the field derivation.
     final series = raw['hrvSeries']?.toString();
+    final pulled = raw['pulledAtMs'];
     return DailyScoreMeta(
       source: source,
       computedAt: computedAt.toInt(),
       algorithmVersion: version is num ? version.toInt() : 1,
       hrvSeries: (series == 'rmssd' || series == 'sdnn') ? series : null,
+      pulledAtMs: pulled is num ? pulled.toInt() : null,
+      provisional: raw['provisional'] == true,
     );
   }
 
@@ -635,15 +713,19 @@ class DailyScoreMeta {
       other.source == source &&
       other.computedAt == computedAt &&
       other.algorithmVersion == algorithmVersion &&
-      other.hrvSeries == hrvSeries;
+      other.hrvSeries == hrvSeries &&
+      other.pulledAtMs == pulledAtMs &&
+      other.provisional == provisional;
 
   @override
-  int get hashCode =>
-      Object.hash(source, computedAt, algorithmVersion, hrvSeries);
+  int get hashCode => Object.hash(source, computedAt, algorithmVersion,
+      hrvSeries, pulledAtMs, provisional);
 
   @override
   String toString() => 'DailyScoreMeta($source @ $computedAt, '
-      'v$algorithmVersion${hrvSeries != null ? ', $hrvSeries' : ''})';
+      'v$algorithmVersion${hrvSeries != null ? ', $hrvSeries' : ''}'
+      '${pulledAtMs != null ? ', pull@$pulledAtMs' : ''}'
+      '${provisional ? ', provisional' : ''})';
 }
 
 /// One server Daily Score record, translated for hydration (see
@@ -724,6 +806,7 @@ typedef HealthHistoryStoreStamp = ({String? email, int generation});
 
 class HealthHistoryStore {
   static const String storageKey = 'health_history_store_v1';
+  static const _captureCompletionKey = 'health_capture_completion_v1';
 
   /// The current version of the rule that computes stored sleep
   /// totals (`sleepMinutes` / `deepSleepMinutes` per night).
@@ -804,6 +887,8 @@ class HealthHistoryStore {
     _ownerEmail = null;
     _lastCaptureMs = null;
     _captureDiagnostics.clear();
+    _wearPushSentDate = null;
+    _wearPushSentSpikes = null;
     _sleepTotalsRuleVersion = 1;
     _hrvBackfillComplete = false;
     _spikeBackfillComplete = false;
@@ -1109,6 +1194,29 @@ class HealthHistoryStore {
   Map<String, CaptureDiagnostic> get lastCaptureDiagnostics =>
       Map.unmodifiable(_captureDiagnostics);
 
+  /// HOTFIX wear-push-spikes-regression (Dec 11, 2026): the
+  /// no-regression floor — the (date, spike count) of the last
+  /// wear payload that was SENT carrying a count, persisted in
+  /// the blob (`wearPushLastSent`) alongside the outcome record
+  /// so every isolate honors it. The watch's stored payload is
+  /// replaced WHOLE by each send, so a later push whose sources
+  /// all yield null for a floored date would erase a count the
+  /// watch already holds; the push checks this floor and skips
+  /// instead (see wear_companion_sync.dart pushToday). Written
+  /// only by [recordWearPushOutcome] when a counted send lands;
+  /// cleared with the rest of memory on an account rebind.
+  String? _wearPushSentDate;
+  int? _wearPushSentSpikes;
+
+  /// The last sent (date, spikes) pair, or null when no counted
+  /// payload has been sent (or the record was cleared).
+  ({String date, int spikes})? get wearPushSentFloor {
+    final date = _wearPushSentDate;
+    final spikes = _wearPushSentSpikes;
+    if (date == null || spikes == null) return null;
+    return (date: date, spikes: spikes);
+  }
+
   // ── Account binding (sibling-cache contract) ───────────────────
 
   String? _ownerEmail;
@@ -1205,7 +1313,14 @@ class HealthHistoryStore {
     _ownerEmail = owner;
     _requiredOwner = null;
     _warmed = true; // memory is authoritative-empty until next write
-    await _chainDisk(() => _delete(storageKey));
+    await _deleteHistoryFromDisk();
+  }
+
+  Future<void> _deleteHistoryFromDisk() async {
+    await Future.wait([
+      _chainDisk(() => _delete(_captureCompletionKey)),
+      _chainDisk(() => _delete(storageKey)),
+    ]);
   }
 
   // ── Warm / persist ─────────────────────────────────────────────
@@ -1320,7 +1435,7 @@ class HealthHistoryStore {
         _resetMemory();
         _warmed = true;
         _ownerEmail = expected;
-        await _chainDisk(() => _delete(storageKey));
+        await _deleteHistoryFromDisk();
         return;
       }
       if (blobOwner == null && !hasData) _ownerEmail = expected;
@@ -1362,6 +1477,18 @@ class HealthHistoryStore {
         for (final entry in diag.entries) {
           final d = CaptureDiagnostic.fromJson(entry.value);
           if (d != null) _captureDiagnostics[entry.key.toString()] = d;
+        }
+      }
+      // No-regression floor (HOTFIX wear-push-spikes-regression):
+      // absent on every pre-fix blob → no floor, the implicit
+      // state until the first counted send lands.
+      final sentFloor = map['wearPushLastSent'];
+      if (sentFloor is Map) {
+        final fd = sentFloor['date'];
+        final fs = sentFloor['spikes'];
+        if (fd is String && fs is num) {
+          _wearPushSentDate = fd;
+          _wearPushSentSpikes = fs.toInt();
         }
       }
       // Score metadata sidecar: absent on every pre-sync blob
@@ -1748,6 +1875,11 @@ class HealthHistoryStore {
               for (final e in _captureDiagnostics.entries)
                 e.key: e.value.toJson(),
             },
+          if (_wearPushSentDate != null && _wearPushSentSpikes != null)
+            'wearPushLastSent': {
+              'date': _wearPushSentDate,
+              'spikes': _wearPushSentSpikes,
+            },
           'days': {for (final d in dates) d: _days[d]!.toJson()},
           if (_scoreMeta.isNotEmpty)
             'scoreMeta': {
@@ -1766,12 +1898,142 @@ class HealthHistoryStore {
     }
   }
 
-  /// Stamps the last-successful-capture time and persists it.
-  Future<void> markCaptured(int epochMs, {HealthHistoryStoreStamp? stamp}) async {
+  /// Stamps the last-successful-capture time and persists it. A production
+  /// pass also records its intended day for the next capture claimant.
+  Future<void> markCaptured(
+    int epochMs, {
+    HealthHistoryStoreStamp? stamp,
+    String? captureDate,
+  }) async {
     await _ensureWarmed();
     if (stamp != null && !stampIsCurrent(stamp)) return;
+    final owner = ownerStamp;
     _lastCaptureMs = epochMs;
-    await persist();
+    final rowsDigest = captureDate == null ? null : _captureRowsDigest(_days);
+    if (await _persistSnapshot() && captureDate != null) {
+      await _writeCaptureCompletion(owner, (
+        completedAtMs: epochMs,
+        date: captureDate,
+        postCode: null,
+        rowsDigest: rowsDigest,
+      ));
+    }
+  }
+
+  static String _captureRowsDigest(Map<String, DailyBiometrics> rows) {
+    final dates = rows.keys.toList()..sort();
+    final json = jsonEncode([
+      for (final date in dates) rows[date]!.toJson(),
+    ]);
+    return sha256.convert(utf8.encode(json)).toString();
+  }
+
+  /// Returns a detached series only when it matches the capture. A held
+  /// conflict can prevent history adoption even when disk still has the
+  /// capture's rows, so check that snapshot without changing the store.
+  Future<List<DailyBiometrics>?> readCaptureRepairRows(
+    HealthCaptureCompletion completion,
+  ) async {
+    final owner = ownerStamp;
+    final digest = completion.rowsDigest;
+    if (owner.email == null || digest == null) return null;
+    final held = await readAll();
+    if (!stampIsCurrent(owner)) return null;
+    if (_captureRowsDigest(held) == digest) return held.values.toList();
+
+    final raw = await _read(storageKey).timeout(const Duration(seconds: 2));
+    if (raw == null || !stampIsCurrent(owner)) return null;
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map || decoded['ownerEmail'] != owner.email) return null;
+    final days = decoded['days'];
+    if (days is! Map) return null;
+    final disk = <String, DailyBiometrics>{};
+    for (final entry in days.entries) {
+      final row = DailyBiometrics.fromJson(entry.value);
+      if (row == null || row.date != entry.key) return null;
+      disk[row.date] = row;
+    }
+    return _captureRowsDigest(disk) == digest ? disk.values.toList() : null;
+  }
+
+  /// Reads the shared completion under the capture claim. History snapshots
+  /// can each retain different rows and can be persisted independently.
+  /// Keep this record outside those snapshots so neither operation can
+  /// change which pass completed or which POST belonged to it.
+  Future<HealthCaptureCompletion?> readCaptureCompletion() =>
+      _readCaptureCompletion(ownerStamp);
+
+  Future<HealthCaptureCompletion?> _readCaptureCompletion(
+    HealthHistoryStoreStamp owner,
+  ) async {
+    if (owner.email == null || !stampIsCurrent(owner)) return null;
+    try {
+      final raw = await _read(_captureCompletionKey)
+          .timeout(const Duration(seconds: 2));
+      if (raw == null || !stampIsCurrent(owner)) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map || decoded['ownerEmail'] != owner.email) return null;
+      final completedAtMs = decoded['completedAtMs'];
+      final date = decoded['date'];
+      final postCode = decoded['postCode'];
+      final rowsDigest = decoded['rowsDigest'];
+      if (completedAtMs is! int || date is! String) return null;
+      return (
+        completedAtMs: completedAtMs,
+        date: date,
+        postCode: postCode == watchRefreshPostSent ||
+                postCode == watchRefreshPostFailed
+            ? postCode as String
+            : null,
+        rowsDigest: rowsDigest is String ? rowsDigest : null,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> _writeCaptureCompletion(
+    HealthHistoryStoreStamp owner,
+    HealthCaptureCompletion completion,
+  ) async {
+    if (owner.email == null) return false;
+    var written = false;
+    await _chainDisk(() async {
+      if (!stampIsCurrent(owner)) return;
+      await _write(_captureCompletionKey, jsonEncode({
+        'ownerEmail': owner.email,
+        'completedAtMs': completion.completedAtMs,
+        'date': completion.date,
+        if (completion.postCode != null) 'postCode': completion.postCode,
+        if (completion.rowsDigest != null) 'rowsDigest': completion.rowsDigest,
+      }));
+      written = true;
+    });
+    return written;
+  }
+
+  Future<bool> _recordCompletionPost(
+    HealthHistoryStoreStamp owner,
+    int captureAtMs,
+    String postCode, {
+    HealthCaptureCompletion? repair,
+  }) async {
+    final completion = await _readCaptureCompletion(owner);
+    if (completion == null || completion.completedAtMs != captureAtMs) {
+      return false;
+    }
+    if (repair != null &&
+        (completion.completedAtMs != repair.completedAtMs ||
+            completion.date != repair.date ||
+            completion.rowsDigest != repair.rowsDigest)) {
+      return false;
+    }
+    return _writeCaptureCompletion(owner, (
+      completedAtMs: completion.completedAtMs,
+      date: completion.date,
+      postCode: postCode,
+      rowsDigest: completion.rowsDigest,
+    ));
   }
 
   /// Stamps the sleep-totals rule version and persists it (see
@@ -1961,6 +2223,282 @@ class HealthHistoryStore {
     // Submit rows and their diagnostic snapshot together.
     final merged = _applyRefreshMerge(captureRows);
     if (changed || merged.daysTouched > 0) await persist();
+  }
+
+  /// HOTFIX wear-push-spikes (Dec 10, 2026) — the wear companion
+  /// push's own outcome record, under its OWN `wearPush` key in
+  /// the same diagnostics map (the `backgroundSchedule`
+  /// precedent: a coarse code in the entry's code slot, a count
+  /// in its count slot — codes and counts only, Juno §3.2). The
+  /// caller (wear_companion_sync.dart) passes the outcome code
+  /// naming which spike source supplied the count — or the exact
+  /// branch that yielded none — and the count itself when one
+  /// was sent, so the Developer Terminal heart diagnostics card
+  /// can convict the branch from a screenshot instead of the
+  /// push failing silently by design, as every one of its
+  /// failure paths did before this record existed. Rewritten on
+  /// every push, never stacked. Persists only when the entry
+  /// changed. Never throws (goes through [persist]).
+  ///
+  /// HOTFIX wear-push-spikes-regression (Dec 11, 2026): the
+  /// record is ISOLATE-GLOBAL. The push runs in two isolates
+  /// (foreground and the WorkManager background isolate), each
+  /// holding its own store instance over the one on-disk blob;
+  /// the shipped writer persisted this instance's whole
+  /// diagnostics map from its own memory, so whichever isolate
+  /// persisted last clobbered the other's record — and the
+  /// foreground card, reading the foreground instance's memory,
+  /// never saw a background push at all (FOUNDER-SPIKES-
+  /// WATCHSIDE §1). The write is now read-modify-write: the
+  /// on-disk wear-push state is adopted first (see
+  /// [_adoptWearPushDiskState]), and the entry kept is the one
+  /// with the LATER [atMs] — the record names the true last
+  /// push, whichever isolate recorded it. A record stamped
+  /// older than the disk's never regresses it.
+  ///
+  /// [sentDate]/[sentSpikes] carry the no-regression floor
+  /// update: the caller passes them ONLY when a payload
+  /// carrying a count actually landed, and the floor moves in
+  /// the same persist as the outcome entry.
+  Future<void> recordWearPushOutcome({
+    required String outcomeCode,
+    int? spikeCount,
+    required int atMs,
+    String? sentDate,
+    int? sentSpikes,
+  }) async {
+    try {
+      await _ensureWarmed();
+      await _adoptWearPushDiskState();
+      var changed = false;
+      final next = CaptureDiagnostic(
+        errorCode: outcomeCode,
+        sampleCount: spikeCount,
+        atMs: atMs,
+      );
+      final held = _captureDiagnostics['wearPush'];
+      if (held == null || next.atMs >= held.atMs) {
+        if (held != next) {
+          _captureDiagnostics['wearPush'] = next;
+          changed = true;
+        }
+      }
+      if (sentDate != null && sentSpikes != null) {
+        if (_wearPushSentDate != sentDate ||
+            _wearPushSentSpikes != sentSpikes) {
+          _wearPushSentDate = sentDate;
+          _wearPushSentSpikes = sentSpikes;
+          changed = true;
+        }
+      }
+      if (changed) await persist();
+    } catch (_) {
+      // A diagnostics write must never fail the push it records.
+    }
+  }
+
+  /// Watch-initiated refresh (Dec 11, 2026; DESIGN §2.1 step 5,
+  /// §5 amendment): the ask run's record, under its OWN
+  /// [watchRefreshDiagnosticsKey] entry in the same diagnostics
+  /// map — the `wearPush` precedent: the run-outcome code in the
+  /// entry's code slot, plus the capture leg's code and the
+  /// biometrics post's code ([CaptureDiagnostic.captureCode] /
+  /// [CaptureDiagnostic.postCode]). Codes only — no account
+  /// identifier, no health value.
+  ///
+  /// A repair supplies the completion whose series it was asked to post.
+  /// A full capture records its own receipt at the capture boundary.
+  ///
+  /// Isolate-global like [recordWearPushOutcome]: the on-disk
+  /// entries are adopted first and the entry with the later atMs
+  /// is kept. Persists only when an entry changed. Never throws.
+  Future<void> recordWatchRefreshOutcome({
+    required String outcomeCode,
+    String? captureCode,
+    String? postCode,
+    int? captureAtMs,
+    HealthCaptureCompletion? repair,
+    required int atMs,
+  }) async {
+    try {
+      await _ensureWarmed();
+      final owner = ownerStamp;
+      await _adoptWatchRefreshDiskState();
+      if (!stampIsCurrent(owner)) return;
+      var changed = false;
+      void keep(String key, CaptureDiagnostic next) {
+        final held = _captureDiagnostics[key];
+        if (held == null || next.atMs >= held.atMs) {
+          if (held != next) {
+            _captureDiagnostics[key] = next;
+            changed = true;
+          }
+        }
+      }
+
+      keep(
+        watchRefreshDiagnosticsKey,
+        CaptureDiagnostic(
+          errorCode: outcomeCode,
+          captureCode: captureCode,
+          postCode: postCode,
+          atMs: atMs,
+        ),
+      );
+      if (captureAtMs != null &&
+          (postCode == watchRefreshPostSent ||
+              postCode == watchRefreshPostFailed)) {
+        final recorded = await _recordCompletionPost(owner, captureAtMs, postCode!,
+            repair: repair);
+        if (!stampIsCurrent(owner)) return;
+        // The run diagnosis describes the transport. Only a recorded
+        // completion can certify the capture in the separate receipt.
+        if (recorded) {
+          keep(
+            watchRefreshPostDiagnosticsKey,
+            CaptureDiagnostic(
+                errorCode: postCode, atMs: atMs, captureAtMs: captureAtMs),
+          );
+        }
+      }
+      if (changed) await persist();
+    } catch (_) {
+      // A diagnostics write must never fail the run it records.
+    }
+  }
+
+  /// Persists the receipt for the exact capture whose tail issued the POST.
+  Future<void> recordCapturePost({
+    required HealthHistoryStoreStamp stamp,
+    required int captureAtMs,
+    required bool sent,
+    required int atMs,
+  }) async {
+    if (!stampIsCurrent(stamp) || _lastCaptureMs != captureAtMs) return;
+    final code = sent ? watchRefreshPostSent : watchRefreshPostFailed;
+    await _recordCompletionPost(stamp, captureAtMs, code);
+    if (!stampIsCurrent(stamp) || _lastCaptureMs != captureAtMs) return;
+    _captureDiagnostics[watchRefreshPostDiagnosticsKey] = CaptureDiagnostic(
+      errorCode: code,
+      captureAtMs: captureAtMs,
+      atMs: atMs,
+    );
+    await persist();
+  }
+
+  /// The last capture-bound POST receipt. Older entries without a capture
+  /// stamp cannot certify that this capture's POST landed.
+  ({String code, int captureAtMs})? get watchRefreshLastPost {
+    final entry = _captureDiagnostics[watchRefreshPostDiagnosticsKey];
+    final code = entry?.errorCode;
+    final captureAtMs = entry?.captureAtMs;
+    if (code == null || captureAtMs == null) return null;
+    return (code: code, captureAtMs: captureAtMs);
+  }
+
+  /// The [_adoptWearPushDiskState] merge, for the two
+  /// watch-refresh entries: a disk entry with a later atMs than
+  /// memory's is adopted. Same owner discipline, bounded, never
+  /// throws.
+  Future<void> _adoptWatchRefreshDiskState() async {
+    try {
+      final raw = await _read(storageKey)
+          .timeout(const Duration(seconds: 2));
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final blobOwner = _normalizeEmail(decoded['ownerEmail']?.toString());
+      if (blobOwner != null &&
+          _ownerEmail != null &&
+          blobOwner != _ownerEmail) {
+        return;
+      }
+      final diag = decoded['lastCaptureDiagnostics'];
+      if (diag is! Map) return;
+      for (final key in const [
+        watchRefreshDiagnosticsKey,
+        watchRefreshPostDiagnosticsKey,
+      ]) {
+        final entry = CaptureDiagnostic.fromJson(diag[key]);
+        if (entry == null) continue;
+        final held = _captureDiagnostics[key];
+        if (held == null || entry.atMs > held.atMs) {
+          _captureDiagnostics[key] = entry;
+        }
+      }
+    } catch (_) {
+      // Best-effort merge; memory stands as it was.
+    }
+  }
+
+  /// HOTFIX wear-push-spikes-regression (Dec 11, 2026): adopt
+  /// the on-disk wear-push outcome and last-sent floor into
+  /// memory — the diagnostics card's read path, called when the
+  /// card refreshes, so a push recorded by the BACKGROUND
+  /// isolate renders on the foreground card. Memory-only: the
+  /// disk already holds the record, and a later persist from
+  /// this store carries the adopted state forward. Never
+  /// throws.
+  Future<void> adoptWearPushOutcomeFromDisk() async {
+    try {
+      await _ensureWarmed();
+      await _adoptWearPushDiskState();
+    } catch (_) {
+      // A diagnostics read must never fail the surface it feeds.
+    }
+  }
+
+  /// The cross-isolate merge for the wear-push state: reads the
+  /// on-disk blob's `wearPush` diagnostics entry and
+  /// `wearPushLastSent` floor and adopts each into memory when
+  /// the disk's state is the newer one — the entry with the
+  /// later atMs wins; the floor is adopted when memory holds
+  /// none or the disk's floor is for a later date (a same-date
+  /// disk floor never overrides a floor this process set from
+  /// its own landed send). Days and score metadata are NOT
+  /// touched here — that adoption is [adoptFromDisk]'s separate,
+  /// provenance-gated path. A blob owned by a different account
+  /// yields nothing (the [adoptFromDisk] owner discipline).
+  /// Bounded and never throws: any failure leaves memory as it
+  /// stands.
+  Future<void> _adoptWearPushDiskState() async {
+    try {
+      final raw = await _read(storageKey)
+          .timeout(const Duration(seconds: 2));
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final blobOwner = _normalizeEmail(decoded['ownerEmail']?.toString());
+      if (blobOwner != null &&
+          _ownerEmail != null &&
+          blobOwner != _ownerEmail) {
+        return;
+      }
+      final diag = decoded['lastCaptureDiagnostics'];
+      if (diag is Map) {
+        final entry = CaptureDiagnostic.fromJson(diag['wearPush']);
+        if (entry != null) {
+          final held = _captureDiagnostics['wearPush'];
+          if (held == null || entry.atMs > held.atMs) {
+            _captureDiagnostics['wearPush'] = entry;
+          }
+        }
+      }
+      final floor = decoded['wearPushLastSent'];
+      if (floor is Map) {
+        final fd = floor['date'];
+        final fs = floor['spikes'];
+        if (fd is String && fs is num) {
+          final heldDate = _wearPushSentDate;
+          if (heldDate == null || fd.compareTo(heldDate) > 0) {
+            _wearPushSentDate = fd;
+            _wearPushSentSpikes = fs.toInt();
+          }
+        }
+      }
+    } catch (_) {
+      // Best-effort merge; memory stands as it was.
+    }
   }
 
   // ── Merges (merge-only, per-field, never-shrink) ───────────────
@@ -2188,11 +2726,14 @@ class HealthHistoryStore {
 
   // ── Daily Score write paths ────────────────────────────────────
   //
-  // Exactly two LOCAL methods may write the score fields:
+  // Exactly three LOCAL methods may write the score fields:
   // [persistScore] (write-once, the engine's first scoring of a
-  // day) and [replaceScore] (the user-initiated refresh overwrite
-  // — see its doc; nothing automatic may call it). Server sync
-  // adds a third, [applyHydratedScores] below, which writes only
+  // day), [replaceScore] (the user-initiated refresh overwrite
+  // — see its doc; nothing automatic may call it), and
+  // [replaceProvisionalScore] (the engine's provisional-only
+  // overwrite, Dec 10, 2026 — it can only ever touch a row whose
+  // standing score is flagged provisional). Server sync adds a
+  // fourth, [applyHydratedScores] below, which writes only
   // under its documented conflict rule and never recomputes.
 
   /// Write-once score persistence: sets the four score fields on
@@ -2214,6 +2755,8 @@ class HealthHistoryStore {
     int? scoreComputedAt,
     int? scoreAlgorithmVersion,
     String? scoreHrvSeries,
+    int? scorePullAtMs,
+    bool scoreProvisional = false,
   }) async {
     await _ensureWarmed();
     final existing = _days[date];
@@ -2235,6 +2778,55 @@ class HealthHistoryStore {
         computedAt: scoreComputedAt,
         algorithmVersion: scoreAlgorithmVersion ?? 1,
         hrvSeries: scoreHrvSeries,
+        pulledAtMs: scorePullAtMs,
+        provisional: scoreProvisional,
+      );
+    }
+    await persist();
+    return true;
+  }
+
+  /// The engine's ONLY overwrite path (Daily Score morning fix,
+  /// Dec 10, 2026): replaces the four score fields on [date]
+  /// exactly like [replaceScore], but writes ONLY when the
+  /// standing score's metadata marks it provisional
+  /// ([DailyScoreMeta.provisional]). Returns false — writing
+  /// nothing — when the day is not in the store, holds no score,
+  /// or holds a FINAL score. A final score can therefore never
+  /// be rewritten through this path; the engine's provisional
+  /// update/finalize flow is its only caller, and the
+  /// user-initiated refresh keeps its own path ([replaceScore]),
+  /// which the engine must still never call.
+  Future<bool> replaceProvisionalScore(
+    String date, {
+    required int dailyScore,
+    int? scoreSleep,
+    int? scoreHrv,
+    int? scoreRestingHr,
+    String? scoreSource,
+    int? scoreComputedAt,
+    int? scoreAlgorithmVersion,
+    String? scoreHrvSeries,
+    bool scoreProvisional = false,
+  }) async {
+    await _ensureWarmed();
+    final existing = _days[date];
+    if (existing == null || existing.dailyScore == null) return false;
+    if (_scoreMeta[date]?.provisional != true) return false;
+    _days[date] = existing.withScores(
+      dailyScore: dailyScore,
+      scoreSleep: scoreSleep,
+      scoreHrv: scoreHrv,
+      scoreRestingHr: scoreRestingHr,
+    );
+    if (scoreSource != null && scoreComputedAt != null) {
+      _scoreMeta[date] = DailyScoreMeta(
+        source: scoreSource,
+        computedAt: scoreComputedAt,
+        algorithmVersion:
+            scoreAlgorithmVersion ?? _scoreMeta[date]?.algorithmVersion ?? 1,
+        hrvSeries: scoreHrvSeries,
+        provisional: scoreProvisional,
       );
     }
     await persist();
@@ -2268,6 +2860,8 @@ class HealthHistoryStore {
     int? scoreComputedAt,
     int? scoreAlgorithmVersion,
     String? scoreHrvSeries,
+    int? scorePullAtMs,
+    bool scoreProvisional = false,
   }) async {
     await _ensureWarmed();
     final existing = _days[date];
@@ -2307,10 +2901,74 @@ class HealthHistoryStore {
         // computation's series, null when its HRV component did
         // not contribute.
         hrvSeries: scoreHrvSeries,
+        // Same restamp rule for the pull provenance (WATCH V2):
+        // the stamp describes THIS computation's pull.
+        pulledAtMs: scorePullAtMs,
+        // A manual refresh score is final: the refresher passes
+        // false (the default), so refreshing a provisional day
+        // clears the flag by this restamp.
+        provisional: scoreProvisional,
       );
     }
     await persist();
     return true;
+  }
+
+  /// Scoped HRV clear (Daily Score morning fix, Dec 10, 2026):
+  /// sets ONE HRV series field ([sdnn] selects `hrvSdnnMs`,
+  /// otherwise `hrvRmssdMs`) to null — absent, never 0 — on
+  /// exactly the given [dates], and persists. Every other field
+  /// and date is untouched, and score fields are never touched.
+  ///
+  /// This is the becomes-empty half of the night-shaped HRV
+  /// attribution migration: on a FULLY CLEAN HRV capture leg the
+  /// leg re-derives its whole window from raw samples, and a
+  /// window date whose samples all moved to a wake date derives
+  /// no value — the never-shrink merge would keep its stale
+  /// calendar-attributed value forever, double-counting the same
+  /// samples in two days' values. The capture calls this ONLY
+  /// for a fully clean leg of that series, with the leg's own
+  /// window dates; no other caller and no non-clean read may
+  /// clear. Ownership-fenced exactly like [mergeCaptureLeg]:
+  /// a stale [stamp] clears nothing. Returns how many fields
+  /// were actually cleared.
+  Future<int> clearHrvFieldsForDates(
+    Iterable<String> dates, {
+    required bool sdnn,
+    required HealthHistoryStoreStamp stamp,
+  }) async {
+    await _ensureWarmed();
+    if (!_warmed || !stampIsCurrent(stamp)) return 0;
+    var cleared = 0;
+    for (final date in dates) {
+      final existing = _days[date];
+      if (existing == null) continue;
+      if (sdnn ? existing.hrvSdnnMs == null : existing.hrvRmssdMs == null) {
+        continue;
+      }
+      _days[date] = DailyBiometrics(
+        date: existing.date,
+        restingHrBpm: existing.restingHrBpm,
+        sleepMinutes: existing.sleepMinutes,
+        deepSleepMinutes: existing.deepSleepMinutes,
+        spikeCount: existing.spikeCount,
+        caloriesKcal: existing.caloriesKcal,
+        hrvRmssdMs: sdnn ? existing.hrvRmssdMs : null,
+        hrvSdnnMs: sdnn ? null : existing.hrvSdnnMs,
+        maxHrBpm: existing.maxHrBpm,
+        maxHrAtMs: existing.maxHrAtMs,
+        minutesOver100: existing.minutesOver100,
+        minutesOver120: existing.minutesOver120,
+        spikeEvents: existing.spikeEvents,
+        dailyScore: existing.dailyScore,
+        scoreSleep: existing.scoreSleep,
+        scoreHrv: existing.scoreHrv,
+        scoreRestingHr: existing.scoreRestingHr,
+      );
+      cleared++;
+    }
+    if (cleared > 0) await persist();
+    return cleared;
   }
 
   // ── Daily Score hydration (server sync) ────────────────────────

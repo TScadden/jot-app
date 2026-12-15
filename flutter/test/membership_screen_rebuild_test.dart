@@ -22,6 +22,15 @@ import 'test_helpers.dart';
 /// Copy of record: the founder-approved mock + JUNO-RULING.md
 /// (M-01..M-07, kills K-MEM-1..5) as amended by the tier
 /// correction's JUNO-RULING.md (M-08..M-14, kill K-MEM-6).
+///
+/// Amended Dec 9, 2026 (founder direction): the six-tile access
+/// grid is replaced by the shared Free vs Premium checkmark
+/// table (TierCompareTable, key `membership_compare_table`).
+/// The six labels survive as the table's Premium rows; the
+/// per-account lock marks do not — the table is a static tier
+/// comparison and the Free column's dashes carry the tier
+/// truth. The caption above it still keys on the
+/// effectiveUnlimited flag exactly as before.
 
 class _FakeBackend extends TabsBackend {
   Map<String, dynamic>? pullBody;
@@ -86,24 +95,30 @@ Future<void> _pumpMembership(
   await tester.pumpAndSettle();
 }
 
+/// The tier card's name (34sp) — scoped because the checkmark
+/// table's column headers also read "Free" / "Premium" (Dec 9,
+/// 2026); the tier assertions were always about the card.
+Finder _tierName(String name) => find.byWidgetPredicate(
+      (w) => w is Text && w.data == name && w.style?.fontSize == 34,
+    );
+
 const _tileLabels = [
   'AI Coach',
   'AI suggestions',
   'AI connections',
   'Patterns',
   'Medication timeline',
-  'Clinician report',
 ];
 
 void main() {
   group('Membership rebuild — tier matrix', () {
-    testWidgets('Premium: card, unlocked grid, Play manage row',
+    testWidgets('Premium: card, checkmark table, Play manage row',
         (tester) async {
       final launched = <Uri>[];
       final backend = _FakeBackend()..pullBody = _pull(isUnlimited: true);
       await _pumpMembership(tester, backend: backend, launched: launched);
 
-      expect(find.text('Premium'), findsOneWidget);
+      expect(_tierName('Premium'), findsOneWidget);
       expect(find.text('ACTIVE'), findsOneWidget);
       expect(find.text('All features unlocked, including every AI tool.'),
           findsOneWidget);
@@ -111,7 +126,10 @@ void main() {
       for (final label in _tileLabels) {
         expect(find.text(label), findsOneWidget, reason: label);
       }
-      // Unlocked grid: no lock marks anywhere.
+      // The checkmark table replaced the grid (Dec 9, 2026):
+      // it is present, and no lock marks survive anywhere.
+      expect(find.byKey(const ValueKey('membership_compare_table')),
+          findsOneWidget);
       expect(find.byIcon(Icons.lock), findsNothing);
       // The old text load is gone.
       expect(find.text('MEMBERSHIP LEVEL'), findsNothing);
@@ -137,7 +155,7 @@ void main() {
       final backend = _FakeBackend()..pullBody = _pull(isAdmin: true);
       await _pumpMembership(tester, backend: backend);
 
-      expect(find.text('Premium'), findsOneWidget);
+      expect(_tierName('Premium'), findsOneWidget);
       expect(find.text('ACTIVE'), findsOneWidget);
       expect(find.text('All features unlocked, including every AI tool.'),
           findsOneWidget);
@@ -172,8 +190,8 @@ void main() {
       await _pumpMembership(tester, backend: backend);
 
       // Founder check for the shipping batch: his card reads Dev.
-      expect(find.text('Dev'), findsOneWidget);
-      expect(find.text('Premium'), findsNothing);
+      expect(_tierName('Dev'), findsOneWidget);
+      expect(_tierName('Premium'), findsNothing);
       expect(find.text('ACTIVE'), findsOneWidget);
       // M-09: the combined line names the six AND Labs and the
       // developer area; neither candidate line renders here.
@@ -193,8 +211,9 @@ void main() {
       expect(find.text('Manage subscription'), findsNothing);
       expect(find.byKey(const ValueKey('manage_subscription_play')),
           findsNothing);
-      // M-10: the grid is unlocked on the effectiveUnlimited
-      // flag, under the unlocked header — never M-04's.
+      // M-10: the header keys on the effectiveUnlimited flag —
+      // the unlocked header, never M-04's. (The grid it once
+      // described is the checkmark table since Dec 9, 2026.)
       expect(find.text('WHAT YOU HAVE ACCESS TO'), findsOneWidget);
       expect(find.text('WHAT PREMIUM UNLOCKS'), findsNothing);
       for (final label in _tileLabels) {
@@ -206,12 +225,12 @@ void main() {
     });
 
     testWidgets(
-        'Dev-only: truthful line (Juno M-05), locked grid under '
-        'the M-04 header', (tester) async {
+        'Dev-only: truthful line (Juno M-05), checkmark table '
+        'under the M-04 header', (tester) async {
       final backend = _FakeBackend()..pullBody = _pull(devAccess: true);
       await _pumpMembership(tester, backend: backend);
 
-      expect(find.text('Dev'), findsOneWidget);
+      expect(_tierName('Dev'), findsOneWidget);
       expect(find.text('ACTIVE'), findsOneWidget);
       expect(
           find.text(
@@ -222,30 +241,38 @@ void main() {
       expect(find.text('All features unlocked, including every AI tool.'),
           findsNothing);
       // A dev-only account holds none of the six Premium gates:
-      // the grid is locked and says so (K-MEM-3 / M-04).
+      // the header still says so (K-MEM-3 / M-04). The grid's
+      // lock marks are gone with the grid (Dec 9, 2026): the
+      // checkmark table's Free column carries the tier truth.
       expect(find.text('WHAT PREMIUM UNLOCKS'), findsOneWidget);
       expect(find.text('WHAT YOU HAVE ACCESS TO'), findsNothing);
       for (final label in _tileLabels) {
         expect(find.text(label), findsOneWidget, reason: label);
       }
-      expect(find.byIcon(Icons.lock), findsNWidgets(6));
+      expect(find.byKey(const ValueKey('membership_compare_table')),
+          findsOneWidget);
+      expect(find.byIcon(Icons.lock), findsNothing);
       expect(find.text('Manage subscription'), findsNothing);
     });
 
     testWidgets(
-        'Free: no pill (M-02), M-03 line, locked grid, subscribe '
-        'section unchanged below', (tester) async {
+        'Free: no pill (M-02), M-03 line, checkmark table, '
+        'subscribe section unchanged below', (tester) async {
       final backend = _FakeBackend()..pullBody = _pull();
       await _pumpMembership(tester, backend: backend);
 
-      expect(find.text('Free'), findsOneWidget);
+      expect(_tierName('Free'), findsOneWidget);
       expect(find.text('ACTIVE'), findsNothing);
       expect(
           find.text('Premium unlocks every AI tool, Patterns, '
-              'Medication timeline, and Clinician report.'),
+              'and Medication timeline.'),
           findsOneWidget);
       expect(find.text('WHAT PREMIUM UNLOCKS'), findsOneWidget);
-      expect(find.byIcon(Icons.lock), findsNWidgets(6));
+      // The tiles and their lock marks are replaced by the
+      // checkmark table (founder, Dec 9, 2026).
+      expect(find.byKey(const ValueKey('membership_compare_table')),
+          findsOneWidget);
+      expect(find.byIcon(Icons.lock), findsNothing);
       // No account row inside the Free card (Juno F-MEM-3) and no
       // card manage row; the subscribe path is today's, below.
       expect(find.text('Manage subscription'), findsNothing);
@@ -270,7 +297,7 @@ void main() {
         'entitlement', (tester) async {
       final backend = _FakeBackend()..pullBody = _pull();
       await _pumpMembership(tester, backend: backend);
-      expect(find.text('Free'), findsOneWidget);
+      expect(_tierName('Free'), findsOneWidget);
       final invalidationsBefore = backend.invalidateCount;
 
       // The account subscribes elsewhere; the pull now says so.
@@ -281,8 +308,8 @@ void main() {
       // The reload really ran (cache invalidated + pull re-read)…
       expect(backend.invalidateCount, greaterThan(invalidationsBefore));
       // …and the screen repainted with the fresh state.
-      expect(find.text('Premium'), findsOneWidget);
-      expect(find.text('Free'), findsNothing);
+      expect(_tierName('Premium'), findsOneWidget);
+      expect(_tierName('Free'), findsNothing);
       expect(find.text('All features unlocked, including every AI tool.'),
           findsOneWidget);
       expect(find.text('Manage subscription'), findsOneWidget);

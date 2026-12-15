@@ -18,7 +18,7 @@ android {
         applicationId = "com.notel.notel"
         minSdk = 30
         targetSdk = 36
-        versionCode = 1100259
+        versionCode = 1100272
         versionName = "1.0"
     }
 
@@ -96,8 +96,14 @@ dependencies {
     implementation("androidx.wear.compose:compose-material:1.6.2")
     implementation("androidx.wear.compose:compose-foundation:1.6.2")
     implementation("androidx.health:health-services-client:1.1.0")
+    // Complication data source (ScoreComplicationService) + update requester.
+    implementation("androidx.wear.watchface:watchface-complications-data-source-ktx:1.2.1")
     implementation("com.google.android.gms:play-services-wearable:18.2.0")
     implementation("androidx.work:work-runtime:2.11.0")
+    // Signed-in watch (PKG-4): on-watch QR rendering of the pairing
+    // code, and Keystore-backed encrypted storage for the device token.
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("androidx.security:security-crypto:1.1.0-alpha03")
     debugImplementation("androidx.compose.ui:ui-test-manifest:1.9.2")
     testImplementation("androidx.compose.ui:ui-test-junit4:1.9.2")
     testImplementation("org.robolectric:robolectric:4.16.1")
