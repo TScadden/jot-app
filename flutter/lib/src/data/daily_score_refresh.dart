@@ -244,6 +244,16 @@ class DailyScoreRefresher {
       scoreComputedAt: computedAt,
       scoreAlgorithmVersion: dailyScoreAlgorithmVersion,
       scoreHrvSeries: computation.hrvSeries,
+      // WATCH V2 pull-before-score provenance (Dec 9, 2026): the
+      // forced capture above is the pull this recomputation
+      // followed — stamp the capture stamp in force now that it
+      // has landed (markCaptured runs inside the capture when any
+      // core leg succeeded).
+      scorePullAtMs: store.lastCaptureMs,
+      // A manual refresh score is FINAL (Dec 10, 2026): passing
+      // false restamps the metadata without the provisional
+      // flag, so refreshing a provisional day clears the flag.
+      scoreProvisional: false,
     );
     if (!replaced) {
       // The day is not in the store (any more) — nothing was

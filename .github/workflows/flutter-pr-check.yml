@@ -1,0 +1,142 @@
+# Flutter PR check — automated analyze + test gate for pull requests.
+#
+# Why this exists (Dec 14, 2026): until now, no workflow ran
+# `flutter analyze` or `flutter test` on pull requests. The dispatch-only
+# tmp-flutter-apk workflow verified changes only when someone remembered
+# to run it by hand, and PRs to main were gated solely by the legacy
+# native pipeline's build. This workflow makes the Flutter check
+# automatic for every PR that touches flutter/** or .github/**.
+#
+# Secret-free by design: this workflow references NO repository secrets,
+# so it also runs on Dependabot PRs (which get no secret access) and can
+# validate dependency bumps in /flutter.
+#
+# Shape (supervisor-reviewed, Dec 14, 2026): the heavy work is filtered
+# to flutter/** and .github/** changes, but the filter lives INSIDE the
+# workflow, not in the trigger. A workflow-level `paths:` filter would
+# report no check at all on unrelated PRs, and once this check is the
+# required status check on main, those PRs would deadlock at
+# "Expected — Waiting for status to be reported". So: the `changes`
+# job detects relevant paths, the `test` job runs only when they
+# match, and the `Flutter PR check` job always runs and reports —
+# green when the test job passed or was legitimately skipped.
+#
+# The test step uses the same fail-closed baseline gate as the ship
+# workflow (flutter-prod-aab.yml): the full suite runs with the machine
+# reporter and .github/scripts/baseline_gate.py passes the run only when
+# every failure is inside its Vera-reviewed tolerated list (currently
+# the four SleepScreen / sleep-debt environment failures). Never edit
+# that list here; changes are Vera-reviewed PRs to the gate script.
+
+name: Flutter PR check
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flutter-pr-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: "3.47.7"
+
+jobs:
+  changes:
+    name: Detect relevant changes
+    runs-on: ubuntu-latest
+    outputs:
+      flutter: ${{ steps.filter.outputs.flutter }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect flutter or .github changes
+        id: filter
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "flutter=true" >> "$GITHUB_OUTPUT"
+            echo "Manual dispatch: running the full check."
+            exit 0
+          fi
+          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE '^(flutter/|\.github/)'; then
+            echo "flutter=true" >> "$GITHUB_OUTPUT"
+            echo "Relevant changes detected: running the full check."
+          else
+            echo "flutter=false" >> "$GITHUB_OUTPUT"
+            echo "No flutter/** or .github/** changes: the test job will be skipped and this check reports green."
+          fi
+
+  test:
+    name: Flutter analyze + test
+    needs: changes
+    if: needs.changes.outputs.flutter == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        working-directory: flutter
+        run: flutter pub get
+
+      - name: Analyze
+        working-directory: flutter
+        run: flutter analyze
+
+      - name: Test (baseline-gated)
+        working-directory: flutter
+        run: |
+          # Same shape as the Test step in flutter-prod-aab.yml: full
+          # suite with the machine reporter, then the fail-closed
+          # baseline gate compares every failing identity against the
+          # tolerated list in .github/scripts/baseline_gate.py.
+          set -u
+          rm -f test-machine.json test-stderr.log test-exit.txt
+          set +e
+          flutter test --machine > test-machine.json 2> test-stderr.log
+          echo $? > test-exit.txt
+          set -e
+          echo "----- flutter test stderr (tail) -----"
+          tail -n 30 test-stderr.log || true
+          TEST_EXIT_CODE="$(cat test-exit.txt)" python3 ../.github/scripts/baseline_gate.py test-machine.json
+
+  flutter-check:
+    name: Flutter PR check
+    needs: [changes, test]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report gate result
+        run: |
+          echo "changes job: ${{ needs.changes.result }} (flutter=${{ needs.changes.outputs.flutter }})"
+          echo "test job: ${{ needs.test.result }}"
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "::error::The changes-detection job did not succeed; failing closed."
+            exit 1
+          fi
+          if [ "${{ needs.test.result }}" = "success" ] || [ "${{ needs.test.result }}" = "skipped" ]; then
+            echo "Flutter PR check passes."
+          else
+            echo "::error::Flutter analyze + test job result: ${{ needs.test.result }}"
+            exit 1
+          fi

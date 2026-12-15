@@ -45,6 +45,7 @@ import 'package:tabs_lab/src/data/text_caps.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/billing/billing_plans_panel.dart';
 import 'package:tabs_lab/src/features/billing/revenuecat_plans_panel.dart';
+import 'package:tabs_lab/src/features/billing/tier_compare_table.dart';
 import 'package:tabs_lab/src/features/connections/connections_screen.dart';
 import 'package:tabs_lab/src/features/connections/connect_ai_screen.dart';
 import 'package:tabs_lab/src/features/connections/shared_screen.dart';
@@ -70,6 +71,7 @@ import 'package:tabs_lab/src/features/settings/streak_sim.dart';
 import 'package:tabs_lab/src/theme/app_background.dart';
 import 'package:tabs_lab/src/features/settings/progress_reports_page.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
+import 'package:tabs_lab/src/features/settings/sign_out_loading_screen.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/lab_black_colors.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -2568,21 +2570,24 @@ class _SettingsScreenState extends State<SettingsScreen>
   // ~/workspace/build-membership-tier-correction/ (JUNO-RULING.md,
   // M-08..M-14). The mock is the locked spec: one NotelGlass
   // card (tier name + status pill + ONE includes line + the
-  // account row + a quiet Refresh status action), the six-tile
-  // access grid under it, the disclaimer closing the page. The
+  // account row + a quiet Refresh status action), the access
+  // section under it, the disclaimer closing the page. The
   // old header block, MEMBERSHIP LEVEL caption, thank-you
   // paragraph, and outlined refresh button are gone.
   //
   // Tier + copy of record (founder correction, Dec 7, 2026:
   // "The early access is just a premium account." — Juno ruling
   // M-08..M-14): Dev / Premium / Free via
-  // [SettingsProfileData.membershipTier]. The grid renders
-  // UNLOCKED wherever the account truly holds the six verified
-  // Premium gates — keyed on the effectiveUnlimited flag, never
-  // the tier name, so a Dev + Premium account's grid is unlocked
-  // too; Free and Dev-only render it LOCKED under
-  // "WHAT PREMIUM UNLOCKS" (M-04) — a tile never claims access
-  // the account cannot open.
+  // [SettingsProfileData.membershipTier]. The caption over the
+  // access section still keys on the effectiveUnlimited flag,
+  // never the tier name (M-04 / M-10).
+  //
+  // Dec 9, 2026 (founder direction): the six-tile access grid
+  // is replaced by the shared Free vs Premium checkmark table
+  // ([TierCompareTable]). The grid's per-account lock rendering
+  // goes with it — the table is a static tier comparison whose
+  // rows are the same six verified Premium gates, and it never
+  // claims the viewer holds either tier.
 
   Widget _membershipPage() {
     final d = _data;
@@ -2592,9 +2597,11 @@ class _SettingsScreenState extends State<SettingsScreen>
     final effectiveUnlimited =
         d.isUnlimited || (_isIos && (_rcPremium ?? false));
     final tier = d.membershipTier(effectiveUnlimited: effectiveUnlimited);
-    // Flag-keyed, never label-keyed (Juno M-10): the grid is
-    // unlocked exactly where the account holds the six Premium
-    // gates — including a Dev-tier account with premium standing.
+    // Flag-keyed, never label-keyed (Juno M-10): the caption
+    // reads as access exactly where the account holds the six
+    // Premium gates — including a Dev-tier account with premium
+    // standing. (The variable keeps its grid-era name; since
+    // Dec 9, 2026 it keys the caption only.)
     final gridUnlocked = effectiveUnlimited;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2616,7 +2623,12 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
         ),
         const SizedBox(height: 12),
-        _membershipAccessGrid(unlocked: gridUnlocked),
+        // Dec 9, 2026 (founder): the six-tile access grid that
+        // stood here is replaced by the shared Free vs Premium
+        // checkmark table — the same TierCompareTable the
+        // onboarding paywall carries. The caption above still
+        // keys on the flag exactly as before.
+        const TierCompareTable(),
         if (tier == MembershipTier.free) ...[
           const SizedBox(height: 24),
           ..._membershipSubscribeSection(),
@@ -2661,7 +2673,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           ? 'All features unlocked, including every AI tool, Labs, and the developer area.'
           : 'Labs and the developer area are unlocked on this account.',
       MembershipTier.free =>
-        'Premium unlocks every AI tool, Patterns, Medication timeline, and Clinician report.',
+        'Premium unlocks every AI tool, Patterns, and Medication timeline.',
     };
     return Container(
       decoration: NotelGlass.decoration(
@@ -2878,119 +2890,6 @@ class _SettingsScreenState extends State<SettingsScreen>
                     fontWeight: FontWeight.w600)),
           ],
         ),
-      ),
-    );
-  }
-
-  /// The six verified Premium tiles (verified-access-note.md).
-  /// Display only, as mocked. [unlocked] is the account's REAL
-  /// entitlement to all six (its effectiveUnlimited flag, on any
-  /// tier); locked tiles render dimmed with a lock mark and
-  /// never claim access.
-  Widget _membershipAccessGrid({required bool unlocked}) {
-    const tiles = <(IconData, String)>[
-      (Icons.chat_bubble_outline, 'AI Coach'),
-      (Icons.lightbulb_outline, 'AI suggestions'),
-      (Icons.link, 'AI connections'),
-      (Icons.trending_up, 'Patterns'),
-      (Icons.medication, 'Medication timeline'),
-      (Icons.description_outlined, 'Clinician report'),
-    ];
-    // Two rows of three, stretched to each row's tallest tile —
-    // the mock's grid geometry (a one-line-label row is ~85dp,
-    // the two-line row ~100dp), not a uniform cell height.
-    Widget row(int first) => Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (var i = first; i < first + 3; i++) ...[
-              if (i > first) const SizedBox(width: 10),
-              Expanded(
-                child: _membershipAccessTile(tiles[i].$1, tiles[i].$2,
-                    unlocked: unlocked),
-              ),
-            ],
-          ],
-        );
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        IntrinsicHeight(child: row(0)),
-        const SizedBox(height: 10),
-        IntrinsicHeight(child: row(3)),
-      ],
-    );
-  }
-
-  Widget _membershipAccessTile(IconData icon, String label,
-      {required bool unlocked}) {
-    final iconColor =
-        unlocked ? NotelColors.primaryText : NotelColors.textSecondary;
-    return Container(
-      decoration: NotelGlass.decoration(
-        radius: 14,
-        lightFallback: BoxDecoration(
-          color: NotelColors.surface,
-          borderRadius: BorderRadius.circular(14),
-        ),
-      ),
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: IgnorePointer(
-              child: CustomPaint(
-                painter: NotelGlass.rimPainter(14),
-              ),
-            ),
-          ),
-          // Full-width content: the column must span the tile
-          // or it sizes to its widest child and hugs the left
-          // edge (measured: short labels sat 26dp off-center).
-          // A SizedBox, not Positioned.fill — positioned
-          // children give the Stack no intrinsic height and
-          // the tiles collapse to slivers.
-          SizedBox(
-            width: double.infinity,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(6, 12, 6, 11),
-              child: Column(
-                children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: unlocked
-                          ? NotelColors.primary.withValues(alpha: 0.14)
-                          : NotelColors.textSecondary
-                              .withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Icon(icon, size: 21, color: iconColor),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    label,
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    style: TextStyle(
-                        color: unlocked
-                            ? NotelColors.textPrimary
-                            : NotelColors.textSecondary,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        height: 1.25),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (!unlocked)
-            Positioned(
-              top: 6,
-              right: 6,
-              child: Icon(Icons.lock,
-                  size: 11, color: NotelColors.textSecondary),
-            ),
-        ],
       ),
     );
   }
@@ -8462,128 +8361,113 @@ class _SettingsScreenState extends State<SettingsScreen>
   // ── Account dialogs (native :3944-4024) ──────────────────────────
 
   Future<void> _showLogoutDialog() async {
-    var loggingOut = false;
-    await showDialog<void>(
+    // Sign-out loading screen (founder design, Dec 11, 2026): the
+    // confirmation dialog only asks; it closes the moment the user
+    // confirms, and the chain itself runs behind the full-screen
+    // heartbeat loading route (see [_runSignOut]). The dialog's old
+    // in-dialog "Signing out..." spinner state (logout-sync, Nov 24,
+    // 2026) is superseded by that screen.
+    final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        // Logout-sync (Nov 24, 2026): while signing out, the
-        // dialog cannot be dismissed — neither the system back
-        // button nor a barrier tap may pop it into a silent
-        // half-state (the pre-fix dialog could be backed out of
-        // mid-chain, and every re-tap restarted the whole
-        // unbounded wait from zero). The wait itself is bounded
-        // (AccountActions), so the lockout lasts seconds at most.
-        builder: (ctx, setLocal) => PopScope(
-          canPop: !loggingOut,
-          child: AlertDialog(
-            backgroundColor: NotelColors.surface,
-            title: Text('Logout?',
-                style: TextStyle(
-                    color: NotelColors.textPrimary,
-                    fontWeight: FontWeight.bold)),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (loggingOut)
-                  // Real feedback from the first frame of the wait
-                  // (the pre-fix dialog's only feedback was a
-                  // one-time static text swap — no spinner — which
-                  // read as a dead button). Copy is Juno-signed in
-                  // JUNO-COPY.md (Nov 24, 2026): the working line
-                  // names only the sign-out itself, which completes
-                  // within seconds under every outcome.
-                  Row(
-                    children: [
-                      SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: NotelColors.primary,
-                        ),
-                      ),
-                      SizedBox(width: 12),
-                      Text(
-                        'Signing out...',
-                        style: TextStyle(color: NotelColors.textPrimary),
-                      ),
-                    ],
-                  )
-                else ...[
-                  // Idle body + note, Juno-signed verbatim in
-                  // JUNO-COPY.md (Nov 24, 2026): the body promises
-                  // only the sign-out itself; the note states the
-                  // bounded wait and the on-device retention
-                  // outcome for entries that have not synced yet.
-                  Text(
-                    "You'll be signed out of this account on this device.",
-                    style: TextStyle(color: NotelColors.textPrimary),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    "This only takes a few seconds. Anything that hasn't synced yet stays saved on this device and syncs the next time you sign in.",
-                    style: TextStyle(
-                        color: NotelColors.textSecondary, fontSize: 14),
-                  ),
-                ],
-              ],
+      builder: (ctx) => AlertDialog(
+        backgroundColor: NotelColors.surface,
+        title: Text('Logout?',
+            style: TextStyle(
+                color: NotelColors.textPrimary,
+                fontWeight: FontWeight.bold)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Idle body + note, Juno-signed verbatim in
+            // JUNO-COPY.md (Nov 24, 2026): the body promises
+            // only the sign-out itself; the note states the
+            // bounded wait and the on-device retention
+            // outcome for entries that have not synced yet.
+            Text(
+              "You'll be signed out of this account on this device.",
+              style: TextStyle(color: NotelColors.textPrimary),
             ),
-            actions: [
-              // Cancel disappears once signing out starts (it was
-              // merely disabled pre-fix, beside a dead-looking
-              // dialog); the bounded chain completes on its own.
-              if (!loggingOut)
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  child: Text('Cancel',
-                      style: TextStyle(color: NotelColors.textSecondary)),
-                ),
-              TextButton(
-                key: const ValueKey('confirm_logout'),
-                onPressed: loggingOut
-                    ? null
-                    : () async {
-                        setLocal(() => loggingOut = true);
-                        // Flush a Personal Context edit still inside
-                        // its 3 s debounce before the wipe, or the edit
-                        // would be lost on an immediate logout (R29b).
-                        // Bounded (logout-sync fix): the push is
-                        // best-effort before the wipe — its loss
-                        // semantics are R29b's (a profile push that
-                        // does not land is superseded by the next
-                        // session's state) — so a stalled push must
-                        // not hold sign-out hostage; on timeout the
-                        // logout proceeds without it.
-                        try {
-                          await _flushPendingContextEdit().timeout(
-                            const Duration(seconds: 2),
-                            onTimeout: () => false,
-                          );
-                        } catch (_) {
-                          // A failed flush never blocks logout.
-                        }
-                        try {
-                          await _actions.logout();
-                        } catch (_) {
-                          // AccountActions isolates every wipe step, so
-                          // this is only a last-resort guard: even an
-                          // unexpected wipe error must still complete
-                          // the flow and fire onLogout rather than
-                          // wedging this dialog in its logging-out
-                          // state (R29b Vera fix).
-                        }
-                        if (ctx.mounted) Navigator.of(ctx).pop();
-                        widget.onLogout?.call();
-                      },
-                child: const Text('Logout',
-                    style: TextStyle(color: NotelColors.primary)),
-              ),
-            ],
-          ),
+            const SizedBox(height: 8),
+            Text(
+              "This only takes a few seconds. Anything that hasn't synced yet stays saved on this device and syncs the next time you sign in.",
+              style: TextStyle(
+                  color: NotelColors.textSecondary, fontSize: 14),
+            ),
+          ],
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text('Cancel',
+                style: TextStyle(color: NotelColors.textSecondary)),
+          ),
+          TextButton(
+            key: const ValueKey('confirm_logout'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Logout',
+                style: TextStyle(color: NotelColors.primary)),
+          ),
+        ],
       ),
     );
+    if (confirmed != true || !mounted) return;
+    await _runSignOut();
+  }
+
+  /// Runs the sign-out chain behind [SignOutLoadingRoute] (founder
+  /// report, Dec 11, 2026: the tap ran the chain in silence and read
+  /// as broken). The chain itself is unchanged — Personal Context
+  /// flush (bounded), then [AccountActions.logout] (outbox flushes,
+  /// push-token DELETE, revoke, wipe), then [SettingsScreen.onLogout]
+  /// — only its feedback is new:
+  ///
+  /// - the loading route is pushed on the ROOT navigator before the
+  ///   first await, so the next frame already shows it, and it cannot
+  ///   be popped while the chain is in flight;
+  /// - success: onLogout fires (AppFlow swaps to its signed-out
+  ///   stage), then every route above the root is popped — Settings
+  ///   is itself a root-navigator push above AppFlow, so without this
+  ///   it stayed on screen over the signed-out stage;
+  /// - failure (anything thrown out of the chain): the loading screen
+  ///   stays and surfaces [signOutFailureMessage]. No onLogout, no
+  ///   navigation — the pre-change catch-all fired onLogout anyway
+  ///   (R29b), which the founder design replaces. AccountActions
+  ///   still isolates every leg internally, so ordinary leg errors
+  ///   (a throwing session clear, a failed revoke) never reach here
+  ///   and still complete the sign-out.
+  Future<void> _runSignOut() async {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final failure = ValueNotifier<String?>(null);
+    final route = SignOutLoadingRoute(failure: failure);
+    unawaited(route.popped.whenComplete(failure.dispose));
+    unawaited(navigator.push(route));
+    try {
+      // Flush a Personal Context edit still inside its 3 s
+      // debounce before the wipe, or the edit would be lost on an
+      // immediate logout (R29b). Bounded (logout-sync fix): the
+      // push is best-effort before the wipe — its loss semantics
+      // are R29b's (a profile push that does not land is
+      // superseded by the next session's state) — so a stalled
+      // push must not hold sign-out hostage; on timeout the
+      // logout proceeds without it.
+      try {
+        await _flushPendingContextEdit().timeout(
+          const Duration(seconds: 2),
+          onTimeout: () => false,
+        );
+      } catch (_) {
+        // A failed flush never blocks logout.
+      }
+      await _actions.logout();
+      widget.onLogout?.call();
+    } catch (_) {
+      if (route.isActive) failure.value = signOutFailureMessage;
+      return;
+    }
+    if (route.isActive) {
+      navigator.popUntil((r) => r.isFirst);
+    }
   }
 
   /// "Reset Account Status" dialog — founder fix (Oct 2026),

@@ -25,6 +25,8 @@ on:
     paths:
       - 'flutter/ios/**'
       - 'flutter/plugins/**'
+      - 'flutter/pubspec.yaml'
+      - 'flutter/pubspec.lock'
       - '.github/workflows/ios-build.yml'
 
 permissions:

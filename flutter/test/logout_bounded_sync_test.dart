@@ -29,8 +29,9 @@ import 'test_helpers.dart';
 ///     DIFFERENT account's sign-in;
 /// (d) a second logout() while one is running joins it — the
 ///     chain executes exactly once;
-/// (e) the dialog shows a real progress indicator from the first
-///     frame of the wait and cannot be dismissed mid-sign-out.
+/// (e) confirming shows real feedback (the sign-out loading screen)
+///     from the first frame of the wait, and it cannot be
+///     dismissed mid-sign-out.
 ///
 /// These tests race logout against a wall-clock budget instead of
 /// awaiting it directly, so on the unbounded base they FAIL in
@@ -506,8 +507,8 @@ void main() {
 
   group('logout dialog', () {
     testWidgets(
-        '(e) confirm shows a progress indicator from the first '
-        'frame and the dialog cannot be dismissed mid-sign-out',
+        '(e) confirm shows the sign-out loading screen from the first '
+        'frame and it cannot be dismissed mid-sign-out',
         (tester) async {
       final session = FakeSessionStore()
         ..token = 'tok'
@@ -555,24 +556,29 @@ void main() {
 
       await tester.tap(find.byKey(const ValueKey('confirm_logout')));
       await tester.pump();
-      // Real feedback from the first frame of the wait.
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
-      expect(find.text('Signing out...'), findsOneWidget);
+      // Real feedback from the first frame of the wait. Sign-out
+      // loading screen (founder design, Dec 11, 2026): the dialog
+      // gives way to the full-screen heartbeat loading screen,
+      // superseding the in-dialog spinner + "Signing out..." line.
+      const loading = ValueKey('signout_loading_screen');
+      expect(find.byKey(loading), findsOneWidget);
+      expect(find.text('Logout?'), findsNothing);
+      expect(find.text('Signing out...'), findsNothing);
 
-      // Neither a barrier tap nor the system back button may
-      // dismiss the dialog into a silent half-state mid-sign-out.
+      // Neither a tap nor the system back button may dismiss the
+      // loading screen into a silent half-state mid-sign-out.
       await tester.tapAt(const Offset(10, 10));
       await tester.pump();
-      expect(find.text('Logout?'), findsOneWidget);
+      expect(find.byKey(loading), findsOneWidget);
       await tester.binding.handlePopRoute();
       await tester.pump();
-      expect(find.text('Logout?'), findsOneWidget);
+      expect(find.byKey(loading), findsOneWidget);
       expect(loggedOut, isFalse);
 
       // The bounded chain completes once the revoke lands.
       backend.logoutGate.complete();
       await tester.pumpAndSettle();
-      expect(find.text('Logout?'), findsNothing);
+      expect(find.byKey(loading), findsNothing);
       expect(session.token, isNull);
       expect(loggedOut, isTrue);
     });

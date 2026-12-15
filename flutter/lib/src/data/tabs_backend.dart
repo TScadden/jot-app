@@ -93,7 +93,26 @@ class WriteOutcome {
 
   int? get statusCode => response?.statusCode;
   bool get ok => okOverride ?? (response?.statusCode == 200);
+
+  /// This outcome with [ok] pinned to [value] (used where the caller's
+  /// success rule is not 200-only, e.g. Package B's any-2xx).
+  WriteOutcome withOk(bool value) => WriteOutcome(
+        response: response,
+        failure: failure,
+        errorClass: errorClass,
+        attempts: attempts,
+        refreshFailed: refreshFailed,
+        durationMs: durationMs,
+        requestId: requestId,
+        serverCode: serverCode,
+        okOverride: value,
+      );
 }
+
+/// A Package B [HabitWriteOutcome] together with the observed
+/// [WriteOutcome] behind it (P3 H1: the Habits screen keeps Package B's
+/// failure copy and reports the cause).
+typedef DetailedWrite = ({HabitWriteOutcome result, WriteOutcome outcome});
 
 class _OutcomeCapture {
   WriteOutcome? outcome;
@@ -111,6 +130,28 @@ String? _headerIgnoreCase(Map<String, String> headers, String name) {
     if (entry.key.toLowerCase() == lower) return entry.value;
   }
   return null;
+}
+
+/// Package B (Juno ruling, Dec 11, 2026): how one habit check-in
+/// write ended, classified by failure class so the Habits screen
+/// can pick the true failure copy. Only the Habits screen's two
+/// check-in writes use it (see [TabsBackend.logHabitDetailed],
+/// [TabsBackend.postLogEntriesDetailed],
+/// [TabsBackend.deleteLogEntryDetailed]); every other caller keeps
+/// its plain bool.
+enum HabitWriteOutcome {
+  /// Any 2xx response. A 201/204 is success, never a refusal.
+  success,
+
+  /// Ruling case 7: a response came back with a status that is
+  /// not success and is not a 401 (400, 403, 404, 409, 422, 429,
+  /// 5xx). The server refused the write.
+  refused,
+
+  /// Ruling cases 1-6: no answer came back, or no request could
+  /// be sent (transport failure, timeout, no session, pre-dispatch
+  /// fault), or a 401 the refresh path could not clear.
+  noAnswer,
 }
 
 /// VC 100131 (Round 3) — the outcome of a report-result pickup
@@ -1088,6 +1129,38 @@ class TabsBackend {
     _recordObservedOutcome(outcome);
     if (outcome.ok) invalidateHabits();
     return outcome.ok;
+  }
+
+  /// Package B — [logHabit] with the failure class kept (see
+  /// [HabitWriteOutcome]), for the Habits screen's check-in copy.
+  /// Same request; any 2xx is success. [logHabit] itself (Daily
+  /// Summary's path) is unchanged.
+  Future<DetailedWrite> logHabitDetailedObserved({
+    required String habitId,
+    required String date,
+    required bool completed,
+  }) {
+    return _captureDetailed(
+      () => logHabitDetailed(
+        habitId: habitId,
+        date: date,
+        completed: completed,
+      ),
+    );
+  }
+
+  Future<HabitWriteOutcome> logHabitDetailed({
+    required String habitId,
+    required String date,
+    required bool completed,
+  }) async {
+    final outcome = await _postJsonClassified('/api/habits/log', {
+      'habit_id': habitId,
+      'completed_date': date,
+      'is_completed': completed,
+    });
+    if (outcome == HabitWriteOutcome.success) invalidateHabits();
+    return outcome;
   }
 
   /// Round 47 — create a habit, mirroring native habit creation:
@@ -2530,10 +2603,34 @@ class TabsBackend {
   static final Map<(String, String?), Future<List<HabitDto>?>>
       _habitsInFlight = {};
 
+  /// Habits-cache mutation epoch (Dec 10, 2026) — the habits twin
+  /// of [_pullMutationEpoch]. Every successful habit write bumps it
+  /// (via [invalidateHabits], the one call all five write paths
+  /// funnel through on success only). [fetchHabitsOrNull] records
+  /// it when a fetch starts and stamps the cache on completion ONLY
+  /// if it is unchanged — the mirror of
+  /// `_getSyncPullEpochChecked`'s fetchEpoch discipline. Before
+  /// this counter existed, the habits cache had NO such protection:
+  /// a GET that started before a Done tap could land after it and
+  /// be stamped fresh for the full 5-minute TTL, so the Habits
+  /// screen rendered the habit unchecked (the founder's VC 100260
+  /// "habits keep coming back after I click Done").
+  static int _habitsMutationEpoch = 0;
+
   /// Drops the cached habits list for every session. Called after
   /// successful habit writes so post-write re-fetches stay honest.
+  /// Dec 10, 2026: also drops the IN-FLIGHT slot and bumps
+  /// [_habitsMutationEpoch] — the mirror of [invalidateSyncPull].
+  /// Dropping the slot cannot strand its awaiters (they hold the
+  /// future itself, and the slot's completion cleanup is
+  /// identical()-guarded); it only stops NEW callers from joining a
+  /// fetch that started before the write, and the epoch stops that
+  /// fetch from stamping its pre-write result into the cache when
+  /// it lands.
   void invalidateHabits() {
     _habitsCacheBySession.clear();
+    _habitsInFlight.clear();
+    _habitsMutationEpoch++;
   }
 
   /// Test-only: clears the shared pull/habits caches so suites that
@@ -2558,6 +2655,12 @@ class TabsBackend {
       final inFlight = _habitsInFlight[key];
       if (inFlight != null) return inFlight;
     }
+    // Dec 10, 2026: record the mutation epoch at fetch start; the
+    // completion below stamps the cache only if no habit write
+    // landed while this fetch was in flight. The fetching caller
+    // still receives its result either way — only the stamp is
+    // gated, exactly as the epoch-checked sync pull gates its own.
+    final fetchEpoch = _habitsMutationEpoch;
     late final Future<List<HabitDto>?> future;
     future = _fetchHabitsUncached().whenComplete(() {
       if (key != null && identical(_habitsInFlight[key], future)) {
@@ -2566,7 +2669,7 @@ class TabsBackend {
     });
     if (key != null) _habitsInFlight[key] = future;
     final result = await future;
-    if (result != null && key != null) {
+    if (result != null && key != null && fetchEpoch == _habitsMutationEpoch) {
       _habitsCacheBySession[key] = (habits: result, at: DateTime.now());
     }
     return result;
@@ -2813,6 +2916,25 @@ class TabsBackend {
     return outcome.ok;
   }
 
+  /// Package B — [postLogEntries] with the failure class kept (see
+  /// [HabitWriteOutcome]). Used only by the Habits screen's
+  /// completion-entry mirror; any 2xx is success and bumps the
+  /// entries-mutation epoch exactly like [postLogEntries].
+  Future<DetailedWrite> postLogEntriesDetailedObserved(
+      List<QuickLogEntry> entries) {
+    return _captureDetailed(() => postLogEntriesDetailed(entries));
+  }
+
+  Future<HabitWriteOutcome> postLogEntriesDetailed(
+      List<QuickLogEntry> entries) async {
+    final outcome = await _postJsonClassified(
+      '/api/sync/entries',
+      {'entries': entries.map((e) => e.toSyncJson()).toList()},
+    );
+    if (outcome == HabitWriteOutcome.success) _entriesMutationEpoch++;
+    return outcome;
+  }
+
   /// Round 19 — `POST /api/sync/categories` with the FULL category list.
   /// The server deletes any server-side categories missing from the
   /// payload, so callers must always send the complete set (this is how
@@ -2855,6 +2977,25 @@ class TabsBackend {
       LogEntryOutbox.reportDeleted(id);
     }
     return outcome.ok;
+  }
+
+  /// Package B — [deleteLogEntry] with the failure class kept (see
+  /// [HabitWriteOutcome]). Used only by the Habits screen's
+  /// un-check mirror; any 2xx is success, with the same side
+  /// effects as [deleteLogEntry].
+  Future<DetailedWrite> deleteLogEntryDetailedObserved(String id) {
+    return _captureDetailed(() => deleteLogEntryDetailed(id));
+  }
+
+  Future<HabitWriteOutcome> deleteLogEntryDetailed(String id) async {
+    final sent = await _deleteObserved('/api/sync/entries/$id');
+    _recordObservedOutcome(sent);
+    final outcome = _classifyHabitWrite(sent.response);
+    if (outcome == HabitWriteOutcome.success) {
+      _entriesMutationEpoch++;
+      LogEntryOutbox.reportDeleted(id);
+    }
+    return outcome;
   }
 
   /// Water intake (Dec 5, 2026) — push changed Tabs-day totals via
@@ -3107,14 +3248,23 @@ class TabsBackend {
   /// when the body carries `synced`, it must account for EVERY
   /// row sent (the verified-count pattern from [postDailyScores]
   /// — a 200 that silently skipped rows must not read as synced).
-  Future<bool> postDailyBiometrics(List<DailyBiometrics> days) async {
-    if (days.isEmpty) return true;
+  Future<bool> postDailyBiometrics(List<DailyBiometrics> days) =>
+      postDailyBiometricsRows([for (final d in days) d.toJson()]);
+
+  /// S2 (Spikes input send, Dec 12, 2026) — the same POST over
+  /// pre-built per-day wire rows: [DailyBiometrics.toJson] plus
+  /// the optional `spikeHighMs` field where the caller holds a
+  /// clean input (`spike_input.dart`; the key is omitted, never
+  /// `[]`, on days without one). Same verified-count rule.
+  Future<bool> postDailyBiometricsRows(
+      List<Map<String, dynamic>> rows) async {
+    if (rows.isEmpty) return true;
     final res = await _postJsonMap('/api/sync/daily-biometrics', {
-      'days': days.map((d) => d.toJson()).toList(),
+      'days': rows,
     });
     if (res == null) return false;
     final synced = _asInt(res['synced']);
-    if (synced != null) return synced == days.length;
+    if (synced != null) return synced == rows.length;
     return true;
   }
 
@@ -3496,6 +3646,36 @@ class TabsBackend {
     );
   }
 
+  /// The [HabitWriteOutcome] twin of [_captureObserved]: runs a Package B
+  /// `*Detailed` method (so a subclass override still runs) and pairs its
+  /// result with the observed [WriteOutcome], whose [WriteOutcome.ok] is
+  /// pinned to Package B's any-2xx success rule. When no consistent
+  /// outcome was recorded (an override that never reached the transport),
+  /// a bare outcome carrying only the result's success is returned.
+  Future<DetailedWrite> _captureDetailed(
+      Future<HabitWriteOutcome> Function() call) async {
+    final capture = _OutcomeCapture();
+    final sw = Stopwatch()..start();
+    final result = await runZoned(
+      call,
+      zoneValues: <Object?, Object?>{_outcomeCaptureZoneKey: capture},
+    );
+    sw.stop();
+    final success = result == HabitWriteOutcome.success;
+    final recorded = capture.outcome;
+    if (recorded != null && _classifyHabitWrite(recorded.response) == result) {
+      return (result: result, outcome: recorded.withOk(success));
+    }
+    return (
+      result: result,
+      outcome: WriteOutcome(
+        okOverride: success,
+        durationMs: sw.elapsedMilliseconds,
+        attempts: 1,
+      ),
+    );
+  }
+
   /// Authenticated POST with a JSON body → true on HTTP 200.
   /// Token used only in the header; never logged.
   ///
@@ -3543,6 +3723,42 @@ class TabsBackend {
           Uri.parse('$_baseUrl$path'),
           headers: {'Authorization': 'Bearer $token'},
         ));
+  }
+
+  /// Package B — authenticated POST with a JSON body, classified
+  /// into a [HabitWriteOutcome] instead of a 200-only bool. The
+  /// body is encoded before dispatch: an encode throw is a
+  /// pre-dispatch fault (no answer), never a refusal.
+  Future<HabitWriteOutcome> _postJsonClassified(
+      String path, Map<String, dynamic> body) async {
+    final String encodedBody;
+    try {
+      encodedBody = jsonEncode(body);
+    } catch (_) {
+      return HabitWriteOutcome.noAnswer;
+    }
+    final sent = await _sendAuthedObserved((token) => _client.post(
+          Uri.parse('$_baseUrl$path'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json',
+          },
+          body: encodedBody,
+        ));
+    _recordObservedOutcome(sent);
+    return _classifyHabitWrite(sent.response);
+  }
+
+  /// The ruling's line: no response → no answer; any 2xx →
+  /// success; a 401 (every 401 here has already been through the
+  /// refresh path and could not be cleared) → no answer; any other
+  /// status → refused.
+  static HabitWriteOutcome _classifyHabitWrite(http.Response? response) {
+    if (response == null) return HabitWriteOutcome.noAnswer;
+    final status = response.statusCode;
+    if (status >= 200 && status <= 299) return HabitWriteOutcome.success;
+    if (status == 401) return HabitWriteOutcome.noAnswer;
+    return HabitWriteOutcome.refused;
   }
 
   /// Authenticated DELETE → true on HTTP 200.

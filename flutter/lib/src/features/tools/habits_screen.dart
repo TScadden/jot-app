@@ -12,6 +12,7 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/features/home/streak_flame.dart';
 import 'package:tabs_lab/src/features/support_report/report_toasts.dart';
+import 'package:tabs_lab/src/features/tools/habit_strings.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
@@ -1062,6 +1063,44 @@ class _HabitsScreenState extends State<HabitsScreen> {
     }
   }
 
+  /// Package B (Juno ruling, Dec 11, 2026): the check-in failure
+  /// copy by failure class. A completed non-success response the
+  /// server sent back ([HabitWriteOutcome.refused], ruling case 7)
+  /// is a refusal; every no-answer class (cases 1-6) keeps the
+  /// connection string. Never called on success.
+  static String _toggleFailureMessage(HabitWriteOutcome outcome) =>
+      outcome == HabitWriteOutcome.refused
+          ? HabitStrings.toggleRefusedMessage
+          : HabitStrings.toggleConnectionMessage;
+
+  /// P3 H1 — after the rollback, queue a diagnostics report for a
+  /// failed check-in leg (synchronous, never throws). A null
+  /// [outcome] means no request was sent (e.g. the Goals category
+  /// could not be resolved); [classifyWriteOutcome] maps it.
+  ReportHandle? _recordToggleFailure({
+    required bool wasChecked,
+    required WriteOutcome? outcome,
+    required bool isPartialWrite,
+  }) {
+    final classified =
+        classifyWriteOutcome(outcome, isPartialWrite: isPartialWrite);
+    return SupportReporter.instance.recordFailure(
+      FailureInput(
+        operation: wasChecked ? Operation.habitUncheck : Operation.habitCheckin,
+        failureKind: classified.failureKind,
+        errorClass: outcome?.errorClass ?? ErrorClass.none,
+        errorCode: classified.errorCode,
+        httpStatus: outcome?.statusCode,
+        serverCode: outcome?.serverCode,
+        durationMs: outcome?.durationMs,
+        requestId: RequestId.tryParse(outcome?.requestId),
+        attempts: outcome?.attempts ?? 0,
+        failedAt: DateTime.now().toUtc(),
+      ),
+      authStateOverride: classified.authState,
+    );
+  }
+
   /// Card tap toggles TODAY's log: optimistic local update via the
   /// existing `logHabit` write; failure reverts + shows an error.
   /// Serialized with every other habit write (Vera B3): a second
@@ -1097,39 +1136,25 @@ class _HabitsScreenState extends State<HabitsScreen> {
         ];
       });
       SupportReporter.instance.crumb(Crumb.habitToggle);
-      final logOutcome = await _backend.logHabitObserved(
+      final logWrite = await _backend.logHabitDetailedObserved(
         habitId: habit.id,
         date: today,
         completed: !wasChecked,
       );
-      if (logOutcome.statusCode != null) {
+      if (logWrite.outcome.statusCode != null) {
         SupportReporter.instance.noteHttpResponse();
       }
-      SupportReporter.instance.crumb(Crumb.apiHabitLog, ok: logOutcome.ok);
+      SupportReporter.instance
+          .crumb(Crumb.apiHabitLog, ok: logWrite.outcome.ok);
       if (!mounted) return;
-      if (!logOutcome.ok) {
+      if (logWrite.result != HabitWriteOutcome.success) {
         setState(() => _habits = previous);
-        final classified = classifyWriteOutcome(logOutcome);
-        final report = SupportReporter.instance.recordFailure(
-          FailureInput(
-            operation:
-                wasChecked ? Operation.habitUncheck : Operation.habitCheckin,
-            failureKind: classified.failureKind,
-            errorClass: logOutcome.errorClass,
-            errorCode: classified.errorCode,
-            httpStatus: logOutcome.statusCode,
-            serverCode: logOutcome.serverCode,
-            durationMs: logOutcome.durationMs,
-            requestId: RequestId.tryParse(logOutcome.requestId),
-            attempts: logOutcome.attempts,
-            failedAt: DateTime.now().toUtc(),
-          ),
-          authStateOverride: classified.authState,
+        final report = _recordToggleFailure(
+          wasChecked: wasChecked,
+          outcome: logWrite.outcome,
+          isPartialWrite: false,
         );
-        _showError(
-          'Could not update that habit. Check your connection and try again.',
-          report: report,
-        );
+        _showError(_toggleFailureMessage(logWrite.result), report: report);
         return;
       }
       // Dad's field reports (Dec 6, 2026) — mirror the completion
@@ -1144,35 +1169,20 @@ class _HabitsScreenState extends State<HabitsScreen> {
       // with the same error as a failed habit write (both writes
       // are idempotent, so a retry converges), never a silent
       // split between the surfaces.
-      final mirrorResult = wasChecked
-          ? await _entryMirror.deleteHabitCompletionEntryObserved(habit.title)
-          : await _entryMirror.postHabitCompletionEntryObserved(habit.title);
+      final mirrorWrite = wasChecked
+          ? await _entryMirror
+              .deleteHabitCompletionEntryDetailedObserved(habit.title)
+          : await _entryMirror
+              .postHabitCompletionEntryDetailedObserved(habit.title);
       if (!mounted) return;
-      if (!mirrorResult.ok) {
+      if (mirrorWrite.result != HabitWriteOutcome.success) {
         setState(() => _habits = previous);
-        final mirrorOutcome = mirrorResult.outcome;
-        final classified =
-            classifyWriteOutcome(mirrorOutcome, isPartialWrite: true);
-        final report = SupportReporter.instance.recordFailure(
-          FailureInput(
-            operation:
-                wasChecked ? Operation.habitUncheck : Operation.habitCheckin,
-            failureKind: classified.failureKind,
-            errorClass: mirrorOutcome?.errorClass ?? ErrorClass.none,
-            errorCode: classified.errorCode,
-            httpStatus: mirrorOutcome?.statusCode,
-            serverCode: mirrorOutcome?.serverCode,
-            durationMs: mirrorOutcome?.durationMs,
-            requestId: RequestId.tryParse(mirrorOutcome?.requestId),
-            attempts: mirrorOutcome?.attempts ?? 0,
-            failedAt: DateTime.now().toUtc(),
-          ),
-          authStateOverride: classified.authState,
+        final report = _recordToggleFailure(
+          wasChecked: wasChecked,
+          outcome: mirrorWrite.outcome,
+          isPartialWrite: true,
         );
-        _showError(
-          'Could not update that habit. Check your connection and try again.',
-          report: report,
-        );
+        _showError(_toggleFailureMessage(mirrorWrite.result), report: report);
         return;
       }
       _backend.invalidateSyncPull();

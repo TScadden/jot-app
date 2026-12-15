@@ -23,6 +23,18 @@ import 'package:tabs_lab/src/theme/animations.dart';
 /// - An ECG trace draws out of the logo's right edge across the
 ///   screen over 1.10–2.30s (easeInOutCubic along the path length),
 ///   then fades ALL the way out over 2.30–2.75s — gone.
+/// - "Tabs" word (Dec 12, 2026 founder reversal of the Dec 1 "no
+///   text on splash" rule, for this one word in this one place only):
+///   a real [Text] widget ('Tabs', Nunito weight 800, #8B7FFF, ~57
+///   stage-px scaled by stage width, TextScaler.noScaling, wrapped
+///   in [ExcludeSemantics]) positioned at left x=198 (trace start
+///   x=186 + 12) with its alphabetic baseline at y=474 (trace
+///   baseline y=480 minus the 6 stage-px gap). Mounted from t=0 and
+///   clipped via [ClipRect]: revealed left-to-right by
+///   [openingTraceProgressAt] over 1.10–2.30s, then erased from the
+///   left by the spin-return progress behind [openingLogoRotationAt]
+///   over 2.60–3.20s (zero visible width before 1.10s and from
+///   3.20s on).
 /// - 2.60–3.20s the logo SPINS back to center: ret =
 ///   easeInOutCubic(seg(t, 2.60, 3.20)); center x = 118 + 152·ret,
 ///   rotation = 360°·ret about its own center (clockwise); y stays
@@ -38,13 +50,15 @@ import 'package:tabs_lab/src/theme/animations.dart';
 /// the spin return into the single center-x formula below.
 ///
 /// HARD NEGATIVES (founder-removed): no glow halo around the logo,
-/// no "Tabs" wordmark, no tagline, no pulse ring. NO text at all.
+/// no tagline, no pulse ring, and no other text (the Dec 12, 2026
+/// founder reversal permits only the single "Tabs" word above).
 ///
 /// Reduced motion (Audit 6c convention, coordinator ruling for the
-/// revised ending): the COMPLETE composition renders statically —
-/// logo at center (270, 480) full opacity, trace fully drawn at full
-/// opacity, no Opacity/Transform animation wrappers, no controller,
-/// no sound — and AppFlow removes it instantly at 3900ms.
+/// revised ending): the COMPLETE static composition renders without
+/// the "Tabs" word — logo at center (270, 480) full opacity, trace
+/// fully drawn at full opacity, no Text, no Opacity/Transform
+/// animation wrappers, no controller, no sound — and AppFlow removes
+/// it instantly at 3900ms.
 ///
 /// Audio behavior (Dec 2, 2026): the heartbeat plays through
 /// [openingHeartbeatAudioContext], which never requests Android
@@ -61,6 +75,22 @@ const double openingStageWidth = 540;
 
 /// Stage height the timeline math is authored in.
 const double openingStageHeight = 960;
+
+/// Trace and "Tabs" word color (#8B7FFF).
+const Color _openingTraceColor = Color(0xFF8B7FFF);
+
+/// Gap in stage px between the trace baseline (y=480) and the
+/// alphabetic baseline of the "Tabs" word (y=474).
+const double openingWordBaselineGapStagePx = 6.0;
+
+/// Stage-X left edge of the "Tabs" word (trace start M186 480 + 12).
+const double _openingWordLeftStageX = 186.0 + 12.0;
+
+/// Stage-Y baseline of the ECG trace.
+const double _openingTraceBaselineStageY = 480.0;
+
+/// Stage-px font size for the "Tabs" word (scaled by stage width).
+const double _openingWordFontSizeStagePx = 57.0;
 
 /// Total internal opening duration: AppFlow dismisses the splash at
 /// this point and runs its 550ms exit sweep (3.90–4.45s overall).
@@ -349,11 +379,14 @@ class _OpeningFrame extends StatelessWidget {
         final w = constraints.maxWidth;
         final h = constraints.maxHeight;
         final sx = w / openingStageWidth;
+        final sy = h / openingStageHeight;
         final logoSize = 120 * sx;
         final center = Offset(
           logoCenterStage.dx * sx,
-          logoCenterStage.dy / openingStageHeight * h,
+          logoCenterStage.dy * sy,
         );
+        final wordBaselineY =
+            (_openingTraceBaselineStageY - openingWordBaselineGapStagePx) * sy;
         Widget logo = Image.asset(
           'assets/images/ic_tabs_note.png',
           width: logoSize,
@@ -380,6 +413,34 @@ class _OpeningFrame extends StatelessWidget {
                 ),
               ),
             ),
+            if (animated)
+              Positioned(
+                left: _openingWordLeftStageX * sx,
+                top: 0,
+                child: Baseline(
+                  baseline: wordBaselineY,
+                  baselineType: TextBaseline.alphabetic,
+                  child: ExcludeSemantics(
+                    child: ClipRect(
+                      clipper: _OpeningWordClipper(
+                        revealProgress: traceProgress,
+                        eraseProgress: logoRotationDeg / 360.0,
+                      ),
+                      child: Text(
+                        'Tabs',
+                        textScaler: TextScaler.noScaling,
+                        style: TextStyle(
+                          fontFamily: 'Nunito',
+                          fontSize: _openingWordFontSizeStagePx * sx,
+                          fontWeight: FontWeight.w800,
+                          fontVariations: const [FontVariation('wght', 800)],
+                          color: _openingTraceColor,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             Positioned(
               left: center.dx - logoSize / 2,
               top: center.dy - logoSize / 2,
@@ -392,6 +453,31 @@ class _OpeningFrame extends StatelessWidget {
       },
     );
   }
+}
+
+/// Horizontal reveal/erase clipper for the "Tabs" word:
+/// - Reveal (1100–2300ms): right edge tracks [revealProgress] * width.
+/// - Erase (2600–3200ms): left edge tracks [eraseProgress] * width.
+class _OpeningWordClipper extends CustomClipper<Rect> {
+  const _OpeningWordClipper({
+    required this.revealProgress,
+    required this.eraseProgress,
+  });
+
+  final double revealProgress;
+  final double eraseProgress;
+
+  @override
+  Rect getClip(Size size) {
+    final left = (eraseProgress * size.width).clamp(0.0, size.width);
+    final right = (revealProgress * size.width).clamp(left, size.width);
+    return Rect.fromLTRB(left, 0, right, size.height);
+  }
+
+  @override
+  bool shouldReclip(covariant _OpeningWordClipper oldClipper) =>
+      oldClipper.revealProgress != revealProgress ||
+      oldClipper.eraseProgress != eraseProgress;
 }
 
 /// The ECG trace, authored in stage coordinates:
@@ -428,12 +514,11 @@ class _OpeningTracePainter extends CustomPainter {
     }
     final metric = full.computeMetrics().first;
     final drawn = metric.extractPath(0, metric.length * progress);
-    const traceColor = Color(0xFF8B7FFF);
     // Soft under-stroke glow (drop-shadow equivalent).
     canvas.drawPath(
       drawn,
       Paint()
-        ..color = traceColor.withValues(alpha: 0.35 * opacity)
+        ..color = _openingTraceColor.withValues(alpha: 0.35 * opacity)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 13 * sx
         ..strokeCap = StrokeCap.round
@@ -443,7 +528,7 @@ class _OpeningTracePainter extends CustomPainter {
     canvas.drawPath(
       drawn,
       Paint()
-        ..color = traceColor.withValues(alpha: opacity)
+        ..color = _openingTraceColor.withValues(alpha: opacity)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 5 * sx
         ..strokeCap = StrokeCap.round

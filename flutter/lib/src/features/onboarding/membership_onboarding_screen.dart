@@ -10,6 +10,7 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/billing/billing_panel.dart';
 import 'package:tabs_lab/src/features/billing/billing_plans_panel.dart';
 import 'package:tabs_lab/src/features/billing/revenuecat_plans_panel.dart';
+import 'package:tabs_lab/src/features/billing/tier_compare_table.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
@@ -270,25 +271,13 @@ class _MembershipOnboardingScreenState
                         ),
                       ),
                       const SizedBox(height: 32),
-                      const _FeatureRow(
-                        icon: Icons.auto_awesome,
-                        title: 'AI Clinical Advocate',
-                        description:
-                            'Get a personalized AI coach that understands your '
-                            'health history, goals, and biometric data.',
-                      ),
-                      const _FeatureRow(
-                        icon: Icons.insights,
-                        title: 'Smart Tiles & Trends',
-                        description:
-                            'Intelligent tiles that analyze your logs and surface '
-                            "patterns you didn't know existed.",
-                      ),
-                      const SizedBox(height: 24),
-                      // Flow3: Free vs Premium compare table (mock
-                      // flow3_07_membership_v6). Check marks are
-                      // drawn icons, never emoji.
-                      const _CompareTable(),
+                      // Dec 9, 2026 (founder): the included-features
+                      // tiles that stood here are replaced by the
+                      // shared Free vs Premium checkmark table —
+                      // the same TierCompareTable the Membership
+                      // screen carries, rows verified against the
+                      // features' own gates.
+                      const TierCompareTable(),
                       const SizedBox(height: 24),
                       Text(
                         'Tabs Premium is for education and personal self '
@@ -475,181 +464,6 @@ class _MembershipOnboardingScreenState
           ),
         ),
       ],
-    );
-  }
-}
-
-/// Flow3 compare table: header "Compare | Free | Premium" and the
-/// four ruled rows. Included = a drawn check icon; not included =
-/// a drawn dash (a short line), never emoji/text glyphs.
-class _CompareTable extends StatelessWidget {
-  const _CompareTable();
-
-  static const _rows = <(String, bool, bool)>[
-    ('Daily tracking, streaks & gems', true, true),
-    ('AI Clinical Advocate', false, true),
-    ('Smart Tiles & Trends', false, true),
-    ('Progress reports', false, true),
-  ];
-
-  Widget _mark(bool included) {
-    if (included) {
-      return Icon(Icons.check, color: NotelColors.success, size: 20);
-    }
-    return Container(
-      width: 14,
-      height: 2,
-      color: NotelColors.textSecondary,
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      key: const ValueKey('membership_compare_table'),
-      width: double.infinity,
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: NotelColors.surface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: NotelColors.primary.withValues(alpha: 0.15),
-        ),
-      ),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Compare',
-                  style: TextStyle(
-                    color: NotelColors.textPrimary,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
-                  ),
-                ),
-              ),
-              SizedBox(
-                width: 56,
-                child: Text(
-                  'Free',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: NotelColors.textSecondary,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
-                  ),
-                ),
-              ),
-              const SizedBox(
-                width: 72,
-                child: Text(
-                  'Premium',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: NotelColors.primary,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          for (final row in _rows)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 5),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      row.$1,
-                      style: TextStyle(
-                        color: NotelColors.textPrimary,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 56,
-                    child: Center(child: _mark(row.$2)),
-                  ),
-                  SizedBox(
-                    width: 72,
-                    child: Center(child: _mark(row.$3)),
-                  ),
-                ],
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _FeatureRow extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String description;
-
-  const _FeatureRow({
-    required this.icon,
-    required this.title,
-    required this.description,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: NotelColors.surface,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: NotelColors.primary.withValues(alpha: 0.15),
-          ),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                color: NotelColors.primary.withValues(alpha: 0.15),
-              ),
-              child: Icon(icon, color: NotelColors.primary, size: 22),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: TextStyle(
-                      color: NotelColors.textPrimary,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 14,
-                    ),
-                  ),
-                  Text(
-                    description,
-                    style: TextStyle(
-                      color: NotelColors.textSecondary,
-                      fontSize: 12,
-                      height: 16 / 12,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

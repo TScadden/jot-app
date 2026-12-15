@@ -41,8 +41,10 @@ abstract final class MedScanStrings {
   /// proposal came from a label photo. RULED TRUE of the
   /// on-device OCR design; void if recognition ever moves to
   /// the cloud.
+  // Juno ruling (Dec 11, 2026, RULING.md string 1): printed-NDC
+  // lookups disclosed; FINAL.
   static const String photoPrivacyNote =
-      'Label photos are read on your phone and are not uploaded.';
+      'Label photos are read on your phone and are not uploaded. If we read an NDC drug code on the label, we send only that number to openFDA and RxNorm.';
 
   /// §6 — barcode lookup disclosure: scan screen footer in
   /// barcode mode, and the confirm sheet footer when the
@@ -128,7 +130,24 @@ abstract final class MedScanStrings {
   static const String saveUpdateButton = 'Save update';
   static const String addAsNewInsteadButton = 'Add as new instead';
 
-  /// §5 — not-identified message. "could not identify" is
+  // Barcode failure copy: Juno ruling (Dec 11, 2026, RULING.md
+  // strings 2 to 7); FINAL.
+  static const String notNdcMessage =
+      'This barcode does not contain a drug code we can look up. Barcode lookup works with the barcode on the original drug package. For a pharmacy label, try a label photo.';
+  static const String useLabelPhotoButton = 'Use label photo';
+  static const String lookupUnavailableMessage =
+      'We could not complete the barcode lookup. Try again or add the medication manually.';
+  static const String retryButton = 'Retry';
+  static const String barcodeNotIdentifiedMessage =
+      'We could not identify this medication from the barcode. You can add it manually.';
+
+  // Juno ruling (Dec 11, 2026, HANDOFF.md, Vera F1): barcode-mode
+  // camera-error fallback (non-permission errors); FINAL.
+  static const String barcodeCameraErrorMessage =
+      'We could not use the camera, so barcode scanning is not available.';
+  static String scannedCode(String value) => 'We read the code $value.';
+
+  /// §5 — label-photo not-identified message. "could not identify" is
   /// deliberate (Juno's note): no blame wording, no "failed"
   /// claim. Actions: [addManuallyButton] (manual add prefilled
   /// with any text that was read) and [cancelButton] (back to
