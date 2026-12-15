@@ -187,3 +187,31 @@ flutter test test\habit_reconciliation_p1_p5_test.dart test\habit_reconciliation
       Actual: ['server-1']
        Which: at location [1] is ['server-1'] which shorter than expected
     ```
+
+## Rebase + RED re-run on post-merge main
+
+- New `origin/main` SHA is `bbfe9445e1d4e8d9ac17f2afd88ae8c210d7e04a`.
+- All three commits rebased cleanly. The rebased tests-only HEAD before this update was `d62a1046d97a97ed5855ae4aca0cb6bac20586ad`. Both test files match their pre-rebase versions.
+- The zone probe recorded `America/Denver` at `UTC-07:00` on `2026-12-15 04:59:23 -07:00` (Windows zone `Mountain Standard Time`).
+- Working directory was `C:\Users\tyson\agy-work\dad-habit-reconcile\app\flutter`. Both `TEMP` and `TMP` were set to `C:\Users\tyson\agy-work\dad-habit-reconcile\tmp`.
+- Full output is in `C:\Users\tyson\agy-work\dad-habit-reconcile\red-run-2.log`.
+
+```cmd
+C:\Windows\System32\cmd.exe /d /c "C:\Users\tyson\flutter\bin\flutter.bat test C:\Users\tyson\agy-work\dad-habit-reconcile\app\flutter\test\habit_reconciliation_p1_p5_test.dart C:\Users\tyson\agy-work\dad-habit-reconcile\app\flutter\test\habit_reconciliation_p6_p9_test.dart >> C:\Users\tyson\agy-work\dad-habit-reconcile\red-run-2.log 2>&1"
+```
+
+Flutter exited with code `1`. Line 249 reads `00:00 +2 -16: Some tests failed.` All 16 failure blocks match the first run, including their assertion locations. The two passes are the p5 guard cases, established by the aggregate count and the identities of all 16 failures.
+
+| Property | First run | Post-merge run | Evidence in `red-run-2.log` |
+| --- | --- | --- | --- |
+| p1 | RED | RED (2 failed) | Lines 98 and 117. Both expected `true` and received `<false>`. |
+| p2 | RED | RED (2 failed) | Lines 126 and 146. Both expected `true` and received `<false>`. |
+| p3 | RED | RED (2 failed) | Lines 155 and 175. Both expected `<2>` and received `<1>`. |
+| p4 | RED | RED (2 failed) | Lines 195 and 217. Both expected length `<1>` and received `[]`. |
+| p5 | GREEN | GREEN (2 passed) | The pass counter reaches `+2` on line 239. Line 249 confirms two passes and the 16 failures identified for the other properties. |
+| p6 | RED | RED (3 failed) | Lines 87, 107, and 135. All expected at least `<1>` and received `<0>`. |
+| p7 | RED | RED (2 failed) | Lines 164 and 184. Both expected `<1>` and received `<0>`. |
+| p8 | RED | RED (1 failed) | Line 206. Expected `'server-100'` and received `''`. |
+| p9 | RED | RED (2 failed) | Line 228 expected `['server-2']` and received `['server-1']`. Line 240 expected `['server-1', 'server-100']` and received `['server-1']`. |
+
+Both runs finished with eight RED properties and one GREEN guard. Zero properties flipped.
