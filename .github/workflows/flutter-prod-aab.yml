@@ -14,10 +14,23 @@
 #   4. Builds the Lab APK exactly as today and verifies its identity is
 #      unchanged (package com.notel.notel.playground.flutter, label
 #      "Tabs Lab", committed-debug-keystore signature, widget gate).
-#   5. Builds the production AAB:
-#        flutter build appbundle --release --flavor prod
+#   5. Builds the production AAB with Shorebird (Tabs Fast Lane
+#      Workstream 2, Dec 14, 2026 — DRAFT until the Shorebird smoke
+#      test in ~/workspace/build-shorebird/PACKAGE.md passes and the
+#      placeholder app_id in flutter/shorebird.yaml is replaced):
+#        shorebird release android --flavor prod
 #          --build-number=<version_code> --build-name=<version_name>
-#          --dart-define=TABS_PRODUCTION_BILLING=true
+#          -- --dart-define=TABS_PRODUCTION_BILLING=true
+#      `shorebird release` is a drop-in replacement for
+#      `flutter build appbundle`: it builds with Shorebird's Flutter
+#      fork pinned by `flutter_version: 3.47.7` in
+#      flutter/shorebird.yaml, uploads the compiled Dart artifacts to
+#      Shorebird as the patch baseline, and produces the same .aab at
+#      the same path. Shorebird submits NOTHING to Play — the upload
+#      flow after this workflow is unchanged. Every gate below (suite
+#      of record, Lab identity line, widget gates, AAB verification,
+#      marker/archive steps) runs exactly as before, on the same
+#      artifact.
 #      The define is ONE HALF of an AND gate: production billing
 #      activates only when the define is true AND the app_info
 #      MethodChannel (MainActivity) reports package com.notel.notel.
@@ -52,6 +65,11 @@
 # pipeline, see ~/workspace/tabs-signing/GITHUB_SECRETS.md):
 #   UPLOAD_KEYSTORE_BASE64   base64 of tabs-upload.keystore
 #   KEYSTORE_PASSWORD        keystore password (also the key password)
+#   SHOREBIRD_TOKEN          Shorebird CI service-account API key
+#                            (added when the Shorebird account exists;
+#                            see ~/workspace/build-shorebird/
+#                            TYSON-ACCOUNT-STEP.md — names only, the
+#                            value never enters the repo)
 
 name: Flutter production AAB
 
@@ -314,16 +332,29 @@ jobs:
         working-directory: flutter
         run: bash tool/check_widget_apk.sh build/app/outputs/flutter-apk/app-arm64-v8a-lab-release.apk
 
-      - name: Build production AAB
+      - name: Set up Shorebird
+        uses: shorebirdtech/setup-shorebird@v1
+        with:
+          cache: true
+
+      - name: Build production AAB (Shorebird release)
         working-directory: flutter
+        env:
+          # CI service-account API key (GitHub secret; see header).
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
         run: |
+          # Shorebird release replaces `flutter build appbundle`
+          # (Workstream 2, Dec 14, 2026). The Flutter version comes
+          # from the `flutter_version: 3.47.7` pin in shorebird.yaml —
+          # never the CLI default. Everything after `--` is passed to
+          # the underlying flutter build, exactly as before.
           # TABS_PRODUCTION_BILLING=true is one half of the billing
           # AND gate (the other half is the app_info channel package
           # check in MainActivity). Prod builds only — never the Lab.
-          flutter build appbundle --release --flavor prod \
+          shorebird release android --flavor prod \
             --build-number="$VERSION_CODE" \
             --build-name="$VERSION_NAME" \
-            --dart-define=TABS_PRODUCTION_BILLING=true
+            -- --dart-define=TABS_PRODUCTION_BILLING=true
 
       - name: Build prod sibling APK (for the widget gate)
         working-directory: flutter

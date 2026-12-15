@@ -34,6 +34,15 @@ dependencies:
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
+  # Shorebird Code Push (Tabs Fast Lane Workstream 2, Dec 14, 2026) —
+  # Dart-side handle on the Shorebird updater (current patch read /
+  # check / update). The updater itself is part of Shorebird's Flutter
+  # fork and auto-updates by default; this package is the documented
+  # programmatic interface to it. 2.0.7 requires Dart >=3.5.4 and
+  # Flutter >=3.24.5, inside Tabs' pinned Flutter 3.47.7 / Dart 3.13.5.
+  # See flutter/lib/src/data/shorebird_updater.dart and
+  # ~/workspace/build-shorebird/PACKAGE.md.
+  shorebird_code_push: ^2.0.7
   http: ^1.6.0
   # Workout sync (Nov 27, 2026) — sha256 for the tier-3 dedup
   # fingerprint key (DECISIONS decision 3). Already resolved in
@@ -227,6 +236,12 @@ flutter:
         - asset: assets/fonts/Nunito-Variable.ttf
 
   assets:
+    # Shorebird (Dec 14, 2026) — shorebird.yaml must be bundled as an
+    # asset so the updater in Shorebird's Flutter fork can read the
+    # app_id / flavor mapping at runtime. This is the entry
+    # `shorebird init` writes; kept at the top of the list so it is
+    # never lost in the asset list below.
+    - shorebird.yaml
     # Opening splash (Dec 1, 2026) — the single heartbeat clip.
     - assets/audio/heartbeat.wav
     # Chests (Nov 26, 2026) — the six pre-rendered chest sprites

@@ -1,0 +1,43 @@
+# Shorebird configuration for Tabs (Flutter app).
+# Learn more at https://docs.shorebird.dev/code-push/shorebird-yaml/
+#
+# This file does not contain any sensitive information and should be
+# checked into version control. The app_id is not a secret; it only
+# identifies the app when requesting patches from Shorebird's servers.
+#
+# =====================================================================
+# PLACEHOLDER APP ID — NOT A REAL SHOREBIRD APP ID
+# =====================================================================
+# The all-zero UUID below is a PLACEHOLDER. The real app ID only exists
+# after Tyson creates the Shorebird account and the prod app (see
+# ~/workspace/build-shorebird/TYSON-ACCOUNT-STEP.md), at which point
+# Rusty runs `shorebird init` (prod flavor only) and replaces BOTH
+# values below with the real prod app ID that init writes.
+# Do NOT build a tester or store release from this file until the
+# placeholder has been replaced and the smoke test in PACKAGE.md has
+# passed.
+app_id: 00000000-0000-0000-0000-000000000000
+flavors:
+  # PROD flavor only. The lab flavor is deliberately NOT registered:
+  # lab builds stay unpatchable, which matches how lab is used.
+  prod: 00000000-0000-0000-0000-000000000000
+
+# Flutter pin (Tabs Fast Lane, Dec 14, 2026): store releases are built
+# with Shorebird's Flutter fork PINNED to the exact Flutter version
+# Tabs already proves in CI. Adoption does NOT require a Flutter bump.
+# Every patch to a release is built with that release's Flutter.
+flutter_version: 3.47.7
+
+# patch_verification MUST stay `strict` on Flutter 3.47.7.
+# NEVER set `install_only` on a 3.47.7 release: some Shorebird builds
+# of Flutter 3.47.7 skip the patch-signature check when `install_only`
+# is set (known footgun, EVALUATION.md section 1). `strict` is the
+# safe value and is also the default for this Flutter version; it is
+# written out here so the rule is visible and cannot drift silently.
+patch_verification: strict
+
+# auto_update is intentionally NOT set. The default is `true`:
+# Shorebird checks for a patch on the stable track in the background
+# at every launch and installs it for the next launch. Do not set
+# `auto_update: false` unless/until custom track routing is built as
+# its own later package (see PACKAGE.md, "Later steps").
