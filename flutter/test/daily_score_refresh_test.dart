@@ -173,6 +173,81 @@ void main() {
     });
   });
 
+  group('t9: refresh minimum legs', () {
+    test('one leg returns noChange and leaves the row untouched', () async {
+      final fake = _FakeStore();
+      final store = _fakeStore(fake);
+      await store.mergeRefresh([
+        for (final date in _priorDates(_target, 28))
+          DailyBiometrics(date: date, restingHrBpm: 60),
+        const DailyBiometrics(date: _target, restingHrBpm: 54),
+      ]);
+      final before = fake.values[HealthHistoryStore.storageKey];
+      final result = await DailyScoreRefresher.withCapture(
+        store: store,
+        capture: ({bool force = false}) async => true,
+      ).refresh(_target);
+
+      expect(result.status, DailyScoreRefreshStatus.noChange);
+      expect(fake.values[HealthHistoryStore.storageKey], before);
+    });
+
+    test('two legs persist a score on an unscored day', () async {
+      final store = _fakeStore(_FakeStore());
+      await store.mergeRefresh([
+        for (final date in _priorDates(_target, 28))
+          DailyBiometrics(date: date, restingHrBpm: 60, hrvRmssdMs: 40),
+        const DailyBiometrics(date: _target, restingHrBpm: 54, hrvRmssdMs: 32),
+      ]);
+      expect((await store.readAll())[_target]!.dailyScore, isNull);
+
+      final result = await DailyScoreRefresher.withCapture(
+        store: store,
+        capture: ({bool force = false}) async => true,
+      ).refresh(_target);
+
+      expect(result.status, DailyScoreRefreshStatus.refreshed);
+      final row = (await store.readAll())[_target]!;
+      expect((row.dailyScore, row.scoreSleep, row.scoreHrv, row.scoreRestingHr),
+          (62, null, 35, 100));
+    });
+
+    test('refresh upgrades a persisted two-leg score when sleep lands',
+        () async {
+      final store = _fakeStore(_FakeStore());
+      await store.mergeRefresh([
+        for (final date in _priorDates(_target, 28))
+          DailyBiometrics(date: date, restingHrBpm: 60, hrvRmssdMs: 40,
+              sleepMinutes: 480),
+        const DailyBiometrics(date: _target, restingHrBpm: 54, hrvRmssdMs: 32),
+      ]);
+      await DailyScoreEngine(store: store).computeMissingScores(onlyDate: _target);
+      final before = (await store.readAll())[_target]!;
+      expect((before.dailyScore, before.scoreSleep, before.scoreHrv,
+          before.scoreRestingHr), (62, null, 35, 100));
+
+      final result = await DailyScoreRefresher.withCapture(
+        store: store,
+        capture: ({bool force = false}) async {
+          await store.mergeRefresh([
+            const DailyBiometrics(date: _target, sleepMinutes: 480),
+          ]);
+          return true;
+        },
+      ).refresh(_target);
+
+      expect(result.status, DailyScoreRefreshStatus.refreshed);
+      final days = await store.readAll();
+      final live = computeDailyScore(days, _target)!;
+      expect(live.hasAllComponents, isTrue);
+      final row = days[_target]!;
+      expect((row.dailyScore, row.scoreSleep, row.scoreHrv, row.scoreRestingHr),
+          (live.dailyScore, live.sleepScoreRounded, live.hrvScoreRounded,
+            live.restingHrScoreRounded));
+      expect(row.dailyScore, isNot(before.dailyScore));
+    });
+  });
+
   group('refresher: orchestration semantics', () {
     test(
         'new HRV data landing in the store changes the components '

@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/daily_score.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/sleep_need_v2.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/home/daily_score_circle.dart';
 import 'package:tabs_lab/src/features/home/daily_score_screen.dart';
@@ -517,6 +518,185 @@ void main() {
         expect(int.tryParse(t.data ?? ''), isNull,
             reason: 'building state must not render a number');
       }
+    });
+  });
+
+  group('widgets: minimum-legs reasons', () {
+    const target = '2026-10-16';
+    const hrvDepth = 'Not counted: the baseline needs 7 earlier days.';
+    const sleepDepth = 'Not counted: the target estimate needs 14 earlier nights.';
+
+    Future<HealthHistoryStore> seedDetail(
+      DailyBiometrics day, {
+      int hrvDays = 28,
+      int sleepNights = 28,
+      DailyBiometrics? nextDay,
+    }) async {
+      final store = _fakeStore(_FakeStore());
+      final dates = _priorDates(day.date, 28);
+      await store.mergeRefresh([
+        for (var i = 0; i < dates.length; i++)
+          DailyBiometrics(
+            date: dates[i],
+            sleepMinutes: i >= dates.length - sleepNights ? 480 : null,
+            hrvRmssdMs: i >= dates.length - hrvDays ? 40 : null,
+            restingHrBpm: 60,
+          ),
+        day,
+        ?nextDay,
+      ]);
+      return store;
+    }
+
+    Future<void> showDetail(
+      WidgetTester tester, HealthHistoryStore store, String date,
+    ) async {
+      // Keep all three reason lines mounted for negative assertions.
+      await tester.binding.setSurfaceSize(const Size(800, 1100));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(MaterialApp(
+        home: DailyScoreDayScreen(store: store, date: date),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('t8: the detail read treats a one-leg legacy row as unscored',
+        (tester) async {
+      final store = await seedDetail(const DailyBiometrics(
+        date: target, restingHrBpm: 54,
+      ));
+      await store.persistScore(target, dailyScore: 100, scoreRestingHr: 100);
+      await DailyScoreEngine(store: store).computeMissingScores(onlyDate: target);
+
+      await showDetail(tester, store, target);
+      expect(find.text('No score stored for this day.'), findsOneWidget);
+      expect(find.byType(DailyScoreFace), findsNothing);
+    });
+
+    testWidgets('r1: an existing HRV reading with five priors needs history',
+        (tester) async {
+      final store = await seedDetail(const DailyBiometrics(
+        date: target, sleepMinutes: 480, hrvRmssdMs: 40, restingHrBpm: 60,
+      ), hrvDays: 5);
+      await store.persistScore(target,
+          dailyScore: 88, scoreSleep: 100, scoreRestingHr: 70);
+      expect(computeDailyScore(await store.readAll(), target)!.hrvScore, isNull);
+
+      await showDetail(tester, store, target);
+      expect(find.text(hrvDepth), findsOneWidget);
+      expect(find.textContaining('arrived after'), findsNothing);
+    });
+
+    testWidgets('r2: late HRV that now counts gets the arrived-after reason',
+        (tester) async {
+      final store = await seedDetail(const DailyBiometrics(
+        date: target, sleepMinutes: 480, restingHrBpm: 60,
+      ));
+      await store.persistScore(target,
+          dailyScore: 88, scoreSleep: 100, scoreRestingHr: 70);
+      await store.mergeRefresh([
+        const DailyBiometrics(date: target, hrvRmssdMs: 40),
+      ]);
+      expect(computeDailyScore(await store.readAll(), target)!.hrvScore, 70);
+
+      await showDetail(tester, store, target);
+      expect((
+        find.textContaining('arrived after').evaluate().length,
+        find.textContaining('baseline needs 7 earlier days',
+            skipOffstage: false).evaluate().length,
+      ), (1, 0), reason: '(arrived-after lines, baseline-depth lines)');
+    });
+
+    testWidgets('r3: missing HRV today is still waiting on data',
+        (tester) async {
+      final today = _ds(DateTime.now());
+      final store = await seedDetail(DailyBiometrics(
+        date: today, restingHrBpm: 60,
+      ));
+
+      await showDetail(tester, store, today);
+      expect(find.text('The score for today is waiting on sleep and HRV.'), findsOneWidget);
+      expect(find.byType(DailyScoreFace), findsNothing);
+      expect(find.textContaining('Daily Score:'), findsNothing);
+    });
+
+    testWidgets('r4: stored sleep with 13 prior nights needs more history',
+        (tester) async {
+      final store = await seedDetail(const DailyBiometrics(
+        date: target, sleepMinutes: 480, hrvRmssdMs: 40, restingHrBpm: 60,
+      ), sleepNights: 13);
+      await store.persistScore(target,
+          dailyScore: 70, scoreHrv: 70, scoreRestingHr: 70);
+      expect(computeDailyScore(await store.readAll(), target)!.sleepScore,
+          isNull);
+
+      await showDetail(tester, store, target);
+      expect(find.text(sleepDepth), findsOneWidget);
+    });
+
+    testWidgets('r5: a partial sleep session with history gets the arrival reason',
+        (tester) async {
+      final store = await seedDetail(const DailyBiometrics(
+        date: target, sleepMinutes: 120, hrvRmssdMs: 40, restingHrBpm: 60,
+      ), nextDay: const DailyBiometrics(
+        date: '2026-10-17', sleepMinutes: 480,
+      ));
+      await store.persistScore(target,
+          dailyScore: 70, scoreHrv: 70, scoreRestingHr: 70);
+      final days = await store.readAll();
+      // Sleep Need v2's partial-night guard looks at the following
+      // night. The stored sequence satisfies that guard with 28 priors.
+      final replay = replaySleepNeedV2([
+        for (final day in days.values)
+          SleepNeedV2Night(date: day.date, tstMinutes: day.sleepMinutes!),
+      ], priorMinutes: 480);
+      final night = replay.nights.singleWhere((night) => night.date == target);
+      expect(night.exclusionBranch, 'partialNight');
+
+      await showDetail(tester, store, target);
+      expect((
+        find.textContaining('fully arrived').evaluate().length,
+        find.textContaining('14 earlier nights',
+            skipOffstage: false).evaluate().length,
+      ), (1, 0), reason: '(partial-arrival lines, sleep-history lines)');
+    });
+
+    testWidgets('r6: a legacy one-leg record still reads as unscored',
+        (tester) async {
+      final store = await seedDetail(const DailyBiometrics(
+        date: target, restingHrBpm: 72,
+      ));
+      await store.persistScore(target, dailyScore: 0, scoreRestingHr: 0);
+      await store.mergeRefresh([
+        const DailyBiometrics(date: target, sleepMinutes: 480, hrvRmssdMs: 40),
+      ]);
+      expect(computeDailyScore(await store.readAll(), target)!.hasAllComponents,
+          isTrue);
+
+      await showDetail(tester, store, target);
+      expect((
+        find.text('No score stored for this day.').evaluate().length,
+        find.byType(DailyScoreFace).evaluate().length,
+        find.textContaining(hrvDepth, skipOffstage: false).evaluate().length,
+        find.textContaining(sleepDepth, skipOffstage: false).evaluate().length,
+      ), (1, 0, 0, 0),
+          reason: '(no-score messages, faces, HRV claims, sleep claims)');
+    });
+
+    testWidgets('r7: two-leg detail shows score, band, and absent RHR',
+        (tester) async {
+      final store = await seedDetail(const DailyBiometrics(
+        date: target, sleepMinutes: 240, hrvRmssdMs: 40,
+      ));
+      await store.persistScore(target, dailyScore: 46, scoreSleep: 25,
+          scoreHrv: 70);
+
+      await showDetail(tester, store, target);
+      expect(find.text('46'), findsOneWidget);
+      expect(find.text('Daily Score: 46 · Low'), findsOneWidget);
+      expect(find.text('No resting heart rate stored for this day.'),
+          findsOneWidget);
+      expect(find.textContaining('arrived after'), findsNothing);
     });
   });
 
