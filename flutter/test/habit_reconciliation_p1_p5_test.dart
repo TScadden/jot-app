@@ -1,5 +1,10 @@
 import 'dart:convert';
 
+import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/data/today_summary.dart';
+import 'package:tabs_lab/src/features/tools/habits_screen.dart';
+import 'habit_reconciliation_p6_p9_test.dart'
+    show summaryLoaderWith, pumpHabitFrames;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -10,8 +15,6 @@ import 'test_helpers.dart';
 /// Stage 1 (A1) fail-first tests for Dad's habit check-in reconciliation
 /// (p1..p5 from BUILD-BRIEF.md).
 ///
-/// Uses ONLY the existing [TabsBackend] public API so the file compiles
-/// cleanly on the unmodified base:
 /// - p1..p4 reproduce the phantom-id drift and fail behaviorally on base.
 /// - p5 is the regression guard and must pass BOTH before and after the fix.
 
@@ -44,6 +47,8 @@ class _MockHabitsServer {
   /// even if the id is in [habits] (used to pin the exact 1-retry cap).
   bool always404Log = false;
 
+  final events = <String>[];
+  int mirrors = 0;
   int getHabitsCount = 0;
   final List<http.Request> logPosts = [];
   final List<http.Request> patches = [];
@@ -57,6 +62,24 @@ class _MockHabitsServer {
 
   MockClient client() => MockClient((request) async {
         final path = request.url.path;
+        if (path == '/api/sync/pull') {
+          return http.Response(
+              jsonEncode({
+                'entries': [],
+                'categories': [
+                  {'id': 4, 'name': 'Goals & Habits'}
+                ],
+                'profile': {'medications': '[]', 'reminders': '[]'},
+              }),
+              200);
+        }
+        if (path == '/api/sync/entries' && request.method == 'POST') {
+          mirrors++;
+          return http.Response('{"success":true}', 200);
+        }
+        if (path == '/api/habits') events.add(request.method);
+        if (path == '/api/habits/log')
+          events.add('log:${jsonDecode(request.body)['habit_id']}');
 
         if (request.method == 'GET' && path == '/api/habits') {
           getHabitsCount++;
@@ -90,7 +113,7 @@ class _MockHabitsServer {
           logPosts.add(request);
           if (logStatusOverride != null) {
             return http.Response(
-              jsonEncode({'error': 'server error'}),
+              jsonEncode({'code': 'OTHER_ERROR', 'error': 'server error'}),
               logStatusOverride!,
             );
           }
@@ -98,8 +121,8 @@ class _MockHabitsServer {
           final habitId = '${body['habit_id']}';
           final completedDate = body['completed_date'] as String;
           final isCompleted = body['is_completed'] == true;
-          final exists = !always404Log &&
-              habits.any((h) => '${h['id']}' == habitId);
+          final exists =
+              !always404Log && habits.any((h) => '${h['id']}' == habitId);
           if (!exists) {
             return http.Response(
               jsonEncode({
@@ -134,7 +157,7 @@ class _MockHabitsServer {
           patches.add(request);
           if (patchStatusOverride != null) {
             return http.Response(
-              jsonEncode({'error': 'server error'}),
+              jsonEncode({'code': 'OTHER_ERROR', 'error': 'server error'}),
               patchStatusOverride!,
             );
           }
@@ -171,6 +194,85 @@ class _MockHabitsServer {
 
 void main() {
   setUp(TabsBackend.debugResetSharedCaches);
+
+  for (final surface in ['Habits', 'Daily Summary']) {
+    for (final scenario in [
+      'p1 existing',
+      'p1 recreate',
+      'p3a create refused',
+      'p3b retry refused',
+      'p5 normal',
+      'p5 other 404',
+      'p5 500',
+    ]) {
+      testWidgets('$scenario via $surface', (tester) async {
+        final guard = scenario.startsWith('p5');
+        final missing = scenario == 'p1 recreate' || scenario.startsWith('p3a');
+        final success = scenario.startsWith('p1') || scenario == 'p5 normal';
+        final first = guard ? 'known' : 'stale';
+        final target = guard
+            ? 'known'
+            : missing
+                ? 'server-100'
+                : 'replacement';
+        Map<String, dynamic> row(String id) => {
+              'id': id,
+              'title': 'Walk',
+              'target_time': 'Anytime',
+              'logs': <String>[],
+            };
+        final server = _MockHabitsServer(
+          initialGetHabits: [row(first)],
+          habits: [if (!missing) row(target)],
+        )
+          ..createStatusOverride = scenario.startsWith('p3a') ? 500 : null
+          ..always404Log = scenario.startsWith('p3b')
+          ..logStatusOverride = scenario.endsWith('404')
+              ? 404
+              : scenario.endsWith('500')
+                  ? 500
+                  : null;
+        final backend = _backendWith(server.client());
+        final now = DateTime.now();
+        if (surface == 'Habits') {
+          await tester
+              .pumpWidget(MaterialApp(home: HabitsScreen(backend: backend)));
+          await pumpHabitFrames(tester);
+          expect(find.byKey(ValueKey('habit_time_$first')), findsOneWidget);
+          await tester.tap(find.text('Walk'));
+          await pumpHabitFrames(tester);
+          expect(
+              find.text(
+                  'Could not update that habit. Our server did not accept the change.'),
+              success ? findsNothing : findsOneWidget);
+          expect(find.text('\u2713 Done'),
+              success ? findsOneWidget : findsNothing);
+          if (!success && !missing)
+            expect(find.text('Check in'), findsOneWidget);
+        } else {
+          final loader = summaryLoaderWith(backend);
+          final item = (await loader.loadPlan(now: now)).plan.items.single;
+          expect(item.habitId, first);
+          expect(await loader.setHabitCompleted(item, true, now: now), success);
+        }
+        // Only a refused HABIT_NOT_FOUND can be reissued safely:
+        // the original log never landed.
+        expect(server.events, [
+          'GET',
+          'log:$first',
+          if (!guard) 'GET',
+          if (missing) 'POST',
+          if (scenario == 'p1 recreate') 'GET',
+          if (!guard && !scenario.startsWith('p3a')) 'log:$target',
+        ]);
+        expect(server.mirrors, success ? 1 : 0);
+        if (success) {
+          expect(server.habits.single['id'], target);
+          expect(server.habits.single['logs'], [dateStrOf(now)]);
+        }
+      });
+    }
+  }
 
   group('p1: phantom-id toggle reconciliation', () {
     test(
@@ -214,7 +316,8 @@ void main() {
         expect(server.createPosts, isEmpty,
             reason: 'server already had the habit under server-42');
         expect(server.logPosts, hasLength(2),
-            reason: '1 failed phantom POST + exactly 1 retry against server id');
+            reason:
+                '1 failed phantom POST + exactly 1 retry against server id');
 
         final firstBody =
             jsonDecode(server.logPosts[0].body) as Map<String, dynamic>;
@@ -260,7 +363,8 @@ void main() {
         expect(server.getHabitsCount, lessThanOrEqualTo(3));
         expect(server.createPosts, hasLength(1));
         expect(server.logPosts, hasLength(2),
-            reason: '1 failed phantom POST + exactly 1 retry against created id');
+            reason:
+                '1 failed phantom POST + exactly 1 retry against created id');
 
         final retryBody =
             jsonDecode(server.logPosts[1].body) as Map<String, dynamic>;
@@ -308,11 +412,13 @@ void main() {
         expect(ok, isTrue);
         expect(server.getHabitsCount, 2);
         expect(server.patches, hasLength(2),
-            reason: '1 failed phantom PATCH + exactly 1 retry against server id');
+            reason:
+                '1 failed phantom PATCH + exactly 1 retry against server id');
         expect(server.patches[0].url.path, '/api/habits/phantom-1');
         expect(server.patches[1].url.path, '/api/habits/server-55');
         expect(
-          (jsonDecode(server.patches[1].body) as Map<String, dynamic>)['target_time'],
+          (jsonDecode(server.patches[1].body)
+              as Map<String, dynamic>)['target_time'],
           '08:30',
         );
         expect(server.habits.single['target_time'], '08:30');
@@ -353,7 +459,8 @@ void main() {
         expect(ok, isTrue);
         expect(server.getHabitsCount, 2);
         expect(server.patches, hasLength(2),
-            reason: '1 failed phantom PATCH + exactly 1 retry against server id');
+            reason:
+                '1 failed phantom PATCH + exactly 1 retry against server id');
         expect(server.patches[0].url.path, '/api/habits/phantom-1');
         expect(server.patches[1].url.path, '/api/habits/server-55');
         expect(
@@ -395,9 +502,8 @@ void main() {
         expect(ok, isFalse);
         expect(server.getHabitsCount, 2,
             reason: '404 HABIT_NOT_FOUND must invalidate and re-fetch once');
-        expect(server.createPosts.length, lessThanOrEqualTo(1));
-        expect(server.logPosts.length, lessThanOrEqualTo(2),
-            reason: 'at most one retry, never a loop');
+        expect(server.createPosts, hasLength(1));
+        expect(server.logPosts, hasLength(1), reason: 'no server ID to retry');
       },
     );
 
@@ -490,7 +596,8 @@ void main() {
 
         // Titled phantom must be re-created with its title/target_time/color.
         expect(server.createPosts, hasLength(1),
-            reason: 'only the titled phantom is re-created; title-less is dropped');
+            reason:
+                'only the titled phantom is re-created; title-less is dropped');
         final createBody =
             jsonDecode(server.createPosts.single.body) as Map<String, dynamic>;
         expect(createBody['title'], 'Stretch');
@@ -498,7 +605,8 @@ void main() {
         expect(createBody['color'], '#8B5CF6');
 
         // Actionable list contains ONLY server ids (phantom swapped, blank dropped).
-        expect(actionable.map((h) => h.id).toList(), ['server-1', 'server-100']);
+        expect(
+            actionable.map((h) => h.id).toList(), ['server-1', 'server-100']);
         expect(actionable.map((h) => h.title).toList(), ['Water', 'Stretch']);
         expect(
           actionable.any((h) => h.id.startsWith('phantom-')),
@@ -544,7 +652,8 @@ void main() {
         final actionable = await backend.fetchHabits();
 
         expect(server.createPosts, hasLength(1),
-            reason: 'reconciliation attempts to re-create the titled phantom once');
+            reason:
+                'reconciliation attempts to re-create the titled phantom once');
         expect(actionable.map((h) => h.id).toList(), ['server-1'],
             reason: 'un-creatable phantom must be dropped, not offered');
       },
@@ -591,57 +700,60 @@ void main() {
       },
     );
 
-    test(
-      'p5b: non-404 failure (500) on logHabit or PATCH triggers NO retry '
-      'and NO re-fetch',
-      () async {
-        final server = _MockHabitsServer(
-          habits: [
-            {
-              'id': 'server-1',
-              'title': 'Water',
-              'target_time': 'Anytime',
-              'logs': <String>[],
-            },
-          ],
-        )
-          ..logStatusOverride = 500
-          ..patchStatusOverride = 500;
-        final backend = _backendWith(server.client());
+    for (final status in [500, 404]) {
+      test(
+        'p5b: unrelated failure ($status) on logHabit or PATCH triggers NO retry '
+        'and NO re-fetch',
+        () async {
+          final server = _MockHabitsServer(
+            habits: [
+              {
+                'id': 'server-1',
+                'title': 'Water',
+                'target_time': 'Anytime',
+                'logs': <String>[],
+              },
+            ],
+          )
+            ..logStatusOverride = status
+            ..patchStatusOverride = status;
+          final backend = _backendWith(server.client());
 
-        await backend.fetchHabits();
-        expect(server.getHabitsCount, 1);
+          await backend.fetchHabits();
+          expect(server.getHabitsCount, 1);
 
-        final logOk = await backend.logHabit(
-          habitId: 'server-1',
-          date: '2026-12-14',
-          completed: true,
-        );
-        expect(logOk, isFalse);
-        expect(server.logPosts, hasLength(1),
-            reason: '500 must not trigger any retry');
-        expect(server.getHabitsCount, 1,
-            reason: '500 must not trigger any re-fetch');
-        expect(server.createPosts, isEmpty);
+          final logOk = await backend.logHabit(
+            habitId: 'server-1',
+            date: '2026-12-14',
+            completed: true,
+          );
+          expect(logOk, isFalse);
+          expect(server.logPosts, hasLength(1),
+              reason: '$status must not trigger any retry');
+          expect(server.getHabitsCount, 1,
+              reason: '$status must not trigger any re-fetch');
+          expect(server.createPosts, isEmpty);
 
-        final timeOk = await backend.updateHabitTargetTime(
-          habitId: 'server-1',
-          targetTime: '09:00',
-        );
-        expect(timeOk, isFalse);
-        expect(server.patches, hasLength(1),
-            reason: '500 on PATCH target_time must not trigger any retry');
-        expect(server.getHabitsCount, 1);
+          final timeOk = await backend.updateHabitTargetTime(
+            habitId: 'server-1',
+            targetTime: '09:00',
+          );
+          expect(timeOk, isFalse);
+          expect(server.patches, hasLength(1),
+              reason:
+                  '$status on PATCH target_time must not trigger any retry');
+          expect(server.getHabitsCount, 1);
 
-        final colorOk = await backend.updateHabitColor(
-          habitId: 'server-1',
-          color: '#4CAF50',
-        );
-        expect(colorOk, isFalse);
-        expect(server.patches, hasLength(2),
-            reason: '500 on PATCH color must not trigger any retry');
-        expect(server.getHabitsCount, 1);
-      },
-    );
+          final colorOk = await backend.updateHabitColor(
+            habitId: 'server-1',
+            color: '#4CAF50',
+          );
+          expect(colorOk, isFalse);
+          expect(server.patches, hasLength(2),
+              reason: '$status on PATCH color must not trigger any retry');
+          expect(server.getHabitsCount, 1);
+        },
+      );
+    }
   });
 }
