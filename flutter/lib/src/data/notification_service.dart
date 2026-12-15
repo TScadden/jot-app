@@ -298,7 +298,7 @@ class NotificationBootstrap {
   static Future<void> _run(FlutterLocalNotificationsPlugin plugin) async {
     try {
       final ok = await plugin.initialize(
-        const InitializationSettings(
+        settings: const InitializationSettings(
           android: AndroidInitializationSettings('ic_stat_tabs'),
         ),
         onDidReceiveNotificationResponse: dispatchNotificationResponse,
@@ -389,7 +389,7 @@ abstract class ReminderNotificationService {
   /// per-day slots). [weekday] uses java Calendar constants
   /// (SUNDAY=1 … SATURDAY=7) — the same numbering as the reminders
   /// blob's `dayOfWeek` and, verified against
-  /// flutter_local_notifications 19.5.0 `lib/src/types.dart`, the
+  /// flutter_local_notifications 20.1.0 `lib/src/types.dart`, the
   /// plugin's `Day` enum values (`sunday(1)` … `saturday(7)`), so
   /// [dayForCalendarDayOfWeek] is an identity-value mapping.
   Future<void> scheduleWeekly({
@@ -451,7 +451,7 @@ abstract class ReminderNotificationService {
 int calendarDayOfWeek(DateTime d) => d.weekday % 7 + 1;
 
 /// Round 47 — the plugin `Day` for a Calendar day-of-week constant.
-/// flutter_local_notifications 19.5.0 declares
+/// flutter_local_notifications 20.1.0 declares
 /// `enum Day { sunday(1), monday(2), …, saturday(7) }`, so the enum
 /// ordinal and value both line up 1:1 with the Calendar constants
 /// the reminders blob stores. Out-of-range input clamps to Monday,
@@ -1691,11 +1691,11 @@ class LocalReminderNotificationService implements ReminderNotificationService {
       await initialize();
       final exact = await _android?.canScheduleExactNotifications() ?? false;
       await _plugin.zonedSchedule(
-        id,
-        title,
-        body,
-        _zoned(nextDailyInstance(DateTime.now(), hour, minute)),
-        _details(channelId, channelName, highImportance),
+        id: id,
+        title: title,
+        body: body,
+        scheduledDate: _zoned(nextDailyInstance(DateTime.now(), hour, minute)),
+        notificationDetails: _details(channelId, channelName, highImportance),
         androidScheduleMode: exact
             ? AndroidScheduleMode.exactAllowWhileIdle
             : AndroidScheduleMode.inexactAllowWhileIdle,
@@ -1723,11 +1723,11 @@ class LocalReminderNotificationService implements ReminderNotificationService {
       await initialize();
       final exact = await _android?.canScheduleExactNotifications() ?? false;
       await _plugin.zonedSchedule(
-        id,
-        title,
-        body,
-        _zoned(when),
-        _details(channelId, channelName, highImportance),
+        id: id,
+        title: title,
+        body: body,
+        scheduledDate: _zoned(when),
+        notificationDetails: _details(channelId, channelName, highImportance),
         androidScheduleMode: exact
             ? AndroidScheduleMode.exactAllowWhileIdle
             : AndroidScheduleMode.inexactAllowWhileIdle,
@@ -1761,11 +1761,11 @@ class LocalReminderNotificationService implements ReminderNotificationService {
       // to BE the Calendar weekday [weekday] (see
       // [dayForCalendarDayOfWeek] for the verified 1:1 enum mapping).
       await _plugin.zonedSchedule(
-        id,
-        title,
-        body,
-        _zoned(when),
-        _details(channelId, channelName, highImportance),
+        id: id,
+        title: title,
+        body: body,
+        scheduledDate: _zoned(when),
+        notificationDetails: _details(channelId, channelName, highImportance),
         androidScheduleMode: exact
             ? AndroidScheduleMode.exactAllowWhileIdle
             : AndroidScheduleMode.inexactAllowWhileIdle,
@@ -1795,11 +1795,11 @@ class LocalReminderNotificationService implements ReminderNotificationService {
       await initialize();
       final exact = await _android?.canScheduleExactNotifications() ?? false;
       await _plugin.zonedSchedule(
-        id,
-        title,
-        body,
-        _zoned(when),
-        NotificationDetails(
+        id: id,
+        title: title,
+        body: body,
+        scheduledDate: _zoned(when),
+        notificationDetails: NotificationDetails(
           android: AndroidNotificationDetails(
             channelId,
             channelName,
@@ -1827,7 +1827,7 @@ class LocalReminderNotificationService implements ReminderNotificationService {
             timeoutAfter: countdownTo.difference(when).inMilliseconds,
             // Rich payload (Juno ruling 2026-11-24; Mason recon
             // §7a — plugin-only BigText route, verified against
-            // the locked flutter_local_notifications 19.5.0
+            // the locked flutter_local_notifications 20.1.0
             // sources): Bandit as the large icon — the
             // drawable-nodpi byte-twin of the Flutter asset,
             // already shipped for the home-screen widgets, so
@@ -1881,7 +1881,7 @@ class LocalReminderNotificationService implements ReminderNotificationService {
   Future<void> cancel(int id) async {
     try {
       await initialize();
-      await _plugin.cancel(id);
+      await _plugin.cancel(id: id);
     } on NotificationServiceException {
       rethrow;
     } catch (_) {

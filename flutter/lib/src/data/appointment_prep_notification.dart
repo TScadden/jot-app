@@ -122,7 +122,7 @@ class LocalAppointmentPrepNotifier implements AppointmentPrepNotifier {
     if (NotificationBootstrap.initializationStarted) {
       await NotificationBootstrap.initialize(_plugin);
     } else {
-      await _plugin.initialize(const InitializationSettings(
+      await _plugin.initialize(settings: const InitializationSettings(
           android: AndroidInitializationSettings('ic_stat_tabs')));
     }
     _initialized = true;
@@ -137,10 +137,10 @@ class LocalAppointmentPrepNotifier implements AppointmentPrepNotifier {
       final enabled = await _android?.areNotificationsEnabled() ?? false;
       if (!enabled) return false;
       await _plugin.show(
-          appointmentNotificationId(day),
-          title,
-          body,
-          const NotificationDetails(
+          id: appointmentNotificationId(day),
+          title: title,
+          body: body,
+          notificationDetails: const NotificationDetails(
               android: AndroidNotificationDetails(channelId, channelName,
                   channelDescription: channelDescription,
                   importance: Importance.defaultImportance,
@@ -169,7 +169,7 @@ class LocalAppointmentPrepNotifier implements AppointmentPrepNotifier {
   Future<void> cancel(int notificationId) async {
     try {
       await initialize();
-      await _plugin.cancel(notificationId);
+      await _plugin.cancel(id: notificationId);
     } catch (_) {
       // Cancellation is best-effort: the entry state is the
       // durable fact, and a stale notification is the worst case.
