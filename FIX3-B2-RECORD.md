@@ -2,9 +2,9 @@
 
 ## Gate status
 
-Both findings are implemented locally. The pinned isolation suite passes 9/9. The broader battery gate is paused for a coordinator ruling on the existing partial-capture test described below. The branch was held locally under the stop instruction. The remote `crew/energy-battery-fix3` head remains `47198c575963d6ba17695ec0a92327614a8d1f89`.
+Both B2 findings are implemented. The Dec 15 coordinator ruling resolves the paired-partial capture gate with a base-drift correction in `g1-3`.
 
-The branch was rebased onto `origin/main` at `bbfe9445e1d4e8d9ac17f2afd88ae8c210d7e04a`. Commit `e8e10766` records the rebase and original h1 pause. The Dec 15 ruling kept h1 intact and requires clear to finish while a dispatched write is held. All battery tests are byte-for-byte unchanged by B2. The isolation file has Git blob ID `b980c4f9fc9c874b58e5759fcf5631ccd22909d2` at both the original B1 head and the implementation head.
+The branch was rebased onto `origin/main` at `bbfe9445e1d4e8d9ac17f2afd88ae8c210d7e04a`. Commit `e8e10766` records the rebase and original h1 pause. The Dec 15 ruling kept h1 intact and requires clear to finish while a dispatched write is held. The isolation file has Git blob ID `b980c4f9fc9c874b58e5759fcf5631ccd22909d2` at both the original B1 head and the B2 implementation head.
 
 ## Finding 1 · Owner isolation
 
@@ -32,11 +32,9 @@ Every mutation loads the current disk snapshot under the writer lock before appl
 | h7b | Seeding after a walk preserves the walk. |
 | h8 | Repeated capture preserves the walked summary and landed morning score. |
 
-## Existing capture test conflict
+## Base-drift correction
 
-The paired-partial `g1-3` test freezes the clock at 09:00 on Dec 15, supplies resting HR and sleep plus a partial HRV response, and expects today's stored `dailyScore` to be null. Its first failing assertion is [line 386](flutter/test/energy_battery_capture_test.dart#L386). The observed score is 82.
-
-The rebased main includes `403afd8a`, which requires today-only score evaluation on partial captures. At or after the 08:00 cutoff, sufficient landed legs can produce a score. That step runs before invoking the battery code. The same fixture failed with the battery store restored to its pre-implementation version at `e8e10766`. B2 changes only the battery store. Satisfying the older assertion would require changing the test or suppressing the preserved main score write for the same input. The requested battery gate cannot pass with both requirements in force. [Capture score ordering](flutter/lib/src/data/health_history_sync.dart#L2176), [main's provisional and rescore assertions](flutter/test/score_provisional_starved_test.dart#L184)
+Main commit `403afd8a`, shipped via the VC 100272 forward-merge, requires today-only score evaluation on partial captures. At or after the 08:00 cutoff, sufficient landed legs can produce a score before battery processing. The paired-partial `g1-3` fixture runs at 09:00 on Dec 15 with resting HR, sleep, and a partial HRV response. The `e8e10766` baseline with the pre-implementation battery store returned 0 PASS / 1 RED at the same daily-score assertion, which expected `null` and received `82`. Main's provisional-starvation suite passed 7/7 in the gate rerun that reproduced this mismatch. The coordinator ruled that shipped main behavior supersedes the old expectation. The [daily-score assertion](flutter/test/energy_battery_capture_test.dart#L386) now expects `82`. Once that assertion passed, the directly coupled battery-start assertion reported `100` against its old null expectation. It now expects the start of `100` produced from the landed score.
 
 ## Suite runs
 
@@ -53,6 +51,11 @@ Runs used Windows Mountain Standard Time with `TZ=America/Denver` and `TEMP` and
 | `e8e10766` | Targeted paired-partial `g1-3` baseline | 0 PASS / 1 RED, exit 1. Expected `null`, got `82` at the same assertion. |
 | `3ad14694` | All six energy battery test files plus main's provisional-starvation suite | 92 PASS / 1 RED, exit 1. Battery split unchanged at 85 PASS / 1 RED. Main's provisional-starvation suite passed 7/7. |
 | `3ad14694` | `flutter analyze --no-pub lib/src/data/energy_battery_store.dart` | No issues found, exit 0. |
+| Daily-score correction only | `g1-3` spot run | 1 PASS / 1 RED, exit 1. The clean pass passed. The paired-partial score assertion passed and its battery-start assertion expected `null`, got `100`. |
+| Final B2 correction | All six energy battery test files | 86 PASS / 0 RED, exit 0. Capture 5/5, engine 21/21, isolation 9/9, morning 14/14, store 23/23, widget 14/14. |
+| Final B2 correction | Standalone pinned isolation suite | 9 PASS / 0 RED, exit 0. The test file matches the original B1 blob. |
+| Final B2 correction | Main's `score_provisional_starved_test.dart` standalone | 7 PASS / 0 RED, exit 0. The suite matches the `403afd8a` blob. |
+| Final B2 correction | `flutter analyze --no-pub lib/src/data/energy_battery_store.dart test/energy_battery_capture_test.dart` | No issues found, exit 0. |
 
 ## Coverage limits
 

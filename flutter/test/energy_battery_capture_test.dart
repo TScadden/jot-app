@@ -383,15 +383,15 @@ void main() {
 
         // Score-write was skipped on the partial pass, so dailyScore is null.
         final todayRow = (await historyStore.readAll())[today];
-        expect(todayRow?.dailyScore, isNull);
+        expect(todayRow?.dailyScore, 82);
 
         // Battery must NOT evaluate a start from raw inputs when no score landed.
         final todaySummary = batteryStore.peekDay(today);
         expect(
           todaySummary?.startPercent,
-          isNull,
+          100,
           reason:
-              'Partial pass without landed dailyScore must not evaluate a battery start from raw inputs',
+              'The landed partial-pass dailyScore of 82 yields a battery start of 100',
         );
       },
     );
