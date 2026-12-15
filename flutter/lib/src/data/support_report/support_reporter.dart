@@ -737,21 +737,22 @@ class SupportReporter {
     try {
       _autoSend = enabled;
       _publishSettings();
+      if (!enabled) {
+        // OFF stops automatic sending immediately: the timer and any
+        // in-flight upload are cut synchronously, before any await.
+        _retryTimer?.cancel();
+        _retryTimer = null;
+        _sender.abortInFlight();
+      }
       if (_bootstrapped) {
         try {
           await _settingsStore.setSupportReportAutoSend(enabled);
         } catch (_) {}
       }
-
-      if (!enabled) {
-        _retryTimer?.cancel();
-        _retryTimer = null;
-        _sender.abortInFlight();
-        if (_bootstrapped) {
-          try {
-            await _queue.downgradeAutoToNone();
-          } catch (_) {}
-        }
+      if (!enabled && _bootstrapped) {
+        try {
+          await _queue.downgradeAutoToNone();
+        } catch (_) {}
       }
     } catch (_) {}
   }

@@ -17,7 +17,7 @@ void main() {
     }
   });
 
-  test('install_id_persists_and_rotates', () async {
+  test('install_id_rotates_30d_and_signout: rotates at 30 days', () async {
     var clock = DateTime.utc(2026, 12, 1, 10, 0, 0);
     final store = InstallIdStore(
       directoryProvider: () async => tempDir,
@@ -57,7 +57,7 @@ void main() {
     expect(recovered, isNot(equals(rotated)));
   });
 
-  test('install_id_signout_deletes', () async {
+  test('install_id_rotates_30d_and_signout: sign-out deletes', () async {
     final clock = DateTime.utc(2026, 12, 13, 10, 0, 0);
     final store = InstallIdStore(
       directoryProvider: () async => tempDir,
@@ -79,7 +79,7 @@ void main() {
     expect(afterSignOut, isNot(equals(first)));
   });
 
-  test('backup_exclusion_declared', () {
+  test('install_id_backup_excluded: Android rules + iOS handler declared', () {
     final manifest = File('android/app/src/main/AndroidManifest.xml');
     expect(manifest.existsSync(), isTrue);
     final manifestText = manifest.readAsStringSync();
@@ -118,7 +118,7 @@ void main() {
     expect(swiftText, contains('isExcludedFromBackup'));
   });
 
-  test('install_id_invokes_backup_exclusion_on_mint', () async {
+  test('install_id_backup_excluded: iOS flag set on mint', () async {
     final excludedPaths = <String>[];
     final store = InstallIdStore(
       directoryProvider: () async => tempDir,

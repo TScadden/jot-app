@@ -32,7 +32,7 @@ void main() {
     );
   }
 
-  test('builder_exact_keys', () {
+  test('builder_key_allowlist_exact', () {
     final failedAt = DateTime.utc(2026, 12, 12, 2, 9, 13, 456);
     final nonRevert = ReportBuilder.build(
       input: FailureInput(
@@ -101,7 +101,7 @@ void main() {
     expect(ReportBuilder.validate(withRevert), isTrue);
   });
 
-  test('builder_drops_extras', () {
+  test('builder_refuses_unknown_value', () {
     final failedAt = DateTime.utc(2026, 12, 12, 2, 9, 13);
     final valid = ReportBuilder.build(
       input: FailureInput(
@@ -224,7 +224,7 @@ void main() {
     expect(badOs, isNull);
   });
 
-  test('builder_no_user_strings', () {
+  test('builder_no_free_strings', () {
     final source = File('lib/src/data/support_report/report_builder.dart').readAsStringSync();
 
     // No parameter may accept habit, medication, goal, entry, or user-content names.

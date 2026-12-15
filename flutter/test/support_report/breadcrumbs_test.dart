@@ -3,7 +3,7 @@ import 'package:tabs_lab/src/data/support_report/breadcrumbs.dart';
 import 'package:tabs_lab/src/data/support_report/report_vocab.dart';
 
 void main() {
-  test('breadcrumb_cap_and_window', () {
+  test('breadcrumbs_cap_20_and_15min', () {
     var nowMs = 1000000;
     final buffer = Breadcrumbs(monotonicMs: () => nowMs);
 

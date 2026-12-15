@@ -26,7 +26,7 @@ void main() {
     };
   }
 
-  test('queue_cap_evicts_oldest', () async {
+  test('queue_cap_20_evicts_oldest', () async {
     var clock = DateTime.utc(2026, 12, 13, 10, 0, 0);
     final queue = ReportQueue(
       directoryProvider: () async => tempDir,
@@ -49,7 +49,7 @@ void main() {
     expect(entries.last.payload['attempts'], equals(24));
   });
 
-  test('queue_prunes_old', () async {
+  test('queue_prunes_7_days', () async {
     var clock = DateTime.utc(2026, 12, 1, 10, 0, 0);
     final queue = ReportQueue(
       directoryProvider: () async => tempDir,

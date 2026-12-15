@@ -1,10 +1,14 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:tabs_lab/main.dart';
+import 'package:tabs_lab/src/data/auth_api.dart';
 import 'package:tabs_lab/src/data/coach_memory_store.dart';
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
@@ -14,6 +18,7 @@ import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/knowledge_documents.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/migraine_attack_store.dart';
+import 'package:tabs_lab/src/data/onboarding_store.dart';
 import 'package:tabs_lab/src/data/quick_log_cache.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
@@ -27,10 +32,14 @@ import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
+import 'package:tabs_lab/src/data/weather_api.dart';
+import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/home/today_summary_card.dart';
+import 'package:tabs_lab/src/features/onboarding/welcome_screen.dart';
 import 'package:tabs_lab/src/features/settings/account_actions.dart';
 import 'package:tabs_lab/src/features/settings/settings_screen.dart';
 import 'package:tabs_lab/src/features/support_report/report_toasts.dart';
+import 'package:tabs_lab/src/features/tools/habit_strings.dart';
 import 'package:tabs_lab/src/features/tools/habits_screen.dart';
 
 import '../test_helpers.dart';
@@ -147,13 +156,15 @@ class _TestReporterHarness {
 
   static Future<_TestReporterHarness> create({
     DateTime Function()? now,
+    ReportQueue? queueOverride,
   }) async {
     final tempDir = await Directory.systemTemp.createTemp('support_hooks_test_');
     final clock = now ?? () => DateTime.utc(2026, 12, 13, 12, 0, 0);
-    final queue = ReportQueue(
-      directoryProvider: () async => tempDir,
-      now: clock,
-    );
+    final queue = queueOverride ??
+        ReportQueue(
+          directoryProvider: () async => tempDir,
+          now: clock,
+        );
     final installIdStore = InstallIdStore(
       directoryProvider: () async => tempDir,
       now: clock,
@@ -215,7 +226,7 @@ void main() {
     SupportReporter.instance = originalReporter;
   });
 
-  testWidgets('habits_hook_reports_once', (tester) async {
+  testWidgets('habit_checkin_refusal_reports_cause', (tester) async {
     final harness = (await tester.runAsync(_TestReporterHarness.create))!;
     addTearDown(() => tester.runAsync(harness.dispose));
 
@@ -279,13 +290,9 @@ void main() {
     await _bridgeRealAsync(tester);
     await _settle(tester);
 
-    // Existing snackbar text UNCHANGED + Send report action present.
-    expect(
-      find.text(
-        'Could not update that habit. Check your connection and try again.',
-      ),
-      findsOneWidget,
-    );
+    // Package B's refusal copy UNCHANGED (that package owns the text;
+    // P3 only appends the action) + Send report action present.
+    expect(find.text(HabitStrings.toggleRefusedMessage), findsOneWidget);
     expect(find.text(SupportReportCopy.actionSendReport), findsOneWidget);
 
     final queued = await _flushAndListQueue(tester, harness);
@@ -307,7 +314,7 @@ void main() {
     );
   });
 
-  testWidgets('summary_revert_hook', (tester) async {
+  testWidgets('summary_revert_shows_notice_and_reports', (tester) async {
     final harness = (await tester.runAsync(_TestReporterHarness.create))!;
     addTearDown(() => tester.runAsync(harness.dispose));
 
@@ -425,7 +432,7 @@ void main() {
     expect(revert['reason'], RevertReason.completionEntryFailed.wire);
   });
 
-  test('outbox_hook_dedupes', () async {
+  test('outbox_refusal_reports_once_per_day', () async {
     var now = DateTime.utc(2026, 12, 13, 12, 0, 0);
     final harness = await _TestReporterHarness.create(now: () => now);
     addTearDown(harness.dispose);
@@ -579,7 +586,7 @@ void main() {
     expect(harness.reporter.autoSend, isFalse);
   });
 
-  test('signout_wipes_reporter_state', () async {
+  test('signout_clears_queue_install_id_crumbs through AccountActions.logout', () async {
     final harness = await _TestReporterHarness.create();
     addTearDown(harness.dispose);
     _wireInMemoryCaches();
@@ -625,5 +632,400 @@ void main() {
     expect(harness.breadcrumbs.snapshot(), isEmpty);
     expect(await harness.queue.listEntries(), isEmpty);
     expect(await installFile.exists(), isFalse);
+  });
+
+  // ── Brief-named additions (P3 fail-first list) ─────────────────────
+
+  /// Habits screen backend: one unchecked habit, a resolvable Goals
+  /// category; [onLog] / [onEntries] answer the two check-in legs.
+  TabsBackend habitsBackend({
+    required Future<http.Response> Function() onLog,
+    Future<http.Response> Function()? onEntries,
+    FakeSessionStore? session,
+  }) {
+    return TabsBackend(
+      client: MockClient((request) async {
+        if (request.method == 'GET' && request.url.path == '/api/habits') {
+          return http.Response(
+            jsonEncode({
+              'habits': [
+                {
+                  'id': 'h1',
+                  'title': 'Drink water',
+                  'logs': <String>[],
+                  'target_time': 'Anytime',
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        if (request.method == 'POST' && request.url.path == '/api/habits/log') {
+          return onLog();
+        }
+        if (request.method == 'GET' && request.url.path == '/api/sync/pull') {
+          return http.Response(
+            jsonEncode({
+              'entries': <Object>[],
+              'categories': [
+                {'id': '4', 'name': 'Goals & Habits'},
+              ],
+            }),
+            200,
+          );
+        }
+        if (request.method == 'POST' &&
+            request.url.path == '/api/sync/entries') {
+          return onEntries == null
+              ? http.Response('{"ok":true}', 200)
+              : onEntries();
+        }
+        return http.Response('{}', 200);
+      }),
+      sessionStore: session ?? (FakeSessionStore()..token = 'tok-habits'),
+    );
+  }
+
+  testWidgets('habit_checkin_timeout_reports_timeout', (tester) async {
+    final harness = (await tester.runAsync(_TestReporterHarness.create))!;
+    addTearDown(() => tester.runAsync(harness.dispose));
+
+    final backend = habitsBackend(
+      onLog: () async => throw TimeoutException('habit log timed out'),
+    );
+    await tester.pumpWidget(MaterialApp(home: HabitsScreen(backend: backend)));
+    await _settle(tester);
+
+    await tester.tap(find.text('Drink water'));
+    await _bridgeRealAsync(tester);
+    await _settle(tester);
+
+    // Package B's no-answer copy, unchanged, plus the action.
+    expect(find.text(HabitStrings.toggleConnectionMessage), findsOneWidget);
+    expect(find.text(SupportReportCopy.actionSendReport), findsOneWidget);
+
+    final queued = await _flushAndListQueue(tester, harness);
+    expect(queued, hasLength(1));
+    final payload = queued.single.payload;
+    expect(payload['operation'], Operation.habitCheckin.wire);
+    expect(payload['failure_kind'], FailureKind.timeout.wire);
+    expect(payload['error_code'], ClientErrorCode.netTimeout.wire);
+    expect(payload['error_class'], ErrorClass.timeoutException.wire);
+    expect(payload['http_status'], isNull);
+    expect(payload['server_code'], isNull);
+    expect(payload.containsKey('revert'), isFalse);
+  });
+
+  testWidgets(
+      'reporter_throw_never_breaks_write: habits toggle with a throwing '
+      'queue store', (tester) async {
+    // Throwing queue store: every persistence call fails.
+    final throwingQueue = ReportQueue(
+      directoryProvider: () async =>
+          throw const FileSystemException('disk failed'),
+    );
+    final harness = (await tester.runAsync(
+      () => _TestReporterHarness.create(queueOverride: throwingQueue),
+    ))!;
+    addTearDown(() => tester.runAsync(harness.dispose));
+
+    final zoneErrors = <Object>[];
+    final previousOnError = FlutterError.onError;
+    FlutterError.onError = (d) => zoneErrors.add(d.exception);
+    addTearDown(() => FlutterError.onError = previousOnError);
+
+    final backend = habitsBackend(
+      onLog: () async => http.Response('{"ok":true}', 200),
+      onEntries: () async => http.Response('{}', 400,
+          headers: const {'X-Error-Code': 'CATEGORY_REF_INVALID'}),
+    );
+    await tester.pumpWidget(MaterialApp(home: HabitsScreen(backend: backend)));
+    await _settle(tester);
+
+    await tester.tap(find.text('Drink water'));
+    await _bridgeRealAsync(tester);
+    await _settle(tester);
+
+    // Rollback: the habit is still unchecked (no check icon state
+    // change persisted), and the snackbar text is Package B's,
+    // byte-for-byte — exactly what the screen shows without P3.
+    expect(find.text(HabitStrings.toggleRefusedMessage), findsOneWidget);
+    await tester.runAsync(harness.reporter.flushPendingWorkForTest);
+    await _settle(tester);
+    expect(zoneErrors, isEmpty,
+        reason: 'a failing reporter store must never surface an error');
+    expect(tester.takeException(), isNull);
+  });
+
+  Future<void> pumpSummaryAndTapStretch(
+    WidgetTester tester, {
+    required Future<http.Response> Function() onLog,
+    required Future<http.Response> Function() onEntries,
+  }) async {
+    final store = FakeSessionStore()
+      ..token = 'tok-summary'
+      ..email = 'summary@example.com';
+    final backend = TabsBackend(
+      client: MockClient((request) async {
+        if (request.method == 'GET' && request.url.path == '/api/habits') {
+          return http.Response(
+            jsonEncode({
+              'habits': [
+                {
+                  'id': 'h1',
+                  'title': 'Stretch',
+                  'logs': <String>[],
+                  'target_time': 'Anytime',
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        if (request.method == 'GET' && request.url.path == '/api/sync/pull') {
+          return http.Response(
+            jsonEncode({
+              'entries': <Object>[],
+              'categories': [
+                {'id': 1, 'name': 'Symptoms'},
+                {'id': 4, 'name': 'Goals & Habits'},
+                {'id': 8, 'name': 'Medication'},
+              ],
+              'profile': {'medications': '[]', 'reminders': '[]'},
+            }),
+            200,
+          );
+        }
+        if (request.method == 'POST' && request.url.path == '/api/habits/log') {
+          return onLog();
+        }
+        if (request.method == 'POST' &&
+            request.url.path == '/api/sync/entries') {
+          return onEntries();
+        }
+        return http.Response('{}', 200);
+      }),
+      sessionStore: store,
+    );
+    final planMem = _MemoryStore();
+    final planStore = TodayPlanStore.testInstance()
+      ..debugSetStore(
+        read: planMem.read,
+        write: planMem.write,
+        delete: planMem.delete,
+      );
+    final cacheMem = _MemoryStore();
+    final summaryCache = TodaySummaryCache.testInstance()
+      ..debugSetStore(
+        read: cacheMem.read,
+        write: cacheMem.write,
+        delete: cacheMem.delete,
+      );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: TodaySummaryCard(
+              backend: backend,
+              healthConnectService: _FakeSummaryHc(),
+              planStore: planStore,
+              summaryCache: summaryCache,
+              sessionStore: store,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Today Summary'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Stretch'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.radio_button_unchecked));
+    await _bridgeRealAsync(tester);
+    await tester.pumpAndSettle();
+  }
+
+  group('summary_revert_silent_regression_guard', () {
+    // Every !ok path of the Daily Summary completion must show the
+    // revert notice — a silent revert is the regression this guards.
+    final cases =
+        <String, (Future<http.Response> Function(), Future<http.Response> Function(), RevertReason)>{
+      'habit log refused (500)': (
+        () async => http.Response('{}', 500),
+        () async => http.Response('{"ok":true}', 200),
+        RevertReason.habitLogFailed,
+      ),
+      'habit log no response': (
+        () async => throw const SocketException('offline'),
+        () async => http.Response('{"ok":true}', 200),
+        RevertReason.habitLogFailed,
+      ),
+      'completion entry refused (400)': (
+        () async => http.Response('{"ok":true}', 200),
+        () async => http.Response('{}', 400),
+        RevertReason.completionEntryFailed,
+      ),
+      'completion entry timeout': (
+        () async => http.Response('{"ok":true}', 200),
+        () async => throw TimeoutException('entries'),
+        RevertReason.completionEntryFailed,
+      ),
+    };
+    for (final MapEntry(key: name, value: c) in cases.entries) {
+      testWidgets('$name → notice + report', (tester) async {
+        final harness = (await tester.runAsync(_TestReporterHarness.create))!;
+        addTearDown(() => tester.runAsync(harness.dispose));
+        await pumpSummaryAndTapStretch(tester, onLog: c.$1, onEntries: c.$2);
+
+        expect(find.text(SupportReportCopy.revertMessage), findsOneWidget);
+        expect(find.text(SupportReportCopy.actionSendReport), findsOneWidget);
+        final queued = await _flushAndListQueue(tester, harness);
+        expect(queued, hasLength(1));
+        final revert = queued.single.payload['revert'] as Map<String, Object?>;
+        expect(queued.single.payload['failure_kind'],
+            FailureKind.syncRevert.wire);
+        expect(revert['reason'], c.$3.wire);
+      });
+    }
+
+    testWidgets('auto-send ON: the notice TEXT still shows, without the action',
+        (tester) async {
+      final harness = (await tester.runAsync(_TestReporterHarness.create))!;
+      addTearDown(() => tester.runAsync(harness.dispose));
+      await tester.runAsync(() => harness.reporter.setAutoSend(true));
+      await pumpSummaryAndTapStretch(
+        tester,
+        onLog: () async => http.Response('{"ok":true}', 200),
+        onEntries: () async => http.Response('{}', 400),
+      );
+      expect(find.text(SupportReportCopy.revertMessage), findsOneWidget);
+      expect(find.text(SupportReportCopy.actionSendReport), findsNothing);
+      // Let the automatic send pass finish, then run out its lock timer.
+      await _bridgeRealAsync(tester);
+      await tester.pump(const Duration(seconds: 3));
+      await _bridgeRealAsync(tester);
+    });
+  });
+
+  testWidgets(
+      'signout_clears_queue_install_id_crumbs through _onSessionExpired '
+      '(the app shell)', (tester) async {
+    final harness = (await tester.runAsync(_TestReporterHarness.create))!;
+    addTearDown(() => tester.runAsync(harness.dispose));
+
+    final secure = <String, String>{SettingsStore.themeModeKey: 'LIGHT'};
+    const channel =
+        MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      final args = call.arguments is Map
+          ? (call.arguments as Map).cast<String, dynamic>()
+          : const <String, dynamic>{};
+      switch (call.method) {
+        case 'read':
+          return secure[args['key']];
+        case 'write':
+          secure['${args['key']}'] = '${args['value']}';
+          return null;
+        case 'delete':
+          secure.remove(args['key']);
+          return null;
+        case 'deleteAll':
+          secure.clear();
+          return null;
+        case 'readAll':
+          return Map<String, String>.of(secure);
+        case 'containsKey':
+          return secure.containsKey(args['key']);
+      }
+      return null;
+    });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+      TabsBackend.onSessionExpired = null;
+    });
+
+    final session = FakeSessionStore()
+      ..token = 'fake-token-expiry'
+      ..refreshToken = 'fake-refresh-expiry'
+      ..email = 'expiry@example.com';
+    await tester.pumpWidget(MaterialApp(
+      home: AppFlow(
+        authApi: AuthApiClient(
+            client: MockClient((_) async => http.Response('{}', 200))),
+        sessionStore: session,
+        onboardingStore: OnboardingStore.withStorage(
+          read: (k) async => null,
+          write: (k, v) async {},
+          delete: (k) async {},
+        ),
+        weatherApi: WeatherApiClient(
+            client: MockClient((request) async {
+          if (request.url.host == 'ipinfo.io') {
+            return http.Response(
+                '{"city":"Orem","loc":"40.2969,-111.6946","country":"US"}',
+                200);
+          }
+          return http.Response(
+              '{"current":{"temperature_2m":61.0,"weather_code":2,"is_day":1}}',
+              200);
+        })),
+        notificationService: FakeReminderNotificationService(),
+      ),
+    ));
+    await tester.pump(const Duration(milliseconds: 3900));
+    await tester.pump(const Duration(milliseconds: 550));
+    await tester.pump();
+    expect(find.byType(HomeScreen), findsOneWidget);
+
+    // Seed: breadcrumbs, a queued report, a persisted install id. The
+    // reporter's disk work runs in the real zone (runAsync) so its
+    // futures can complete while the test awaits them.
+    final installFile = File(
+      '${harness.tempDir.path}${Platform.pathSeparator}support_report'
+      '${Platform.pathSeparator}install.json',
+    );
+    await tester.runAsync(() async {
+      harness.reporter.crumb(Crumb.screenHabits);
+      harness.reporter.recordFailure(
+        FailureInput(
+          operation: Operation.habitCheckin,
+          failureKind: FailureKind.httpError,
+          errorClass: ErrorClass.none,
+          errorCode: ClientErrorCode.httpRefused,
+          httpStatus: 400,
+          attempts: 1,
+          failedAt: DateTime.utc(2026, 12, 13, 12, 0, 0),
+        ),
+      );
+      await harness.reporter.flushPendingWorkForTest();
+      expect(await harness.queue.listEntries(), hasLength(1));
+      expect(await installFile.exists(), isTrue);
+    });
+    expect(harness.breadcrumbs.snapshot(), isNotEmpty);
+
+    // The backend declares the session expired (the app shell's
+    // _onSessionExpired); its reporter leg's disk wipe runs real-zone.
+    await tester.runAsync(() async {
+      TabsBackend.onSessionExpired?.call();
+      await harness.reporter.flushPendingWorkForTest();
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
+    expect(find.byType(WelcomeScreen), findsOneWidget);
+
+    expect(harness.breadcrumbs.snapshot(), isEmpty);
+    await tester.runAsync(() async {
+      expect(await harness.queue.listEntries(), isEmpty);
+      expect(await installFile.exists(), isFalse);
+    });
+    // Run out the disposed Home screen's bounded health-read timers.
+    // (Chunked HR reads chain 30 s bounds, so pump in a loop.)
+    for (var i = 0; i < 120; i++) {
+      await tester.pump(const Duration(seconds: 30));
+    }
   });
 }
