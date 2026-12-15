@@ -689,8 +689,13 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, WearBridge.CHANNEL)
-            .setMethodCallHandler(WearBridge(applicationContext))
+        // The wear channel (com.notel.notel.playground.flutter/wear)
+        // is NOT wired here: it is registered by WearBridgePlugin, a
+        // local FlutterPlugin (plugins/wear_bridge), so the generated
+        // registrant installs it on every engine — including the
+        // WorkManager background engine, where this Activity's
+        // handlers never existed and the Wear V2 background push's
+        // putToday call failed with MissingPluginException.
         // The Health Connect channel (HC_CHANNEL) is NOT wired here:
         // it is registered by HealthConnectBridgePlugin, a local
         // FlutterPlugin, so the generated registrant installs it on

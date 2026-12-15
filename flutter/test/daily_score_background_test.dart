@@ -232,8 +232,17 @@ void main() {
       ]);
       await DailyScoreEngine(store: store).computeMissingScores();
       _fillWindows(hc, todayComplete: false);
-      final outcome =
-          await _runner(store: store, hc: hc, notifier: notifier).run();
+      // This test pins the PRE-CUTOFF pending state, so its
+      // capture clock is 07:00: the shared _now (09:00) is past
+      // the provisional cutoff since the founder moved it to
+      // 08:00 (Dec 11, 2026), and the post-capture engine now
+      // reads the capture's own clock — at 09:00 this sleep-only
+      // today would score provisionally, by design.
+      final earlySync = HealthHistorySync.withDeps(
+          hc: hc, store: store, now: () => DateTime(2026, 10, 20, 7));
+      final outcome = await _runner(
+              store: store, hc: hc, notifier: notifier, sync: earlySync)
+          .run();
       expect(outcome.captureRan, isTrue);
       expect((await store.readAll())[_today]!.dailyScore, isNull);
       expect(outcome.newlyScoredDates, isEmpty);
@@ -813,6 +822,45 @@ void main() {
       expect(await DailyScoreBackgroundScheduler.verifyRegistration(),
           'UNKNOWN');
       expect(w.recorded, ['UNKNOWN']);
+    });
+  });
+
+  group('background wear push piggyback (WATCH V2, WS1)', () {
+    test('dispatcher piggybacks invoke the wear push after the '
+        'existing piggybacks complete', () async {
+      final order = <String>[];
+      await runDailyScoreBackgroundPiggybacks(
+        correlation: () async => order.add('correlation'),
+        weekly: () async => order.add('weekly'),
+        appointmentPrep: () async => order.add('appointmentPrep'),
+        wearPush: () async => order.add('wearPush'),
+      );
+      expect(order, ['correlation', 'weekly', 'appointmentPrep', 'wearPush']);
+    });
+
+    test('a throwing wear push never propagates and never fails '
+        'the background task', () async {
+      await expectLater(
+        runDailyScoreBackgroundPiggybacks(
+          correlation: () async {},
+          weekly: () async {},
+          appointmentPrep: () async {},
+          wearPush: () async => throw StateError('channel dead'),
+        ),
+        completes,
+      );
+    });
+
+    test('a throwing earlier piggyback does not skip the wear push',
+        () async {
+      var pushed = false;
+      await runDailyScoreBackgroundPiggybacks(
+        correlation: () async => throw StateError('corr failed'),
+        weekly: () async {},
+        appointmentPrep: () async {},
+        wearPush: () async => pushed = true,
+      );
+      expect(pushed, isTrue);
     });
   });
 }

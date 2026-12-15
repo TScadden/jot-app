@@ -1,15 +1,16 @@
 package com.notel.notel
 
-import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -18,6 +19,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.health.services.client.HealthServices
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.health.services.client.MeasureCallback
 import androidx.health.services.client.data.Availability
 import androidx.health.services.client.data.DataPointContainer
@@ -26,20 +29,45 @@ import androidx.health.services.client.data.DataTypeAvailability
 import androidx.health.services.client.data.DeltaDataType
 import com.google.android.gms.wearable.DataClient
 import com.google.android.gms.wearable.DataEventBuffer
-import com.google.android.gms.wearable.DataItem
-import com.google.android.gms.wearable.DataMapItem
 import com.google.android.gms.wearable.Wearable
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZonedDateTime
 import java.time.temporal.ChronoUnit
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
 
 class WatchActivity : ComponentActivity() {
     private val noteStore by lazy { StoredWatchNotes(this) }
     private var noteQueued by mutableStateOf(false)
+    private var noteCount by mutableStateOf(0)
     private val noteListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-        noteQueued = noteStore.preferences.all.isNotEmpty()
+        noteCount = noteStore.preferences.all.size
+        noteQueued = noteCount > 0
     }
+
+    // PKG-4 (signed-in watch): the server session. All network work
+    // runs on this single background thread; results return through
+    // the main handler. The phone-push DataItem path below is
+    // untouched and remains the signed-out fallback.
+    private val serverApi by lazy { HttpWatchServerApi() }
+    private val tokenStore by lazy { EncryptedWatchTokenStore(this) }
+    private val summaryStore by lazy { PrefsWatchSummaryStore(this) }
+    private val pairingController by lazy {
+        PairingController(serverApi, tokenStore) { System.currentTimeMillis() }
+    }
+    private val summaryFetcher by lazy {
+        WatchSummaryFetcher(serverApi, tokenStore, summaryStore) { System.currentTimeMillis() }
+    }
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private var signedIn by mutableStateOf(false)
+    private var pairingUi by mutableStateOf<PairingUiState>(PairingUiState.Starting)
+    private var serverSummary by mutableStateOf<WatchSummary?>(null)
+    private var summaryFailed by mutableStateOf(false)
+    private var pairingActive = false
+    private var pairingStarting = false
+    private var pairingPollIntervalMs = 3_000L
+    private var pairingPoll: Runnable? = null
     private val dictate = { openDictation() }
     private val dictationResult = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == Activity.RESULT_OK) {
@@ -70,44 +98,153 @@ class WatchActivity : ComponentActivity() {
     private val measureClient by lazy { HealthServices.getClient(this).measureClient }
     private val permissionPreferences by lazy { getPreferences(MODE_PRIVATE) }
     private val clockHandler = Handler(Looper.getMainLooper())
+
+    // Watch-initiated refresh (DESIGN.md §2.2): one ask to the phone
+    // immediately on open/resume, then every ten minutes while this
+    // activity is resumed. Sends run on the io thread (they block on
+    // Play services); the timer lives on the main handler and stops
+    // in onPause. Ambient/doze is covered by the 15-minute periodic
+    // ask (WatchRefreshWorker), not by this timer.
+    private val refreshAsk = object : Runnable {
+        override fun run() {
+            ioExecutor.execute { WatchRefreshDelivery.sendAsk(applicationContext) }
+            clockHandler.postDelayed(this, WatchRefreshDelivery.IN_APP_ASK_INTERVAL_MS)
+        }
+    }
+
+    // An ack's summary refresh lands in the summary store from the
+    // listener service; re-read it so the open face advances in the
+    // same beat (same render path as refreshSummary's result).
+    private val summaryPreferences by lazy { getSharedPreferences("watch_summary", MODE_PRIVATE) }
+    private val summaryListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        val state = summaryStore.state()
+        serverSummary = state.summary
+        summaryFailed = state.lastFetchFailed
+    }
     private val clockTick = Runnable { updateClock() }
     private var now by mutableStateOf(ZonedDateTime.now())
     private var payload by mutableStateOf<TodayPayload?>(null)
     private var heartRate by mutableStateOf<Double?>(null)
     private var permissionDenied by mutableStateOf(false)
+    private var permissionLaunches = 0
+    private var permissionResults = 0
+    private var permissionResultPending = false
+    private var permissionResultDeliveredAtMs = 0L
+    private var permissionAttemptStoppedAtMs = 0L
     private var permissionRequestInFlight = false
+    private var permissionRequestLaunchedAtMs = 0L
+    private var permissionRecoveryAttemptedThisOpen = false
+    private var permissionRequestGeneration = 0
+    private var permissionRecoveryCheck: Runnable? = null
+    private var permissionPromptDeferred = false
+    private var promptOnResume = false
+    private var promptedThisOpen = false
     private var dataListener: DataClient.OnDataChangedListener? = null
     private var dataReadId = 0L
     private var heartRateCallback: MeasureCallback? = null
 
-    private val requestBodySensors = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+    private val requestBodySensors = registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+        permissionResults++
+        permissionResultPending = true
+        permissionResultDeliveredAtMs = SystemClock.uptimeMillis()
+        if (permissionResultSettles(
+                triggerIsDelivery = true,
+                permissionLaunches,
+                permissionResults,
+                permissionResultPending,
+                deliveredAtMs = permissionResultDeliveredAtMs,
+                launchedAtMs = permissionRequestLaunchedAtMs,
+                attemptStoppedAtMs = permissionAttemptStoppedAtMs,
+            )
+        ) {
+            settlePermissionResult()
+        }
+    }
+
+    private fun settlePermissionResult() {
+        permissionResultPending = false
+        permissionResultDeliveredAtMs = 0L
+        permissionAttemptStoppedAtMs = 0L
+        permissionResults = permissionLaunches   // retire any deficit: lost results are superseded
+        permissionRecoveryCheck?.let { clockHandler.removeCallbacks(it) }
+        permissionRecoveryCheck = null
+        permissionRequestLaunchedAtMs = 0L
         permissionRequestInFlight = false
-        permissionDenied = !it
-        if (it && dataListener != null) startHeartRate()
+        if (hasHeartRatePermission()) {
+            permissionDenied = false
+            if (dataListener != null) startHeartRate()
+        } else {
+            // Denied: caption only if the live state is the terminal mapping outcome.
+            permissionDenied = settingsCaptionAction() == HeartRatePermissionAction.SHOW_SETTINGS_CAPTION
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // ComponentActivity reaches RESUMED only after onResume() returns (post-resume dispatch), so the
+        // prompt decided in onResume launches from this ON_RESUME event, still inside the resume call.
+        lifecycle.addObserver(LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && promptOnResume) {
+                promptOnResume = false
+                launchBodySensorsPrompt()
+            }
+        })
+        signedIn = pairingController.isSignedIn()
+        val persisted = summaryStore.state()
+        serverSummary = persisted.summary
+        summaryFailed = persisted.lastFetchFailed
         setContent {
-            TabsWatchView(
-                now = now,
-                state = WatchViewState.from(payload, now),
-                heartRate = HeartRateState.from(heartRate, permissionDenied),
-                noteQueued = noteQueued,
-                onDictate = dictate,
-            )
+            if (!signedIn) {
+                // The signed-out surface is the pairing screen, in full
+                // (Juno §3.1). The fallback DataItem payload keeps
+                // rendering on the complication while signed out.
+                PairingView(state = pairingUi, onNewCode = { beginPairing() }, onDictate = dictate)
+            } else if (shouldShowLoadFailed(true, serverSummary, summaryFailed)) {
+                LoadFailedView(onRetry = { refreshSummary() })
+            } else {
+                TabsWatchView(
+                    now = now,
+                    state = serverSummary?.let { WatchViewState.fromSummary(it, now, summaryFailed) }
+                        ?: WatchViewState.from(payload, now),
+                    heartRate = HeartRateState.from(heartRate, permissionDenied),
+                    noteQueued = noteQueued,
+                    onDictate = dictate,
+                    noteCount = noteCount,
+                    signedIn = true,
+                )
+            }
         }
     }
 
     override fun onStart() {
         super.onStart()
         noteStore.preferences.registerOnSharedPreferenceChangeListener(noteListener)
-        noteQueued = noteStore.preferences.all.isNotEmpty()
+        noteCount = noteStore.preferences.all.size
+        noteQueued = noteCount > 0
         WatchNoteWorker.schedule(this)
+        WatchRefreshDelivery.schedulePeriodic(this)
+        summaryPreferences.registerOnSharedPreferenceChangeListener(summaryListener)
+        if (signedIn) {
+            WatchSummaryWorker.schedule(this)
+            refreshSummary()
+        }
         readToday()
     }
 
     override fun onResume() {
+        if (permissionResultSettles(
+                triggerIsDelivery = false,
+                permissionLaunches,
+                permissionResults,
+                permissionResultPending,
+                deliveredAtMs = permissionResultDeliveredAtMs,
+                launchedAtMs = permissionRequestLaunchedAtMs,
+                attemptStoppedAtMs = permissionAttemptStoppedAtMs,
+            )
+        ) {
+            settlePermissionResult()
+        }
+        expireStalePermissionRequest()
         super.onResume()
         val listener = object : DataClient.OnDataChangedListener {
             override fun onDataChanged(events: DataEventBuffer) {
@@ -119,12 +256,25 @@ class WatchActivity : ComponentActivity() {
             if (dataListener === listener) readToday()
         }
         updateClock()
-        permissionDenied = !hasBodySensorsPermission() && !permissionRequestInFlight &&
-            permissionPreferences.getBoolean(REQUESTED_BODY_SENSORS, false)
+        val action = bodySensorsPermissionAction()
+        if (action == HeartRatePermissionAction.LIVE) permissionDenied = false
+        promptOnResume = action == HeartRatePermissionAction.REQUEST_PROMPT ||
+            (permissionPromptDeferred && action != HeartRatePermissionAction.LIVE)
         startHeartRate()
+        // PKG-4 fetch triggers: app open/resume (signed in), and the
+        // pairing surface with its poll while signed out.
+        if (signedIn) {
+            refreshSummary()
+        } else {
+            ensurePairing()
+        }
+        clockHandler.removeCallbacks(refreshAsk)
+        clockHandler.post(refreshAsk)
     }
 
     override fun onPause() {
+        clockHandler.removeCallbacks(refreshAsk)
+        stopPairingPoll()
         val listener = dataListener
         dataListener = null
         if (listener != null) dataClient.removeListener(listener)
@@ -139,8 +289,131 @@ class WatchActivity : ComponentActivity() {
 
     override fun onStop() {
         noteStore.preferences.unregisterOnSharedPreferenceChangeListener(noteListener)
+        summaryPreferences.unregisterOnSharedPreferenceChangeListener(summaryListener)
         dataReadId++
+        if (permissionRequestInFlight) permissionAttemptStoppedAtMs = SystemClock.uptimeMillis()
+        // The permission dialog itself can stop this activity; only a real exit ends the open.
+        if (!permissionRequestInFlight) {
+            promptedThisOpen = false
+            permissionRecoveryAttemptedThisOpen = false
+        }
         super.onStop()
+    }
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else clockHandler.post(block)
+    }
+
+    /** Signed out: make sure a pairing attempt is live and polling.
+     *  An attempt already in flight just resumes its poll. */
+    private fun ensurePairing() {
+        if (signedIn) return
+        if (pairingActive) {
+            schedulePairingPoll()
+        } else {
+            beginPairing()
+        }
+    }
+
+    private fun beginPairing() {
+        if (pairingStarting || pairingActive) return
+        pairingStarting = true
+        pairingUi = PairingUiState.Starting
+        ioExecutor.execute {
+            val startedAtMs = System.currentTimeMillis()
+            when (val result = pairingController.beginPairing(Build.MODEL)) {
+                is PairingBeginResult.Started -> runOnMain {
+                    pairingStarting = false
+                    pairingActive = true
+                    pairingPollIntervalMs = result.pollIntervalMs
+                    pairingUi = PairingUiState.ShowingCode(
+                        result.code,
+                        pairingLifetimeMinutes(startedAtMs, result.expiresAtMs),
+                    )
+                    schedulePairingPoll()
+                }
+                PairingBeginResult.Failed -> runOnMain {
+                    pairingStarting = false
+                    // No ruled string covers a failed start; the surface
+                    // holds its title and instruction and retries quietly.
+                    if (!signedIn) {
+                        clockHandler.postDelayed({ if (!signedIn) beginPairing() }, PAIRING_START_RETRY_MS)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun schedulePairingPoll() {
+        stopPairingPoll()
+        if (!pairingActive) return
+        val poll = object : Runnable {
+            override fun run() {
+                // Polling lives only while the activity is resumed
+                // (dataListener is its marker); the next resume
+                // restarts the chain for the still-live attempt.
+                if (dataListener == null) {
+                    stopPairingPoll()
+                    return
+                }
+                ioExecutor.execute {
+                    val event = pairingController.poll()
+                    runOnMain {
+                        when (event) {
+                            PairingPollEvent.Pending, PairingPollEvent.Failed ->
+                                clockHandler.postDelayed(this, pairingPollIntervalMs)
+                            PairingPollEvent.Approved -> {
+                                pairingActive = false
+                                stopPairingPoll()
+                                signedIn = true
+                                WatchSummaryWorker.schedule(this@WatchActivity)
+                                refreshSummary()
+                            }
+                            PairingPollEvent.Denied -> {
+                                pairingActive = false
+                                stopPairingPoll()
+                                pairingUi = PairingUiState.Denied
+                            }
+                            PairingPollEvent.Expired -> {
+                                pairingActive = false
+                                stopPairingPoll()
+                                pairingUi = PairingUiState.Expired
+                            }
+                            PairingPollEvent.NotPairing -> stopPairingPoll()
+                        }
+                    }
+                }
+            }
+        }
+        pairingPoll = poll
+        clockHandler.postDelayed(poll, pairingPollIntervalMs)
+    }
+
+    private fun stopPairingPoll() {
+        pairingPoll?.let { clockHandler.removeCallbacks(it) }
+        pairingPoll = null
+    }
+
+    /** One summary refresh; the outcome lands back in the persisted
+     *  store state. A 401 drops to the pairing surface (Juno §3.2:
+     *  byte-identical to any other signed-out render). */
+    private fun refreshSummary() {
+        if (!pairingController.isSignedIn()) return
+        ioExecutor.execute {
+            val outcome = summaryFetcher.refresh(LocalDate.now())
+            runOnMain {
+                if (outcome == FetchOutcome.TOKEN_INVALID) {
+                    signedIn = false
+                    pairingActive = false
+                    beginPairing()
+                    return@runOnMain
+                }
+                val state = summaryStore.state()
+                serverSummary = state.summary
+                summaryFailed = state.lastFetchFailed
+                if (outcome == FetchOutcome.SUCCESS) pokeScoreComplication(this@WatchActivity)
+            }
+        }
     }
 
     private fun readToday() {
@@ -148,7 +421,7 @@ class WatchActivity : ComponentActivity() {
         dataClient.getDataItems(TODAY_URI, DataClient.FILTER_LITERAL).addOnSuccessListener { items ->
             try {
                 if (readId == dataReadId) {
-                    payload = items.mapNotNull { it.todayPayload() }.maxByOrNull { it.generatedAtMs }
+                    payload = items.mapNotNull { it.toTodayPayload() }.maxByOrNull { it.generatedAtMs }
                     updateClock()
                 }
             } finally {
@@ -171,12 +444,97 @@ class WatchActivity : ComponentActivity() {
         clockHandler.postDelayed(clockTick, nextTick.toEpochMilli() - instant.toEpochMilli())
     }
 
-    private fun hasBodySensorsPermission(): Boolean =
-        checkSelfPermission(Manifest.permission.BODY_SENSORS) == PackageManager.PERMISSION_GRANTED
+    /** The permission that gates heart rate on this device: READ_HEART_RATE from API 36, BODY_SENSORS below. */
+    private fun heartRatePermission(): String = heartRatePermissionForSdk(Build.VERSION.SDK_INT)
+
+    private fun hasHeartRatePermission(): Boolean =
+        checkSelfPermission(heartRatePermission()) == PackageManager.PERMISSION_GRANTED
+
+    private fun bodySensorsPermissionAction(): HeartRatePermissionAction = heartRateResumeAction(
+        granted = hasHeartRatePermission(),
+        requestedBefore = permissionPreferences.getBoolean(heartRateRequestedKey(heartRatePermission()), false),
+        shouldShowRationale = shouldShowRequestPermissionRationale(heartRatePermission()),
+    )
+
+    private fun settingsCaptionAction(): HeartRatePermissionAction = heartRatePermissionAction(
+        granted = hasHeartRatePermission(),
+        requestedBefore = permissionPreferences.getBoolean(heartRateRequestedKey(heartRatePermission()), false),
+        shouldShowRationale = shouldShowRequestPermissionRationale(heartRatePermission()),
+    )
+
+    private fun launchBodySensorsPrompt() {
+        if (permissionRequestInFlight || promptedThisOpen || hasHeartRatePermission()) return
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            permissionPromptDeferred = true
+            return
+        }
+        permissionPromptDeferred = false
+        promptedThisOpen = true
+        permissionRequestInFlight = true
+        permissionResultPending = false
+        permissionResultDeliveredAtMs = 0L
+        permissionAttemptStoppedAtMs = 0L
+        permissionLaunches++
+        permissionRequestLaunchedAtMs = SystemClock.uptimeMillis()
+        permissionRecoveryCheck?.let { clockHandler.removeCallbacks(it) }
+        val generation = ++permissionRequestGeneration
+        val recoveryCheck = Runnable { recoverUndeliveredPermissionRequest(generation) }
+        permissionRecoveryCheck = recoveryCheck
+        clockHandler.postDelayed(recoveryCheck, PERMISSION_REQUEST_TIMEOUT_MS)
+        val permission = heartRatePermission()
+        permissionPreferences.edit().putBoolean(heartRateRequestedKey(permission), true).apply()
+        requestBodySensors.launch(permission)
+    }
+
+    private fun expireStalePermissionRequest() {
+        if (permissionRequestExpired(permissionRequestInFlight, permissionRequestLaunchedAtMs, SystemClock.uptimeMillis())) {
+            permissionRequestInFlight = false
+            permissionRequestLaunchedAtMs = 0L
+            promptedThisOpen = false
+            permissionRecoveryCheck?.let { clockHandler.removeCallbacks(it) }
+            permissionRecoveryCheck = null
+        }
+    }
+
+    private fun recoverUndeliveredPermissionRequest(generation: Int) {
+        if (generation != permissionRequestGeneration) return
+        if (!permissionRequestExpired(permissionRequestInFlight, permissionRequestLaunchedAtMs, SystemClock.uptimeMillis())) return
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+
+        if (permissionResultSettles(
+                triggerIsDelivery = false,
+                permissionLaunches,
+                permissionResults,
+                permissionResultPending,
+                deliveredAtMs = permissionResultDeliveredAtMs,
+                launchedAtMs = permissionRequestLaunchedAtMs,
+                attemptStoppedAtMs = permissionAttemptStoppedAtMs,
+            )
+        ) {
+            settlePermissionResult()
+            return
+        }
+
+        permissionRequestInFlight = false
+        permissionRequestLaunchedAtMs = 0L
+        val action = bodySensorsPermissionAction()
+        if (action == HeartRatePermissionAction.LIVE) {
+            permissionDenied = false
+            if (dataListener != null) startHeartRate()
+            return
+        }
+        if (action == HeartRatePermissionAction.REQUEST_PROMPT) {
+            promptedThisOpen = false
+            if (!permissionRecoveryAttemptedThisOpen) {
+                permissionRecoveryAttemptedThisOpen = true
+                launchBodySensorsPrompt()
+            }
+        }
+    }
 
     private fun startHeartRate() {
         val session = dataListener ?: return
-        if (heartRateCallback != null || permissionRequestInFlight) return
+        if (heartRateCallback != null || permissionRequestInFlight || !hasHeartRatePermission()) return
 
         val capabilities = measureClient.getCapabilitiesAsync()
         capabilities.addListener({
@@ -186,15 +544,7 @@ class WatchActivity : ComponentActivity() {
             } catch (_: ExecutionException) {
                 false
             }
-            if (!supported) return@addListener
-
-            if (hasBodySensorsPermission()) {
-                registerHeartRate()
-            } else if (!permissionPreferences.getBoolean(REQUESTED_BODY_SENSORS, false)) {
-                permissionPreferences.edit().putBoolean(REQUESTED_BODY_SENSORS, true).apply()
-                permissionRequestInFlight = true
-                requestBodySensors.launch(Manifest.permission.BODY_SENSORS)
-            }
+            if (supported && hasHeartRatePermission()) registerHeartRate()
         }, mainExecutor)
     }
 
@@ -224,23 +574,6 @@ class WatchActivity : ComponentActivity() {
 
     private companion object {
         val TODAY_URI: Uri = Uri.parse("wear://*/tabs/today")
-        const val REQUESTED_BODY_SENSORS = "requested_body_sensors"
+        const val PAIRING_START_RETRY_MS = 15_000L
     }
-}
-
-private fun DataItem.todayPayload(): TodayPayload? {
-    val data = try {
-        DataMapItem.fromDataItem(this).dataMap
-    } catch (_: IllegalArgumentException) {
-        return null
-    }
-    // Read optional keys only when present. DataMap primitive getters otherwise return zero.
-    return TodayPayload.parse(buildMap {
-        put("v", data.getInt("v"))
-        put("date", data.getString("date"))
-        if (data.containsKey("generatedAtMs")) put("generatedAtMs", data.getLong("generatedAtMs"))
-        if (data.containsKey("score")) put("score", data.getInt("score"))
-        if (data.containsKey("spikes")) put("spikes", data.getInt("spikes"))
-        if (data.containsKey("scoreComputedAtMs")) put("scoreComputedAtMs", data.getLong("scoreComputedAtMs"))
-    })
 }

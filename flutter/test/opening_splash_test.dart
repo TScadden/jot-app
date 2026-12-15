@@ -109,8 +109,8 @@ void main() {
   });
 
   group('A2 composition', () {
-    testWidgets('note image + trace, zero Text widgets; logo center-x '
-        'center → side → center', (tester) async {
+    testWidgets('note image + trace + single "Tabs" Text (Dec 12 founder '
+        'reversal); logo center-x center → side → center', (tester) async {
       await tester.pumpWidget(_wrap(const SplashScreen()));
       await tester.pump();
       expect(find.byType(Image), findsOneWidget);
@@ -118,7 +118,11 @@ void main() {
         find.byKey(const ValueKey('tabs_opening_trace_v2')),
         findsOneWidget,
       );
-      expect(find.byType(Text), findsNothing);
+      // Dec 12, 2026 founder reversal: exactly one Text in the opening
+      // composition and its data is 'Tabs'.
+      final textFinder = find.byType(Text);
+      expect(textFinder, findsOneWidget);
+      expect(tester.widget<Text>(textFinder).data, 'Tabs');
 
       final width = tester.getSize(find.byType(Scaffold)).width;
       double centerFraction() =>

@@ -11,6 +11,7 @@ import 'package:tabs_lab/src/data/health_data.dart'
 import 'package:tabs_lab/src/data/hc_availability.dart';
 import 'package:tabs_lab/src/data/hc_coverage.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
+import 'package:tabs_lab/src/data/health_capture_claim.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart'
     show HistoryMetric;
@@ -18,6 +19,7 @@ import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/heart_history_backfill.dart';
+import 'package:tabs_lab/src/data/spike_input.dart' show extractSpikeHighMs;
 import 'package:tabs_lab/src/data/workout_sync.dart';
 import 'package:tabs_lab/src/data/progress_report.dart'
     show DataSourceStatus, deriveMetricStatus;
@@ -233,6 +235,17 @@ class HealthHistorySync {
     if (code != null && code.isNotEmpty) return code;
     return (outcome.windowsMissing ?? 0) > 0 ? 'READ_WINDOWS_MISSING' : null;
   }
+
+  /// The spike walk's PER-DAY clean gate (intraday heart-read
+  /// fix, Dec 4, 2026): a chunked day read is clean only when
+  /// every window landed — no error, no partial, and the window
+  /// ledger shows zero missing. The capture's spike walk writes a
+  /// day's summary/count only behind this gate; the S2 light
+  /// today-only Spikes input send ([sendTodaySpikeInput]) sends
+  /// only behind the SAME function, so it can never ship an
+  /// input from a partially landed day.
+  static bool hrDayReadClean(HcReadOutcome<List<HrSample>> outcome) =>
+      _outcomeClean(outcome) && (outcome.windowsMissing ?? 0) == 0;
 
   /// Intraday heart-read fix (Dec 4, 2026) — the spike-summary
   /// leg's budgets. The leg now walks due days ONE at a time
@@ -489,6 +502,7 @@ class HealthHistorySync {
   // forced run is started by the instance that received the
   // forced call, exactly as before.
   static Future<bool>? _inFlightCapture;
+  static Future<bool>? _inFlightCapturePost;
   static Future<bool>? _inFlightScalarLegs;
   static bool _inFlightForced = false;
 
@@ -499,6 +513,7 @@ class HealthHistorySync {
   /// [_startCapture] clears the milestones when the flight ends.
   static void debugResetFlight() {
     _inFlightCapture = null;
+    _inFlightCapturePost = null;
     _inFlightScalarLegs = null;
     _inFlightForced = false;
   }
@@ -755,10 +770,69 @@ class HealthHistorySync {
   /// itself gated on the verified background grant. Like the
   /// app-open entry, it joins any in-flight run and never
   /// chains; it counts as NON-forced for flight purposes.
-  Future<bool> captureInBackground() {
+  Future<bool> captureInBackground() => captureInBackgroundWithPost().capture;
+
+  /// The caller holds the shared background claim. Keep both futures from
+  /// the same flight even after its tail POST or capture has settled.
+  ({Future<bool> capture, Future<bool> post}) captureInBackgroundWithPost() {
     final inFlight = _inFlightCapture;
-    if (inFlight != null) return inFlight;
-    return _startCapture(force: false, backgroundDoor: true);
+    final capture = inFlight ?? _startCapture(force: false, backgroundDoor: true);
+    return (capture: capture, post: _inFlightCapturePost!);
+  }
+
+  /// S2 — the LIGHTWEIGHT TODAY-ONLY Spikes input send (DESIGN
+  /// §4.1 trigger 2), fired on app open/resume and on the
+  /// background sync tick: read TODAY's HR samples only (one day,
+  /// one data type, the walk's own chunked day-reader and budget),
+  /// extract `spikeHighMs`, and POST the single-day row through
+  /// [DailyBiometricsSync.sendSpikeInputFor].
+  ///
+  /// - CLEAN GATE (DESIGN §8): inherited, not re-invented — it
+  ///   sends only when [hrDayReadClean] passes, the exact per-day
+  ///   gate behind which the capture's walk writes the count.
+  /// - No contention: it first awaits [after] (the trigger's
+  ///   capture run) or else any in-flight capture, so its read
+  ///   never overlaps a capture's reads. If that capture's walk
+  ///   already recorded a clean today input since this call, the
+  ///   read is skipped (the post-capture POST carries it).
+  /// - Failure tolerance / owner discipline: the POST is
+  ///   [DailyBiometricsSync]'s (merge-upsert, refused under owner
+  ///   conflict); a failed run leaves nothing to retry — the next
+  ///   trigger reads and sends again.
+  /// - No biometrics sync wired → no read, no send.
+  ///
+  /// Never throws. True only when an input POST landed.
+  Future<bool> sendTodaySpikeInput({Future<bool>? after}) async {
+    final biometrics = _biometricsSync;
+    if (biometrics == null) return false;
+    try {
+      final startedAtMs = _now().millisecondsSinceEpoch;
+      final waitFor = after ?? _inFlightCapture;
+      if (waitFor != null) {
+        try {
+          await waitFor;
+        } catch (_) {}
+      }
+      final now = _now();
+      final todayStr = _historyDateStr(now);
+      final recordedAt = biometrics.spikeInputs.recordedAtMs(todayStr);
+      if (recordedAt != null && recordedAt >= startedAtMs) return false;
+      final outcome = await _hc.readHrDayChunked(
+        day: DateTime(now.year, now.month, now.day),
+        budget: spikeSummaryDayBudget,
+        clock: _now,
+        windowTimeout: _readTimeout < HealthConnectService.chunkedWindowTimeout
+            ? _readTimeout
+            : HealthConnectService.chunkedWindowTimeout,
+      );
+      if (!hrDayReadClean(outcome)) return false;
+      biometrics.spikeInputs.record(
+          todayStr, extractSpikeHighMs(outcome.value),
+          atMs: _now().millisecondsSinceEpoch);
+      return await biometrics.sendSpikeInputFor(todayStr);
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<bool> _startCapture({
@@ -768,27 +842,58 @@ class HealthHistorySync {
     Future<bool>? after,
   }) {
     final scalarLegs = Completer<bool>();
-    Future<bool> start() => _captureFromHealthConnect(
-          force: force,
-          bypassThrottle: bypassThrottle,
-          backgroundDoor: backgroundDoor,
-          onScalarLegsComplete: () => scalarLegs.complete(true),
-        );
-    final run = after == null ? start() : after.then((_) => start());
+    final capture = Completer<bool>();
+    final post = Completer<bool>();
+    final coordinate = !backgroundDoor && usesAndroidHealthCaptureClaim;
+    Future<void> start() async {
+      if (coordinate) {
+        await adoptBackgroundCaptureFromDisk(history: _store, coverage: _coverage);
+      }
+      final ran = await _captureFromHealthConnect(
+        force: force,
+        bypassThrottle: bypassThrottle,
+        backgroundDoor: backgroundDoor,
+        coordinated: coordinate,
+        onScalarLegsComplete: () => scalarLegs.complete(true),
+        onPost: post.complete,
+      );
+      if (!post.isCompleted) post.complete(false);
+      capture.complete(ran);
+      if (coordinate) await post.future;
+    }
+
+    Future<void> execute() async {
+      try {
+        if (after != null) await after;
+        if (coordinate) {
+          await withHealthCaptureClaim(start);
+        } else {
+          await start();
+        }
+      } catch (_) {
+        if (!post.isCompleted) post.complete(false);
+        if (!capture.isCompleted) capture.complete(false);
+      }
+    }
+
+    final run = capture.future;
 
     _inFlightCapture = run;
+    _inFlightCapturePost = post.future;
     _inFlightScalarLegs = scalarLegs.future;
     _inFlightForced = force;
     void finish() {
       if (!scalarLegs.isCompleted) scalarLegs.complete(false);
       if (identical(_inFlightCapture, run)) {
         _inFlightCapture = null;
+        _inFlightCapturePost = null;
         _inFlightScalarLegs = null;
         _inFlightForced = false;
       }
     }
 
-    unawaited(run.then<void>((_) => finish(), onError: (Object _) => finish()));
+    unawaited(run.then<void>((_) => finish()));
+    unawaited(execute());
     return run;
   }
 
@@ -896,7 +1001,9 @@ class HealthHistorySync {
     required bool force,
     required bool bypassThrottle,
     required bool backgroundDoor,
+    bool coordinated = false,
     void Function()? onScalarLegsComplete,
+    void Function(Future<bool>)? onPost,
   }) async {
     try {
       await _store.warmFromDisk();
@@ -905,12 +1012,20 @@ class HealthHistorySync {
           HealthHistoryStore.currentSleepTotalsRuleVersion;
       final now = _now();
       final nowMs = now.millisecondsSinceEpoch;
+      final completion =
+          coordinated ? await _store.readCaptureCompletion() : null;
+      if (!_store.stampIsCurrent(stamp)) return false;
       final isFirst = (await _store.dayCount()) == 0;
       final last = _store.lastCaptureMs;
+      final lastForThrottle = completion == null
+          ? last
+          : completion.date == _historyDateStr(now)
+              ? completion.completedAtMs
+              : null;
       if (!force && bypassThrottle &&
           shouldSkipAppOpenCapture(
               nowMs: now.millisecondsSinceEpoch,
-              lastCaptureMs: last,
+              lastCaptureMs: lastForThrottle,
               isFirst: isFirst)) {
         return false;
       }
@@ -918,8 +1033,8 @@ class HealthHistorySync {
           !bypassThrottle &&
           !backgroundDoor &&
           !isFirst &&
-          last != null) {
-        final age = now.millisecondsSinceEpoch - last;
+          lastForThrottle != null) {
+        final age = now.millisecondsSinceEpoch - lastForThrottle;
         if (age >= 0 && age < throttle.inMilliseconds) return false;
       }
 
@@ -1185,8 +1300,11 @@ class HealthHistorySync {
       // capture is not a clean capture: it must not complete
       // the HRV backfill, must not clear the affected metric's
       // recorded failure, and must not run the post-capture
-      // score compute (write-once scores would lock past days
-      // without the components the failed chunks held).
+      // score compute for PAST days (write-once scores would
+      // lock them without the components the failed chunks
+      // held). Since Dec 11, 2026 it no longer bars the
+      // today-only evaluation — today is re-scorable by
+      // design; see the compute trigger at the capture tail.
       var captureHadPartial = false;
       void noteRead(String metric, HcReadOutcome<dynamic> outcome) {
         // PR-3: the leg's evidence for the shared derivation is
@@ -1266,8 +1384,24 @@ class HealthHistorySync {
         put(r.date, hr: r.bpm);
       }
       await finishScalarLeg('restingHr', restingHrWindowDays, clean: hrClean);
+      // Daily Score morning fix (Dec 10, 2026): the sleep leg
+      // keeps its ONE totals read (identical call, identical
+      // behavior), and the read's outcome now also carries the
+      // parsed sleep SESSIONS as a sidecar
+      // ([HcReadOutcome.sleepSessions]) — the totals core is
+      // expressed on the sessions core over the same bridge
+      // payload, so the sessions are the very sessions the
+      // totals were summarized from. The HRV legs below consume
+      // them for night-shaped attribution. An outcome without
+      // the sidecar (a failed read, or a totals read supplied
+      // by an override that never runs the core) yields no
+      // sessions and attribution degrades to pure calendar for
+      // this capture — safe, and the next clean capture
+      // re-derives the window.
       final sleepOutcome = await boundedRead(
           _hc.readSleepHistoryWithOutcome(sleepWindowDays));
+      final List<SleepSessionRaw> sleepSessions =
+          sleepOutcome.sleepSessions ?? const [];
       noteRead('sleep', sleepOutcome);
       captureRowCounts['sleep'] = sleepOutcome.value.length;
       // Snapshot the sleep leg's cleanliness NOW, from its own
@@ -1371,12 +1505,45 @@ class HealthHistorySync {
             captureHadPartial = true;
           }
         }
-        final dailySdnn = attributeDailySdnn(sdnnOutcome.value, sdnnDates);
+        final dailySdnn = attributeDailySdnn(sdnnOutcome.value, sdnnDates,
+            sessions: sleepSessions);
         captureRowCounts['hrv'] = dailySdnn.length;
         for (final entry in dailySdnn.entries) {
           put(entry.key, sdnn: entry.value);
         }
         await finishScalarLeg('hrv', sdnnWindowDays, clean: sdnnClean);
+        // Becomes-empty clear (morning fix, Dec 10, 2026): on a
+        // FULLY CLEAN SDNN leg, a window date whose samples ALL
+        // MOVE to a wake date under the new attribution derives
+        // no entry, and the never-shrink merge would keep its
+        // stale calendar value forever — the same samples
+        // double-counted in two days' values. Clear exactly
+        // those fields (see
+        // [HealthHistoryStore.clearHrvFieldsForDates]). A date
+        // is "moved" only when THIS leg's samples under calendar
+        // attribution derive a value for it but under session
+        // attribution derive none: a date whose samples simply
+        // were not returned (aged out of Health Connect
+        // retention) derives under NEITHER rule and is never
+        // cleared — its stored value is the only copy, and
+        // erasing it is exactly what the never-shrink store
+        // exists to prevent.
+        if (sdnnClean && _store.stampIsCurrent(stamp)) {
+          final calendarSdnn =
+              attributeDailySdnn(sdnnOutcome.value, sdnnDates);
+          final stored = await _store.readAll();
+          final emptied = <String>{
+            for (final d in sdnnDates)
+              if (stored[d]?.hrvSdnnMs != null &&
+                  calendarSdnn.containsKey(d) &&
+                  !dailySdnn.containsKey(d))
+                d,
+          };
+          if (emptied.isNotEmpty) {
+            await _store.clearHrvFieldsForDates(emptied,
+                sdnn: true, stamp: stamp);
+          }
+        }
       } else {
         // ── Android: RMSSD (unchanged) ──────────────────────────
         // ONE range read of raw samples; day attribution + the
@@ -1423,13 +1590,47 @@ class HealthHistorySync {
             hrvOutcome.errorCode == null && hrvOutcome.partialCode == null &&
             (hrvOutcome.windowsMissing ?? 0) == 0;
         hrvSampleCount = hrvSamples.length;
-        final dailyHrv = attributeDailyHrv(hrvSamples, hrvDates);
+        final dailyHrv =
+            attributeDailyHrv(hrvSamples, hrvDates, sessions: sleepSessions);
         captureRowCounts['hrv'] = dailyHrv.length;
         hrvDayCount = dailyHrv.length;
         for (final entry in dailyHrv.entries) {
           put(entry.key, hrv: entry.value);
         }
         await finishScalarLeg('hrv', hrvWindowDays, clean: hrvClean);
+        // Becomes-empty clear (morning fix, Dec 10, 2026): on a
+        // FULLY CLEAN RMSSD leg (hrvReadClean — no error, no
+        // partial, no missing windows), a window date whose
+        // samples ALL MOVE to a wake date under the new
+        // attribution derives no entry, and the never-shrink
+        // merge would keep its stale calendar-attributed value
+        // forever — the same samples double-counted in two days'
+        // values. Clear exactly those fields (see
+        // [HealthHistoryStore.clearHrvFieldsForDates]). No
+        // non-clean read may clear. A date counts as "moved"
+        // only when THIS leg's samples under calendar
+        // attribution derive a value for it but under session
+        // attribution derive none: a date whose samples simply
+        // were not returned (aged out of Health Connect
+        // retention) derives under NEITHER rule and is never
+        // cleared — its stored value is the only copy, and
+        // erasing it is exactly what the never-shrink store
+        // exists to prevent.
+        if (hrvReadClean && _store.stampIsCurrent(stamp)) {
+          final calendarHrv = attributeDailyHrv(hrvSamples, hrvDates);
+          final stored = await _store.readAll();
+          final emptied = <String>{
+            for (final d in hrvDates)
+              if (stored[d]?.hrvRmssdMs != null &&
+                  calendarHrv.containsKey(d) &&
+                  !dailyHrv.containsKey(d))
+                d,
+          };
+          if (emptied.isNotEmpty) {
+            await _store.clearHrvFieldsForDates(emptied,
+                sdnn: false, stamp: stamp);
+          }
+        }
       }
 
       final calOutcome = await boundedRead(
@@ -1678,7 +1879,7 @@ class HealthHistorySync {
           // Clean gate, per day: every window landed (no error,
           // no partial, ledger shows zero missing).
           if (!_store.stampIsCurrent(stamp)) return false;
-          final dayClean = _outcomeClean(dayOutcome);
+          final dayClean = hrDayReadClean(dayOutcome);
           if (!dayClean) {
             spikeSummaryDaysFailed++;
             spikeWalkFailedDates.add(dateStr);
@@ -1692,6 +1893,16 @@ class HealthHistorySync {
           spikeSummaryDaysClean++;
           spikeSummaryCleanDates.add(dateStr);
           spikeSummarySamplesApplied += dayOutcome.value.length;
+          // S2 (Spikes input send, DESIGN §4.1): the day's
+          // `spikeHighMs` — a FILTER over the samples already in
+          // hand (no new read), behind the clean gate above, keyed
+          // by the walked date. It rides this day's row on the
+          // post-capture biometrics POST; a day with no valid ≥100
+          // reading records absence. The count and summary below
+          // are computed exactly as before.
+          _biometricsSync?.spikeInputs.record(
+              dateStr, extractSpikeHighMs(dayOutcome.value),
+              atMs: _now().millisecondsSinceEpoch);
           final summary =
               computeDailyHrSpikeSummary(dayOutcome.value);
           if (summary != null) {
@@ -1807,8 +2018,7 @@ class HealthHistorySync {
       captureRowCounts['spikes'] = spikeSummaryDaysFilled;
 
       // A failed read leaves a visible trace even though the
-      // capture itself still completes (merge + throttle stamp
-      // unchanged): the diagnostics record is on the store.
+      // capture itself still completes: the diagnostics record is on the store.
       await _store.recordCaptureDiagnostics(
         captureRows: [...scalarRows, ...byDate.values],
         stamp: stamp,
@@ -1899,11 +2109,9 @@ class HealthHistorySync {
       // set, so a pass that demonstrably landed data (the
       // founder's 10:08 pass: 11 days, 381k samples) left the
       // Heart stamp stale by design when its core legs failed.
-      if (captureSucceeded.isNotEmpty ||
+      final earnedStamp = captureSucceeded.isNotEmpty ||
           captureHadPartial ||
-          spikeSummaryDaysFilled > 0) {
-        await _store.markCaptured(nowMs, stamp: stamp);
-      }
+          spikeSummaryDaysFilled > 0;
       // R70 Daily Score — after-capture compute trigger: any day
       // whose inputs now exist gets its (write-once) score. The
       // engine never throws and never rewrites a scored day.
@@ -1918,29 +2126,39 @@ class HealthHistorySync {
       // pending for a later capture to retry. Past days in the
       // same run score under the day-boundary fallback.
       //
-      // B-02: the run is skipped ENTIRELY on a capture where any
+      // B-02: the full run is skipped on a capture where any
       // leg was partial. Past days carry no completeness gate
       // (only today does), so scoring after a partial capture
       // would write-once-lock past days whose sleep/HRV is
       // missing BECAUSE a chunk failed. The merged partial data
       // stays in the store; the next clean capture scores those
       // days exactly as a clean capture always did.
+      //
+      // Dec 11, 2026 (founder; diagnosis FOUNDER-SCORE-
+      // PROVISIONAL-STARVED): the skip starved the provisional
+      // carve-out — some leg (the spike walk, the HR samples
+      // read) is partial on effectively every real capture, so
+      // the gated run never fired and today sat at "--" hours
+      // past the cutoff. Today is re-scorable by design (a
+      // provisional cannot freeze), so a partial capture now
+      // runs a TODAY-ONLY evaluation instead of none: past days
+      // keep B-02's full protection, and today is created,
+      // updated, or finalized from whatever the merged store
+      // holds. The engine takes the capture's own clock, so the
+      // gated-date comparison reads the same time the capture
+      // merged under (production: DateTime.now, unchanged).
       if (!_store.stampIsCurrent(stamp)) return false;
       if (!captureHadPartial) {
-        await DailyScoreEngine(store: _store, scoreSync: _scoreSync)
+        await DailyScoreEngine(store: _store, scoreSync: _scoreSync, now: _now)
             .computeMissingScores(
           completeOnlyDate: _historyDateStr(now),
         );
-      }
-      // Daily biometrics server sync (MCP spike-data package):
-      // fire-and-forget after the capture's store writes land —
-      // the sync re-sends the store's full series (idempotent
-      // merge-upsert) and fill-merges the server's rows, so a
-      // dropped or failed run is healed by the next capture. It
-      // never throws and never delays the capture's return.
-      final biometricsSync = _biometricsSync;
-      if (biometricsSync != null) {
-        unawaited(biometricsSync.syncAfterCapture());
+      } else {
+        await DailyScoreEngine(store: _store, scoreSync: _scoreSync, now: _now)
+            .computeMissingScores(
+          completeOnlyDate: _historyDateStr(now),
+          onlyDate: _historyDateStr(now),
+        );
       }
       // ── Pass diagnostics (DESIGN §5) ────────────────────────
       // Per-type due / read / failed counts for THIS pass —
@@ -2064,6 +2282,30 @@ class HealthHistorySync {
         }
       }
       await recordPassDiagnostics();
+      if (!_store.stampIsCurrent(stamp)) return false;
+      final completedAt = _now().millisecondsSinceEpoch;
+      if (earnedStamp) {
+        await _store.markCaptured(completedAt,
+            stamp: stamp, captureDate: _historyDateStr(now));
+      }
+      if (!_store.stampIsCurrent(stamp)) return false;
+      // Start the full-series POST once, after the snapshot and completion
+      // stamp have landed. The runner keeps this future through its own tail.
+      final post = _biometricsSync?.syncAfterCapture();
+      if (post != null) {
+        final receipt = post.then((sent) async {
+          if (earnedStamp) {
+            await _store.recordCapturePost(
+              stamp: stamp,
+              captureAtMs: completedAt,
+              sent: sent,
+              atMs: _now().millisecondsSinceEpoch,
+            );
+          }
+          return sent;
+        });
+        onPost?.call(receipt);
+      }
       return true;
     } catch (e, st) {
       // Capture failure must never break a screen. C7 allowlisted
