@@ -2,10 +2,12 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/daily_biometrics_sync.dart';
+import 'package:tabs_lab/src/data/daily_score_background.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
+import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/spike_input.dart';
 
 /// S2 — Spikes input send (phone side), T2 + wiring.
@@ -26,8 +28,8 @@ int _at(int minute) => DateTime(2026, 11, 20, 9).millisecondsSinceEpoch +
 HrSample _s(int minute, int bpm) =>
     HrSample(timeMs: _at(minute), bpm: bpm);
 
-HealthHistoryStore _memStore() {
-  final values = <String, String>{};
+HealthHistoryStore _memStore([Map<String, String>? disk]) {
+  final values = disk ?? <String, String>{};
   final store = HealthHistoryStore.testInstance();
   store.debugSetStore(
     read: (k) async => values[k],
@@ -36,6 +38,27 @@ HealthHistoryStore _memStore() {
   );
   return store;
 }
+
+DailyBiometricsSync _capturePosts(
+  HealthHistoryStore store,
+  List<Map<String, dynamic>> rows,
+) => DailyBiometricsSync.withDeps(
+  store: store,
+  rowPoster: (batch) async {
+    rows.addAll(batch);
+    return true;
+  },
+  fetcher: () async => const [],
+  ownerProvider: () async => store.ownerEmail,
+);
+
+HcReadOutcome<List<HrSample>> _cleanDay(List<HrSample> samples) =>
+    HcReadOutcome(
+      value: samples,
+      windowsTotal: 12,
+      windowsLanded: 12,
+      windowsMissing: 0,
+    );
 
 void main() {
   group('T2 — extraction + payload absence semantics', () {
@@ -345,6 +368,190 @@ void main() {
       );
       expect(await sync.sendTodaySpikeInput(), isFalse);
     });
+  });
+
+  group('Spikes posting regression', () {
+    final firstOpen = DateTime(2026, 11, 20, 12);
+
+    setUp(HealthHistorySync.debugResetFlight);
+    tearDown(HealthHistorySync.debugResetFlight);
+
+    test(
+      't1 fields: a fresh poster sends both fields from saved day data',
+      () async {
+        // The series store prunes against wall time. Yesterday is a complete
+        // day whose fixture stays inside that window.
+        final now = DateTime.now();
+        final yesterday = DateTime(now.year, now.month, now.day - 1);
+        final date = yesterday.toIso8601String().split('T').first;
+        final start = yesterday.millisecondsSinceEpoch;
+        final highMs = [start + 60000, start + 120000, start + 1200000];
+        final files = <String, String>{};
+        String? index;
+        final series = HeartDaySeriesStore.instance
+          ..debugSetIO(
+            readDay: (day) async => files[day],
+            writeDay: (day, json) async => files[day] = json,
+            deleteDay: (day) async => files.remove(day),
+            readIndex: () async => index,
+            writeIndex: (json) async => index = json,
+          );
+        await series.writeDay(
+          dateStr: date,
+          samples: [
+            HrSample(timeMs: highMs[0], bpm: 100),
+            HrSample(timeMs: highMs[1], bpm: 115),
+            HrSample(timeMs: start + 180000, bpm: 72),
+            HrSample(timeMs: highMs[2], bpm: 108),
+          ],
+          coveredThroughMs: DateTime(
+            now.year,
+            now.month,
+            now.day,
+          ).millisecondsSinceEpoch,
+          complete: true,
+        );
+        await series.pendingWrites;
+        expect(files, contains(date));
+
+        final store = _memStore();
+        await store.mergeRefresh([
+          DailyBiometrics(date: date, spikeCount: 2, maxHrBpm: 115),
+        ]);
+        final rows = <Map<String, dynamic>>[];
+        final freshPoster = _capturePosts(store, rows);
+        expect(await freshPoster.syncAfterCapture(), isTrue);
+        final row = rows.singleWhere((row) => row['date'] == date);
+        expect(row['spikeCount'], 2);
+        expect(row['spikeHighMs'], highMs);
+      },
+    );
+
+    test(
+      't2 cadence: a later background tick posts the updated spike count',
+      () async {
+        final store = _memStore();
+        final rows = <Map<String, dynamic>>[];
+        final hc = _DayHc({
+          _day: _cleanDay([_s(0, 110)]),
+        });
+        var now = firstOpen;
+        final sync = HealthHistorySync.withDeps(
+          hc: hc,
+          store: store,
+          now: () => now,
+          biometricsSync: _capturePosts(store, rows),
+        );
+
+        final first = await DailyScoreBackgroundRunner.captureAndSendSpikeInput(
+          sync,
+        );
+        expect(first.ran, isTrue);
+        expect(await first.post, isTrue);
+        expect(rows.lastWhere((row) => row['date'] == _day)['spikeCount'], 1);
+
+        // A local recompute has landed since the first tick. The periodic
+        // wake can skip a fresh capture, but today's changed row still needs
+        // to reach the server on that wake.
+        rows.clear();
+        now = now.add(const Duration(minutes: 2));
+        hc.days[_day] = _cleanDay([_s(0, 110), _s(20, 107)]);
+        await store.mergeRefresh(const [
+          DailyBiometrics(date: _day, spikeCount: 2),
+        ]);
+        final later = await DailyScoreBackgroundRunner.captureAndSendSpikeInput(
+          sync,
+          skipCapture: true,
+        );
+        if (later.post != null) await later.post;
+        final todayRows = rows.where((row) => row['date'] == _day).toList();
+        expect(todayRows, isNotEmpty);
+        expect(todayRows.map((row) => row['spikeCount']), contains(2));
+      },
+    );
+
+    test(
+      't3 absence: below-threshold and no-data days omit spike inputs',
+      () async {
+        const noDataDay = '2026-11-19';
+        final store = _memStore();
+        final rows = <Map<String, dynamic>>[];
+        final hc = _DayHc({
+          _day: _cleanDay([_s(0, 72), _s(5, 99)]),
+        });
+        final sync = HealthHistorySync.withDeps(
+          hc: hc,
+          store: store,
+          now: () => firstOpen,
+          biometricsSync: _capturePosts(store, rows),
+        );
+        final flight = sync.captureInBackgroundWithPost();
+        expect(await flight.capture, isTrue);
+        expect(await flight.post, isTrue);
+        expect(hc.reads, contains(noDataDay));
+        final belowThreshold = rows.singleWhere((row) => row['date'] == _day);
+        expect(belowThreshold.containsKey('spikeHighMs'), isFalse);
+        final noData = rows.where((row) => row['date'] == noDataDay);
+        expect(noData.any((row) => row.containsKey('spikeCount')), isFalse);
+        expect(noData.any((row) => row.containsKey('spikeHighMs')), isFalse);
+      },
+    );
+
+    test(
+      't4 light send: reopening in a fresh process sends today again',
+      () async {
+        const owner = 'spikes-posting@example.test';
+        final disk = <String, String>{};
+        final firstStore = _memStore(disk);
+        await firstStore.warmFromDisk(currentEmail: owner);
+        await firstStore.mergeRefresh(const [
+          DailyBiometrics(date: _day, spikeCount: 1),
+        ]);
+        await firstStore.markCaptured(
+          firstOpen.millisecondsSinceEpoch,
+          captureDate: _day,
+        );
+
+        final rows = <Map<String, dynamic>>[];
+        final first = HealthHistorySync.withDeps(
+          hc: _DayHc({
+            _day: _cleanDay([_s(0, 110)]),
+          }),
+          store: firstStore,
+          now: () => firstOpen,
+          biometricsSync: _capturePosts(firstStore, rows),
+        );
+        expect(
+          await first.sendTodaySpikeInput(after: first.captureOnAppOpen()),
+          isTrue,
+        );
+        expect(rows.single['spikeHighMs'], [_at(0)]);
+
+        // Reopen the saved history with new capture and posting instances.
+        // Exercise AppFlow's capture-then-light-send wiring inside the harness.
+        HealthHistorySync.debugResetFlight();
+        rows.clear();
+        final store = _memStore(disk);
+        await store.warmFromDisk(currentEmail: owner);
+        final hc = _DayHc({
+          _day: _cleanDay([_s(0, 110), _s(20, 107)]),
+        });
+        final reopened = HealthHistorySync.withDeps(
+          hc: hc,
+          store: store,
+          now: () => firstOpen.add(const Duration(minutes: 10)),
+          biometricsSync: _capturePosts(store, rows),
+        );
+        final capture = reopened.captureOnAppOpen();
+        final lightSend = reopened.sendTodaySpikeInput(after: capture);
+        expect(await capture, isFalse);
+        expect(await lightSend, isTrue);
+        expect(hc.reads, [_day]);
+        expect(rows.single['date'], _day);
+        expect(rows.single['spikeHighMs'], [_at(0), _at(20)]);
+        expect(rows.single['spikeCount'], 1);
+      },
+    );
   });
 }
 
