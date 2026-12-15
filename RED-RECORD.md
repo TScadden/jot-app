@@ -215,3 +215,41 @@ Flutter exited with code `1`. Line 249 reads `00:00 +2 -16: Some tests failed.` 
 | p9 | RED | RED (2 failed) | Line 228 expected `['server-2']` and received `['server-1']`. Line 240 expected `['server-1', 'server-100']` and received `['server-1']`. |
 
 Both runs finished with eight RED properties and one GREEN guard. Zero properties flipped.
+
+
+## B1 amendment after S1 review, December 15, 2026
+
+Read the full review at `0af90658a19b1bede97dfca272b316e59dd7176e`. Test commit
+`afc0be10061da5e5b8b5d5fd58f231e67a44fd4e` is based on `5768c4ea` with unchanged production code.
+The coordinator waived ARTEMIS for this isolated Flutter widget run.
+The mounted tab has no pull gesture, so the tests save Anytime via the keyed
+schedule control and require a new habits GET from the screen's refresh.
+They read each card's ID and pill together. Bounded frame pumps follow
+the Package B harness because checked cards keep animating.
+
+Denver probe with TZ unset returned `2026-12-15T06:21:53.8317545-07:00`,
+Windows `Mountain Standard Time` (America/Denver, MST). TEMP and TMP used
+the existing sibling `tmp` directory. From `app/flutter` the final run was
+
+```powershell
+flutter test --no-pub --reporter expanded test/habit_reconciliation_p1_p5_test.dart test/habit_reconciliation_p6_p9_test.dart
+```
+
+Exit 1, `00:09 +11 -28: Some tests failed.` All 39 cases ran.
+Local log at `C:\Users\tyson\agy-work\dad-habit-reconcile\amend-final.log`.
+Before refers to the reviewed 2-pass, 16-failure run. Counts below are cases.
+
+| Property | Before | After | Why |
+| --- | --- | --- | --- |
+| p1 | RED 2 | RED 6 | Existing replacement and recreate both fail. Habits shows refusal, Summary setHabitCompleted and direct log return false instead of recovering and logging once. |
+| p2 | RED 2 | RED 2 | Both time and color PATCH still return false on the stale ID. |
+| p3 | RED 2 | RED 6 | Only the seed GET and stale log occur on each surface. No recovery GET, failed recreate in p3a or replacement retry in p3b. p3a requires exactly one create and one total log. Habits already rolls back and shows “Could not update that habit. Our server did not accept the change.” Summary returns false. |
+| p4 | RED 2 | RED 2 | Zero recreate POSTs instead of one for both successful and refused recreation fixtures. |
+| p5 | GREEN 2 | GREEN 9 | Normal toggle logs once. Other-code 404 and 500 cause no retry or refetch through either surface, direct log or either PATCH. Package B refusal copy passes on both Habits failures. |
+| p6 | RED 3 | RED 8 | Direct creates skip verification GET, including well-formed success. For either POST body the sheet closes without inline failure on absent and malformed pulls. The empty-ID row is actionable in the malformed case. |
+| p7 | RED 2 | RED 1, GREEN 1 | The checked card already clears when the log disappears. Summary still omits known with a stale entry. Real undo passes because the shipped mirror deletes that entry, unlike the old direct-write fixture. One false log sticks through refresh. |
+| p8 | RED 1 | RED 1, GREEN 1 | The clean pull already works through the screen refresh. With an empty-ID duplicate ahead of server-100 on the first post-create pull, both cards appear. Tapping the first displayed title sends the empty ID and zero logs land. The clean control verifies one accepted new-ID write and completion after refresh in the same session. |
+| p9 | RED 2 | RED 2 | Summary renders water instead of walk despite the opposite card pills. After drift the tab contains only checked water, missing recreated server-100. Tests compare planned count and exact open IDs, then remove Water's log to expose its otherwise omitted ID. |
+
+The RED cases stop at their first failing assertions. Later success checks in
+those cases remain expectations for B2, including the second p9 pull.
