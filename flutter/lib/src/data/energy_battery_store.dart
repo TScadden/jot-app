@@ -526,7 +526,7 @@ class EnergyBatteryStore {
       storageKey,
       jsonEncode({
         'ownerEmail': _ownerEmail,
-        if (epoch != null) 'ownerEpoch': epoch,
+        'ownerEpoch': ?epoch,
         'persistedGeneration': nextGeneration,
         'days': _days.map((date, day) => MapEntry(date, day.toJson())),
         'live': _live.map((date, day) => MapEntry(date, day.toJson())),
@@ -737,8 +737,9 @@ class EnergyBatteryStore {
     final retained = _samples[date];
     final batch = _mergeSamples(date, samples);
     if (closed != null && batch.isEmpty && !samplesAreComplete) return false;
-    if (closed != null && closed.aggregateDerived && batch.isEmpty)
+    if (closed != null && closed.aggregateDerived && batch.isEmpty) {
       return false;
+    }
     if (closed != null &&
         !closed.aggregateDerived &&
         (closed._coverageMinutes > 0 || closed.euSpent > 0) &&
