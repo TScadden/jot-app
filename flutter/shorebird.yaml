@@ -6,21 +6,20 @@
 # identifies the app when requesting patches from Shorebird's servers.
 #
 # =====================================================================
-# PLACEHOLDER APP ID — NOT A REAL SHOREBIRD APP ID
+# REGISTERED APP — prod flavor only
 # =====================================================================
-# The all-zero UUID below is a PLACEHOLDER. The real app ID only exists
-# after Tyson creates the Shorebird account and the prod app (see
-# ~/workspace/build-shorebird/TYSON-ACCOUNT-STEP.md), at which point
-# Rusty runs `shorebird init` (prod flavor only) and replaces BOTH
-# values below with the real prod app ID that init writes.
+# The app_id below is the real Shorebird app "Tabs", registered
+# Dec 14, 2026 by `shorebird init` on this branch (see
+# ~/workspace/build-shorebird/PACKAGE.md for the registration record).
+# The LAB flavor is deliberately NOT registered: lab builds stay
+# unpatchable, which matches how lab is used.
 # Do NOT build a tester or store release from this file until the
-# placeholder has been replaced and the smoke test in PACKAGE.md has
-# passed.
-app_id: 00000000-0000-0000-0000-000000000000
+# smoke test in PACKAGE.md has passed.
+app_id: d41d30b6-3bb0-4569-b562-824ac8ff0b07
 flavors:
   # PROD flavor only. The lab flavor is deliberately NOT registered:
   # lab builds stay unpatchable, which matches how lab is used.
-  prod: 00000000-0000-0000-0000-000000000000
+  prod: d41d30b6-3bb0-4569-b562-824ac8ff0b07
 
 # Flutter pin (Tabs Fast Lane, Dec 14, 2026): store releases are built
 # with Shorebird's Flutter fork PINNED to the exact Flutter version
