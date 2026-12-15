@@ -42,3 +42,11 @@ Flutter exited with code 1. Six tests failed and three passed. All four B1a outc
 | h8 repeated capture preserves landed morning inputs | Unexpected PASS | The first finalized walk survived the stale repeat's live write. The identical morning score was present in the previous day's feature labels. The cold store served the 75% start, overnight-HR hold, 2 EU, and score 49 with three legs. |
 
 The B1b assertions were kept as run.
+
+## B2 rebase verification
+
+Rebased `crew/energy-battery-fix3` from `47198c575963d6ba17695ec0a92327614a8d1f89` onto `origin/main` at `bbfe9445e1d4e8d9ac17f2afd88ae8c210d7e04a`. The Home conflicts preserved main's Daily Score pending and provisional display alongside the battery stack. The capture conflict preserved main's today-only partial-score path and post-capture sync, with battery processing after the score-write phase.
+
+Ran the full isolation suite in Windows Mountain Standard Time with `TZ=America/Denver`, and with `TEMP` and `TMP` pointed at the repo's `tmp` directory. The first rebase run at `7a4822d68390d567842c4dd2f0c4c7477ab317fe` exited 1 with **6 RED / 3 PASS**. h1, h2, h3, h5, h6, and h7a failed. h4, h7b, and h8 passed.
+
+After folding the removal of the duplicated capture-sync call into the conflict resolution, ran the full isolation suite again at `d25b6c24cea6388b6813ab74fd2161ded9c42d37`. The same six tests failed and the same three passed, with exit 1. The isolation test file and the battery store both match the B1 head. The h1 fixture issue and the reason B2 stopped are recorded in [FIX3-B2-RECORD.md](FIX3-B2-RECORD.md).
