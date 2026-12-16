@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -354,6 +355,76 @@ void main() {
     expect(dirCalls, 0);
     expect(settingsWrites, 0);
     expect(sendCalls, 0);
+    reporter.dispose();
+  });
+
+  test('install_id_rotates_from_created_at_not_load (Vera F1)', () async {
+    // Id created 29 days before the process loads it; 2 days later it is
+    // 31 days old by created_at and must not appear in a new report.
+    var clock = DateTime.utc(2026, 12, 13, 12, 0, 0);
+    const oldId = '11111111-1111-4111-8111-111111111111';
+    final supportDir = Directory('${tempDir.path}/${InstallIdStore.subDirName}')
+      ..createSync(recursive: true);
+    File('${supportDir.path}/${InstallIdStore.fileName}').writeAsStringSync(
+      jsonEncode(<String, String>{
+        'id': oldId,
+        'created_at':
+            clock.subtract(const Duration(days: 29)).toIso8601String(),
+      }),
+    );
+
+    final seenIds = <String>[];
+    final reporter = SupportReporter.forTesting(
+      queue: ReportQueue(directoryProvider: () async => tempDir, now: () => clock),
+      installIdStore: InstallIdStore(
+        directoryProvider: () async => tempDir,
+        now: () => clock,
+        excludeFromBackup: (_) async {},
+      ),
+      sender: ReportSender(
+        clientFactory: () => MockClient((_) async => http.Response('', 201)),
+        now: () => clock,
+      ),
+      settingsStore: settingsStore,
+      now: () => clock,
+      builder: ({
+        required input,
+        required context,
+        required ref,
+        required breadcrumbs,
+      }) {
+        seenIds.add(context.installId);
+        return ReportBuilder.build(
+          input: input,
+          context: context,
+          ref: ref,
+          breadcrumbs: breadcrumbs,
+        );
+      },
+      appVersionLoader: () async => (version: '1.0.0', buildNumber: '100270'),
+      deviceInfoLoader: () async => (
+        platform: ReportPlatform.android,
+        osVersion: '14',
+        deviceModel: 'Pixel 7',
+      ),
+      connectivityLoader: () async => Transport.wifi,
+      connectivityStream: () => const Stream<Transport>.empty(),
+    );
+    await reporter.init();
+
+    reporter.captureFailure(sampleFailure(failedAt: clock)); // day 29
+    await reporter.flushPendingWorkForTest();
+    expect(seenIds.last, oldId);
+
+    clock = clock.add(const Duration(days: 2)); // day 31 by created_at
+    reporter.captureFailure(sampleFailure(failedAt: clock));
+    await reporter.flushPendingWorkForTest();
+    expect(seenIds.last, isNot(oldId));
+    expect(
+      RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
+          .hasMatch(seenIds.last),
+      isTrue,
+    );
     reporter.dispose();
   });
 }
