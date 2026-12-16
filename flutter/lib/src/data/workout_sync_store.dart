@@ -24,6 +24,8 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:tabs_lab/src/data/health_connect_service.dart'
+    show WorkoutSession;
 
 /// A link record's lifecycle state. All three states mean "never
 /// create an entry for this session again."
@@ -99,6 +101,142 @@ class WorkoutLink {
           .where((o) => o.name == originName)
           .firstOrNull,
       hcId: hcIdRaw is String && hcIdRaw.isNotEmpty ? hcIdRaw : null,
+    );
+  }
+}
+
+/// Persisted session-level summary alongside a live [WorkoutLink]
+/// (Runs Auto): preserves the synced session's exercise type,
+/// window, enrichment metrics, and entry link metadata so features
+/// can read session-level metrics without re-querying Health
+/// Connect. Follows the same privacy and tombstone-strip posture as
+/// [WorkoutLink]: tombstoned links never expose or persist a
+/// summary.
+class WorkoutSessionSummary {
+  final int exerciseType;
+  final int startMs;
+  final int endMs;
+  final String? title;
+  final int? kcalActive;
+  final int? kcalTotal;
+  final int? hrAvg;
+  final int? hrMax;
+  final String entryId;
+  final WorkoutLinkOrigin origin;
+
+  const WorkoutSessionSummary({
+    required this.exerciseType,
+    required this.startMs,
+    required this.endMs,
+    this.title,
+    this.kcalActive,
+    this.kcalTotal,
+    this.hrAvg,
+    this.hrMax,
+    required this.entryId,
+    required this.origin,
+  });
+
+  static int? _positiveInt(int? value) =>
+      value != null && value > 0 ? value : null;
+
+  static int? _parsePositiveInt(dynamic raw) {
+    if (raw is! num) return null;
+    final value = raw.toInt();
+    return value > 0 ? value : null;
+  }
+
+  static String? _cleanTitle(String? raw) {
+    final trimmed = raw?.trim();
+    return trimmed != null && trimmed.isNotEmpty ? trimmed : null;
+  }
+
+  /// Builds a summary from a [WorkoutSession], normalizing the
+  /// title (trimmed, empty → null) and applying the biometric zero
+  /// rule (enrichment values <= 0 → null, mirroring
+  /// [WorkoutSession.tryParse]).
+  factory WorkoutSessionSummary.fromSession(
+    WorkoutSession session, {
+    required String entryId,
+    required WorkoutLinkOrigin origin,
+  }) =>
+      WorkoutSessionSummary(
+        exerciseType: session.exerciseType,
+        startMs: session.startMs,
+        endMs: session.endMs,
+        title: _cleanTitle(session.title),
+        kcalActive: _positiveInt(session.kcalActive),
+        kcalTotal: _positiveInt(session.kcalTotal),
+        hrAvg: _positiveInt(session.hrAvg),
+        hrMax: _positiveInt(session.hrMax),
+        entryId: entryId,
+        origin: origin,
+      );
+
+  /// Returns a copy keeping [exerciseType], [startMs], [endMs],
+  /// [entryId], and [origin] from this summary while refreshing
+  /// title and enrichment metrics from [session] under the same
+  /// zero rule as [fromSession].
+  WorkoutSessionSummary withSessionEnrichment(WorkoutSession session) =>
+      WorkoutSessionSummary(
+        exerciseType: exerciseType,
+        startMs: startMs,
+        endMs: endMs,
+        title: _cleanTitle(session.title),
+        kcalActive: _positiveInt(session.kcalActive),
+        kcalTotal: _positiveInt(session.kcalTotal),
+        hrAvg: _positiveInt(session.hrAvg),
+        hrMax: _positiveInt(session.hrMax),
+        entryId: entryId,
+        origin: origin,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'exerciseType': exerciseType,
+        'startMs': startMs,
+        'endMs': endMs,
+        if (title != null) 'title': title,
+        if (kcalActive != null) 'kcalActive': kcalActive,
+        if (kcalTotal != null) 'kcalTotal': kcalTotal,
+        if (hrAvg != null) 'hrAvg': hrAvg,
+        if (hrMax != null) 'hrMax': hrMax,
+        'entryId': entryId,
+        'origin': origin.name,
+      };
+
+  /// Lenient parse: returns null unless [raw] is a Map with
+  /// numeric exerciseType/startMs/endMs and a non-empty String (or
+  /// legacy numeric) entryId.
+  static WorkoutSessionSummary? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final exerciseTypeRaw = raw['exerciseType'];
+    final startMsRaw = raw['startMs'];
+    final endMsRaw = raw['endMs'];
+    if (exerciseTypeRaw is! num || startMsRaw is! num || endMsRaw is! num) {
+      return null;
+    }
+    final entryIdRaw = raw['entryId'];
+    final entryId = entryIdRaw is num
+        ? '${entryIdRaw.toInt()}'
+        : (entryIdRaw is String && entryIdRaw.isNotEmpty ? entryIdRaw : null);
+    if (entryId == null) return null;
+    final originName = '${raw['origin'] ?? ''}';
+    final origin = WorkoutLinkOrigin.values
+            .where((o) => o.name == originName)
+            .firstOrNull ??
+        WorkoutLinkOrigin.synced;
+    final titleRaw = raw['title'];
+    return WorkoutSessionSummary(
+      exerciseType: exerciseTypeRaw.toInt(),
+      startMs: startMsRaw.toInt(),
+      endMs: endMsRaw.toInt(),
+      title: titleRaw is String && titleRaw.isNotEmpty ? titleRaw : null,
+      kcalActive: _parsePositiveInt(raw['kcalActive']),
+      kcalTotal: _parsePositiveInt(raw['kcalTotal']),
+      hrAvg: _parsePositiveInt(raw['hrAvg']),
+      hrMax: _parsePositiveInt(raw['hrMax']),
+      entryId: entryId,
+      origin: origin,
     );
   }
 }
@@ -242,6 +380,7 @@ class WorkoutSyncStore {
 
   void _resetMemory() {
     _links.clear();
+    _summaries.clear();
     _reverse.clear();
     _ownerEmail = null;
     _lastSyncMs = null;
@@ -251,6 +390,10 @@ class WorkoutSyncStore {
   }
 
   final Map<String, WorkoutLink> _links = {};
+
+  /// Session summaries keyed by dedup key. Exposed and persisted
+  /// only for keys whose link in [_links] is live (not tombstoned).
+  final Map<String, WorkoutSessionSummary> _summaries = {};
 
   /// In-memory reverse index entryId → session key, rebuilt on
   /// load and maintained on every mutation. The History delete
@@ -284,12 +427,34 @@ class WorkoutSyncStore {
   /// this state would re-stamp `ownerEmail: null` over the blob
   /// and the next account-bound warm would drop it as foreign.
   bool get warmLoadedUnownedData =>
-      _warmLoadedUnownedData && _ownerEmail == null && _links.isNotEmpty;
+      _warmLoadedUnownedData &&
+      _ownerEmail == null &&
+      (_links.isNotEmpty || _summaries.isNotEmpty);
 
   /// All links, keyed by dedup key (unmodifiable).
   Map<String, WorkoutLink> get links => Map.unmodifiable(_links);
 
   WorkoutLink? linkForKey(String key) => _links[key];
+
+  bool _hasLiveLink(String key) {
+    final link = _links[key];
+    return link != null && !link.isTombstoned;
+  }
+
+  /// Live-filtered session summaries, keyed by dedup key
+  /// (unmodifiable). Entries whose link is missing or tombstoned
+  /// are excluded.
+  Map<String, WorkoutSessionSummary> get summaries => Map.unmodifiable({
+        for (final e in _summaries.entries)
+          if (_hasLiveLink(e.key)) e.key: e.value,
+      });
+
+  /// Live-filtered summary lookup for [key] (null when the link is
+  /// missing or tombstoned).
+  WorkoutSessionSummary? summaryForKey(String key) {
+    if (!_hasLiveLink(key)) return null;
+    return _summaries[key];
+  }
 
   /// The link for an entry id (reverse lookup — the delete
   /// hook's entry point), or null when the entry is not linked.
@@ -385,7 +550,9 @@ class WorkoutSyncStore {
     }
     final blobOwner = _normalizeEmail(map['ownerEmail']?.toString());
     final linksRaw = map['links'];
-    final hasData = linksRaw is Map && linksRaw.isNotEmpty;
+    final summariesRaw = map['summaries'];
+    final hasData = (linksRaw is Map && linksRaw.isNotEmpty) ||
+        (summariesRaw is Map && summariesRaw.isNotEmpty);
     if (expected != null &&
         blobOwner != expected &&
         (blobOwner != null || hasData)) {
@@ -410,12 +577,20 @@ class WorkoutSyncStore {
         if (entryId != null) _reverse[entryId] = key;
       }
     }
+    if (summariesRaw is Map) {
+      for (final entry in summariesRaw.entries) {
+        final summary = WorkoutSessionSummary.fromJson(entry.value);
+        if (summary == null) continue;
+        _summaries[entry.key.toString()] = summary;
+      }
+    }
     final ls = map['lastSyncMs'];
     if (ls is num) _lastSyncMs = ls.toInt();
     _lastRun = WorkoutSyncRunRecord.fromJson(map['lastRun']);
     _ownerEmail = blobOwner;
     if (expected != null) _ownerEmail = expected;
-    _warmLoadedUnownedData = _links.isNotEmpty && _ownerEmail == null;
+    _warmLoadedUnownedData =
+        (_links.isNotEmpty || _summaries.isNotEmpty) && _ownerEmail == null;
     _warmed = true;
   }
 
@@ -433,7 +608,7 @@ class WorkoutSyncStore {
     final expected = _normalizeEmail(email);
     if (expected == null) return false;
     await _ensureWarmed();
-    final hasData = _links.isNotEmpty;
+    final hasData = _links.isNotEmpty || _summaries.isNotEmpty;
     if (_ownerEmail == expected) return false;
     if (_ownerEmail == null && !hasData) {
       _ownerEmail = expected;
@@ -464,6 +639,10 @@ class WorkoutSyncStore {
   Future<void> persist() async {
     if (!_warmed) return;
     try {
+      final liveSummaries = <String, dynamic>{
+        for (final e in _summaries.entries)
+          if (_hasLiveLink(e.key)) e.key: e.value.toJson(),
+      };
       await _write(
         storageKey,
         jsonEncode({
@@ -473,6 +652,7 @@ class WorkoutSyncStore {
           'links': {
             for (final e in _links.entries) e.key: e.value.toJson(),
           },
+          if (liveSummaries.isNotEmpty) 'summaries': liveSummaries,
         }),
       );
     } catch (_) {
@@ -538,6 +718,26 @@ class WorkoutSyncStore {
     _links[key] = prior;
     final entryId = prior.entryId;
     if (entryId != null) _reverse[entryId] = key;
+    await persist();
+  }
+
+  /// Records (or replaces) the session summary for [key] and
+  /// persists. Never throws.
+  Future<void> recordSummary(String key, WorkoutSessionSummary summary) async {
+    await _ensureWarmed();
+    _summaries[key] = summary;
+    await persist();
+  }
+
+  /// Refreshes title and enrichment metrics on an existing summary
+  /// for [key] from [session] and persists; no-op when absent.
+  /// Never throws.
+  Future<void> updateSummaryFromSession(
+      String key, WorkoutSession session) async {
+    await _ensureWarmed();
+    final existing = _summaries[key];
+    if (existing == null) return;
+    _summaries[key] = existing.withSessionEnrichment(session);
     await persist();
   }
 
