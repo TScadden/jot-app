@@ -757,6 +757,34 @@ void main() {
       }
     });
   });
+
+  // Vera B1 (Dec 16, 2026): the collector's default score read
+  // must drop a legacy 1-leg row; a >= 2-leg row is unchanged.
+  test('B1 default score read omits a legacy 1-leg row', () async {
+    final disk = <String, String>{};
+    final store = HealthHistoryStore.testInstance();
+    store.debugSetStore(
+      read: (k) async => disk[k],
+      write: (k, v) async => disk[k] = v,
+      delete: (k) async => disk.remove(k),
+    );
+    await store.mergeRefresh(const [
+      DailyBiometrics(date: '2026-11-10', restingHrBpm: 72),
+      DailyBiometrics(date: '2026-11-11', sleepMinutes: 430),
+    ]);
+    await store.persistScore('2026-11-10',
+        dailyScore: 55, scoreRestingHr: 55);
+    await store.persistScore('2026-11-11',
+        dailyScore: 80, scoreSleep: 78, scoreHrv: 82);
+
+    final snap = await _collect(
+      _Backend(),
+      store: store,
+      useDefaultScoreLoader: true,
+    );
+    expect(snap.dailyScoreSeries, [('2026-11-11', 80)]);
+    expect(snap.sectionMetadata['dailyScore']!.recordCount, 1);
+  });
 }
 
 /// Spike backfill capture behaviour (P4, capture layer).

@@ -723,4 +723,40 @@ void main() {
       expect(sent?.method, 'putToday');
     });
   });
+
+  // Vera B1 (Dec 16, 2026): a legacy 1-leg row (old provisional
+  // path) must ship as unscored — never the Dec 13 watch-face 0.
+  test('B1 a legacy 1-leg row ships no score and no stamp', () {
+    final payload = buildWearTodayPayload(
+      scoreRow: const DailyBiometrics(
+        date: today,
+        restingHrBpm: 72,
+        dailyScore: 0,
+        scoreRestingHr: 0,
+      ),
+      scoreMeta: meta,
+      coverageMarks: pullMarks,
+      dayDetail: null,
+      now: now.toUtc(),
+    );
+    expect(payload.score, isNull);
+    expect(payload.scoreComputedAtMs, isNull);
+  });
+
+  test('B1 a 2-leg row still ships its score and stamp', () {
+    final payload = buildWearTodayPayload(
+      scoreRow: const DailyBiometrics(
+        date: today,
+        dailyScore: 74,
+        scoreSleep: 70,
+        scoreRestingHr: 78,
+      ),
+      scoreMeta: meta,
+      coverageMarks: pullMarks,
+      dayDetail: null,
+      now: now.toUtc(),
+    );
+    expect(payload.score, 74);
+    expect(payload.scoreComputedAtMs, meta.computedAt);
+  });
 }
