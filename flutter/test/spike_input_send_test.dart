@@ -466,7 +466,16 @@ void main() {
         if (later.post != null) await later.post;
         final todayRows = rows.where((row) => row['date'] == _day).toList();
         expect(todayRows, isNotEmpty);
-        expect(todayRows.map((row) => row['spikeCount']), contains(2));
+        // Both fields must ride the same later-tick row, not split across rows.
+        expect(
+          todayRows,
+          contains(
+            allOf(
+              containsPair('spikeCount', 2),
+              containsPair('spikeHighMs', [_at(0), _at(20)]),
+            ),
+          ),
+        );
       },
     );
 
@@ -549,7 +558,9 @@ void main() {
         expect(hc.reads, [_day]);
         expect(rows.single['date'], _day);
         expect(rows.single['spikeHighMs'], [_at(0), _at(20)]);
-        expect(rows.single['spikeCount'], 1);
+        // The fresh read holds 2 spikes; the re-post carries today's current
+        // count, not the stale 1 saved at firstOpen.
+        expect(rows.single['spikeCount'], 2);
       },
     );
   });

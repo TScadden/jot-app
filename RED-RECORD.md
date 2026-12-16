@@ -28,3 +28,28 @@ flutter test --no-pub --reporter expanded --plain-name 'Spikes posting regressio
 The whole `spike_input_send_test.dart` file also ran in Denver, with 18 passed and the same 3 failures.
 
 t1 demonstrates the dependence on the posting instance's pending ledger. t2 uses the periodic capture-and-send entry point with `skipCapture: true`. t4 exercises AppFlow's capture-then-light-send sequence with fresh harness instances. Both later triggers run on base and can send input-only rows while the current count remains local. The fixtures use clean heart-rate reads, so production read classification remains open.
+
+## Amendment: supervisor PAUSE response
+
+This amendment answers the S1 supervisor PAUSE on `crew/spikes-s1-review` @ `853786a02f9228bb3d3daef8a7490af79120cc89`. It changes tests only; production sources still match `bbfe9445e1d4e8d9ac17f2afd88ae8c210d7e04a`. It builds on B1 head `ac2240bd80765d22eeac401c4aa27255f0a68db1`.
+
+### Changes
+
+- **t2 Cadence (Fix 2):** The old check, `contains(2)` over the later tick's `spikeCount` values, is gone. Now one later-tick row for `_day` must carry both `spikeCount == 2` and `spikeHighMs == [_at(0), _at(20)]`, checked with `contains(allOf(containsPair(...), containsPair(...)))`. A B2 that split the two fields across separate rows would now fail.
+- **t4 Light send (Fix 1, option A):** The test now expects `spikeCount` of `2` instead of the stale `1`. The reopen fixture stays at `[_s(0, 110), _s(20, 107)]`. This is the first option the supervisor offered: t4 asserts the fresh read's current count. **Why:** Requirement B says re-posts carry the day's current computed values. With this option a correct B2 makes `spikeCount` and `spikeHighMs` agree by construction, and the test stays one case. t4 was never meant to check that a 1-spike day is preserved, so the second option (a 1-spike fixture plus a separate case) would add a case with no requirement behind it.
+
+### Post-amendment Denver run
+
+Fresh clone in `C:\Users\tyson\claude-work\spikes-b1-amend\app`, with `TEMP` and `TMP` set to `C:\Users\tyson\claude-work\spikes-b1-amend\tmp`. `TZ` was unset and Windows reported `Mountain Standard Time`. Both commands ran from `flutter/` after `flutter pub get`.
+
+- Regression group (`--plain-name 'Spikes posting regression'`): **1 passed, 3 failed**, exit code `1`.
+- Whole file (`test/spike_input_send_test.dart`): **18 passed, 3 failed**, exit code `1`. These are the same tallies as before the amendment.
+
+| Case | Result | Failure at the post seam |
+| --- | --- | --- |
+| t1 Fields | RED (unchanged) | L426: `Expected: [1797231660000, 1797231720000, 1797232800000]`, `Actual: <null>`. `spikeHighMs` is omitted. |
+| t2 Cadence | RED | L470: `Actual: [{'date': '2026-11-20', 'spikeHighMs': [1795190400000, 1795191600000]}]`. The later-tick row carries the updated `spikeHighMs` but omits `spikeCount`, which is the original production defect. |
+| t3 Absence | PASS (unchanged) | Spike fields are absent where they should be. |
+| t4 Light send | RED | L563: `Expected: <2>`, `Actual: <null>`. The light-send row omits `spikeCount`, which is the original production defect. Its `spikeHighMs` assertion on the line before passes. |
+
+Both amended cases still fail because a production row leaves out a field. Neither fails because of an artifact in the assertions themselves.
