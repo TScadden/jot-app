@@ -1583,8 +1583,8 @@ class LocalReminderNotificationService implements ReminderNotificationService {
     try {
       tzdata.initializeTimeZones();
       try {
-        final name = await FlutterTimezone.getLocalTimezone();
-        tz.setLocalLocation(tz.getLocation(name));
+        final timezone = await FlutterTimezone.getLocalTimezone();
+        tz.setLocalLocation(tz.getLocation(timezone.identifier));
         _zoneReady = true;
       } catch (_) {
         _zoneReady = false;

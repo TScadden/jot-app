@@ -570,7 +570,9 @@ void main() {
       });
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(timezoneChannel, (call) async {
-        if (call.method == 'getLocalTimezone') return 'America/Denver';
+        if (call.method == 'getLocalTimezone') {
+          return <String, Object?>{'identifier': 'America/Denver'};
+        }
         return null;
       });
     });
@@ -609,6 +611,7 @@ void main() {
       expect(zonedScheduleCalls, hasLength(1));
       final args =
           zonedScheduleCalls.single.arguments as Map<dynamic, dynamic>;
+      expect(args['timeZoneName'], 'America/Denver');
       // Title/content arguments: Juno's ruled HTML headline and
       // collapsed body; the distinct tap payload.
       expect(args['id'], id);
