@@ -230,6 +230,21 @@ class HeartDaySeriesStore {
     }
   }
 
+  /// Uploads require the owner stamp on the day file itself.
+  Future<HeartDaySeries?> readSavedDayForSync(
+    String dateStr,
+    String? owner,
+  ) async {
+    if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(dateStr)) return null;
+    try {
+      final raw = await _readDayFile(dateStr);
+      if (raw == null || _fileOwner(raw) != owner) return null;
+      return _parseDay(raw, dateStr);
+    } catch (_) {
+      return null;
+    }
+  }
+
   String? _fileOwner(String raw) {
     try {
       final map = jsonDecode(raw);

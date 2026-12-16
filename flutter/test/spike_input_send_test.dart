@@ -280,13 +280,14 @@ void main() {
         value: v, windowsTotal: 12, windowsLanded: 12, windowsMissing: 0);
 
     test('fully landed today read → ONE single-day row: date + '
-        'spikeHighMs only (no count/stores re-sent)', () async {
+        'both Spikes fields', () async {
       final t = build(clean([_s(0, 110), _s(3, 101), _s(3, 101), _s(4, 80)]));
       expect(await t.sync.sendTodaySpikeInput(), isTrue);
       expect(t.hc.reads, [_day]);
       expect(t.posted, [
         {
           'date': _day,
+          'spikeCount': 1,
           'spikeHighMs': [_at(0), _at(3), _at(3)],
         },
       ]);
