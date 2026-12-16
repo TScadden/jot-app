@@ -1224,6 +1224,8 @@ class _AppFlowState extends State<AppFlow>
       // seeds from them (Vera COLDOPEN/VITALS NO SIGNs).
       unawaited(HeartDataCache.instance.clearIfOwnerMismatch(email));
       unawaited(HealthHistoryStore.instance.clearIfOwnerMismatch(email));
+      unawaited(
+          KnowledgeExtractionStore.instance.clearIfOwnerMismatch(email));
       // VC 100134 — verification gate, AFTER the owner claims and
       // BEFORE the onboarding gate is consulted for routing: an
       // explicitly-unverified stored session restores INTO the
@@ -1704,12 +1706,16 @@ class _AppFlowState extends State<AppFlow>
     // reset performed moments ago would be silently undone, and a
     // cached false could drop the next account into onboarding).
     _tabsBackend.invalidateSyncPull();
+    final knowledgeStore = KnowledgeExtractionStore.instance;
+    final knowledgeGeneration = knowledgeStore.generation;
+    var documents = const <KnowledgeDocumentMeta>[];
     var serverReset = false;
     try {
       final body = await _tabsBackend.fetchSyncPull();
       final profile = body?['profile'];
       serverReset =
           profile is Map && profile['onboardingComplete'] == false;
+      if (body != null) documents = KnowledgeDocumentMeta.listFromPull(body);
     } catch (_) {
       serverReset = false;
     }
@@ -1728,6 +1734,13 @@ class _AppFlowState extends State<AppFlow>
       return;
     }
     if (!mounted || _stage != _FlowStage.resolving) return;
+    if (documents.isNotEmpty &&
+        knowledgeGeneration == knowledgeStore.generation) {
+      unawaited(KnowledgeDocumentService(
+        backend: _tabsBackend,
+        store: knowledgeStore,
+      ).restorePending(email, documents));
+    }
     if (serverReset) {
       // Chained behind the login claim (Vera race (c)): the stamp
       // writes onboarding flags the wipe deletes — they must land
