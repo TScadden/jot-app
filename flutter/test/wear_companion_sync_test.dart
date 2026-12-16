@@ -59,6 +59,8 @@ void main() {
         scoreRow: const DailyBiometrics(
           date: today,
           dailyScore: 86,
+          scoreSleep: 80,
+          scoreHrv: 92,
           spikeCount: 9,
         ),
         scoreMeta: meta,
@@ -190,7 +192,12 @@ void main() {
 
     test('a score computed after the day\'s pull is carried', () {
       final payload = buildWearTodayPayload(
-        scoreRow: const DailyBiometrics(date: today, dailyScore: 86),
+        scoreRow: const DailyBiometrics(
+          date: today,
+          dailyScore: 86,
+          scoreSleep: 80,
+          scoreHrv: 92,
+        ),
         scoreMeta: meta,
         dayDetail: null,
         now: now,
@@ -209,6 +216,7 @@ void main() {
           date: today,
           dailyScore: 86,
           scoreSleep: 80,
+          scoreHrv: 92,
         ),
         scoreMeta: meta,
         dayDetail: null,

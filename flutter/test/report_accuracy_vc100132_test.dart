@@ -343,9 +343,12 @@ void main() {
         DailyBiometrics(date: '2026-11-11', sleepMinutes: 430),
         DailyBiometrics(date: '2026-11-12', sleepMinutes: 440),
       ]);
-      await store.persistScore('2026-11-10', dailyScore: 70);
-      await store.persistScore('2026-11-11', dailyScore: 80);
-      await store.persistScore('2026-11-12', dailyScore: 90);
+      await store.persistScore('2026-11-10',
+          dailyScore: 70, scoreSleep: 70, scoreHrv: 70);
+      await store.persistScore('2026-11-11',
+          dailyScore: 80, scoreSleep: 80, scoreHrv: 80);
+      await store.persistScore('2026-11-12',
+          dailyScore: 90, scoreSleep: 90, scoreHrv: 90);
 
       final snap = await _collect(
         _Backend(),
