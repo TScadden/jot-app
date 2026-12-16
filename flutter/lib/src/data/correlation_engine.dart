@@ -859,6 +859,10 @@ List<String> parseCorrelationChips(String chips) {
 
 /// The sleep map for F1: date -> sleepMinutes, including ONLY
 /// non-null, > 0 values (the zero rule).
+/// A day's Daily Score, or null for a legacy < 2-leg row (unscored).
+int? _countedScore(DailyBiometrics? row) =>
+    row?.hasMinimumScore == true ? row!.dailyScore : null;
+
 Map<String, int> buildSleepMap(Map<String, DailyBiometrics> biometrics) {
   final out = <String, int>{};
   for (final e in biometrics.entries) {
@@ -1528,8 +1532,8 @@ List<_Job> _buildJobs(CorrelationInputs inputs, _Derived d, int computedAtMs) {
         final primary = _scoreGroups(
           labelA: labelA,
           labelB: labelB,
-          valuesA: outcome(nightsA, (r) => r.dailyScore),
-          valuesB: outcome(nightsB, (r) => r.dailyScore),
+          valuesA: outcome(nightsA, _countedScore),
+          valuesB: outcome(nightsB, _countedScore),
         );
         InsightComponentOutcome component(
           String outcomeId,
@@ -1643,7 +1647,7 @@ List<_Job> _buildJobs(CorrelationInputs inputs, _Derived d, int computedAtMs) {
             final values = <double>[];
             for (final day in days) {
               final score =
-                  inputs.biometrics[addDaysToDayKey(day, 1)]?.dailyScore;
+                  _countedScore(inputs.biometrics[addDaysToDayKey(day, 1)]);
               if (score != null) values.add(score.toDouble());
             }
             return values;
@@ -1717,7 +1721,7 @@ List<_Job> _buildJobs(CorrelationInputs inputs, _Derived d, int computedAtMs) {
         final valuesB = <double>[];
         final days = inputs.biometrics.keys.where(d.inWindow).toList()..sort();
         for (final day in days) {
-          final score = inputs.biometrics[day]?.dailyScore;
+          final score = _countedScore(inputs.biometrics[day]);
           if (score == null) continue;
           if (d.flareDays.contains(day)) {
             daysA.add(day);
@@ -1783,7 +1787,7 @@ List<_Job> _buildJobs(CorrelationInputs inputs, _Derived d, int computedAtMs) {
           // A 3 is evidence for neither pole; a day with no
           // check-in is absent. Both are excluded structurally.
           if (value != 1 && value != 2 && value != 4 && value != 5) continue;
-          final score = inputs.biometrics[day]?.dailyScore;
+          final score = _countedScore(inputs.biometrics[day]);
           if (score == null) continue;
           (value <= 2 ? valuesA : valuesB).add(score.toDouble());
         }
