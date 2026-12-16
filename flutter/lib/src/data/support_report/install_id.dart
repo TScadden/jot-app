@@ -58,6 +58,9 @@ class InstallIdStore {
   String? _cachedId;
   DateTime? _cachedCreatedAt;
 
+  /// `created_at` of the id last returned by [getOrCreate] (null after sign-out).
+  DateTime? get cachedCreatedAt => _cachedCreatedAt;
+
   Future<T> _withLock<T>(Future<T> Function() action) async {
     while (_lockBusy) {
       final waiter = Completer<void>();

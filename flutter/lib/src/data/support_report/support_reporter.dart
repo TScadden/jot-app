@@ -260,7 +260,7 @@ class SupportReporter {
   String? _osVersion;
   String? _deviceModel;
   String? _cachedInstallId;
-  DateTime? _cachedInstallIdLoadedAt;
+  DateTime? _cachedInstallIdCreatedAt;
   Transport _transport = Transport.unknown;
   DateTime? _lastHttpResponseAt;
 
@@ -323,7 +323,7 @@ class SupportReporter {
   Future<void> _loadInstallIdSafe() async {
     try {
       _cachedInstallId = await _installIdStore.getOrCreate();
-      _cachedInstallIdLoadedAt = _now().toUtc();
+      _cachedInstallIdCreatedAt = _installIdStore.cachedCreatedAt;
     } catch (_) {
       // Fallback ephemeral UUIDv4 will be used if needed.
     }
@@ -782,7 +782,7 @@ class SupportReporter {
       _sender.abortInFlight();
       _breadcrumbs.clear();
       _cachedInstallId = null;
-      _cachedInstallIdLoadedAt = null;
+      _cachedInstallIdCreatedAt = null;
       _lastReportRef = null;
       _outboxDedupe.clear();
       _publishSettings();
@@ -812,13 +812,13 @@ class SupportReporter {
   }) {
     final nowUtc = _now().toUtc();
 
-    // Rotate cached install id if >= 30 days since load.
+    // Rotate if the id is >= 30 days old by created_at (J-C 10), checked every build.
     if (_cachedInstallId == null ||
-        (_cachedInstallIdLoadedAt != null &&
-            nowUtc.difference(_cachedInstallIdLoadedAt!) >=
+        (_cachedInstallIdCreatedAt != null &&
+            nowUtc.difference(_cachedInstallIdCreatedAt!) >=
                 InstallIdStore.rotationInterval)) {
       _cachedInstallId = generateUuidV4();
-      _cachedInstallIdLoadedAt = nowUtc;
+      _cachedInstallIdCreatedAt = nowUtc;
       if (_bootstrapped) {
         _trackAsync(_loadInstallIdSafe());
       }
