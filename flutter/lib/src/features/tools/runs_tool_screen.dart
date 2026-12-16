@@ -364,7 +364,12 @@ class _RunsToolScreenState extends State<RunsToolScreen> {
                         itemBuilder: (context, i) => switch (_rows[i]) {
                           FileRunsRow(:final record) =>
                             _RunRow(record: record, onTap: _openDetail),
-                          AutoRunsRow(:final summary) => _AutoRunRow(
+                          AutoRunsRow(
+                            :final format,
+                            :final dedupKey,
+                            :final summary,
+                          ) => _AutoRunRow(
+                              key: ValueKey((format, dedupKey)),
                               summary: summary,
                               onTap: _openAutoDetail,
                             ),
@@ -457,7 +462,7 @@ class _AutoRunRow extends StatelessWidget {
   final WorkoutSessionSummary summary;
   final void Function(WorkoutSessionSummary summary) onTap;
 
-  const _AutoRunRow({required this.summary, required this.onTap});
+  const _AutoRunRow({super.key, required this.summary, required this.onTap});
 
   @override
   Widget build(BuildContext context) {

@@ -165,6 +165,50 @@ void main() {
     expect(find.text('File import'), findsOneWidget);
   });
 
+  testWidgets('the Runs screen keys auto-merged rows by format and workout',
+      (tester) async {
+    const dedupKey = 'hc:run-marker';
+    final runStore = await _makeRunStore({});
+    final syncStore = await _makeSyncStore({});
+    await runStore.addRun(_sampleFileRun());
+    await syncStore.recordLink(
+      key: dedupKey,
+      entryId: 'e-run-marker',
+      state: WorkoutLinkState.linked,
+      origin: WorkoutLinkOrigin.synced,
+      hcId: 'run-marker',
+    );
+    await syncStore.recordSummary(
+      dedupKey,
+      WorkoutSessionSummary(
+        exerciseType: 56,
+        startMs: _startMs + 3 * 60 * _min,
+        endMs: _startMs + 3 * 60 * _min + 30 * _min,
+        entryId: 'e-run-marker',
+        origin: WorkoutLinkOrigin.synced,
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RunsToolScreen(
+          store: runStore,
+          syncStore: syncStore,
+          exerciseGrantedProbe: () async => true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final markedRow = find.byKey(const ValueKey(('runs_auto_v1', dedupKey)));
+    expect(markedRow, findsOneWidget);
+    expect(
+      find.descendant(of: markedRow, matching: find.text('Health Connect')),
+      findsOneWidget,
+    );
+    expect(find.text('File import'), findsOneWidget);
+  });
+
   testWidgets('w3: tapping enriched auto row opens RunAutoDetailScreen with '
       'truthful labels; unenriched omits Avg HR', (tester) async {
     // Case 1: enriched type-56 summary

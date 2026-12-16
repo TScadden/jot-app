@@ -41,6 +41,7 @@ class FileRunsRow extends RunsListRow {
 /// A Health Connect auto-surfaced row backed by [WorkoutSessionSummary] and
 /// its live [WorkoutLink].
 class AutoRunsRow extends RunsListRow {
+  final String format = kRunsAutoMarker;
   final String dedupKey;
   final WorkoutSessionSummary summary;
   final WorkoutLink link;
