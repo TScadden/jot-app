@@ -1,0 +1,29 @@
+{
+  "_note": "Fixture copy of jot-server src/shared/vocab.json, built from the P3 brief's table (design 5.2 + 1.4). Re-pin against the merged server vocab.json at batch integration.",
+  "server_codes": {
+    "ENTRY_ID_INVALID": 400,
+    "CATEGORY_REF_INVALID": 400,
+    "ENTRY_TEXT_TOO_LONG": 400,
+    "PAYLOAD_INVALID": 400,
+    "HABIT_NOT_FOUND": 404,
+    "AUTH_TOKEN_INVALID": 401,
+    "AUTH_FORBIDDEN": 403,
+    "RATE_LIMITED": 429,
+    "INTERNAL": 500,
+    "DIAG_SCHEMA_INVALID": 400
+  },
+  "operation": ["habit.checkin", "habit.uncheck", "summary.complete", "medication.log", "entry.sync", "user.report"],
+  "error_code": ["NET_TIMEOUT", "NET_NO_RESPONSE", "AUTH_NO_SESSION", "AUTH_EXPIRED", "AUTH_REFRESH_FAILED", "HTTP_REFUSED", "HTTP_SERVER_ERROR", "WRITE_PARTIAL", "CLIENT_PRE_DISPATCH", "UNEXPECTED_THROW", "USER_REPORT"],
+  "error_class": ["TimeoutException", "SocketException", "HandshakeException", "ClientException", "HttpException", "FormatException", "PlatformException", "StateError", "none", "other"],
+  "failure_kind": ["no_response", "timeout", "http_error", "auth_rejected", "local_validation", "sync_revert", "user_initiated"],
+  "crumb": ["screen.home", "screen.habits", "screen.history", "screen.quick_log", "screen.settings", "screen.medications", "habit.toggle", "habit.create", "habit.delete", "summary.toggle", "entry.create", "api.habit_log", "api.entry_write", "api.sync_pull", "auth.refresh", "auth.sign_in", "app.foreground", "app.background", "report.sent"],
+  "crumb_outcome": ["ok", "failed"],
+  "reachability": ["online", "offline", "unknown"],
+  "transport": ["wifi", "cellular", "other", "none", "unknown"],
+  "revert_entity": ["habit_checkin", "summary_completion"],
+  "revert_reason": ["habit_log_failed", "completion_entry_failed", "write_threw", "write_not_found_on_reload"],
+  "auth_state": ["signed_in", "signed_out", "token_expired", "token_refresh_failed"],
+  "app_state": ["foreground", "background"],
+  "platform": ["ios", "android"],
+  "report_keys": ["v", "app_version", "app_build", "platform", "os_version", "device_model", "failed_at", "utc_offset_min", "install_id", "operation", "error_class", "error_code", "http_status", "server_code", "reachability", "transport", "breadcrumbs", "ref", "failure_kind", "duration_ms", "request_id", "attempts", "revert", "auth_state", "app_state"]
+}
