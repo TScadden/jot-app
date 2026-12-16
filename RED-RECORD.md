@@ -6,16 +6,17 @@
 
 ## Test slice results
 
-| Zone | Dart probe | New cases passed | New cases failed | Existing cases passed | Existing cases failed |
-| --- | --- | ---: | ---: | ---: | ---: |
-| America/Denver | `Dart local zone: -07:00 Mountain Standard Time` (MST) | 20 | 19 | 512 | 0 |
-| UTC | `Dart local zone: +00:00 Mountain Standard Time` | 20 | 19 | 512 | 0 |
+| Revision and scope | Zone | Dart local offset | Passed | Failed |
+| --- | --- | --- | ---: | ---: |
+| Amended branch · B1 slice | America/Denver | `-07:00` | 20 | 21 |
+| Amended branch · B1 slice | UTC | `+00:00` | 20 | 21 |
+| Base `bbfe9445` · two S1 Home cases | America/Denver | `-07:00` | 0 | 2 |
 
-These are the original B1 results. The two S1 Home cases are pending and are excluded from the tally. At reviewed head `17d87b1d`, the production and dependency trees match `bbfe9445`. The same Home widget assertions would therefore exercise the same implementation on both revisions.
+The amended B1 slice ran one file at a time in the foreground with Flutter 3.47.7 and Dart 3.13.5. Both zones produced 9 passed / 12 failed for minimum legs, 2 / 1 for refresh, 2 / 1 for hydration, 4 / 6 for R70 detail and Home, and 3 / 1 for Heart.
 
-Windows reports its host zone name with the UTC process override. Dart's local offset was `+00:00` with `TZ=UTC`, and the host setting stayed in Denver.
+The runner used `TZ=MST7MDT` for Denver and `TZ=UTC` for UTC. Windows reported the host zone name `Mountain Standard Time` in both probes. The Dart local offsets are recorded above.
 
-The existing slice covered Daily Score, Heart, intraday reads, and health-history store and sync suites. The integrated release head is reserved for the full suite. The expanded runner logs and zone probes are in the stage workdir's `tmp` directory under `b1-stage1-*`.
+The original B1 slice recorded 20 passed / 19 failed per zone, and the original existing slice recorded 512 passed / 0 failed per zone. That existing slice covered Daily Score, Heart, intraday reads, and health-history store and sync. Its results are carried forward from the original record. Amendment runner logs and zone probes are in the stage workdir under `tmp/b1-amendment-5a6de4a4/`.
 
 ## Failures on the base
 
@@ -40,6 +41,26 @@ The existing slice covered Daily Score, Heart, intraday reads, and health-histor
 | r5 · partial sleep | The fixture has 28 earlier nights and the full Sleep Need v2 replay marks the short target night `partialNight`. The detail showed one 14-night claim and zero partial-arrival lines. |
 | r6 · legacy incident | The detail displayed the old score face and both depth claims despite the live computation now having all three legs. The no-score state was absent. |
 | h1 · successful empty Heart day | Both no-readings lines rendered. The terminal clean branch cleared the notice, so the missing-data sentence was absent. |
+| a7 · Home with resting HR only at 09:00 | The after-cutoff today gate persisted `100` provisionally. Home displayed that number and `Provisional`; the numeric score suppressed `Waiting on sleep and HRV`. |
+| a7 · Home with two scored legs | Home displayed `46`. The stored score made Home clear the pending flag, so the face had no pending or updating line for resting HR. |
+
+### S1 Home runner output on the base
+
+The patched widget file ran at `bbfe9445` in America/Denver with `flutter test --no-pub --reporter expanded --name 'a7: Home' test/daily_score_r70_test.dart`.
+
+```text
+Expected: (String, int, int):<(--, 1, 0)>
+  Actual: (String, int, int):<(100, 0, 1)>
+(score face, waiting lines, provisional markers)
+
+Expected: (String, int):<(46, 1)>
+  Actual: (String, int):<(46, 0)>
+(score face, pending or updating lines)
+
+00:03 +0 -2: Some tests failed.
+```
+
+The amended branch produced the same two `Expected` and `Actual` pairs in the Denver and UTC runs. The filtered R70 file, which includes the eight original B1 detail cases, ended at `+4 -6` in each zone.
 
 ## Passing cases and fixture notes
 
@@ -56,9 +77,11 @@ The existing slice covered Daily Score, Heart, intraday reads, and health-histor
 - `flutter/test/daily_score_sync_test.dart`
 - `flutter/test/intraday_chunked_read_test.dart`
 
+The amendment uses the existing Home widget harness in `daily_score_r70_test.dart`. The one-leg fixture runs the today gate at 09:00. The two-leg fixture uses the ungated engine path to pre-persist a sleep-and-HRV score of `46`, so the Home assertion isolates the pending indicator for the missing resting-HR leg.
+
 ## Acceptance coverage
 
-The A1–A14 definitions were reconstructed from the S1 review and this record. The table names cases from the original B1 slice and identifies the open Home coverage.
+The A1–A14 definitions were reconstructed from the S1 review and this record. The table names the B1 cases that exercise each item.
 
 | Item | Test names |
 | --- | --- |
@@ -68,7 +91,7 @@ The A1–A14 definitions were reconstructed from the S1 review and this record. 
 | A4 | `t4: a third leg upgrades a two-leg score exactly once`, `t7: today at two legs scores before 08:00 and later upgrades`, `refresh upgrades a persisted two-leg score when sleep lands` |
 | A5 | `t5: changed values do not churn a two-leg score`, `t6: a complete score is write-once as values change` |
 | A6 | `t7: today with one leg stays unscored at 7:00`, `t7: today with one leg stays unscored at 9:00`, `t7: today at two legs scores before 08:00 and later upgrades` |
-| A7 | Open. Both Home status cases in `TEST-PLAN.md` still need executable widget coverage. `r3: missing HRV today is still waiting on data` covers only detail. |
+| A7 | `a7: Home with only resting HR at 09:00 shows dashes and waits`, `a7: Home shows a pending indication alongside a two-leg score` |
 | A8 | `t8: a legacy one-leg score waits for a real two-leg result`, `t8: the detail read treats a one-leg legacy row as unscored`, `r6: a legacy one-leg record still reads as unscored` |
 | A9 | `one leg returns noChange and leaves the row untouched`, `two legs persist a score on an unscored day`, `refresh upgrades a persisted two-leg score when sleep lands` |
 | A10 | `one-leg record installs no score on an unscored day`, `two-leg record installs with the absent subscore null`, `three-leg record is final and a stale refresh cannot displace it` |

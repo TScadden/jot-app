@@ -793,25 +793,7 @@ void main() {
   });
 
   group('widgets: Home header', () {
-    testWidgets('score face appears in the corner band with today\'s '
-        'persisted score (redesign: bare face, no verdict text on Home)',
-        (tester) async {
-      final semantics = tester.ensureSemantics();
-      final fake = _FakeStore();
-      final store = _fakeStore(fake);
-      final today = DateTime.now();
-      final todayStr = _ds(DateTime(today.year, today.month, today.day));
-      await store.mergeRefresh([
-        for (final d in _priorDates(todayStr, 28))
-          DailyBiometrics(date: d, restingHrBpm: 60),
-        DailyBiometrics(date: todayStr, restingHrBpm: 54),
-      ]);
-      // R70 fix pass (Vera F2) — TODAY RULE: Home's own trigger is
-      // cut off before today, so today's score must already be
-      // PERSISTED (this test's name) by the post-capture engine run.
-      // Simulate that run here (no cutoff) before pumping Home.
-      await DailyScoreEngine(store: store).computeMissingScores();
-      expect((await store.readAll())[todayStr]!.dailyScore, 100);
+    Future<void> showHome(WidgetTester tester, HealthHistoryStore store) async {
       final mockWeather = MockClient((request) async {
         if (request.url.host == 'ipinfo.io') {
           return http.Response(
@@ -834,6 +816,28 @@ void main() {
       // Redesign body has five staggered children — the last
       // entrance timer runs 320ms; elapse past it before test end.
       await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    testWidgets('score face appears in the corner band with today\'s '
+        'persisted score (redesign: bare face, no verdict text on Home)',
+        (tester) async {
+      final semantics = tester.ensureSemantics();
+      final fake = _FakeStore();
+      final store = _fakeStore(fake);
+      final today = DateTime.now();
+      final todayStr = _ds(DateTime(today.year, today.month, today.day));
+      await store.mergeRefresh([
+        for (final d in _priorDates(todayStr, 28))
+          DailyBiometrics(date: d, restingHrBpm: 60),
+        DailyBiometrics(date: todayStr, restingHrBpm: 54),
+      ]);
+      // R70 fix pass (Vera F2) — TODAY RULE: Home's own trigger is
+      // cut off before today, so today's score must already be
+      // PERSISTED (this test's name) by the post-capture engine run.
+      // Simulate that run here (no cutoff) before pumping Home.
+      await DailyScoreEngine(store: store).computeMissingScores();
+      expect((await store.readAll())[todayStr]!.dailyScore, 100);
+      await showHome(tester, store);
       // Redesign: the header pairing (circle + number + verdict
       // column) is gone. The corner band carries the bare face;
       // the score and verdict reach assistive tech through the
@@ -848,6 +852,68 @@ void main() {
         findsOneWidget,
       );
       semantics.dispose();
+    });
+
+    Future<HealthHistoryStore> seedHome(DailyBiometrics day) async {
+      final store = _fakeStore(_FakeStore());
+      await store.mergeRefresh([
+        for (final date in _priorDates(day.date, 28))
+          DailyBiometrics(
+            date: date,
+            sleepMinutes: 480,
+            hrvRmssdMs: 40,
+            restingHrBpm: 60,
+          ),
+        day,
+      ]);
+      return store;
+    }
+
+    final face = find.byType(DailyScoreFace);
+    final faceText = find.descendant(of: face, matching: find.byType(Text));
+    final scoreColumn =
+        find.ancestor(of: face, matching: find.byType(Column)).first;
+
+    int visibleStatus(Finder status) =>
+        find.descendant(of: scoreColumn, matching: status)
+            .hitTestable().evaluate().length;
+
+    testWidgets('a7: Home with only resting HR at 09:00 shows dashes and waits',
+        (tester) async {
+      final today = _ds(DateTime.now());
+      final store =
+          await seedHome(DailyBiometrics(date: today, restingHrBpm: 54));
+      await DailyScoreEngine(
+        store: store,
+        now: () => DateTime.parse('${today}T09:00:00'),
+      ).computeMissingScores(onlyDate: today, completeOnlyDate: today);
+
+      await showHome(tester, store);
+      expect((
+        tester.widget<Text>(faceText.hitTestable()).data,
+        visibleStatus(find.text('Waiting on sleep and HRV')),
+        visibleStatus(find.text('Provisional')),
+      ), ('--', 1, 0), reason: '(score face, waiting lines, provisional markers)');
+    });
+
+    testWidgets('a7: Home shows a pending indication alongside a two-leg score',
+        (tester) async {
+      final today = _ds(DateTime.now());
+      final store = await seedHome(DailyBiometrics(
+        date: today,
+        sleepMinutes: 240,
+        hrvRmssdMs: 40,
+      ));
+      // Use the existing ungated engine path to isolate the scored Home state.
+      await DailyScoreEngine(store: store).computeMissingScores(onlyDate: today);
+
+      await showHome(tester, store);
+      expect((
+        tester.widget<Text>(faceText.hitTestable()).data,
+        visibleStatus(find.textContaining(
+          RegExp(r'\b(waiting|pending|updating|loading)\b', caseSensitive: false),
+        )),
+      ), ('46', 1), reason: '(score face, pending or updating lines)');
     });
   });
 }
