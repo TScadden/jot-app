@@ -7,6 +7,7 @@ import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
+import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/features/heart/heart_screen.dart';
 
@@ -288,6 +289,7 @@ void main() {
       required HealthConnectService hc,
       required HealthHistoryStore store,
       required DateTime initialDate,
+      DateTime Function()? now,
     }) async {
       await tester.pumpWidget(MaterialApp(
         home: HeartScreen(
@@ -295,13 +297,112 @@ void main() {
           healthConnectService: hc,
           cache: HeartDataCache.instance,
           historyStore: store,
-          seriesStore: HeartDaySeriesStore.testInstance(),
+          seriesStore: HeartDaySeriesStore.testInstance()
+            ..debugSetIO(
+              readDay: (_) async => null,
+              writeDay: (_, _) async {},
+              deleteDay: (_) async {},
+              readIndex: () async => null,
+              writeIndex: (_) async {},
+            ),
+          detailStore: HeartDayDetailStore.testInstance()
+            ..debugSetIO(
+              readDay: (_) async => null,
+              writeDay: (_, _) async {},
+              deleteDay: (_) async {},
+              readIndex: () async => null,
+              writeIndex: (_) async {},
+            ),
           initialDate: initialDate,
+          now: now,
         ),
       ));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
     }
+
+    group('Heart missing-data parity', () {
+      final day = DateTime(2026, 11, 20, 14);
+      const partial = "Some of this day's heart data is missing.";
+      const failed = 'Could not read heart rate data.';
+
+      testWidgets('h1: a completed empty day shows the notice and both lines',
+          (tester) async {
+        final store = await memStore(const []);
+        final hc = _RangeHc(handler: (_, _) async =>
+            const HcReadOutcome(value: <HrSample>[]));
+
+        await pumpHeart(tester, hc: hc, store: store, initialDate: day,
+            now: () => day);
+        await tester.pump();
+        await tester.pump();
+
+        expect(find.text(heartNoReadingsTitle), findsOneWidget);
+        expect(find.text(heartNoReadingsBody), findsOneWidget);
+        expect(find.text(failed), findsNothing);
+        expect(find.text(partial), findsOneWidget);
+      });
+
+      testWidgets('h2: a partial day with samples keeps the notice',
+          (tester) async {
+        final store = await memStore(const []);
+        final samples = [_s(day, 10, 30, 130), _s(day, 12, 30, 90)];
+        final missingStart = _ms(DateTime(day.year, day.month, day.day, 4));
+        final missingEnd = _ms(DateTime(day.year, day.month, day.day, 6));
+        final hc = _RangeHc(handler: (start, end) async {
+          if (start < missingEnd && end > missingStart) {
+            return _failed('HR_SAMPLES_READ_FAILED');
+          }
+          return HcReadOutcome(value: [
+            for (final sample in samples)
+              if (sample.timeMs >= start && sample.timeMs < end) sample,
+          ]);
+        });
+
+        await pumpHeart(tester, hc: hc, store: store, initialDate: day,
+            now: () => day);
+        await tester.pump();
+        await tester.pump();
+
+        expect(find.text('Peak 130 bpm'), findsOneWidget);
+        expect(find.text(partial), findsOneWidget);
+        expect(find.text(failed), findsNothing);
+      });
+
+      testWidgets('h3: failed read shows only the failure notice',
+          (tester) async {
+        final store = await memStore(const []);
+        final hc = _RangeHc(
+            handler: (_, _) async => _failed('HR_SAMPLES_READ_FAILED'));
+
+        await pumpHeart(tester, hc: hc, store: store, initialDate: day,
+            now: () => day);
+        await tester.pump();
+        await tester.pump();
+
+        expect(find.text(failed), findsOneWidget);
+        expect(find.text(partial), findsNothing);
+      });
+
+      testWidgets('h4: a complete day with samples shows neither notice',
+          (tester) async {
+        final store = await memStore(const []);
+        final sample = _s(day, 10, 30, 130);
+        final hc = _RangeHc(handler: (start, end) async => HcReadOutcome(
+          value: [if (sample.timeMs >= start && sample.timeMs < end) sample],
+        ));
+
+        await pumpHeart(tester, hc: hc, store: store, initialDate: day,
+            now: () => day);
+        await tester.pump();
+        await tester.pump();
+
+        expect(find.text('Peak 130 bpm'), findsOneWidget);
+        expect(find.text('Updating sync data...'), findsNothing);
+        expect(find.text(partial), findsNothing);
+        expect(find.text(failed), findsNothing);
+      });
+    });
 
     testWidgets('A1: progressive fill — after window 1 of 24 the '
         'chart renders its samples while the load is still in '

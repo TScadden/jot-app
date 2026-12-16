@@ -35,6 +35,12 @@ DailyBiometrics bio(
       scoreRestingHr: scoreRestingHr,
     );
 
+/// A scored day that meets the Dec 13 floor (2 legs); each leg equals
+/// the score, so the score stays the legs' mean.
+DailyBiometrics scoredBio(String date, {int? sleep, int? score}) =>
+    bio(date,
+        sleep: sleep, score: score, scoreHrv: score, scoreRestingHr: score);
+
 Map<String, DailyBiometrics> bioMap(List<DailyBiometrics> rows) =>
     {for (final r in rows) r.date: r};
 
@@ -114,12 +120,13 @@ void main() {
           sleep: i <= 13 ? (i <= 4 ? 300 : 500) : null,
           score: i == 0 ? null : (i <= 5 ? 40 + i * 10 : 80),
           scoreSleep: i == 0 ? null : (i <= 5 ? 40 + i * 10 : 80),
+          scoreHrv: i == 0 ? null : (i <= 5 ? 40 + i * 10 : 80),
         ));
       }
       // Zero-rule traps: a stored sleep 0 night with a terrible
       // next-day score, and a short night with NO next-day score.
       rows.add(bio(day(15), sleep: 0));
-      rows.add(bio(day(16), sleep: 300, score: 10));
+      rows.add(scoredBio(day(16), sleep: 300, score: 10));
       rows.add(restingHrOnly());
       final records = computeCorrelationInsights(
         inputs(biometrics: bioMap(rows)),
@@ -144,7 +151,7 @@ void main() {
     test('2. lag alignment (F1 pairs night D with day D+1)', () {
       final rows = <DailyBiometrics>[];
       for (var i = 0; i <= 14; i++) {
-        rows.add(bio(
+        rows.add(scoredBio(
           day(i),
           sleep: i <= 13 ? (i <= 4 ? 300 : 500) : null,
           // Scores exist ONLY on outcome days 1..14: a same-day
@@ -189,21 +196,21 @@ void main() {
         '2026-06-24',
       ]) {
         entries.add(feeling('${id++}', d, 5));
-        rows.add(bio(d, score: 100));
+        rows.add(scoredBio(d, score: 100));
       }
       // In-window low days: 9, scores 40.
       for (var i = 0; i < 9; i++) {
         final d = addDaysToDayKey('2026-09-10', i);
         entries.add(feeling('${id++}', d, 1));
-        rows.add(bio(d, score: 40));
+        rows.add(scoredBio(d, score: 40));
       }
       // In-window high days: only 4, scores 50.
       for (var i = 0; i < 4; i++) {
         final d = addDaysToDayKey('2026-09-20', i);
         entries.add(feeling('${id++}', d, 5));
-        rows.add(bio(d, score: 50));
+        rows.add(scoredBio(d, score: 50));
       }
-      rows.add(bio('2026-09-28', score: 55)); // the latest input day
+      rows.add(scoredBio('2026-09-28', score: 55)); // the latest input day
       final records = computeCorrelationInsights(
           inputs(biometrics: bioMap(rows), entries: entries));
       final f4 = find(records, 'F4');
@@ -218,7 +225,7 @@ void main() {
         'computeF5Windows equals item 2\'s own computation', () {
       final rows = <DailyBiometrics>[];
       for (var i = 0; i < 28; i++) {
-        rows.add(bio(addDaysToDayKey('2026-09-01', i),
+        rows.add(scoredBio(addDaysToDayKey('2026-09-01', i),
             score: i < 14 ? 60 : 80));
       }
       final event = MedChangeEventInput(
@@ -286,11 +293,11 @@ void main() {
       var id = 0;
       for (var i = 0; i < lowCount; i++) {
         entries.add(feeling('${id++}', day(i), 2));
-        rows.add(bio(day(i), score: 40));
+        rows.add(scoredBio(day(i), score: 40));
       }
       for (var i = 0; i < highCount; i++) {
         entries.add(feeling('${id++}', day(lowCount + i), 5));
-        rows.add(bio(day(lowCount + i), score: 80));
+        rows.add(scoredBio(day(lowCount + i), score: 80));
       }
       return computeCorrelationInsights(
           inputs(biometrics: bioMap(rows), entries: entries));
@@ -336,17 +343,17 @@ void main() {
       var id = 0;
       for (var i = 0; i < 5; i++) {
         entries.add(feeling('${id++}', day(i), 2));
-        rows.add(bio(day(i), score: 40));
+        rows.add(scoredBio(day(i), score: 40));
       }
       for (var i = 0; i < 5; i++) {
         entries.add(feeling('${id++}', day(5 + i), 3)); // middle: neither group
-        rows.add(bio(day(5 + i), score: 100));
+        rows.add(scoredBio(day(5 + i), score: 100));
       }
       for (var i = 0; i < 9; i++) {
         entries.add(feeling('${id++}', day(10 + i), 4));
-        rows.add(bio(day(10 + i), score: 80));
+        rows.add(scoredBio(day(10 + i), score: 80));
       }
-      rows.add(bio(day(19), score: 1)); // no check-in: absent
+      rows.add(scoredBio(day(19), score: 1)); // no check-in: absent
       final f4 = find(
           computeCorrelationInsights(
               inputs(biometrics: bioMap(rows), entries: entries)),
@@ -405,7 +412,7 @@ void main() {
       // (sleep 500, score 80) — sleep and flare fully entangled.
       for (var i = 0; i < 14; i++) {
         final flare = i.isEven;
-        rows.add(bio(day(i),
+        rows.add(scoredBio(day(i),
             sleep: flare ? 300 : 500, score: flare ? 40 : 80));
         if (flare) {
           entries.add(entry(
@@ -463,10 +470,10 @@ void main() {
         'progress with no averages', () {
       final rows = <DailyBiometrics>[];
       for (var i = 0; i < 14; i++) {
-        rows.add(bio(addDaysToDayKey('2026-09-06', i), score: 70));
+        rows.add(scoredBio(addDaysToDayKey('2026-09-06', i), score: 70));
       }
-      rows.add(bio('2026-09-20', score: 10));
-      rows.add(bio('2026-09-21', score: 20));
+      rows.add(scoredBio('2026-09-20', score: 10));
+      rows.add(scoredBio('2026-09-21', score: 20));
       final event = MedChangeEventInput(
         id: 'ev-tiny',
         medId: 'm1',
@@ -512,7 +519,7 @@ void main() {
       for (var i = 0; i < 19; i++) {
         if (i < 7) entries.add(intake(day(i), 1200));
         if (i >= 7 && i < 14) entries.add(intake(day(i), 500));
-        rows.add(bio(day(i + 1), score: i < 7 ? 80 : (i < 14 ? 60 : 10)));
+        rows.add(scoredBio(day(i + 1), score: i < 7 ? 80 : (i < 14 ? 60 : 10)));
       }
       final records = computeCorrelationInsights(inputs(
         biometrics: bioMap(rows),
@@ -686,8 +693,8 @@ void main() {
       // Classification through the engine: targets fluid 400 /
       // sodium 6000 in force from 2026-01-01.
       final rows = bioMap([
-        bio('2026-09-06', score: 70), // outcome of the 09-05 hit day
-        bio('2026-09-07', score: 50), // outcome of the salt-only day
+        scoredBio('2026-09-06', score: 70), // outcome of the 09-05 hit day
+        scoredBio('2026-09-07', score: 50), // outcome of the salt-only day
       ]);
       final records = computeCorrelationInsights(inputs(
         biometrics: rows,
@@ -815,7 +822,7 @@ void main() {
       final windows = computeF5Windows(
         event: doseChange,
         allEvents: [doseChange],
-        biometrics: bioMap([bio('2026-09-20', score: 66)]),
+        biometrics: bioMap([scoredBio('2026-09-20', score: 66)]),
       );
       expect(windows.afterN, 1);
       expect(windows.beforeN, 0);
@@ -824,7 +831,7 @@ void main() {
     test('F5 truncation at a neighboring same-med change', () {
       final rows = <DailyBiometrics>[];
       for (var i = 0; i < 30; i++) {
-        rows.add(bio(addDaysToDayKey('2026-09-01', i), score: 50));
+        rows.add(scoredBio(addDaysToDayKey('2026-09-01', i), score: 50));
       }
       // VC 100109 combine (itemized): effective dates use the
       // medication date grammar — the shared anchor rule (item
@@ -950,7 +957,7 @@ void main() {
       // score 50 (on the med, before the change), Sep 10–23
       // score 70 (after the change).
       for (var i = 0; i < 28; i++) {
-        rows.add(bio(addDaysToDayKey('2026-08-27', i),
+        rows.add(scoredBio(addDaysToDayKey('2026-08-27', i),
             score: i < 5 ? 90 : (i < 14 ? 50 : 70)));
       }
       final event = doseChange(
@@ -1049,7 +1056,7 @@ void main() {
       // 70 (after, through the declared stop day), Sep 21–30
       // score 30 (off-med days a captured-only set averages in).
       for (var i = 0; i < 30; i++) {
-        rows.add(bio(addDaysToDayKey('2026-09-01', i),
+        rows.add(scoredBio(addDaysToDayKey('2026-09-01', i),
             score: i < 9 ? 50 : (i < 20 ? 70 : 30)));
       }
       final event = doseChange(
@@ -1101,7 +1108,7 @@ void main() {
         'wins): windows identical with and without the list', () {
       final rows = <DailyBiometrics>[];
       for (var i = 0; i < 28; i++) {
-        rows.add(bio(addDaysToDayKey('2026-09-01', i),
+        rows.add(scoredBio(addDaysToDayKey('2026-09-01', i),
             score: i < 14 ? 60 : 80));
       }
       final event = MedChangeEventInput(

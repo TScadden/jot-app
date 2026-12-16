@@ -374,7 +374,9 @@ WearTodayPayload buildWearTodayPayload({
   // unproven score ships as null WITH its stamp nulled — the
   // watch must never see a score/stamp pair the phone cannot
   // vouch was computed from that day's pull.
-  final rawScore = scoreRow?.dailyScore;
+  // A legacy < 2-leg row is unscored (Daily Score minimum legs).
+  final rawScore =
+      scoreRow?.hasMinimumScore == true ? scoreRow!.dailyScore : null;
   final proven = rawScore != null &&
       wearScoreProvenanceOk(
         date: scoreRow!.date,

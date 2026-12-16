@@ -753,7 +753,7 @@ class DailyScoreBackgroundRunner {
     final days = await _store.readAll();
     return {
       for (final e in days.entries)
-        if (e.value.dailyScore != null) e.key,
+        if (e.value.hasMinimumScore) e.key,
     };
   }
 

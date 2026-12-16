@@ -77,19 +77,12 @@
 /// D's HRV and resting HR, and baselines from days strictly
 /// before D.
 ///
-/// WRITE-ONCE (automatic paths): computed scores are persisted
-/// through [HealthHistoryStore.persistScore] and are never
-/// recomputed or rewritten by any automatic path — a day computed
-/// from a partial component set stays as computed, and later
-/// baseline drift never rewrites history. The ONE exception is
-/// deliberate and user-initiated (founder direction, Oct 20,
-/// 2026): tapping Refresh on a day's detail screen re-scores THAT
-/// day through `DailyScoreRefresher`
-/// ([HealthHistoryStore.replaceScore]), so the founder can verify
-/// late-arriving data actually lands. Nothing automatic — no
-/// capture, import, or engine run — ever takes that path. Which
-/// components contributed is derived from which persisted
-/// component fields are non-null.
+/// MINIMUM LEGS: at least two component scores must be available
+/// to persist a Daily Score. A two-component score uses the usual
+/// renormalized weights and can automatically become a three-component
+/// score once. Same-count data changes and complete scores stay fixed.
+/// A legacy score with fewer than two components is treated as unscored.
+/// The user can explicitly replace a score via DailyScoreRefresher.
 ///
 /// SNAPSHOT-FIRST (founder amendment, Oct 20, 2026): a NEW score
 /// is never computed from stale store state when a fresher Health
@@ -103,60 +96,18 @@
 /// When a snapshot is throttled/skipped, the trigger scores from
 /// the store exactly as the last completed capture left it.
 ///
-/// TODAY RULE (R70 fix pass Vera F2, amended Oct 20, 2026): the
-/// CURRENT calendar day is scored ONLY by the post-capture engine
-/// run in `health_history_sync.dart` — the one run that happens
-/// after a Health Connect capture has merged the day's freshest
-/// data — and, since the amendment, ONLY WHEN THE DAY IS COMPLETE:
-/// all three components available (each component's value present
-/// AND its counting rule satisfied — see
-/// [DailyScoreComputation.hasAllComponents]). An incomplete today
-/// is NOT scored: no number, no frozen partial; the day stays
-/// pending and later captures retry, and the first capture that
-/// finds the day complete scores it, once. Every OTHER compute
-/// trigger (Home, the score history screen) must pass
-/// `beforeDate:` = today to
-/// [DailyScoreEngine.computeMissingScores] (after awaiting its
-/// snapshot capture, whose own post-capture run is the today
-/// scorer above), so an early trigger can never freeze today
-/// itself. The refresh button is exempt from the gate by founder
-/// direction: it scores the viewed day immediately from its
-/// forced snapshot, complete or not. DAY-BOUNDARY FALLBACK: once
-/// a day is no longer today, the gate no longer applies to it —
-/// it scores with whatever the store holds at its first post-day
-/// snapshot, partial components honestly absent. Triggers that
-/// never run the engine (the Sleep screen's Sleep Need estimate,
-/// the union reader in `health_history_queries.dart`) persist no
-/// scores and need no cutoff.
+/// TODAY RULE: the post-capture engine scores today as soon as
+/// two components count. Home and history keep their exclusive
+/// today cutoff. An explicit refresh can score the viewed date
+/// from a forced snapshot at the same minimum. Past days follow
+/// the same floor and one-time completion rule.
 ///
-/// PROVISIONAL CARVE-OUT (founder decision, Dec 10, 2026): the
-/// TODAY RULE gains exactly one exception. At or past
-/// [dailyScoreProvisionalCutoffHour] local on the gated date,
-/// the post-capture run may score an incomplete today from the
-/// components present (weights renormalized, as past days
-/// renormalize), flagged PROVISIONAL in the score metadata.
-/// A provisional today stays re-scorable by automatic runs —
-/// through the store's provisional-only overwrite path, never
-/// [HealthHistoryStore.replaceScore] — until a run finds it
-/// complete (it finalizes and queues for sync) or the day ends
-/// (the first post-day run finalizes it as it stands).
-/// Provisional computations are never queued for sync. Every
-/// other day's write-once protection is unchanged.
-///
-/// STARVATION FIX (founder direction, Dec 11, 2026): the
-/// carve-out originally fired only inside the post-capture run,
-/// which B-02 skips ENTIRELY on a capture with any partial leg —
-/// and on a real device some leg (the spike walk, the HR
-/// samples read) is partial on effectively every capture, so
-/// the provisional starved past the cutoff indefinitely
-/// (diagnosis: sync-speed-audit/
-/// FOUNDER-SCORE-PROVISIONAL-STARVED.md). A partial capture now
-/// still evaluates TODAY alone (the engine's `onlyDate`
-/// restriction): B-02's skip keeps its full force for past
-/// days, whose write-once rows must never lock from incomplete
-/// chunks, while today — re-scorable by design — is created,
-/// updated, or finalized from whatever the merged store holds.
+/// On a partial capture the post-capture engine evaluates today
+/// alone (onlyDate). B-02 still protects past days from being
+/// scored with incomplete capture chunks.
 library;
+
+import 'dart:developer' as developer;
 
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
@@ -225,20 +176,93 @@ const double baselineAnchorScore = 70;
 /// the sleep component divided by.
 const int dailyScoreAlgorithmVersion = 3;
 
-/// Morning cutoff for provisional today scoring (founder
-/// decision, Dec 10, 2026 — founder-adjustable; moved 10 → 8
-/// by founder direction, Dec 11, 2026: "score whatever we have
-/// at 8am and then if we get the rest later it will rescore"):
-/// at or past this LOCAL hour on the gated date, an incomplete
-/// today may score from the components present, flagged
-/// provisional (see [DailyScoreEngine.computeMissingScores]).
-/// Before it, an incomplete today stays pending, exactly as
-/// the TODAY RULE has always required.
-const int dailyScoreProvisionalCutoffHour = 8;
-
 /// The Daily Score's three components, in the fixed order the
 /// vocabulary names them (sleep, HRV, resting heart rate).
 enum DailyScoreComponent { sleep, hrv, restingHr }
+
+enum DailyScoreMissingReason {
+  noReading,
+  arrivedAfterScoring,
+  shortHistory,
+  incomplete,
+}
+
+T? _nonzero<T extends num>(T? value) => value == 0 ? null : value;
+
+List<SleepNeedV2Night> _sleepNights(
+  Map<String, DailyBiometrics> days, {
+  String? throughDate,
+}) =>
+    [
+      for (final entry in days.entries)
+        if ((throughDate == null || entry.key.compareTo(throughDate) <= 0) &&
+            (entry.value.sleepMinutes ?? 0) > 0)
+          SleepNeedV2Night(
+            date: entry.key,
+            tstMinutes: entry.value.sleepMinutes!,
+            hrvMs: _nonzero(entry.value.hrvRmssdMs) ??
+                _nonzero(entry.value.hrvSdnnMs),
+            restingHrBpm: _nonzero(entry.value.restingHrBpm),
+            caloriesKcal: _nonzero(entry.value.caloriesKcal),
+          ),
+    ]..sort((a, b) => a.date.compareTo(b.date));
+
+/// Explains a component line from the saved score, live calculation and
+/// the same stored history used by the scorers. Null means that the
+/// component can show its reading and baseline.
+DailyScoreMissingReason? dailyScoreMissingReason(
+  Map<String, DailyBiometrics> days,
+  DailyBiometrics row,
+  DailyScoreComputation? live,
+  DailyScoreComponent component,
+) {
+  final hasScore = row.hasMinimumScore;
+
+  DailyScoreMissingReason? explain(
+    num? reading,
+    int? saved,
+    double? current,
+    bool Function() shortHistory,
+  ) {
+    if (_nonzero(reading) == null) return DailyScoreMissingReason.noReading;
+    if (hasScore && saved != null) return null;
+    if (current != null) {
+      return hasScore ? DailyScoreMissingReason.arrivedAfterScoring : null;
+    }
+    return shortHistory()
+        ? DailyScoreMissingReason.shortHistory
+        : DailyScoreMissingReason.incomplete;
+  }
+
+  switch (component) {
+    case DailyScoreComponent.sleep:
+      if ((row.sleepMinutes ?? 0) <= 0) return DailyScoreMissingReason.noReading;
+      if (hasScore && row.scoreSleep != null) return null;
+      final nights = _sleepNights(days);
+      final earlier = nights.where((n) => n.date.compareTo(row.date) < 0).length;
+      // The next night can confirm a partial session for display. The
+      // scorer itself still uses only data through the date being scored.
+      if (earlier >= sleepNeedMinHistoryNights) {
+        final replay = replaySleepNeedV2(nights,
+            priorMinutes: currentSleepPriorMinutes());
+        if (replay.nights.any((n) => n.date == row.date && n.excluded)) {
+          return DailyScoreMissingReason.incomplete;
+        }
+      }
+      return explain(row.sleepMinutes, row.scoreSleep, live?.sleepScore,
+          () => earlier < sleepNeedMinHistoryNights);
+    case DailyScoreComponent.hrv:
+      final rmssd = _nonzero(row.hrvRmssdMs);
+      return explain(rmssd ?? row.hrvSdnnMs, row.scoreHrv, live?.hrvScore,
+          () => _baselineValues(days, row.date,
+              (d) => rmssd != null ? d.hrvRmssdMs : d.hrvSdnnMs).length <
+              baselineMinDays);
+    case DailyScoreComponent.restingHr:
+      return explain(row.restingHrBpm, row.scoreRestingHr, live?.restingHrScore,
+          () => _baselineValues(days, row.date,
+              (d) => d.restingHrBpm?.toDouble()).length < baselineMinDays);
+  }
+}
 
 /// The components [date]'s computation is still waiting on:
 /// those whose component score is null in the day's computation
@@ -350,9 +374,8 @@ double medianOf(List<double> values) {
 
 /// The baseline values for one metric: the values from the most
 /// recent [baselineWindowDays] days WITH DATA strictly before
-/// [date], newest first. Null when fewer than [baselineMinDays]
-/// baseline days exist (component unavailable).
-List<double>? _baselineValues(
+/// [date], newest first. Zero readings do not enter the series.
+List<double> _baselineValues(
   Map<String, DailyBiometrics> days,
   String date,
   double? Function(DailyBiometrics) pick,
@@ -362,11 +385,10 @@ List<double>? _baselineValues(
   final values = <double>[];
   for (final d in dates) {
     final v = pick(days[d]!);
-    if (v == null) continue;
+    if (v == null || v == 0) continue;
     values.add(v);
     if (values.length >= baselineWindowDays) break;
   }
-  if (values.length < baselineMinDays) return null;
   return values;
 }
 
@@ -437,14 +459,10 @@ class DailyScoreComputation {
   /// The rounded whole-number daily score that gets persisted.
   int get dailyScore => dailyExact.round();
 
-  /// Completeness (founder amendment, Oct 20, 2026): ALL THREE
-  /// component scores are non-null — each component's value is
-  /// present for the day AND its counting rule is satisfied (the
-  /// sleep night evaluated against a personal need, ≥
-  /// [baselineMinDays] baseline days for HRV / resting HR). This
-  /// is the gate automatic scoring applies to the current day.
-  bool get hasAllComponents =>
-      sleepScore != null && hrvScore != null && restingHrScore != null;
+  int get legCount => dailyScoreLegCount(sleepScore, hrvScore, restingHrScore);
+
+  bool get hasMinimumComponents => legCount >= dailyScoreMinimumLegs;
+  bool get hasAllComponents => legCount == DailyScoreComponent.values.length;
 
   int? get sleepScoreRounded => sleepScore?.round();
   int? get hrvScoreRounded => hrvScore?.round();
@@ -499,21 +517,8 @@ DailyScoreComputation? computeDailyScore(
   int? sleepNeedMinutes;
   int? sleepBaselineMinutes;
   int? sleepNeedHalfRangeMinutes;
-  final v2Nights = <SleepNeedV2Night>[
-    for (final e in days.entries)
-      if (e.key.compareTo(date) <= 0 &&
-          e.value.sleepMinutes != null &&
-          e.value.sleepMinutes! > 0)
-        SleepNeedV2Night(
-          date: e.key,
-          tstMinutes: e.value.sleepMinutes!,
-          hrvMs: e.value.hrvRmssdMs ?? e.value.hrvSdnnMs,
-          restingHrBpm: e.value.restingHrBpm,
-          caloriesKcal: e.value.caloriesKcal,
-        ),
-  ]..sort((a, b) => a.date.compareTo(b.date));
-  final night = evaluateSleepNightV2(v2Nights, date,
-      priorMinutes: priorMinutes ?? currentSleepPriorMinutes());
+  final night = evaluateSleepNightV2(_sleepNights(days, throughDate: date),
+      date, priorMinutes: priorMinutes ?? currentSleepPriorMinutes());
   if (night != null && night.needMinutes != null && row.sleepMinutes != null) {
     final ratio = row.sleepMinutes! / night.needMinutes!;
     sleepScore = scoreSleepComponent(ratio);
@@ -539,18 +544,18 @@ DailyScoreComputation? computeDailyScore(
   double? hrvBaseline;
   double? hrvValue;
   var hrvFromSdnn = false;
-  if (row.hrvRmssdMs != null) {
+  if (_nonzero(row.hrvRmssdMs) != null) {
     final baseline =
         _baselineValues(days, date, (d) => d.hrvRmssdMs);
-    if (baseline != null) {
+    if (baseline.length >= baselineMinDays) {
       hrvBaseline = medianOf(baseline);
       hrvValue = row.hrvRmssdMs;
       hrvScore = scoreHrvComponent(row.hrvRmssdMs!, hrvBaseline);
     }
-  } else if (row.hrvSdnnMs != null) {
+  } else if (_nonzero(row.hrvSdnnMs) != null) {
     final baseline =
         _baselineValues(days, date, (d) => d.hrvSdnnMs);
-    if (baseline != null) {
+    if (baseline.length >= baselineMinDays) {
       hrvBaseline = medianOf(baseline);
       hrvValue = row.hrvSdnnMs;
       hrvFromSdnn = true;
@@ -561,10 +566,10 @@ DailyScoreComputation? computeDailyScore(
   // Resting HR: today's value vs the baseline median, inverted.
   double? restingHrScore;
   double? restingHrBaseline;
-  if (row.restingHrBpm != null) {
+  if (_nonzero(row.restingHrBpm) != null) {
     final baseline = _baselineValues(
         days, date, (d) => d.restingHrBpm?.toDouble());
-    if (baseline != null) {
+    if (baseline.length >= baselineMinDays) {
       restingHrBaseline = medianOf(baseline);
       restingHrScore =
           scoreRestingHrComponent(row.restingHrBpm!.toDouble(), restingHrBaseline);
@@ -639,21 +644,9 @@ String? persistedScoreHrvSeries(DailyBiometrics row, DailyScoreMeta? meta) {
       : dailyScoreHrvSeriesRmssd;
 }
 
-/// Drives score computation over a [HealthHistoryStore]: computes
-/// every stored day that does not yet hold a score and whose
-/// inputs now exist, skipping any day already scored — write-once
-/// for automatic runs, enforced again inside
-/// [HealthHistoryStore.persistScore]. The engine NEVER rewrites a
-/// FINAL scored day and NEVER calls
-/// [HealthHistoryStore.replaceScore]: re-scoring a final day is
-/// the refresh button's job alone, via `DailyScoreRefresher`.
-/// The one exception is a PROVISIONAL row (Dec 10, 2026
-/// carve-out, see the file header): the engine updates or
-/// finalizes it through
-/// [HealthHistoryStore.replaceProvisionalScore], which refuses
-/// any non-provisional row. Which days a run may score is bounded by
-/// the caller's `beforeDate` cutoff (see the TODAY RULE in the
-/// file header).
+/// Scores unscored or legacy dates and completes two-leg scores.
+/// [HealthHistoryStore.persistScore] enforces the same rules at write time.
+/// Re-scoring a complete day requires an explicit refresh.
 class DailyScoreEngine {
   final HealthHistoryStore store;
 
@@ -680,8 +673,8 @@ class DailyScoreEngine {
   })  : store = store ?? HealthHistoryStore.instance,
         _now = now ?? DateTime.now;
 
-  /// Computes and persists scores for all missing days, oldest
-  /// first. Returns how many days were newly scored. Never throws —
+  /// Computes missing scores and completes eligible partial scores,
+  /// oldest first. Returns how many scores were written. Never throws —
   /// a scoring failure must never break a screen or a capture.
   ///
   /// [beforeDate] is an EXCLUSIVE cutoff ("YYYY-MM-DD"): days on
@@ -689,24 +682,9 @@ class DailyScoreEngine {
   /// in the file header, every trigger except the post-capture run
   /// passes today here, so only the post-capture run scores today.
   ///
-  /// [completeOnlyDate] is the completeness gate (founder
-  /// amendment, Oct 20, 2026): the day named here — the current
-  /// day, passed by the post-capture run — is scored ONLY when
-  /// its computation [DailyScoreComputation.hasAllComponents]. An
-  /// incomplete gated day is skipped (left pending for a later
-  /// capture to retry); the gate applies to that one day only and
-  /// never blocks any other day in the same run. Days after the
-  /// gated day are past the day boundary by definition of the
-  /// caller naming its own today, and score under the fallback:
-  /// whatever the store holds.
-  ///
-  /// [onlyDate] restricts the run to that ONE day (Dec 11, 2026
-  /// starvation fix): the post-capture run passes it — with
-  /// [completeOnlyDate] naming the same day — on a capture where
-  /// a partial leg bars the full run under B-02, so today alone
-  /// is still evaluated (created, updated, or finalized through
-  /// the provisional carve-out) while every past day keeps
-  /// B-02's full protection.
+  /// [completeOnlyDate] identifies today for post-capture callers.
+  /// Every date uses the same two-component minimum.
+  /// [onlyDate] limits a partial capture's run to that single day.
   Future<int> computeMissingScores({
     String? beforeDate,
     String? completeOnlyDate,
@@ -716,41 +694,6 @@ class DailyScoreEngine {
       final days = await store.readAll();
       var written = 0;
 
-      // Finalizes a PROVISIONAL row through
-      // [HealthHistoryStore.replaceProvisionalScore] and queues
-      // the final computation for sync. One computedAt stamps
-      // both the store metadata and the sync payload, exactly
-      // as the write-once path below has always done.
-      Future<bool> finalizeProvisional(
-        String date,
-        DailyScoreComputation computation,
-      ) async {
-        final computedAt = _now().millisecondsSinceEpoch;
-        final ok = await store.replaceProvisionalScore(
-          date,
-          dailyScore: computation.dailyScore,
-          scoreSleep: computation.sleepScoreRounded,
-          scoreHrv: computation.hrvScoreRounded,
-          scoreRestingHr: computation.restingHrScoreRounded,
-          scoreSource: dailyScoreSourceAuto,
-          scoreComputedAt: computedAt,
-          scoreAlgorithmVersion: dailyScoreAlgorithmVersion,
-          scoreHrvSeries: computation.hrvSeries,
-          scoreProvisional: false,
-        );
-        if (!ok) return false;
-        // Sync hook: queue the JUST-PERSISTED computation for
-        // upload. Fire-and-forget by design (see [scoreSync]);
-        // a queue/flush failure leaves the record queued for
-        // the next trigger and never reaches this run.
-        scoreSync?.queueComputation(
-          computation,
-          source: dailyScoreSourceAuto,
-          computedAt: computedAt,
-        );
-        return true;
-      }
-
       for (final date in days.keys) {
         if (onlyDate != null && date != onlyDate) {
           continue; // restricted run: this day only (Dec 11, 2026)
@@ -759,97 +702,14 @@ class DailyScoreEngine {
           continue; // cutoff: this run must not score these days
         }
         final row = days[date]!;
-        final standingProvisional = row.dailyScore != null &&
-            store.scoreMetaFor(date)?.provisional == true;
-        if (row.dailyScore != null && !standingProvisional) {
-          continue; // write-once: a FINAL score never rewrites
+        if (row.hasMinimumScore &&
+            row.scoreLegCount == DailyScoreComponent.values.length) {
+          continue;
         }
         final computation = computeDailyScore(days, date);
-        if (computation == null) continue;
+        if (computation == null || !computation.hasMinimumComponents) continue;
+        if (row.hasMinimumScore && !computation.hasAllComponents) continue;
 
-        if (standingProvisional) {
-          // Provisional rows are the ONE re-scorable shape
-          // (founder decision, Dec 10, 2026), and only through
-          // [HealthHistoryStore.replaceProvisionalScore], which
-          // itself refuses any non-provisional row.
-          if (date != completeOnlyDate) {
-            // Past date: the day-boundary fallback applied to a
-            // provisional row — the first post-day run finalizes
-            // it from the store as it stands.
-            if (await finalizeProvisional(date, computation)) {
-              written++;
-            }
-            continue;
-          }
-          // Today, still provisional: a complete recompute
-          // finalizes; an incomplete one updates the provisional
-          // ONLY when the component set or a component value
-          // changed. A provisional row is re-scorable at any
-          // hour — the cutoff governs CREATING one, never
-          // updating one.
-          if (computation.hasAllComponents) {
-            if (await finalizeProvisional(date, computation)) {
-              written++;
-            }
-          } else if (computation.dailyScore != row.dailyScore ||
-              computation.sleepScoreRounded != row.scoreSleep ||
-              computation.hrvScoreRounded != row.scoreHrv ||
-              computation.restingHrScoreRounded != row.scoreRestingHr) {
-            final ok = await store.replaceProvisionalScore(
-              date,
-              dailyScore: computation.dailyScore,
-              scoreSleep: computation.sleepScoreRounded,
-              scoreHrv: computation.hrvScoreRounded,
-              scoreRestingHr: computation.restingHrScoreRounded,
-              scoreSource: dailyScoreSourceAuto,
-              scoreComputedAt: _now().millisecondsSinceEpoch,
-              scoreAlgorithmVersion: dailyScoreAlgorithmVersion,
-              scoreHrvSeries: computation.hrvSeries,
-              scoreProvisional: true,
-            );
-            // Provisional computations are NOT queued for sync.
-            if (ok) written++;
-          }
-          continue;
-        }
-
-        if (date == completeOnlyDate && !computation.hasAllComponents) {
-          // The TODAY gate, with the Dec 10, 2026 cutoff
-          // carve-out: before the cutoff the incomplete day
-          // stays pending (unchanged); at or past it, today
-          // scores provisionally from the components present
-          // (the computation is non-null, so at least one
-          // component is available — no number from nothing).
-          // The cutoff is read on the gated date itself: the
-          // engine clock's local date must BE the gated date
-          // and its local hour at or past the cutoff hour.
-          final now = _now();
-          final gatedToday = '${now.year.toString().padLeft(4, '0')}-'
-              '${now.month.toString().padLeft(2, '0')}-'
-              '${now.day.toString().padLeft(2, '0')}';
-          if (gatedToday != date ||
-              now.hour < dailyScoreProvisionalCutoffHour) {
-            continue; // gate: today stays pending until complete
-          }
-          final computedAt = _now().millisecondsSinceEpoch;
-          final ok = await store.persistScore(
-            date,
-            dailyScore: computation.dailyScore,
-            scoreSleep: computation.sleepScoreRounded,
-            scoreHrv: computation.hrvScoreRounded,
-            scoreRestingHr: computation.restingHrScoreRounded,
-            scoreSource: dailyScoreSourceAuto,
-            scoreComputedAt: computedAt,
-            scoreAlgorithmVersion: dailyScoreAlgorithmVersion,
-            scoreHrvSeries: computation.hrvSeries,
-            scoreProvisional: true,
-          );
-          // Provisional computations are NOT queued for sync:
-          // a provisional never reaches the server, so no server
-          // record can strand a provisional number as final.
-          if (ok) written++;
-          continue;
-        }
         // One computedAt for the whole persist: the store's
         // score metadata and the sync payload must carry the
         // SAME stamp, or the hydration conflict rule would be
@@ -857,6 +717,7 @@ class DailyScoreEngine {
         final computedAt = _now().millisecondsSinceEpoch;
         final ok = await store.persistScore(
           date,
+          allowScoreUpgrade: true,
           dailyScore: computation.dailyScore,
           scoreSleep: computation.sleepScoreRounded,
           scoreHrv: computation.hrvScoreRounded,
@@ -889,6 +750,7 @@ class DailyScoreEngine {
       }
       return written;
     } catch (_) {
+      developer.log('daily_score_min_legs_v1', name: 'DailyScoreEngine');
       return 0;
     }
   }

@@ -221,8 +221,8 @@ class DailyScoreRefresher {
     final days = await store.readAll();
     final computation = computeDailyScore(days, date);
 
-    // (e) Nothing computable: leave the existing score untouched.
-    if (computation == null) {
+    // (e) Below the score floor: leave the existing score untouched.
+    if (computation == null || !computation.hasMinimumComponents) {
       return DailyScoreRefreshOutcome(
         status: DailyScoreRefreshStatus.noChange,
         newFailureCodes: newFailureCodes,

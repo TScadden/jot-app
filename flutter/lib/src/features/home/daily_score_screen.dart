@@ -22,6 +22,10 @@ import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
 import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
+const _scoreChangeExplanation =
+    "A day's score can still change while its sleep, HRV, and resting heart "
+    "rate are arriving. After that it stays put unless you refresh it.";
+
 /// R70 Daily Score — history screen + day detail.
 ///
 /// FLAG FOR JUNO: every user-visible string in this file (and in
@@ -164,7 +168,7 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
   List<_ScoredDay> _scoredDaysFrom(Map<String, DailyBiometrics> all) {
     final scored = [
       for (final row in all.values)
-        if (row.dailyScore != null) row,
+        if (row.hasMinimumScore) row,
     ];
     final out = <_ScoredDay>[];
     for (var i = scored.length - 1; i >= 0; i--) {
@@ -199,7 +203,7 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
       final sync = _scoreSync;
       if (sync != null) {
         final hasGaps = all.isEmpty ||
-            all.values.any((row) => row.dailyScore == null);
+            all.values.any((row) => !row.hasMinimumScore);
         unawaited(_flushAndMaybeHydrate(sync, hydrate: hasGaps));
       }
     } catch (_) {
@@ -313,11 +317,8 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
         ),
         const SizedBox(height: 8),
         Text(
-          'Your score appears once at least 7 earlier days exist '
-          'for one part of the score: sleep, HRV, or resting heart '
-          'rate. From then on, each day is scored once, against '
-          'your own recent baseline, and a scored day changes '
-          'only when you refresh it.',
+          'Your score appears once at least two of sleep, HRV, and '
+          'resting heart rate count.',
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: 13, color: NotelColors.textSecondary),
         ),
@@ -417,7 +418,7 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
           ),
           SizedBox(height: 4),
           Text(
-            'Each day is compared with your own recent baseline: the most recent 28 days with data before it. Sleep counts 40%, HRV 35%, and resting heart rate 25%, counting only the parts with at least 7 baseline days. HRV is measured as RMSSD on Android and as SDNN on iPhone, two of the most-studied signals in physiology; the two are never mixed, and each day is compared only with earlier days measured the same way. A day is scored once and does not change on its own. You can refresh a day from its detail screen.',
+            'Each day is compared with your own recent baseline: the most recent 28 days with data before it. Sleep counts 40%, HRV 35%, and resting heart rate 25%, counting only the parts with at least 7 baseline days. HRV is measured as RMSSD on Android and as SDNN on iPhone, two of the most-studied signals in physiology; the two are never mixed, and each day is compared only with earlier days measured the same way. $_scoreChangeExplanation',
             style: TextStyle(fontSize: 13, color: NotelColors.textSecondary),
           ),
         ],
@@ -496,7 +497,7 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
     // plain-words line lives on the detail).
     final isProvisional = isToday &&
         row.dailyScore != null &&
-        (_store.scoreMetaFor(row.date)?.provisional ?? false);
+        row.scoreLegCount == dailyScoreMinimumLegs;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Material(
@@ -730,6 +731,7 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
   DailyBiometrics? _row;
   DailyBiometrics? _previousScored;
   DailyScoreComputation? _computation;
+  Map<DailyScoreComponent, DailyScoreMissingReason?> _missingReasons = const {};
 
   /// The full store map from the last load (morning fix,
   /// Dec 10, 2026): today's pending presentation derives its
@@ -797,6 +799,7 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
     _row = null;
     _previousScored = null;
     _computation = null;
+    _missingReasons = const {};
     _loaded = false;
     _refreshErrorCode = null;
     _refreshFailureCodes = const {};
@@ -916,7 +919,7 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
       _refreshKeepAliveFailed = keepAliveFailed;
       _refreshNotice =
           outcome.status == DailyScoreRefreshStatus.noChange &&
-                  _row?.dailyScore == null
+                  _row?.hasMinimumScore != true
               ? 'Still no score for this day: not enough stored '
                   'health data to score it yet.'
               : null;
@@ -931,18 +934,23 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
       if (row != null) {
         for (final other in all.values) {
           if (other.date.compareTo(widget.date) < 0 &&
-              other.dailyScore != null) {
+              other.hasMinimumScore) {
             previous = other; // ascending: last one wins = nearest
           }
         }
       }
       if (!mounted) return;
+      final computation = row == null ? null : computeDailyScore(all, widget.date);
       setState(() {
         _row = row;
         _previousScored = previous;
         _allDays = all;
-        _computation =
-            row == null ? null : computeDailyScore(all, widget.date);
+        _computation = computation;
+        _missingReasons = {
+          if (row != null)
+            for (final component in DailyScoreComponent.values)
+              component: dailyScoreMissingReason(all, row, computation, component),
+        };
         _loaded = true;
       });
     } catch (_) {
@@ -1091,20 +1099,9 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
         ],
       ];
 
-  /// The no-score state. For TODAY this is the completeness
-  /// gate's pending state (founder amendment, Oct 20, 2026): an
-  /// honest "waiting for data" message, no number — the bare
-  /// "No score stored" line is not enough for today. Past
-  /// unscored days keep the plain line. Either way the refresh
-  /// control stays available: a tap scores the day immediately
-  /// from a forced snapshot when any data exists for it.
   Widget _buildNoScore() {
     final isToday = widget.date == historyDateStr(DateTime.now());
-    // F1 (Vera, Dec 10, 2026): a complete-but-unscored today
-    // has an EMPTY missing list — never compose a Juno waiting
-    // line from it. That state falls back to the pre-fix generic
-    // today text below (pre-existing app copy, verbatim from
-    // before the named-pending change; no new string).
+    final row = _row;
     final missing = isToday
         ? missingScoreComponents(_allDays, widget.date)
         : const <DailyScoreComponent>[];
@@ -1112,23 +1109,25 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
       padding: const EdgeInsets.all(16),
       children: [
         Text(
-          // Morning fix (Dec 10, 2026, Juno ruling): today's
-          // pending presentation names the components it waits
-          // on, byte-exact — only when at least one component is
-          // actually missing. Past unscored days keep the plain
-          // line.
           !isToday
               ? 'No score stored for this day.'
               : missing.isNotEmpty
                   ? scoreScreenWaitingOnLine(missing)
-                  : 'Today\'s score is waiting for today\'s health '
-                      'data. Tabs can score today once sleep, HRV, '
-                      'and resting heart rate are all available and '
-                      'counted. You can also tap refresh to score '
-                      'it now from the data already stored.',
-          style: TextStyle(
-              fontSize: 13, color: NotelColors.textSecondary),
+                  : "Today's score has not been calculated yet.",
+          style: TextStyle(fontSize: 13, color: NotelColors.textSecondary),
         ),
+        if (isToday) ...[
+          const SizedBox(height: 8),
+          Text(
+            'Tabs scores today once two of sleep, HRV, and resting heart '
+            'rate count. The score updates when the third counts.',
+            style: TextStyle(fontSize: 13, color: NotelColors.textSecondary),
+          ),
+        ],
+        if (row != null) ...[
+          const SizedBox(height: 24),
+          _components(row),
+        ],
         ..._refreshNotices(),
       ],
     );
@@ -1162,7 +1161,7 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
       ),
       body: !_loaded
           ? const SizedBox.shrink()
-          : _row?.dailyScore == null
+          : _row?.hasMinimumScore != true
               ? _buildNoScore()
               : _buildDetail(),
     );
@@ -1175,30 +1174,8 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
     final delta = prev == null ? null : row.dailyScore! - prev.dailyScore!;
     final prevDate = prev == null ? null : formatScoreDateShort(prev.date);
     final isToday = widget.date == historyDateStr(DateTime.now());
-    // Morning fix (Dec 10, 2026): today's provisional state
-    // reads from the store's score metadata. Past days never
-    // render it (a past provisional is finalized by the first
-    // post-day engine run, and the marker is today-only by
-    // Juno's ruling regardless).
-    final isProvisional = isToday &&
-        (widget.store.scoreMetaFor(widget.date)?.provisional ?? false);
-    final c = _computation;
-    final sleepChip =
-        row.scoreSleep == null ? null : sleepChipForScore(row.scoreSleep!);
-    final hrvChip = (row.scoreHrv == null ||
-            c?.hrvMs == null ||
-            c?.hrvBaselineMs == null)
-        ? null
-        : hrvChipForDeviation(
-            (c!.hrvMs! - c.hrvBaselineMs!) / c.hrvBaselineMs! * 100);
-    final restingHrChip = (row.scoreRestingHr == null ||
-            c?.restingHrBpm == null ||
-            c?.restingHrBaselineBpm == null)
-        ? null
-        : restingHrChipForDeviation(
-            (c!.restingHrBpm! - c.restingHrBaselineBpm!) /
-                c.restingHrBaselineBpm! *
-                100);
+    final isProvisional =
+        isToday && row.scoreLegCount == dailyScoreMinimumLegs;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -1280,50 +1257,11 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
           ),
         ),
         const SizedBox(height: 24),
-        Container(
-          decoration: BoxDecoration(
-            color: NotelColors.surface,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: NotelColors.legacyDarkDivider),
-          ),
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            children: [
-              _componentRow(
-                icon: Icons.bedtime,
-                tint: NotelColors.info,
-                name: 'Sleep',
-                componentScore: row.scoreSleep,
-                detail: _sleepDetail(row),
-                chip: sleepChip,
-              ),
-              const SizedBox(height: 16),
-              _componentRow(
-                icon: Icons.graphic_eq,
-                tint: NotelColors.primary,
-                name: _hrvComponentName(row),
-                componentScore: row.scoreHrv,
-                detail: _hrvDetail(row),
-                chip: hrvChip,
-              ),
-              const SizedBox(height: 16),
-              _componentRow(
-                icon: Icons.favorite,
-                tint: NotelColors.heartRateRed,
-                name: 'Resting heart rate',
-                componentScore: row.scoreRestingHr,
-                detail: _restingHrDetail(row),
-                chip: restingHrChip,
-              ),
-            ],
-          ),
-        ),
+        _components(row),
         ..._refreshNotices(),
         const SizedBox(height: 16),
         Text(
-          'This score uses the data stored for this day and your '
-          'baseline from earlier days. It does not change on its '
-          'own. It changes only when you refresh it.',
+          _scoreChangeExplanation,
           style: TextStyle(fontSize: 12, color: NotelColors.textSecondary),
         ),
         const SizedBox(height: 16),
@@ -1335,6 +1273,95 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
         ),
       ],
     );
+  }
+
+  Widget _components(DailyBiometrics row) {
+    final sleepScore = row.hasMinimumScore ? row.scoreSleep : null;
+    final hrvScore = row.hasMinimumScore ? row.scoreHrv : null;
+    final restingHrScore = row.hasMinimumScore ? row.scoreRestingHr : null;
+    final c = _computation;
+    final sleepChip =
+        sleepScore == null ? null : sleepChipForScore(sleepScore);
+    final hrvChip = (hrvScore == null ||
+            c?.hrvMs == null ||
+            c?.hrvBaselineMs == null)
+        ? null
+        : hrvChipForDeviation(
+            (c!.hrvMs! - c.hrvBaselineMs!) / c.hrvBaselineMs! * 100);
+    final restingHrChip = (restingHrScore == null ||
+            c?.restingHrBpm == null ||
+            c?.restingHrBaselineBpm == null)
+        ? null
+        : restingHrChipForDeviation(
+            (c!.restingHrBpm! - c.restingHrBaselineBpm!) /
+                c.restingHrBaselineBpm! *
+                100);
+    return Container(
+      decoration: BoxDecoration(
+        color: NotelColors.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: NotelColors.legacyDarkDivider),
+      ),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        children: [
+          _componentRow(
+            icon: Icons.bedtime,
+            tint: NotelColors.info,
+            name: 'Sleep',
+            componentScore: sleepScore,
+            detail: _reasonLine(DailyScoreComponent.sleep) ?? _sleepDetail(row),
+            chip: sleepChip,
+          ),
+          const SizedBox(height: 16),
+          _componentRow(
+            icon: Icons.graphic_eq,
+            tint: NotelColors.primary,
+            name: _hrvComponentName(row),
+            componentScore: hrvScore,
+            detail: _reasonLine(DailyScoreComponent.hrv) ?? _hrvDetail(row),
+            chip: hrvChip,
+          ),
+          const SizedBox(height: 16),
+          _componentRow(
+            icon: Icons.favorite,
+            tint: NotelColors.heartRateRed,
+            name: 'Resting heart rate',
+            componentScore: restingHrScore,
+            detail: _reasonLine(DailyScoreComponent.restingHr) ??
+                _restingHrDetail(row),
+            chip: restingHrChip,
+          ),
+        ],
+      ),
+    );
+  }
+
+  String? _reasonLine(DailyScoreComponent component) {
+    final isToday = widget.date == historyDateStr(DateTime.now());
+    return switch (_missingReasons[component]) {
+      DailyScoreMissingReason.noReading => switch (component) {
+        DailyScoreComponent.sleep => isToday
+            ? "Last night's sleep has not arrived yet."
+            : 'No sleep stored for this night.',
+        DailyScoreComponent.hrv => isToday
+            ? "Today's HRV reading has not arrived yet."
+            : 'No HRV reading stored for this day.',
+        DailyScoreComponent.restingHr => isToday
+            ? "Today's resting heart rate has not arrived yet."
+            : 'No resting heart rate stored for this day.',
+      },
+      DailyScoreMissingReason.arrivedAfterScoring =>
+        'This reading arrived after this score was calculated. '
+        'The score will update to include it.',
+      DailyScoreMissingReason.shortHistory =>
+        component == DailyScoreComponent.sleep
+            ? 'Not counted: the target estimate needs 14 earlier nights.'
+            : 'Not counted: the baseline needs 7 earlier days.',
+      DailyScoreMissingReason.incomplete =>
+        'This reading has not fully arrived.',
+      null => null,
+    };
   }
 
   /// One component, concept-style: a tinted icon square, the name
@@ -1436,11 +1463,6 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
   }
 
   String _sleepDetail(DailyBiometrics row) {
-    if (row.scoreSleep == null) {
-      return row.sleepMinutes == null
-          ? 'No sleep stored for this night.'
-          : 'Not counted: the target estimate needs 14 earlier nights.';
-    }
     final c = _computation;
     if (c?.asleepMinutes == null || c?.sleepNeedMinutes == null) {
       return '${formatSleepMinutes(row.sleepMinutes!)} asleep.';
@@ -1486,12 +1508,8 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
     // (chunk 7: an SDNN-scored day has no RMSSD value — the
     // pre-chunk-7 code dereferenced hrvRmssdMs unconditionally
     // here and would have thrown on such a day).
-    final value = row.hrvRmssdMs ?? row.hrvSdnnMs;
-    if (row.scoreHrv == null) {
-      return value == null
-          ? 'No HRV reading stored for this day.'
-          : 'Not counted: the baseline needs 7 earlier days.';
-    }
+    final value = row.hrvRmssdMs == 0 ? row.hrvSdnnMs :
+        row.hrvRmssdMs ?? row.hrvSdnnMs;
     final c = _computation;
     final shown = c?.hrvMs ?? value;
     if (c?.hrvBaselineMs == null) {
@@ -1502,11 +1520,6 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
   }
 
   String _restingHrDetail(DailyBiometrics row) {
-    if (row.scoreRestingHr == null) {
-      return row.restingHrBpm == null
-          ? 'No resting heart rate stored for this day.'
-          : 'Not counted: the baseline needs 7 earlier days.';
-    }
     final c = _computation;
     if (c?.restingHrBaselineBpm == null) {
       return '${row.restingHrBpm} bpm.';

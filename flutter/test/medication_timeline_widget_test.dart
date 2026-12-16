@@ -409,7 +409,8 @@ void main() {
       }
       await historyStore.mergeRefresh(rows);
       Future<void> score(DateTime day, int value) =>
-          historyStore.persistScore(dateStrOf(day), dailyScore: value);
+          historyStore.persistScore(dateStrOf(day),
+              dailyScore: value, scoreHrv: value, scoreRestingHr: value);
       await score(_d(10, 1), 40);
       await score(_d(10, 2), 50);
       // Oct 3 deliberately unscored.

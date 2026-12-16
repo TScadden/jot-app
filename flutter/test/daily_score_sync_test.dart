@@ -1202,6 +1202,59 @@ void main() {
       return rig;
     }
 
+    group('t10: hydration minimum legs', () {
+      const date = '2026-10-16';
+
+      test('one-leg record installs no score on an unscored day', () async {
+        final rig = await rigWithLocal(date: date);
+        rig.server.rows[date] = _record(date,
+            score: 70, sleepScore: null, hrvScore: null,
+            asleepMinutes: null, sleepNeedMinutes: null,
+            hrvMs: null, hrvBaselineMs: null);
+
+        await rig.sync.hydrate();
+
+        final row = (await rig.store.readAll())[date]!;
+        expect((row.dailyScore, row.scoreSleep, row.scoreHrv, row.scoreRestingHr),
+            (null, null, null, null));
+        expect(rig.store.scoreMetaFor(date), isNull);
+      });
+
+      test('two-leg record installs with the absent subscore null', () async {
+        final rig = await rigWithLocal(date: date);
+        rig.server.rows[date] = _record(date, score: 71, restingHrScore: null,
+            restingHrBpm: null, restingHrBaselineBpm: null);
+
+        expect(await rig.sync.hydrate(), 1);
+
+        final row = (await rig.store.readAll())[date]!;
+        expect((row.dailyScore, row.scoreSleep, row.scoreHrv, row.scoreRestingHr),
+            (71, 80, 60, null));
+      });
+
+      test('three-leg record is final and a stale refresh cannot displace it',
+          () async {
+        final rig = await rigWithLocal(date: date);
+        rig.server.rows[date] = _record(date, score: 71, computedAt: 3000);
+        expect(await rig.sync.hydrate(), 1);
+
+        final row = (await rig.store.readAll())[date]!;
+        expect((row.dailyScore, row.scoreSleep, row.scoreHrv, row.scoreRestingHr),
+            (71, 80, 60, 70));
+        final meta = rig.store.scoreMetaFor(date)!;
+        expect(meta.provisional, isFalse);
+        expect(meta.computedAt, 3000);
+
+        rig.server.rows[date] = _record(date, score: 90, sleepScore: 90,
+            hrvScore: 90, restingHrScore: 90, computedAt: 2000,
+            source: dailyScoreSourceManualRefresh);
+
+        expect(await rig.sync.hydrate(), 0);
+        expect((await rig.store.readAll())[date], row);
+        expect(rig.store.scoreMetaFor(date)!.computedAt, 3000);
+      });
+    });
+
     test('fill-missing: an empty local day takes the server '
         'record whole (score, subscores, inputs, metadata)',
         () async {

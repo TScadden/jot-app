@@ -409,7 +409,8 @@ int _daySpanInclusive(DateTime start, DateTime end) =>
 Map<String, int?> scoreMapFromHistoryRows(Map<String, DailyBiometrics> rows) {
   final out = <String, int?>{};
   for (final e in rows.entries) {
-    out[e.key] = e.value.dailyScore;
+    // A legacy < 2-leg row is present but unscored.
+    out[e.key] = e.value.hasMinimumScore ? e.value.dailyScore : null;
   }
   return out;
 }
