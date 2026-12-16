@@ -282,10 +282,10 @@ void main() {
     });
   });
 
-  group('r47 Day enum mapping (flutter_local_notifications 19.5.0)', () {
+  group('r47 Day enum mapping (flutter_local_notifications 20.1.0)', () {
     test('plugin Day values are Calendar constants, 1:1', () {
       // Evidence: pubspec.lock pins flutter_local_notifications
-      // 19.5.0, whose lib/src/types.dart declares
+      // 20.1.0, whose lib/src/types.dart declares
       // `enum Day { sunday(1), monday(2), tuesday(3), wednesday(4),
       // thursday(5), friday(6), saturday(7) }`.
       expect(Day.sunday.value, 1);

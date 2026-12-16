@@ -128,7 +128,7 @@ class LocalMigraineNotifier implements MigraineNotifier {
       await NotificationBootstrap.initialize(_plugin);
     } else {
       await _plugin.initialize(
-        const InitializationSettings(
+        settings: const InitializationSettings(
           android: AndroidInitializationSettings('ic_stat_tabs'),
         ),
       );
@@ -153,10 +153,10 @@ class LocalMigraineNotifier implements MigraineNotifier {
       final enabled = await _android?.areNotificationsEnabled() ?? false;
       if (!enabled) return false;
       await _plugin.show(
-        notificationId,
-        title,
-        bodyForElapsed(elapsedMin),
-        const NotificationDetails(
+        id: notificationId,
+        title: title,
+        body: bodyForElapsed(elapsedMin),
+        notificationDetails: const NotificationDetails(
           android: AndroidNotificationDetails(
             channelId,
             channelName,
@@ -185,7 +185,7 @@ class LocalMigraineNotifier implements MigraineNotifier {
   Future<void> cancel() async {
     try {
       await initialize();
-      await _plugin.cancel(notificationId);
+      await _plugin.cancel(id: notificationId);
     } catch (_) {
       // Best-effort: a failed cancel must never block an end path.
     }
