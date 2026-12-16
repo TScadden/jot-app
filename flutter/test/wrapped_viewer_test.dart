@@ -9,7 +9,7 @@ import 'package:tabs_lab/src/features/wrapped/wrapped_share.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_viewer.dart';
 
 /// Tabs Wrapped viewer (ACCEPTANCE D-1/D-5/D-6/D-9, F-9/F-10):
-/// prototype density on every card, per-topic gradient fields,
+/// centered topic faces on the uniform carousel swirl,
 /// the per-slide share button with the streak glyph exporting
 /// exactly that slide, and the video export's success + plain
 /// error paths.
@@ -56,27 +56,24 @@ WrappedPayload _payload(List<WrappedCard> cards, {int tier = 1}) {
   );
 }
 
-/// Real Roboto (repo capture pattern): the default test font's
-/// metrics inflate every line and overflow the composed card.
-Future<void> _loadRoboto(WidgetTester tester) async {
+Future<void> _loadWrappedFonts(WidgetTester tester) async {
   await tester.runAsync(() async {
-    final loader = FontLoader('Roboto');
-    loader.addFont(rootBundle.load('assets/fonts/Roboto-Regular.ttf'));
-    loader.addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf'));
-    await loader.load();
+    await (FontLoader('Anton')
+          ..addFont(rootBundle.load('assets/fonts/Anton-Regular.ttf')))
+        .load();
+    await (FontLoader('Montserrat')
+          ..addFont(rootBundle.load('assets/fonts/Montserrat-Regular.ttf'))
+          ..addFont(rootBundle.load('assets/fonts/Montserrat-Bold.ttf'))
+          ..addFont(rootBundle.load('assets/fonts/Montserrat-ExtraBold.ttf')))
+        .load();
   });
 }
 
 void main() {
-  setUp(() {
-    // The card composes in Roboto; tests that pump it load the
-    // real font first (each testWidgets body calls _loadRoboto).
-  });
-
-  group('card density + fields (F-9 / F-10)', () {
-    testWidgets('a stat card renders every prototype element',
+  group('centered topic face and swirl', () {
+    testWidgets('a topic shows its glyph and inline comparison',
         (tester) async {
-      await _loadRoboto(tester);
+      await _loadWrappedFonts(tester);
       tester.view.physicalSize = const Size(540, 960);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -95,19 +92,15 @@ void main() {
           findsOneWidget);
       expect(
           find.byKey(const ValueKey('wrappedHero_heart')), findsOneWidget);
-      expect(
-          find.byKey(const ValueKey('wrappedBody_heart')), findsOneWidget);
+      expect(find.byKey(const ValueKey('wrappedIcon_heart')), findsOneWidget);
+      final summary = tester.widget<Text>(
+          find.byKey(const ValueKey('wrappedBody_heart')));
+      expect(summary.textSpan!.toPlainText(), _card('heart', 'g4').forScale);
       expect(find.byKey(const ValueKey('wrappedRow_heart_Row one')),
-          findsOneWidget);
+          findsNothing);
       expect(find.byKey(const ValueKey('wrappedRow_heart_Row two')),
-          findsOneWidget);
-      // The FOR SCALE panel: labeled + boxed.
-      final panel = find.byKey(const ValueKey('wrappedForScale_heart'));
-      expect(panel, findsOneWidget);
-      expect(
-        find.descendant(of: panel, matching: find.text('FOR SCALE')),
-        findsOneWidget,
-      );
+          findsNothing);
+      expect(find.text('FOR SCALE'), findsNothing);
       expect(find.byKey(const ValueKey('wrappedSource_heart')),
           findsOneWidget);
       // J-5 foot line (C-A5): the full ruled branding with the
@@ -118,25 +111,15 @@ void main() {
           'Tabs · Health Wrapped 2026');
     });
 
-    testWidgets('adjacent different-topic cards render different fields',
+    testWidgets('different topics share the same swirl at phone size',
         (tester) async {
-      await _loadRoboto(tester);
+      await _loadWrappedFonts(tester);
       tester.view.physicalSize = const Size(1080, 400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
 
-      List<Color> gradientOf(String cardId) {
-        final box = tester.widget<DecoratedBox>(
-          find
-              .descendant(
-                of: find.byKey(ValueKey('cardHost_$cardId')),
-                matching: find.byType(DecoratedBox),
-              )
-              .first,
-        );
-        final gradient = (box.decoration as BoxDecoration).gradient;
-        return gradient is LinearGradient ? gradient.colors : const [];
-      }
+      ImageProvider artworkOf(String cardId) => tester.widget<Image>(
+          find.byKey(ValueKey('wrappedSwirl_$cardId'))).image;
 
       await tester.pumpWidget(MaterialApp(
         theme: ThemeData(fontFamily: 'Roboto'),
@@ -161,14 +144,13 @@ void main() {
           ),
         ),
       ));
-      expect(gradientOf('heart'), kWrappedFields['g4']!.stops);
-      expect(gradientOf('sleep'), kWrappedFields['g5']!.stops);
-      expect(gradientOf('heart'), isNot(gradientOf('sleep')));
+      expect(artworkOf('heart'), const AssetImage('assets/wrapped/swirl_topic.webp'));
+      expect(artworkOf('sleep'), artworkOf('heart'));
     });
 
-    testWidgets('a card without forScale/sourceLine renders neither',
+    testWidgets('a card without a comparison uses its body as the summary',
         (tester) async {
-      await _loadRoboto(tester);
+      await _loadWrappedFonts(tester);
       tester.view.physicalSize = const Size(540, 960);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -185,6 +167,7 @@ void main() {
       ));
       expect(find.byKey(const ValueKey('wrappedForScale_logs')),
           findsNothing);
+      expect(find.text('A fuller body sentence about logs.'), findsOneWidget);
       expect(
           find.byKey(const ValueKey('wrappedSource_logs')), findsNothing);
       expect(find.byKey(const ValueKey('wrappedHero_logs')), findsOneWidget);
@@ -220,7 +203,7 @@ void main() {
     }
 
     testWidgets('Tier 1 deck renders; viewed fires once', (tester) async {
-      await _loadRoboto(tester);
+      await _loadWrappedFonts(tester);
       await pumpDeck(tester);
       expect(find.byType(WrappedViewerScreen), findsOneWidget);
       expect(find.byKey(const ValueKey('wrappedKicker_framing')),
@@ -228,8 +211,9 @@ void main() {
       expect(viewedCount, 1);
     });
 
-    testWidgets('Tier 2 deck renders the same density', (tester) async {
-      await _loadRoboto(tester);
+    testWidgets('Tier 2 renders the Bandit cover and closing stat tiles',
+        (tester) async {
+      await _loadWrappedFonts(tester);
       tester.view.physicalSize = const Size(540, 960);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -239,21 +223,39 @@ void main() {
           payload: _payload([
             _card('framing', 'g1'),
             _card('logs', 'g2'),
-            _card('closing', 'g12'),
+            const WrappedCard(
+              cardId: 'closing',
+              streamId: 'closing',
+              fieldId: 'g12',
+              kicker: 'Your top genre',
+              heroValue: 'Showing up',
+              heroLabel: '',
+              body: 'See you next year.',
+            ),
           ], tier: 2),
         ),
       ));
       await tester.pump();
-      expect(find.byKey(const ValueKey('wrappedForScale_framing')),
-          findsWidgets);
+      final cover = tester.widgetList<Image>(
+          find.byKey(const ValueKey('wrappedSwirl_framing')));
+      expect(cover.map((image) => image.image),
+          everyElement(const AssetImage('assets/wrapped/swirl_cover.webp')));
       expect(find.byKey(const ValueKey('wrappedHero_framing')),
           findsWidgets);
+      final entryTile = find.byKey(const ValueKey('wrappedRow_closing_entries logged'));
+      expect(find.descendant(of: entryTile, matching: find.text('42')),
+          findsOneWidget);
+      for (final label in ['longest streak', 'heart spikes', 'hours slept']) {
+        final tile = find.byKey(ValueKey('wrappedRow_closing_$label'));
+        expect(find.descendant(of: tile, matching: find.text('—')),
+            findsOneWidget);
+      }
     });
 
     testWidgets(
         'share button is Icons.ios_share on shareable slides only, '
         'and exports exactly that slide', (tester) async {
-      await _loadRoboto(tester);
+      await _loadWrappedFonts(tester);
       await pumpDeck(tester);
       // Slide 1 (framing, shareable): the streak glyph, D-9.
       final framingBtn =
@@ -295,7 +297,7 @@ void main() {
         'J-1.2 (C-A4): a redacted card missing its share variant '
         'shows NO share button; with the variant it shares',
         (tester) async {
-      await _loadRoboto(tester);
+      await _loadWrappedFonts(tester);
       tester.view.physicalSize = const Size(540, 960);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -394,22 +396,28 @@ void main() {
     }
 
 
-    /// Drives the export flow: the tap must originate in the
-    /// REAL zone (runAsync) — a fake-zone tap leaves the boundary
-    /// raster (toImage) starved, exactly the artifact diag tests
-    /// isolated. In the app the tap is real-zone by construction.
+    /// Let each export frame paint after the artwork has decoded, and
+    /// give the real raster and file I/O time to complete between frames.
     Future<void> settleExport(WidgetTester tester) async {
       await tester.runAsync(() async {
         await tester
             .tap(find.byKey(const ValueKey('wrappedExportVideoButton')));
-        await Future<void>.delayed(const Duration(seconds: 3));
       });
-      await tester.pump();
+      for (var frame = 0; frame < 50; frame++) {
+        await tester.runAsync(() async {
+          await tester.pump();
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        });
+        if (shared.isNotEmpty ||
+            find.byKey(const ValueKey('wrappedVideoError')).evaluate().isNotEmpty) {
+          return;
+        }
+      }
     }
 
         testWidgets('uploads every card in order, downloads, shares the mp4',
         (tester) async {
-      await _loadRoboto(tester);
+      await _loadWrappedFonts(tester);
       List<File>? uploaded;
       final mp4 = File('${tempDir.path}/wrapped.mp4')
         ..writeAsBytesSync([1, 2, 3]);
@@ -423,7 +431,7 @@ void main() {
       );
       await settleExport(tester);
       expect(uploaded, isNotNull);
-      expect(uploaded!.map((f) => f.path.split('/').last), [
+      expect(uploaded!.map((f) => f.uri.pathSegments.last), [
         'tabs-wrapped-2026-framing.png',
         'tabs-wrapped-2026-heart.png',
       ]);
@@ -433,7 +441,7 @@ void main() {
 
     testWidgets('endpoint failure surfaces a plain error, no silent no-op',
         (tester) async {
-      await _loadRoboto(tester);
+      await _loadWrappedFonts(tester);
       await pumpDeck(
         tester,
         uploader: (frames) async => null,
