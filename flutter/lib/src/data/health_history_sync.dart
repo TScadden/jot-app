@@ -784,8 +784,8 @@ class HealthHistorySync {
   /// §4.1 trigger 2), fired on app open/resume and on the
   /// background sync tick: read TODAY's HR samples only (one day,
   /// one data type, the walk's own chunked day-reader and budget),
-  /// extract `spikeHighMs`, and POST the single-day row through
-  /// [DailyBiometricsSync.sendSpikeInputFor].
+  /// compute both Spikes fields from that read, and POST the single-day row
+  /// through [DailyBiometricsSync.sendSpikeInputFor].
   ///
   /// - CLEAN GATE (DESIGN §8): inherited, not re-invented — it
   ///   sends only when [hrDayReadClean] passes, the exact per-day
@@ -815,8 +815,13 @@ class HealthHistorySync {
       }
       final now = _now();
       final todayStr = _historyDateStr(now);
+      final stamp = _store.ownerStamp;
       final recordedAt = biometrics.spikeInputs.recordedAtMs(todayStr);
-      if (recordedAt != null && recordedAt >= startedAtMs) return false;
+      if (recordedAt != null &&
+          recordedAt >= startedAtMs &&
+          biometrics.spikeInputs.isForOwner(todayStr, stamp)) {
+        return false;
+      }
       final outcome = await _hc.readHrDayChunked(
         day: DateTime(now.year, now.month, now.day),
         budget: spikeSummaryDayBudget,
@@ -826,10 +831,14 @@ class HealthHistorySync {
             : HealthConnectService.chunkedWindowTimeout,
       );
       if (!hrDayReadClean(outcome)) return false;
-      biometrics.spikeInputs.record(
-          todayStr, extractSpikeHighMs(outcome.value),
-          atMs: _now().millisecondsSinceEpoch);
-      return await biometrics.sendSpikeInputFor(todayStr);
+      final highMs = extractSpikeHighMs(outcome.value);
+      if (highMs == null) return false;
+      return await biometrics.sendSpikeInputFor(
+        todayStr,
+        highMs: highMs,
+        spikeCount: computeDailyHrSpikeSummary(outcome.value)!.spikeCount,
+        stamp: stamp,
+      );
     } catch (_) {
       return false;
     }
@@ -1900,9 +1909,6 @@ class HealthHistorySync {
           // post-capture biometrics POST; a day with no valid ≥100
           // reading records absence. The count and summary below
           // are computed exactly as before.
-          _biometricsSync?.spikeInputs.record(
-              dateStr, extractSpikeHighMs(dayOutcome.value),
-              atMs: _now().millisecondsSinceEpoch);
           final summary =
               computeDailyHrSpikeSummary(dayOutcome.value);
           if (summary != null) {
@@ -1930,6 +1936,13 @@ class HealthHistorySync {
             await markSpikeCoverage({dateStr});
           }
           if (!_store.stampIsCurrent(stamp)) return false;
+          _biometricsSync?.spikeInputs.record(
+            dateStr,
+            extractSpikeHighMs(dayOutcome.value),
+            atMs: _now().millisecondsSinceEpoch,
+            count: summary?.spikeCount,
+            owner: stamp,
+          );
           // Heart Instant Load (Dec 6, 2026): the walk just
           // paid a full clean read of this day — KEEP the
           // series. Before this, the samples were discarded
