@@ -177,7 +177,7 @@ void main() {
     test('all complete → "Everything planned for today is complete" '
         'and the completed item does not render (R41)', () {
       final data = build(
-        habits: [habit('h1', 'A')],
+        habits: [habit('h1', 'A', logs: ['2026-10-13'])],
         entries: [
           entry('7', '4', 'Completed habit: A', DateTime(2026, 10, 13, 8, 5)),
         ],
@@ -303,7 +303,7 @@ void main() {
         habits: [
           habit('h1', 'late', target: '21:00'),
           habit('h2', 'early', target: '07:30'),
-          habit('h3', 'done', target: '06:00'),
+          habit('h3', 'done', target: '06:00', logs: ['2026-10-13']),
         ],
         entries: [
           entry('7', '4', 'Completed habit: done',
@@ -315,30 +315,23 @@ void main() {
       expect(data.plannedCount, 3);
     });
 
-    test('habit completion comes from its log ENTRY, not the habit '
-        'logs list (R41: the habit-side record alone is not a log '
-        'entry)', () {
-      // logs contains today (e.g. checked off in native / on the
-      // Habits screen) but no completion entry stands → the summary
-      // still shows the habit as an open item.
+    test('habit completion follows server logs even when History differs', () {
       final fromLogsOnly = build(
         habits: [habit('h1', 'Stretch', logs: [_today])],
         now: _now,
       );
-      expect(fromLogsOnly.items.single.title, 'Stretch');
-      expect(fromLogsOnly.items.single.isCompleted, isFalse);
-      expect(fromLogsOnly.remainingCount, 1);
-      // With the completion entry, the habit is complete — and
-      // therefore absent from the rendered plan.
-      final withEntry = build(
-        habits: [habit('h1', 'Stretch', logs: [_today])],
+      expect(fromLogsOnly.items, isEmpty);
+      expect(fromLogsOnly.plannedCount, 1);
+      expect(fromLogsOnly.remainingCount, 0);
+
+      final withStaleEntry = build(
+        habits: [habit('h1', 'Stretch')],
         entries: [entry('9', '4', 'Completed habit: Stretch', _now)],
         now: _now,
       );
-      expect(withEntry.items, isEmpty);
-      expect(withEntry.plannedCount, 1);
-      expect(withEntry.summaryText,
-          'Everything planned for today is complete');
+      expect(withStaleEntry.items.single.title, 'Stretch');
+      expect(withStaleEntry.items.single.isCompleted, isFalse);
+      expect(withStaleEntry.remainingCount, 1);
     });
 
     test('a Round 41 reminder entry and the local per-day set are '
@@ -1176,22 +1169,11 @@ void main() {
       final loader = loaderFor(healthyClient(), hc: hc);
       final data = await loader.load(now: _now);
       expect(data.pullSucceeded, isTrue);
-      // Med + habit remain: the habit's `logs` list contains
-      // today, but R41 derives summary completion from the
-      // habit's log ENTRY — none stands in this pull, so Stretch
-      // stays open. The profile's enabled reminder (Salt pills)
-      // contributes NOTHING since the Reminders train — it is a
-      // notification, not a plan item.
-      expect(data.plan.summaryText, '2 items remaining');
+      // Stretch is checked in according to the habits pull. Only the
+      // medication is open; the reminder is outside the plan.
+      expect(data.plan.summaryText, '1 item remaining');
       expect(data.plan.plannedCount, 2);
-      expect(data.plan.items.map((i) => i.title).toList(),
-          containsAll(['Ivabradine', 'Stretch']));
-      expect(data.plan.items.map((i) => i.title).toList(),
-          isNot(contains('Salt pills')));
-      final habitItem =
-          data.plan.items.firstWhere((i) => i.title == 'Stretch');
-      expect(habitItem.isCompleted, isFalse);
-      expect(habitItem.timeDisplay, '07:15');
+      expect(data.plan.items.map((i) => i.title), ['Ivabradine']);
       // Trends: sleep comparison + 1 symptom log (string-ts entry).
       expect(data.trends.map((t) => t.metricName).toList(),
           ['Sleep Duration', 'Symptom Logs']);
@@ -1425,9 +1407,13 @@ void main() {
     /// A stateful fake server: posts to /api/sync/entries land in
     /// the entry list the pull serves; deleting = removing from
     /// that list (what a History delete does server-side).
-    ({MockClient client, List<Map<String, dynamic>> serverEntries})
-        matrixServer() {
+    ({
+      MockClient client,
+      List<Map<String, dynamic>> serverEntries,
+      Set<String> habitLogs,
+    }) matrixServer() {
       final serverEntries = <Map<String, dynamic>>[];
+      final habitLogs = <String>{};
       final client = MockClient((request) async {
         if (request.url.path == '/api/sync/pull') {
           final extra = serverEntries
@@ -1462,7 +1448,7 @@ void main() {
                   'title': 'Stretch',
                   'target_time': '07:15',
                   'created_at': '2026-01-01',
-                  'logs': <String>[],
+                  'logs': habitLogs.toList(),
                 },
               ],
             }),
@@ -1470,11 +1456,18 @@ void main() {
           );
         }
         if (request.url.path == '/api/habits/log') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final date = body['completed_date'] as String;
+          if (body['is_completed'] == true) {
+            habitLogs.add(date);
+          } else {
+            habitLogs.remove(date);
+          }
           return http.Response('{"success":true}', 200);
         }
         return http.Response('{}', 404);
       });
-      return (client: client, serverEntries: serverEntries);
+      return (client: client, serverEntries: serverEntries, habitLogs: habitLogs);
     }
 
     test('Reminders train — the profile reminder never enters '
@@ -1508,9 +1501,8 @@ void main() {
       expect(during.plan.remainingCount, 2);
     });
 
-    test('R41 matrix — habit: one entry on check-off (plus the '
-        'habit-side log), absent while it stands, back when '
-        'deleted', () async {
+    test('habit check-off mirrors to History and the row follows the server log',
+        () async {
       final server = matrixServer();
       final loader = loaderFor(server.client);
       final before = await loader.load(now: _now);
@@ -1527,6 +1519,10 @@ void main() {
           isNot(contains('Stretch')));
       server.serverEntries.clear();
       loader.backend.invalidateSyncPull();
+      final withoutEntry = await loader.load(now: _now);
+      expect(withoutEntry.plan.items.map((i) => i.title), isNot(contains('Stretch')));
+      server.habitLogs.clear();
+      loader.backend.invalidateHabits();
       final after = await loader.load(now: _now);
       expect(after.plan.items.map((i) => i.title), contains('Stretch'));
     });
@@ -1708,12 +1704,8 @@ void main() {
         'no in-place expansion, no chevron)', (tester) async {
       await pumpCard(tester, client: dataClient());
       expect(find.text('Today Summary'), findsOneWidget);
-      // Med + habit open: the habit's `logs` entry (habitDone
-      // fixture) is a habit-side record only — R41 completes
-      // summary rows from log ENTRIES, so it still counts. The
-      // fixture's enabled reminder (Salt pills) is NOT a plan
-      // item since the Reminders train — no row, no count.
-      expect(find.text('2 items remaining'), findsOneWidget);
+      // Stretch already has a server log for today.
+      expect(find.text('1 item remaining'), findsOneWidget);
       expect(find.text("Today's Plan"), findsNothing);
       expect(find.byIcon(Icons.keyboard_arrow_down), findsNothing);
 
@@ -1723,7 +1715,7 @@ void main() {
         expect(find.text("Today's Plan"), findsOneWidget);
         expect(find.text('Ivabradine'), findsOneWidget);
         expect(find.text('Salt pills'), findsNothing);
-        expect(find.text('Stretch'), findsOneWidget);
+        expect(find.text('Stretch'), findsNothing);
         // Dismiss via the scrim above the sheet.
         await tester.tapAt(const Offset(400, 10));
         await tester.pumpAndSettle();

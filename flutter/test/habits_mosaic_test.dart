@@ -230,18 +230,17 @@ void main() {
       http.Request? seen;
       final backend = _backendWith(
         MockClient((request) async {
+          final row = {
+            'id': 'h9',
+            'title': 'Stretch',
+            'logs': <String>[],
+            'color': '#6BCB77',
+          };
+          if (request.method == 'GET') {
+            return http.Response(jsonEncode({'habits': [row]}), 200);
+          }
           seen = request;
-          return http.Response(
-            jsonEncode({
-              'habit': {
-                'id': 'h9',
-                'title': 'Stretch',
-                'logs': <String>[],
-                'color': '#6BCB77',
-              },
-            }),
-            200,
-          );
+          return http.Response(jsonEncode({'habit': row}), 200);
         }),
         token: 'tok',
       );
@@ -255,13 +254,12 @@ void main() {
 
       final bare = _backendWith(
         MockClient((request) async {
+          final row = {'id': 'h9', 'title': 'Stretch', 'logs': <String>[]};
+          if (request.method == 'GET') {
+            return http.Response(jsonEncode({'habits': [row]}), 200);
+          }
           seen = request;
-          return http.Response(
-            jsonEncode({
-              'habit': {'id': 'h9', 'title': 'Stretch', 'logs': <String>[]},
-            }),
-            200,
-          );
+          return http.Response(jsonEncode({'habit': row}), 200);
         }),
         token: 'tok',
       );
