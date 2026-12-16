@@ -317,8 +317,8 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
         ),
         const SizedBox(height: 8),
         Text(
-          'Your score appears once at least two components count: '
-          'sleep, HRV, and resting heart rate.',
+          'Your score appears once at least two of sleep, HRV, and '
+          'resting heart rate count.',
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: 13, color: NotelColors.textSecondary),
         ),
@@ -1113,7 +1113,7 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
               ? 'No score stored for this day.'
               : missing.isNotEmpty
                   ? scoreScreenWaitingOnLine(missing)
-                  : "Today's score is waiting for health data.",
+                  : "Today's score has not been calculated yet.",
           style: TextStyle(fontSize: 13, color: NotelColors.textSecondary),
         ),
         if (isToday) ...[
@@ -1353,13 +1353,13 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
       },
       DailyScoreMissingReason.arrivedAfterScoring =>
         'This reading arrived after this score was calculated. '
-        'The score updates when the third component counts.',
+        'The score will update to include it.',
       DailyScoreMissingReason.shortHistory =>
         component == DailyScoreComponent.sleep
             ? 'Not counted: the target estimate needs 14 earlier nights.'
             : 'Not counted: the baseline needs 7 earlier days.',
       DailyScoreMissingReason.incomplete =>
-        "This day's data has not fully arrived.",
+        'This reading has not fully arrived.',
       null => null,
     };
   }
