@@ -551,15 +551,6 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Scroll down to the Support reports section in the main Settings list.
-    await tester.scrollUntilVisible(
-      find.text(SupportReportCopy.privacyHeading),
-      300,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
-    expect(find.text(SupportReportCopy.privacyHeading), findsOneWidget);
-
     await tester.scrollUntilVisible(
       find.text(SupportReportCopy.settingsRowLabel),
       300,
@@ -570,13 +561,70 @@ void main() {
     expect(find.text(SupportReportCopy.settingsRowSubtitle), findsOneWidget);
 
     await tester.scrollUntilVisible(
-      find.text(SupportReportCopy.privacyBody),
+      find.text(SupportReportCopy.settingsToggleLabel),
       300,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
     expect(find.text(SupportReportCopy.settingsToggleLabel), findsOneWidget);
     expect(find.text(SupportReportCopy.settingsToggleSubtitle), findsOneWidget);
+
+    // Vera F2: the ruled privacy section is NOT a standalone section in the
+    // main Settings list (rows stay; heading + paragraph moved).
+    expect(
+      find.text(SupportReportCopy.privacyHeading, skipOffstage: false),
+      findsNothing,
+    );
+    expect(
+      find.text(SupportReportCopy.privacyBody, skipOffstage: false),
+      findsNothing,
+    );
+
+    // ...it lives inside the Privacy & Deletion card.
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('menu_user_profile')),
+      -300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(find.byKey(const ValueKey('menu_user_profile')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('menu_user_profile')));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Privacy & Deletion'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(find.text('Privacy & Deletion'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Privacy & Deletion'));
+    await tester.pumpAndSettle();
+    // The card's own Column is the nearest Column above its delete button.
+    final privacyCard = find
+        .ancestor(
+          of: find.byKey(const ValueKey('delete_account_button')),
+          matching: find.byType(Column),
+        )
+        .first;
+    expect(
+      find.descendant(of: privacyCard, matching: find.text('Privacy & Deletion')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: privacyCard,
+        matching: find.text(SupportReportCopy.privacyHeading),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: privacyCard,
+        matching: find.text(SupportReportCopy.privacyBody),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text(SupportReportCopy.privacyHeading), findsOneWidget);
     expect(find.text(SupportReportCopy.privacyBody), findsOneWidget);
 
     // Developer Terminal must NOT be visible (devAccess is false).
