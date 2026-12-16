@@ -34,7 +34,14 @@ import 'app_check_service.dart';
 ///   (flutter_secure_storage), never plain preferences.
 /// - Tests must mock [http.Client]; no real credentials in tests.
 class AuthApiClient {
-  static const String defaultBaseUrl = 'https://api.jottracker.com';
+  /// API base URL. Production by default; internal-track builds point at
+  /// the staging server with
+  /// `--dart-define=TABS_API_BASE_URL=https://staging.jottracker.com`
+  /// (track split, Dec 16, 2026: internal → staging, closed → production).
+  static const String defaultBaseUrl = String.fromEnvironment(
+    'TABS_API_BASE_URL',
+    defaultValue: 'https://api.jottracker.com',
+  );
 
   final http.Client _client;
   final String _baseUrl;

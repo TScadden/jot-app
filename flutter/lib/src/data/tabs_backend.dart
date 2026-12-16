@@ -243,7 +243,14 @@ class _SyncPullCacheEntry {
 }
 
 class TabsBackend {
-  static const String defaultBaseUrl = 'https://api.jottracker.com';
+  /// API base URL. Production by default; internal-track builds point at
+  /// the staging server with
+  /// `--dart-define=TABS_API_BASE_URL=https://staging.jottracker.com`
+  /// (track split, Dec 16, 2026: internal → staging, closed → production).
+  static const String defaultBaseUrl = String.fromEnvironment(
+    'TABS_API_BASE_URL',
+    defaultValue: 'https://api.jottracker.com',
+  );
   static const Duration requestTimeout = Duration(seconds: 20);
 
   /// The AI report call's dedicated transport budget
