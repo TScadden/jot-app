@@ -1171,6 +1171,7 @@ class _AppFlowState extends State<AppFlow>
       final email = bootstrapSession == null
           ? await _readEmailOrNull()
           : bootstrapSession.email;
+      final accountId = await _readUserIdOrNull();
       // Phase 1 item 6 (F2): bind the lean-test store's owner from
       // the restored session BEFORE any home landing can load,
       // retry, or serve a lean session. The binding is
@@ -1209,7 +1210,10 @@ class _AppFlowState extends State<AppFlow>
       // fake-async-driven flows; the harness deadlock lesson).
       unawaited(StreakStore.instance.clearIfOwnerMismatch(email));
       unawaited(GemService.instance.clearIfOwnerMismatch(email));
-      unawaited(CosmeticsService.instance.clearIfOwnerMismatch(email));
+      unawaited(CosmeticsService.instance.clearIfOwnerMismatch(
+        email,
+        accountId: accountId,
+      ));
       unawaited(BadgeService.instance.clearIfOwnerMismatch(email));
       unawaited(MedicationChangeEventOutbox.instance.clearIfOwnerMismatch(email));
       // C-08: same restore-claim enforcement for the pending
@@ -1509,7 +1513,9 @@ class _AppFlowState extends State<AppFlow>
   // same clear-on-mismatch for parity (Vera named it in the same
   // fix). Both calls also bind the new account, so subsequent loads
   // stamp their cache blobs with this owner.
-  void _onLoginSuccess(String email, bool emailVerified) {
+  void _onLoginSuccess(String email, bool emailVerified) async {
+    final accountId = await _readUserIdOrNull();
+    if (!mounted || _stage != _FlowStage.login) return;
     // Push infrastructure (Dec 3, 2026) — login token
     // registration: the session is already stored (LoginScreen),
     // so this device's FCM token registers against the account.
@@ -1530,7 +1536,10 @@ class _AppFlowState extends State<AppFlow>
     // for the local streak record.
     unawaited(StreakStore.instance.clearIfOwnerMismatch(email));
     unawaited(GemService.instance.clearIfOwnerMismatch(email));
-    unawaited(CosmeticsService.instance.clearIfOwnerMismatch(email));
+    unawaited(CosmeticsService.instance.clearIfOwnerMismatch(
+      email,
+      accountId: accountId,
+    ));
       unawaited(BadgeService.instance.clearIfOwnerMismatch(email));
     // Optimistic logging: a previous account's unconfirmed entries
     // must never render under, or push into, the new account.
@@ -2117,7 +2126,9 @@ class _AppFlowState extends State<AppFlow>
   // is what lets a later cold start resume onboarding instead of
   // taking the legacy-session home path — then enter the flow at
   // the consent step.
-  void _onRegisterSuccess(String email, bool emailVerified) {
+  void _onRegisterSuccess(String email, bool emailVerified) async {
+    final accountId = await _readUserIdOrNull();
+    if (!mounted || _stage != _FlowStage.login) return;
     // Push infrastructure (Dec 3, 2026) — registration is a login
     // for token purposes: the fresh session is stored, so the
     // device token registers now (it re-registers again at every
@@ -2137,7 +2148,10 @@ class _AppFlowState extends State<AppFlow>
     // for the local streak record.
     unawaited(StreakStore.instance.clearIfOwnerMismatch(email));
     unawaited(GemService.instance.clearIfOwnerMismatch(email));
-    unawaited(CosmeticsService.instance.clearIfOwnerMismatch(email));
+    unawaited(CosmeticsService.instance.clearIfOwnerMismatch(
+      email,
+      accountId: accountId,
+    ));
       unawaited(BadgeService.instance.clearIfOwnerMismatch(email));
     unawaited(LogEntryOutbox.instance.clearIfOwnerMismatch(email));
     // Register-path wipe coverage (Dec 7, 2026): same enforcement

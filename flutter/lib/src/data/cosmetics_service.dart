@@ -202,22 +202,14 @@ class CosmeticsService extends ChangeNotifier {
     return (id == null || id.isEmpty) ? null : id;
   }
 
-  /// True only when the in-memory owner stamp and claimed owner
-  /// provably belong to different accounts:
-  /// - Both account IDs present: foreign iff they differ.
-  /// - ID-bound blob without an ID claim yet: never judged foreign
-  ///   on the email string alone.
-  /// - Legacy email-only blob: foreign iff both emails are present
-  ///   and differ.
-  bool get _provenForeignInMemory {
+  /// Known account IDs take precedence over email changes. An email
+  /// claim without an ID requires a matching email to keep a bound look.
+  bool get _ownerMismatch {
     if (_ownerAccountId != null && _claimedAccountId != null) {
       return _ownerAccountId != _claimedAccountId;
     }
-    if (_ownerAccountId != null) {
-      return false;
-    }
-    return _ownerEmail != null &&
-        _claimedOwner != null &&
+    return _claimedOwner != null &&
+        (_ownerEmail != null || _ownerAccountId != null) &&
         _ownerEmail != _claimedOwner;
   }
 
@@ -271,11 +263,10 @@ class CosmeticsService extends ChangeNotifier {
   /// loaded before an ID claim has arrived, resolves the persisted
   /// session account ID once via [_accountIdReader] (fail-soft).
   /// An unbound blob (both stamps null) is claimable and restamped
-  /// rather than deleted; a provably foreign blob is dropped
+  /// rather than deleted; a mismatched blob is dropped
   /// (memory seed skipped, disk deleted, recovery refresh queued);
-  /// a matching or unprovably-foreign blob seeds when ![_loaded]
-  /// and restamps when adopting a newly known account ID or
-  /// updated email on the same account.
+  /// an ID-bound blob without a resolved session ID stays on disk
+  /// without seeding when the emails do not establish a mismatch.
   Future<void> ensureDiskLoaded() async {
     if (_diskLoaded) return;
     final String? raw;
@@ -284,22 +275,39 @@ class CosmeticsService extends ChangeNotifier {
     } catch (_) {
       return;
     }
-    _diskLoaded = true;
-    if (raw == null || raw.isEmpty) return;
+    if (_diskLoaded) return;
     try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) return;
+      final decoded = raw == null || raw.isEmpty ? null : jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) {
+        _diskLoaded = true;
+        return;
+      }
       final owner = decoded['ownerEmail'];
       final ownerId = decoded['ownerAccountId'];
-      _ownerEmail = owner is String ? _normalizeEmail(owner) : null;
-      _ownerAccountId = ownerId is String ? _normalizeAccountId(ownerId) : null;
-      if (_ownerAccountId != null && _claimedAccountId == null) {
+      final diskEmail = owner is String ? _normalizeEmail(owner) : null;
+      final diskId = ownerId is String ? _normalizeAccountId(ownerId) : null;
+      if (diskId != null && _claimedAccountId == null) {
+        final claimEmail = _claimedOwner;
+        String? storedId;
         try {
-          _claimedAccountId = _normalizeAccountId(await _accountIdReader());
+          storedId = _normalizeAccountId(await _accountIdReader());
         } catch (_) {
           // Fail-soft: leave _claimedAccountId null.
         }
+        if (_diskLoaded) return;
+        if (_claimedOwner == claimEmail) _claimedAccountId ??= storedId;
+        // With no comparable identity, wait for a later claim before
+        // painting the blob or using its ID for a new write.
+        if (_claimedAccountId == null &&
+            (_claimedOwner == null ||
+                diskEmail == null ||
+                diskEmail == _claimedOwner)) {
+          return;
+        }
       }
+      _diskLoaded = true;
+      _ownerEmail = diskEmail;
+      _ownerAccountId = diskId;
       if (_ownerEmail == null && _ownerAccountId == null) {
         if (!_loaded) {
           final cosmetics = decoded['cosmetics'];
@@ -315,7 +323,7 @@ class CosmeticsService extends ChangeNotifier {
         }
         return;
       }
-      if (_provenForeignInMemory) {
+      if (_ownerMismatch) {
         _ownerEmail = _claimedOwner;
         _ownerAccountId = _claimedAccountId;
         unawaited(_deleteQuietly());
@@ -348,6 +356,7 @@ class CosmeticsService extends ChangeNotifier {
     } catch (_) {
       // A corrupt blob starts from defaults; the next server
       // adoption rewrites it. Never wedge startup on it.
+      _diskLoaded = true;
     }
   }
 
@@ -376,18 +385,9 @@ class CosmeticsService extends ChangeNotifier {
     try {
       final expectedEmail = _normalizeEmail(currentEmail);
       final expectedId = _normalizeAccountId(currentAccountId);
-      if (expectedEmail != null) _claimedOwner = expectedEmail;
-      if (expectedId != null) _claimedAccountId = expectedId;
-      if (_provenForeignInMemory) {
-        // A hydrated look from a previous account must never
-        // paint under this session.
-        _state = CosmeticsState.defaults;
-        _loaded = false;
-        unawaited(_deleteQuietly());
-        _onOwnerWipe();
+      if (expectedEmail != null || expectedId != null) {
+        _claimOwner(expectedEmail, expectedId);
       }
-      if (expectedEmail != null) _ownerEmail = expectedEmail;
-      if (expectedId != null) _ownerAccountId = expectedId;
       await ensureDiskLoaded();
     } catch (_) {
       // Hydration is a paint optimization only; defaults stand.
@@ -400,24 +400,34 @@ class CosmeticsService extends ChangeNotifier {
   /// claim + any in-memory wipe happen synchronously, before the
   /// first await. When both [email] and [accountId] normalize to
   /// null (no session), never drops anything. Never throws.
-  Future<void> clearIfOwnerMismatch(
-    String? email, {
-    String? accountId,
-  }) async {
+  Future<void> clearIfOwnerMismatch(String? email, {String? accountId}) async {
     final expectedEmail = _normalizeEmail(email);
     final expectedId = _normalizeAccountId(accountId);
     if (expectedEmail == null && expectedId == null) return;
-    if (expectedEmail != null) _claimedOwner = expectedEmail;
-    if (expectedId != null) _claimedAccountId = expectedId;
-    if (_provenForeignInMemory) {
-      _state = CosmeticsState.defaults;
-      _loaded = false;
-      unawaited(_deleteQuietly());
-      _onOwnerWipe();
-    }
-    if (expectedEmail != null) _ownerEmail = expectedEmail;
-    if (expectedId != null) _ownerAccountId = expectedId;
+    _claimOwner(expectedEmail, expectedId);
     await ensureDiskLoaded();
+  }
+
+  void _claimOwner(String? email, String? accountId) {
+    final previousId = _ownerAccountId ?? _claimedAccountId;
+    // An email-only claim for another session cannot reuse the old ID.
+    if (accountId != null || (email != null && email != _claimedOwner)) {
+      _claimedAccountId = accountId;
+    }
+    if (email != null ||
+        (accountId != null && accountId != previousId)) {
+      _claimedOwner = email;
+    }
+    final mismatch = _ownerMismatch;
+    if (mismatch || email != null) _ownerEmail = _claimedOwner;
+    if (mismatch || accountId != null) _ownerAccountId = _claimedAccountId;
+    if (!mismatch) return;
+
+    _state = CosmeticsState.defaults;
+    _loaded = false;
+    unawaited(_deleteQuietly());
+    notifyListeners();
+    _onOwnerWipe();
   }
 
   /// Persists the current state as the hydration blob. Gated on
