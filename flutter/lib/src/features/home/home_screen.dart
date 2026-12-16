@@ -549,7 +549,7 @@ class _HomeScreenState extends State<HomeScreen>
           row!.scoreLegCount == dailyScoreMinimumLegs;
       final missing = provisional
           ? [
-              if (row!.scoreSleep == null) DailyScoreComponent.sleep,
+              if (row.scoreSleep == null) DailyScoreComponent.sleep,
               if (row.scoreHrv == null) DailyScoreComponent.hrv,
               if (row.scoreRestingHr == null) DailyScoreComponent.restingHr,
             ]

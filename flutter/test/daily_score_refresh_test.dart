@@ -1239,16 +1239,23 @@ void main() {
     });
 
     testWidgets(
-        'refresh during pending today leaves a sleep-only day '
-        'unscored', (tester) async {
+        'refresh during pending today scores immediately from '
+        'the snapshot data, complete or not', (tester) async {
       final fake = _FakeStore();
       final store = await seedPendingToday(fake);
       final now = DateTime.now();
       final todayStr = _ds(DateTime(now.year, now.month, now.day));
-      // The forced capture lands nothing new, so only sleep qualifies.
+      // The forced capture lands resting HR, a second leg: the
+      // refresh scores today at 2 legs with HRV still missing —
+      // (40 × 77 + 25 × 70) / 65 rounds to 74.
       final owner = DailyScoreRefreshOwner.withCapture(
         store: store,
-        capture: ({bool force = false}) async => true,
+        capture: ({bool force = false}) async {
+          await store.mergeRefresh([
+            DailyBiometrics(date: todayStr, restingHrBpm: 60),
+          ]);
+          return true;
+        },
       );
       await tester.pumpWidget(MaterialApp(
         home: DailyScoreDayScreen(
@@ -1261,26 +1268,20 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       await tester.pump();
       final row = (await store.readAll())[todayStr]!;
-      expect(row.dailyScore, isNull);
-      expect(row.scoreSleep, isNull);
+      expect(row.dailyScore, 74);
+      expect(row.scoreSleep, 77);
       expect(row.scoreHrv, isNull);
-      expect(row.scoreRestingHr, isNull);
-      expect(find.textContaining('Daily Score:'), findsNothing);
-      expect(
-          find.text('The score for today is waiting on HRV and '
-              'resting heart rate.'),
-          findsOneWidget);
-      expect(
-          find.text('Still no score for this day: not enough stored '
-              'health data to score it yet.'),
-          findsOneWidget);
-      // A later automatic run still has only one leg after sleep changes.
+      expect(row.scoreRestingHr, 70);
+      expect(find.textContaining('Daily Score: 74'), findsOneWidget);
+      expect(find.text('Not counted'), findsOneWidget);
+      // A later automatic run with drifted sleep at the same leg
+      // count never re-scores the manually scored day.
       await store.mergeRefresh([
         DailyBiometrics(date: todayStr, sleepMinutes: 100),
       ]);
       await DailyScoreEngine(store: store)
           .computeMissingScores(completeOnlyDate: todayStr);
-      expect((await store.readAll())[todayStr]!.dailyScore, isNull);
+      expect((await store.readAll())[todayStr]!.dailyScore, 74);
     });
   });
 
@@ -1710,6 +1711,37 @@ void main() {
       expect(
           find.text('Refresh failed. Nothing was changed.'),
           findsOneWidget);
+    });
+
+    testWidgets(
+        'no-change while away for a day that HAS a score: no '
+        'deferred notice at all (Juno ruling)', (tester) async {
+      // A store whose target row is scored (two counted legs) but
+      // has no baselines, so the recomputation is null → noChange.
+      final fake = _FakeStore();
+      final bare = _fakeStore(fake);
+      await bare.mergeRefresh([
+        const DailyBiometrics(date: '2026-10-16', restingHrBpm: 60),
+      ]);
+      await bare.persistScore('2026-10-16',
+          dailyScore: 42, scoreHrv: 42, scoreRestingHr: 42);
+      final owner = DailyScoreRefreshOwner.withCapture(
+        store: bare,
+        capture: ({bool force = false}) async => true,
+      );
+      final flight = owner.startRefresh('2026-10-16');
+      expect(flight, isNotNull);
+      final outcome = await flight!;
+      expect(outcome.status, DailyScoreRefreshStatus.noChange);
+      await pumpDetail(
+          tester, store: bare, date: '2026-10-16', owner: owner);
+      // The standing score renders; the "Still no score" line
+      // must NOT — the day has a score.
+      expect(find.textContaining('Daily Score: 42'), findsOneWidget);
+      expect(find.textContaining('Still no score'), findsNothing);
+      expect(find.textContaining('Refresh failed'), findsNothing);
+      expect(find.byType(SnackBar), findsNothing);
+      expect((await bare.readAll())['2026-10-16']!.dailyScore, 42);
     });
 
     testWidgets(
