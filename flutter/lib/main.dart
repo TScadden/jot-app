@@ -61,6 +61,7 @@ import 'package:tabs_lab/src/data/onboarding_store.dart';
 import 'package:tabs_lab/src/data/onboarding_sync_outbox.dart';
 import 'package:tabs_lab/src/data/labs_gate_verdict_store.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
+import 'package:tabs_lab/src/data/shorebird_updater.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/tabs_day.dart';
@@ -121,6 +122,12 @@ Future<void> _bootstrap() async {
   // binding its integrations expect, and with no DSN it behaves as
   // the plain WidgetsFlutterBinding.
   SentryWidgetsFlutterBinding.ensureInitialized();
+  // Shorebird Code Push (Dec 14, 2026) — fire-and-forget updater
+  // initialization. Default auto-update stays on (shorebird.yaml sets
+  // no auto_update key); this never blocks startup and is a no-op on
+  // builds not produced by Shorebird's Flutter fork. See
+  // lib/src/data/shorebird_updater.dart.
+  initShorebirdUpdater();
   // Round 19c fix (Vera BLOCKING 1) — account-bound warm: read the
   // stored session account first, and warm each cache against it.
   // A blob owned by a different account (or by no recorded account)

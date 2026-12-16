@@ -1,0 +1,220 @@
+# Shorebird patch — Tabs Fast Lane (Workstream 2, Dec 14, 2026).
+#
+# DRAFT — do not dispatch until ALL of the following are true:
+#   1. Tyson has created the Shorebird account (free Hobby tier) and
+#      the SHOREBIRD_TOKEN GitHub secret exists (names only in
+#      ~/workspace/build-shorebird/TYSON-ACCOUNT-STEP.md).
+#   2. The placeholder app_id in flutter/shorebird.yaml has been
+#      replaced by the real prod app ID via `shorebird init`.
+#   3. The smoke test in ~/workspace/build-shorebird/PACKAGE.md has
+#      passed (Shorebird-built release AAB + one patch + install +
+#      patch-apply on a real device, plus one rollback).
+#   4. The target release was itself built by `shorebird release`
+#      (existing stock-Flutter builds can never be patched).
+#
+# What it does:
+#   Publishes ONE Dart-only patch for ONE exact Shorebird release
+#   version to ONE explicit track. The hotfix-lane patch policy
+#   (PACKAGE.md) governs what may ride this workflow:
+#     - Dart-only fixes; no native code, no manifest/permission
+#       changes, no new assets, no new native plugins.
+#     - NO health-behavior changes (sync, scoring, anything touching
+#       health-data behavior) — those are RELEASE-ONLY until the lane
+#       has a track record.
+#     - No change to app purpose, permissions, data collection, or
+#       declared health functionality.
+#     - Fail-first tests + Vera sign per patch, same standard as
+#       store changes. This workflow runs analyze + the full suite
+#       with the same baseline gate as the release workflow; the Vera
+#       sign itself happens outside CI and is attested by the
+#       `vera_sign_ref` dispatch input below.
+#     - Staging first: publish to `staging`, verify with
+#       `shorebird preview` and on a real device, then promote to
+#       `stable` (promotion is a separate, deliberate dispatch or a
+#       Console action — this workflow never auto-promotes).
+#     - Percentage rollout for anything touching sync or scoring
+#       (raise-only; stopping a rollout = rollback).
+#     - Every patch's fix also lands in the next store release.
+#
+# The release version input is EXACT (e.g. 2.4+100272 — the
+# versionName+versionCode the Shorebird release was built with).
+# `latest` is never accepted: a patch must name the release it was
+# built against.
+#
+# Required repository SECRETS:
+#   SHOREBIRD_TOKEN          Shorebird CI service-account API key
+#   UPLOAD_KEYSTORE_BASE64   base64 of tabs-upload.keystore (the patch
+#                            build compiles the prod release variant,
+#                            so the same signing injection as the
+#                            release workflow is required)
+#   KEYSTORE_PASSWORD        keystore password (also the key password)
+
+name: Shorebird patch
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "EXACT Shorebird release version to patch (e.g. 2.4+100272 — never 'latest')"
+        required: true
+        type: string
+      track:
+        description: "Patch track (staging first; stable only after preview verification)"
+        required: true
+        type: choice
+        options:
+          - staging
+          - stable
+        default: staging
+      rollout:
+        description: "Percentage rollout 1-100 (required <100 for anything touching sync or scoring)"
+        required: true
+        type: number
+        default: 100
+      vera_sign_ref:
+        description: "Vera sign reference for this patch (report/commit the sign is recorded against)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shorebird-patch
+  cancel-in-progress: false
+
+env:
+  FLUTTER_VERSION: "3.47.7"
+
+jobs:
+  publish-patch:
+    name: Publish Shorebird patch (prod, Android)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Validate patch inputs
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          ROLLOUT: ${{ inputs.rollout }}
+          VERA_SIGN_REF: ${{ inputs.vera_sign_ref }}
+        run: |
+          set -eu
+          if [ "$RELEASE_VERSION" = "latest" ]; then
+            echo "::error::release_version must be an exact version (e.g. 2.4+100272), never 'latest'."
+            exit 1
+          fi
+          if ! printf '%s' "$RELEASE_VERSION" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?([.-][0-9A-Za-z]+)?\+[0-9]+$'; then
+            echo "::error::release_version '$RELEASE_VERSION' does not look like <versionName>+<versionCode> (e.g. 2.4+100272)."
+            exit 1
+          fi
+          case "$ROLLOUT" in
+            ''|*[!0-9]*)
+              echo "::error::rollout '$ROLLOUT' is not an integer."
+              exit 1
+              ;;
+          esac
+          if [ "$ROLLOUT" -lt 1 ] || [ "$ROLLOUT" -gt 100 ]; then
+            echo "::error::rollout must be between 1 and 100."
+            exit 1
+          fi
+          if [ -z "$VERA_SIGN_REF" ]; then
+            echo "::error::A Vera sign reference is required — patches carry the same sign standard as store changes."
+            exit 1
+          fi
+          echo "Patching release $RELEASE_VERSION on track '${{ inputs.track }}' at $ROLLOUT% rollout (Vera sign: $VERA_SIGN_REF)"
+          echo "RELEASE_VERSION=$RELEASE_VERSION" >> "$GITHUB_ENV"
+          echo "ROLLOUT=$ROLLOUT" >> "$GITHUB_ENV"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Restore upload keystore and signing properties
+        env:
+          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          set -eu
+          if [ -z "$UPLOAD_KEYSTORE_BASE64" ]; then
+            echo "::error::UPLOAD_KEYSTORE_BASE64 secret is not set. See GITHUB_SECRETS.md."
+            exit 1
+          fi
+          if [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::KEYSTORE_PASSWORD secret is not set. See GITHUB_SECRETS.md."
+            exit 1
+          fi
+          # Same mechanism as flutter-prod-aab.yml: runner-local only,
+          # never committed back. keyPassword == storePassword is
+          # intentional (PKCS12 quirk, verified 2026-09-29).
+          echo "$UPLOAD_KEYSTORE_BASE64" | base64 -d > flutter/android/app/upload-keystore.keystore
+          chmod 600 flutter/android/app/upload-keystore.keystore
+          {
+            printf '\n# CI-injected production signing (runner-local, never committed)\n'
+            printf 'tabsUpload.storeFile=%s/flutter/android/app/upload-keystore.keystore\n' "$GITHUB_WORKSPACE"
+            printf 'tabsUpload.storePassword=%s\n' "$KEYSTORE_PASSWORD"
+            printf 'tabsUpload.keyAlias=tabs-upload\n'
+            printf 'tabsUpload.keyPassword=%s\n' "$KEYSTORE_PASSWORD"
+          } >> flutter/android/gradle.properties
+          echo "Keystore restored and tabsUpload.* properties injected (values not printed)."
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+
+      - name: Install dependencies
+        working-directory: flutter
+        run: flutter pub get
+
+      - name: Analyze
+        working-directory: flutter
+        run: flutter analyze
+
+      - name: Test (full suite, baseline gate)
+        working-directory: flutter
+        run: |
+          # Same fail-closed baseline gate as the release workflow:
+          # the patch lane runs the FULL suite and passes only on a
+          # fully green run.
+          set -u
+          rm -f test-machine.json test-stderr.log test-exit.txt
+          set +e
+          flutter test --machine > test-machine.json 2> test-stderr.log
+          echo $? > test-exit.txt
+          set -e
+          echo "----- flutter test stderr (tail) -----"
+          tail -n 30 test-stderr.log || true
+          TEST_EXIT_CODE="$(cat test-exit.txt)" python3 ../.github/scripts/baseline_gate.py test-machine.json
+
+      - name: Set up Shorebird
+        uses: shorebirdtech/setup-shorebird@v1
+        with:
+          cache: true
+
+      - name: Publish patch
+        working-directory: flutter
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+        run: |
+          # Exact release version + explicit track, always. The
+          # --dart-define must match the release being patched
+          # (TABS_PRODUCTION_BILLING=true is the prod release define;
+          # the CLI records and checks the release's build args).
+          # The patch build uses the release's pinned Flutter
+          # (flutter_version: 3.47.7 in shorebird.yaml).
+          shorebird patch android --flavor prod \
+            --release-version="$RELEASE_VERSION" \
+            --track="${{ inputs.track }}" \
+            --rollout="$ROLLOUT" \
+            -- --dart-define=TABS_PRODUCTION_BILLING=true
+
+      - name: Remove restored keystore and injected signing properties
+        if: always()
+        run: |
+          rm -f flutter/android/app/upload-keystore.keystore
+          git checkout -- flutter/android/gradle.properties || true
