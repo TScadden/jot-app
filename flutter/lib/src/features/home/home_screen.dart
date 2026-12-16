@@ -526,23 +526,12 @@ class _HomeScreenState extends State<HomeScreen>
   /// then refresh it in the background (see [_loadDailyScore]).
   int? _todayScore;
 
-  /// True when today is unscored but the score system is active
-  /// (a scored day exists, or a component already counts for
-  /// today): the completeness gate's pending state — today's
-  /// score is waiting for today's health data to arrive. False
-  /// while the baseline itself is still building.
+  /// Today's score, or its third component, is still waiting for data.
   bool _todayScorePending = false;
 
-  /// The components today's pending score waits on (morning
-  /// fix, Dec 10, 2026), in the vocabulary's fixed order; the
-  /// header line under the score face names them (Juno ruling).
-  /// Empty unless [_todayScorePending].
   List<DailyScoreComponent> _todayMissing = const [];
 
-  /// True when today's standing score is PROVISIONAL (morning
-  /// fix, Dec 10, 2026): the number shows in the face and the
-  /// header line under it reads "Provisional". Never true at
-  /// the same time as [_todayScorePending].
+  /// A two-leg score is provisional until the third component counts.
   bool _todayScoreProvisional = false;
 
   Future<void> _loadDailyScore() async {
@@ -555,18 +544,22 @@ class _HomeScreenState extends State<HomeScreen>
     // repeated calls). Display derivation only: writes nothing.
     void paintFrom(Map<String, DailyBiometrics> all) {
       final row = all[today];
-      final score = row?.dailyScore;
-      final pending = score == null &&
-          (all.values.any((r) => r.dailyScore != null) ||
-              computeDailyScore(all, today) != null);
-      // Morning fix (Dec 10, 2026): the provisional flag rides
-      // the store's score metadata for today, and the pending
-      // line names the components the computation waits on.
-      final provisional =
-          score != null && (store.scoreMetaFor(today)?.provisional ?? false);
-      final missing = pending
-          ? missingScoreComponents(all, today)
-          : const <DailyScoreComponent>[];
+      final score = row?.hasMinimumScore == true ? row!.dailyScore : null;
+      final provisional = score != null &&
+          row!.scoreLegCount == dailyScoreMinimumLegs;
+      final missing = provisional
+          ? [
+              if (row!.scoreSleep == null) DailyScoreComponent.sleep,
+              if (row.scoreHrv == null) DailyScoreComponent.hrv,
+              if (row.scoreRestingHr == null) DailyScoreComponent.restingHr,
+            ]
+          : score == null
+              ? missingScoreComponents(all, today)
+              : const <DailyScoreComponent>[];
+      final pending = provisional ||
+          (score == null &&
+              (missing.length < DailyScoreComponent.values.length ||
+                  all.values.any((r) => r.hasMinimumScore)));
       var missingChanged = missing.length != _todayMissing.length;
       if (!missingChanged) {
         for (var i = 0; i < missing.length; i++) {
@@ -4456,14 +4449,6 @@ class _HomeScreenState extends State<HomeScreen>
                               ),
                             ),
                           ),
-                          // Morning fix (Dec 10, 2026, Juno
-                          // ruling): under the face, centered,
-                          // wrapping to a second centered line
-                          // when needed — the pending line naming
-                          // what today waits on, or the one-word
-                          // Provisional line. The two never show
-                          // at once; the building-baseline state
-                          // shows neither.
                           if (_todayScorePending &&
                               _todayMissing.isNotEmpty) ...[
                             const SizedBox(height: 4),
@@ -4476,7 +4461,8 @@ class _HomeScreenState extends State<HomeScreen>
                                 color: NotelColors.textSecondary,
                               ),
                             ),
-                          ] else if (_todayScoreProvisional) ...[
+                          ],
+                          if (_todayScoreProvisional) ...[
                             const SizedBox(height: 4),
                             Text(
                               provisionalMarker,

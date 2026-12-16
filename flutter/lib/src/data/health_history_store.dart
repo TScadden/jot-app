@@ -6,6 +6,13 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_data.dart' show HrSpikeEvent;
 
+const dailyScoreMinimumLegs = 2;
+
+int dailyScoreLegCount(num? sleep, num? hrv, num? restingHr) =>
+    (sleep == null ? 0 : 1) +
+    (hrv == null ? 0 : 1) +
+    (restingHr == null ? 0 : 1);
+
 /// R70 WS1 — the historical health store.
 ///
 /// The founder's standing prescription (Sep 2026): a normalized local
@@ -157,6 +164,12 @@ class DailyBiometrics {
   /// Resting-HR component score, 0–100, or null when it did not
   /// contribute.
   final int? scoreRestingHr;
+
+  int get scoreLegCount =>
+      dailyScoreLegCount(scoreSleep, scoreHrv, scoreRestingHr);
+
+  bool get hasMinimumScore =>
+      dailyScore != null && scoreLegCount >= dailyScoreMinimumLegs;
 
   const DailyBiometrics({
     required this.date,
@@ -2726,25 +2739,10 @@ class HealthHistoryStore {
 
   // ── Daily Score write paths ────────────────────────────────────
   //
-  // Exactly three LOCAL methods may write the score fields:
-  // [persistScore] (write-once, the engine's first scoring of a
-  // day), [replaceScore] (the user-initiated refresh overwrite
-  // — see its doc; nothing automatic may call it), and
-  // [replaceProvisionalScore] (the engine's provisional-only
-  // overwrite, Dec 10, 2026 — it can only ever touch a row whose
-  // standing score is flagged provisional). Server sync adds a
-  // fourth, [applyHydratedScores] below, which writes only
-  // under its documented conflict rule and never recomputes.
-
-  /// Write-once score persistence: sets the four score fields on
-  /// the stored day [date] and persists. Returns false — writing
-  /// nothing — when the day is not in the store or already holds a
-  /// score. A persisted score is never recomputed or rewritten by
-  /// any AUTOMATIC path: later baseline drift must not rewrite
-  /// history, and a day computed from a partial component set
-  /// stays as computed. The single exception is the founder's
-  /// explicit refresh tap, which goes through [replaceScore],
-  /// never through here.
+  /// Writes the score fields on an existing day. With [allowScoreUpgrade],
+  /// the engine can replace a legacy score or complete a two-leg score.
+  /// The guard runs against the current row, including concurrent writes.
+  /// The explicit refresh uses [replaceScore] instead.
   Future<bool> persistScore(
     String date, {
     required int dailyScore,
@@ -2757,10 +2755,20 @@ class HealthHistoryStore {
     String? scoreHrvSeries,
     int? scorePullAtMs,
     bool scoreProvisional = false,
+    bool allowScoreUpgrade = false,
   }) async {
     await _ensureWarmed();
     final existing = _days[date];
-    if (existing == null || existing.dailyScore != null) return false;
+    if (existing == null) return false;
+    if (allowScoreUpgrade) {
+      final legs = dailyScoreLegCount(scoreSleep, scoreHrv, scoreRestingHr);
+      if (legs < dailyScoreMinimumLegs ||
+          (existing.hasMinimumScore && legs <= existing.scoreLegCount)) {
+        return false;
+      }
+    } else if (existing.dailyScore != null) {
+      return false;
+    }
     _days[date] = existing.withScores(
       dailyScore: dailyScore,
       scoreSleep: scoreSleep,
@@ -2779,53 +2787,6 @@ class HealthHistoryStore {
         algorithmVersion: scoreAlgorithmVersion ?? 1,
         hrvSeries: scoreHrvSeries,
         pulledAtMs: scorePullAtMs,
-        provisional: scoreProvisional,
-      );
-    }
-    await persist();
-    return true;
-  }
-
-  /// The engine's ONLY overwrite path (Daily Score morning fix,
-  /// Dec 10, 2026): replaces the four score fields on [date]
-  /// exactly like [replaceScore], but writes ONLY when the
-  /// standing score's metadata marks it provisional
-  /// ([DailyScoreMeta.provisional]). Returns false — writing
-  /// nothing — when the day is not in the store, holds no score,
-  /// or holds a FINAL score. A final score can therefore never
-  /// be rewritten through this path; the engine's provisional
-  /// update/finalize flow is its only caller, and the
-  /// user-initiated refresh keeps its own path ([replaceScore]),
-  /// which the engine must still never call.
-  Future<bool> replaceProvisionalScore(
-    String date, {
-    required int dailyScore,
-    int? scoreSleep,
-    int? scoreHrv,
-    int? scoreRestingHr,
-    String? scoreSource,
-    int? scoreComputedAt,
-    int? scoreAlgorithmVersion,
-    String? scoreHrvSeries,
-    bool scoreProvisional = false,
-  }) async {
-    await _ensureWarmed();
-    final existing = _days[date];
-    if (existing == null || existing.dailyScore == null) return false;
-    if (_scoreMeta[date]?.provisional != true) return false;
-    _days[date] = existing.withScores(
-      dailyScore: dailyScore,
-      scoreSleep: scoreSleep,
-      scoreHrv: scoreHrv,
-      scoreRestingHr: scoreRestingHr,
-    );
-    if (scoreSource != null && scoreComputedAt != null) {
-      _scoreMeta[date] = DailyScoreMeta(
-        source: scoreSource,
-        computedAt: scoreComputedAt,
-        algorithmVersion:
-            scoreAlgorithmVersion ?? _scoreMeta[date]?.algorithmVersion ?? 1,
-        hrvSeries: scoreHrvSeries,
         provisional: scoreProvisional,
       );
     }
