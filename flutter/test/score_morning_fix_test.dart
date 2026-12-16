@@ -199,28 +199,24 @@ void main() {
   });
 
   group('Part 2 — cutoff, provisional, finalize', () {
-    test('no-HRV today: scoreless before 08:00, provisional at '
-        '08:00 renormalized, final when HRV lands', () async {
+    // Ported (9349876d): the 08:00 provisional cutoff is gone —
+    // a two-leg score lands at any hour (daily_score_min_legs
+    // t7 pins the same before-08:00 scoring through its rig).
+    test('no-HRV today: two-leg score at any hour, renormalized, '
+        'upgrades when HRV lands', () async {
       final fake = _FakeStore();
       final store = await _seededStore(fake, todayRows: const [
         DailyBiometrics(date: _today, sleepMinutes: 480, restingHrBpm: 60),
       ]);
 
-      // 07:00 — before the cutoff: no score. (The cutoff was
-      // 10:00 as shipped Dec 10, 2026; the founder moved it to
-      // 08:00 on Dec 11, 2026.)
+      // 07:00 — two counted legs score immediately, renormalized
+      // over sleep + resting HR (HRV absent). The provisional
+      // state is the two-leg row itself; the meta flag stays
+      // false under the leg-count rules.
       var engine = DailyScoreEngine(
           store: store, now: () => DateTime(2026, 12, 10, 7, 0));
       await engine.computeMissingScores(completeOnlyDate: _today);
       var days = await store.readAll();
-      expect(days[_today]!.dailyScore, isNull);
-
-      // 08:00 — at the cutoff: provisional, renormalized over
-      // sleep + resting HR (HRV absent).
-      engine = DailyScoreEngine(
-          store: store, now: () => DateTime(2026, 12, 10, 8, 0));
-      await engine.computeMissingScores(completeOnlyDate: _today);
-      days = await store.readAll();
       final row = days[_today]!;
       expect(row.dailyScore, isNotNull);
       expect(row.scoreHrv, isNull);
@@ -228,9 +224,20 @@ void main() {
       expect(row.scoreRestingHr, isNotNull);
       final expected = computeDailyScore(days, _today)!;
       expect(row.dailyScore, expected.dailyScore);
-      expect(store.scoreMetaFor(_today)!.provisional, isTrue);
+      expect(store.scoreMetaFor(_today)!.provisional, isFalse);
+      final twoLegAt = store.scoreMetaFor(_today)!.computedAt;
 
-      // HRV lands later that day → the next run finalizes.
+      // 08:00 — a later run at the same leg count changes
+      // nothing (no churn, stamp stands).
+      engine = DailyScoreEngine(
+          store: store, now: () => DateTime(2026, 12, 10, 8, 0));
+      await engine.computeMissingScores(completeOnlyDate: _today);
+      days = await store.readAll();
+      expect(days[_today]!.dailyScore, row.dailyScore);
+      expect(store.scoreMetaFor(_today)!.computedAt, twoLegAt);
+
+      // HRV lands later that day → the next run upgrades the
+      // row to three legs.
       await store.mergeRefresh(const [
         DailyBiometrics(date: _today, hrvRmssdMs: 50),
       ]);
@@ -244,8 +251,12 @@ void main() {
       expect(store.scoreMetaFor(_today)!.provisional, isFalse);
     });
 
-    test('provisional updates when a component value changes, '
-        'and is left alone when identical', () async {
+    // Ported (9349876d): a two-leg score no longer updates when
+    // a component VALUE changes (daily_score_min_legs t5 pins
+    // the same no-churn rule through its rig); only the third
+    // leg landing upgrades it.
+    test('two-leg score is left alone when a component value '
+        'changes; the third leg upgrades it', () async {
       final fake = _FakeStore();
       final store = await _seededStore(fake, todayRows: const [
         DailyBiometrics(date: _today, sleepMinutes: 480, restingHrBpm: 60),
@@ -255,7 +266,8 @@ void main() {
       await engine.computeMissingScores(completeOnlyDate: _today);
       final first = (await store.readAll())[_today]!;
       final firstAt = store.scoreMetaFor(_today)!.computedAt;
-      expect(store.scoreMetaFor(_today)!.provisional, isTrue);
+      expect(first.scoreLegCount, 2);
+      expect(store.scoreMetaFor(_today)!.provisional, isFalse);
 
       // Identical recompute at a LATER clock: no rewrite (the
       // stamp stays the first run's).
@@ -264,7 +276,7 @@ void main() {
       await engineSame.computeMissingScores(completeOnlyDate: _today);
       expect(store.scoreMetaFor(_today)!.computedAt, firstAt);
 
-      // Sleep value changes → provisional updates, flag stays.
+      // Sleep value changes → the two-leg score stands anyway.
       await store.mergeRefresh(const [
         DailyBiometrics(date: _today, sleepMinutes: 240),
       ]);
@@ -272,8 +284,19 @@ void main() {
           store: store, now: () => DateTime(2026, 12, 10, 12, 0));
       await engine2.computeMissingScores(completeOnlyDate: _today);
       final second = (await store.readAll())[_today]!;
-      expect(second.dailyScore, isNot(first.dailyScore));
-      expect(store.scoreMetaFor(_today)!.provisional, isTrue);
+      expect(second.dailyScore, first.dailyScore);
+      expect(store.scoreMetaFor(_today)!.computedAt, firstAt);
+
+      // The third leg lands → the single upward upgrade writes.
+      await store.mergeRefresh(const [
+        DailyBiometrics(date: _today, hrvRmssdMs: 50),
+      ]);
+      final engine3 = DailyScoreEngine(
+          store: store, now: () => DateTime(2026, 12, 10, 13, 0));
+      await engine3.computeMissingScores(completeOnlyDate: _today);
+      final third = (await store.readAll())[_today]!;
+      expect(third.scoreLegCount, 3);
+      expect(third.scoreHrv, isNotNull);
     });
 
     test('no component available at any hour: no provisional '
@@ -289,8 +312,11 @@ void main() {
       expect((await store.readAll())[_today]!.dailyScore, isNull);
     });
 
-    test('provisional past date finalizes at its first post-day '
-        'run', () async {
+    // Ported (9349876d): there is no provisional flag to clear
+    // on the post-day run — the two-leg score written on the
+    // day stands as the day's score, unchanged by later runs.
+    test('two-leg past date keeps its score at its first '
+        'post-day run', () async {
       final fake = _FakeStore();
       final store = await _seededStore(fake, todayRows: const [
         DailyBiometrics(date: _today, sleepMinutes: 480, restingHrBpm: 60),
@@ -298,54 +324,144 @@ void main() {
       var engine = DailyScoreEngine(
           store: store, now: () => DateTime(2026, 12, 10, 11, 0));
       await engine.computeMissingScores(completeOnlyDate: _today);
-      expect(store.scoreMetaFor(_today)!.provisional, isTrue);
-      final provisionalScore = (await store.readAll())[_today]!.dailyScore;
+      expect(store.scoreMetaFor(_today)!.provisional, isFalse);
+      final twoLegScore = (await store.readAll())[_today]!.dailyScore;
+      expect(twoLegScore, isNotNull);
 
-      // Next day's run (gated date is now Dec 11): Dec 10
-      // finalizes with the data it holds.
+      // Next day's run (gated date is now Dec 11): Dec 10 keeps
+      // the score it holds.
       engine = DailyScoreEngine(
           store: store, now: () => DateTime(2026, 12, 11, 8, 0));
       await engine.computeMissingScores(completeOnlyDate: '2026-12-11');
       expect(store.scoreMetaFor(_today)!.provisional, isFalse);
-      expect((await store.readAll())[_today]!.dailyScore, provisionalScore);
+      expect((await store.readAll())[_today]!.dailyScore, twoLegScore);
     });
 
-    test('replaceProvisionalScore refuses a non-provisional row '
-        'and an unscored day', () async {
+    // Ported from the removed replaceProvisionalScore test
+    // (9349876d): that method was superseded by persistScore's
+    // leg-count guards with allowScoreUpgrade. The guarantees
+    // below pin the same contract at the store level — an
+    // incomplete-leg row may be replaced only by a strictly
+    // better write, and a complete row refuses replacement.
+    // (daily_score_min_legs_test t4/t6 pin the same policy
+    // through the engine; these pin the store guard directly.)
+    test('persistScore upgrade path replaces an incomplete-leg '
+        'row only with strictly more legs', () async {
       final fake = _FakeStore();
       final store = await _seededStore(fake, todayRows: const [
         DailyBiometrics(date: _today, sleepMinutes: 480, restingHrBpm: 60),
       ]);
-      // Final score via the write-once path.
+      // Legacy incomplete-leg row (one counted leg) via the
+      // write-once path — the provisional row of the old API.
+      expect(
+          await store.persistScore(_today,
+              dailyScore: 50,
+              scoreSleep: 50,
+              scoreSource: dailyScoreSourceAuto,
+              scoreComputedAt: 1000,
+              scoreAlgorithmVersion: dailyScoreAlgorithmVersion),
+          isTrue);
+
+      // A two-leg write strictly betters it: replacement lands.
+      expect(
+          await store.persistScore(_today,
+              dailyScore: 60,
+              scoreSleep: 60,
+              scoreRestingHr: 60,
+              scoreSource: dailyScoreSourceAuto,
+              scoreComputedAt: 2000,
+              scoreAlgorithmVersion: dailyScoreAlgorithmVersion,
+              allowScoreUpgrade: true),
+          isTrue);
+      expect((await store.readAll())[_today]!.dailyScore, 60);
+
+      // Same leg count is not strictly better: refused.
+      expect(
+          await store.persistScore(_today,
+              dailyScore: 10,
+              scoreSleep: 10,
+              scoreRestingHr: 10,
+              scoreSource: dailyScoreSourceAuto,
+              scoreComputedAt: 3000,
+              scoreAlgorithmVersion: dailyScoreAlgorithmVersion,
+              allowScoreUpgrade: true),
+          isFalse);
+      expect((await store.readAll())[_today]!.dailyScore, 60);
+
+      // The single upward 2-to-3 upgrade lands, exactly once.
+      expect(
+          await store.persistScore(_today,
+              dailyScore: 80,
+              scoreSleep: 80,
+              scoreHrv: 80,
+              scoreRestingHr: 80,
+              scoreSource: dailyScoreSourceAuto,
+              scoreComputedAt: 4000,
+              scoreAlgorithmVersion: dailyScoreAlgorithmVersion,
+              allowScoreUpgrade: true),
+          isTrue);
+      expect((await store.readAll())[_today]!.dailyScore, 80);
+      expect(
+          await store.persistScore(_today,
+              dailyScore: 10,
+              scoreSleep: 10,
+              scoreHrv: 10,
+              scoreRestingHr: 10,
+              scoreSource: dailyScoreSourceAuto,
+              scoreComputedAt: 5000,
+              scoreAlgorithmVersion: dailyScoreAlgorithmVersion,
+              allowScoreUpgrade: true),
+          isFalse);
+      expect((await store.readAll())[_today]!.dailyScore, 80);
+    });
+
+    test('persistScore upgrade path refuses a complete row '
+        'and a sub-minimum write on an unscored day', () async {
+      final fake = _FakeStore();
+      final store = await _seededStore(fake, todayRows: const [
+        DailyBiometrics(date: _today, sleepMinutes: 480, restingHrBpm: 60),
+      ]);
+      // Complete (three-leg) score via the write-once path.
       expect(
           await store.persistScore(_today,
               dailyScore: 70,
               scoreSleep: 70,
+              scoreHrv: 70,
+              scoreRestingHr: 70,
               scoreSource: dailyScoreSourceAuto,
               scoreComputedAt: 1000,
               scoreAlgorithmVersion: dailyScoreAlgorithmVersion),
           isTrue);
       expect(
-          await store.replaceProvisionalScore(_today,
+          await store.persistScore(_today,
               dailyScore: 10,
+              scoreSleep: 10,
+              scoreHrv: 10,
+              scoreRestingHr: 10,
               scoreSource: dailyScoreSourceAuto,
               scoreComputedAt: 2000,
-              scoreAlgorithmVersion: dailyScoreAlgorithmVersion),
+              scoreAlgorithmVersion: dailyScoreAlgorithmVersion,
+              allowScoreUpgrade: true),
           isFalse);
       expect((await store.readAll())[_today]!.dailyScore, 70);
 
-      // Unscored day: nothing to replace.
+      // Unscored day: an upgrade write carrying fewer than the
+      // two-leg minimum writes nothing — there is no score it
+      // may replace or create below the floor.
       final fake2 = _FakeStore();
       final store2 = await _seededStore(fake2, todayRows: const [
         DailyBiometrics(date: _today, sleepMinutes: 480),
       ]);
       expect(
-          await store2.replaceProvisionalScore(_today,
+          await store2.persistScore(_today,
               dailyScore: 10,
+              scoreSleep: 10,
               scoreSource: dailyScoreSourceAuto,
               scoreComputedAt: 2000,
-              scoreAlgorithmVersion: dailyScoreAlgorithmVersion),
+              scoreAlgorithmVersion: dailyScoreAlgorithmVersion,
+              allowScoreUpgrade: true),
           isFalse);
+      expect((await store2.readAll())[_today]!.dailyScore, isNull);
     });
 
     test('a FINAL score is never rewritten by the engine paths',
@@ -375,8 +491,12 @@ void main() {
       expect((await store.readAll())[_today]!.scoreSleep, scored.scoreSleep);
     });
 
-    test('past-day partial scores as before (final, renormalized) '
-        'and stays write-once', () async {
+    // Ported (9349876d): a past day with ONE counted leg no
+    // longer scores renormalized over that leg — it stays
+    // unscored until a second leg counts, then scores and
+    // stays write-once at that leg count.
+    test('past-day one-leg partial stays unscored; a second '
+        'leg scores it and it stays write-once', () async {
       const past = '2026-12-05';
       final fake = _FakeStore();
       final store = _fakeStore(fake);
@@ -392,21 +512,36 @@ void main() {
           store: store, now: () => DateTime(2026, 12, 10, 9, 0));
       await engine.computeMissingScores(completeOnlyDate: _today);
       var days = await store.readAll();
+      expect(days[past]!.dailyScore, isNull);
+      expect(store.scoreMetaFor(past), isNull);
+
+      // The second leg lands: the day scores, renormalized over
+      // sleep + HRV (resting HR absent).
+      await store.mergeRefresh(const [
+        DailyBiometrics(date: past, hrvRmssdMs: 90),
+      ]);
+      await engine.computeMissingScores(completeOnlyDate: _today);
+      days = await store.readAll();
       expect(days[past]!.dailyScore, isNotNull);
-      expect(days[past]!.scoreHrv, isNull);
+      expect(days[past]!.scoreRestingHr, isNull);
       expect(store.scoreMetaFor(past)!.provisional, isFalse);
       final pastScore = days[past]!.dailyScore;
 
+      // A changed HRV value at the same leg count never
+      // rewrites it.
       await store.mergeRefresh(const [
-        DailyBiometrics(date: past, hrvRmssdMs: 90),
+        DailyBiometrics(date: past, hrvRmssdMs: 40),
       ]);
       await engine.computeMissingScores(completeOnlyDate: _today);
       days = await store.readAll();
       expect(days[past]!.dailyScore, pastScore);
     });
 
-    test('provisional scores are NOT queued for sync; the '
-        'finalization is', () async {
+    // Ported (9349876d): two-leg scores are real scores and
+    // ARE queued for sync; the 2-to-3 upgrade queues as its
+    // own record when it lands.
+    test('two-leg scores are queued for sync; the upgrade is '
+        'queued as its own record', () async {
       final fake = _FakeStore();
       final store = await _seededStore(fake, todayRows: const [
         DailyBiometrics(date: _today, sleepMinutes: 480, restingHrBpm: 60),
@@ -430,10 +565,13 @@ void main() {
           scoreSync: sync,
           now: () => DateTime(2026, 12, 10, 11, 0));
       await engine.computeMissingScores(completeOnlyDate: _today);
-      expect(store.scoreMetaFor(_today)!.provisional, isTrue);
+      expect(store.scoreMetaFor(_today)!.provisional, isFalse);
       await sync.flush();
-      expect(posted.where((r) => r.date == _today), isEmpty,
-          reason: 'a provisional computation must never be queued');
+      final twoLeg = posted.where((r) => r.date == _today).toList();
+      expect(twoLeg, hasLength(1),
+          reason: 'a two-leg score is a real score and syncs');
+      expect(twoLeg.single.score,
+          (await store.readAll())[_today]!.dailyScore);
 
       await store.mergeRefresh(const [
         DailyBiometrics(date: _today, hrvRmssdMs: 50),
@@ -445,9 +583,9 @@ void main() {
       await engine.computeMissingScores(completeOnlyDate: _today);
       expect(store.scoreMetaFor(_today)!.provisional, isFalse);
       await sync.flush();
-      final finals = posted.where((r) => r.date == _today).toList();
-      expect(finals, hasLength(1));
-      expect(finals.single.score,
+      final all = posted.where((r) => r.date == _today).toList();
+      expect(all, hasLength(2));
+      expect(all.last.score,
           (await store.readAll())[_today]!.dailyScore);
     });
 
@@ -610,12 +748,21 @@ void main() {
         DailyBiometrics(date: today, sleepMinutes: 420),
       ]);
       if (provisional) {
+        // Ported (9349876d): the provisional state is a TWO-leg
+        // score (the third component still missing), derived
+        // from the row's leg count — give today a resting HR so
+        // the engine writes one.
+        await store.mergeRefresh([
+          DailyBiometrics(date: today, restingHrBpm: 60),
+        ]);
         final now = DateTime.now();
         final engine = DailyScoreEngine(
             store: store,
             now: () => DateTime(now.year, now.month, now.day, 11, 0));
         await engine.computeMissingScores(completeOnlyDate: today);
-        assert(store.scoreMetaFor(today)!.provisional);
+        final row = (await store.readAll())[today]!;
+        assert(row.dailyScore != null &&
+            row.scoreLegCount == dailyScoreMinimumLegs);
       }
       return store;
     }
@@ -659,7 +806,9 @@ void main() {
       await pumpHome(tester, store);
       expect(find.text('Provisional'), findsOneWidget);
       expect(find.text('$score'), findsOneWidget);
-      expect(find.textContaining('Waiting on'), findsNothing);
+      // Ported (9349876d): the two-leg state also names the one
+      // missing component under the number.
+      expect(find.text('Waiting on HRV'), findsOneWidget);
     });
 
     testWidgets('score screen pending line is Juno byte-exact',
@@ -700,23 +849,20 @@ void main() {
     }
 
     testWidgets('F1 score screen: complete-but-unscored today '
-        'falls back to the pre-fix generic text, never a Juno '
-        'line composed from an empty missing list', (tester) async {
+        'shows the not-calculated-yet text, never a Juno line '
+        'composed from an empty missing list', (tester) async {
       final store = await seedCompleteUnscored(_FakeStore());
       await tester.pumpWidget(MaterialApp(
         home: DailyScoreDayScreen(store: store, date: todayStr()),
       ));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      // Pre-existing app copy only: the generic today text this
-      // package's named-pending presentation replaced (pre-fix
-      // _buildNoScore at c04b7f60), byte-exact.
+      // Ported (6bb51135, STRING-B): with all three legs counted
+      // but no score persisted yet, the screen states exactly
+      // that, byte-exact — never a waiting-on line composed
+      // from the empty missing list.
       expect(
-          find.text("Today's score is waiting for today's health "
-              'data. Tabs can score today once sleep, HRV, and '
-              'resting heart rate are all available and counted. '
-              'You can also tap refresh to score it now from the '
-              'data already stored.'),
+          find.text("Today's score has not been calculated yet."),
           findsOneWidget);
       expect(find.text('The score for today is waiting on .'),
           findsNothing);
