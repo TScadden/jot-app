@@ -694,10 +694,9 @@ void main() {
       final store = await _seededStore(_FakeStore());
       await pumpDetail(tester, store: store, date: _target);
       expect(
-          find.text('This score uses the data stored for this day '
-              'and your baseline from earlier days. It does not '
-              'change on its own. It changes only when you refresh '
-              'it.'),
+          find.text("A day's score can still change while its sleep, HRV, "
+              'and resting heart rate are arriving. After that it stays put '
+              'unless you refresh it.'),
           findsOneWidget);
     });
   });
@@ -730,8 +729,9 @@ void main() {
               'on iPhone, two of the most-studied signals in '
               'physiology; the two are never mixed, and each day is '
               'compared only with earlier days measured the same '
-              'way. A day is scored once and does not change on its '
-              'own. You can refresh a day from its detail screen.'),
+              "way. A day's score can still change while its sleep, HRV, and "
+              'resting heart rate are arriving. After that it stays put '
+              'unless you refresh it.'),
           findsOneWidget);
       // The C3-lengthened how-it-works paragraph pushes the
       // target row below the ListView's initial build window;
@@ -930,17 +930,15 @@ void main() {
       final fake = _FakeStore();
       final store = await seedAllMetrics(fake,
           lastPrior: _ds(calendarDaysBefore(DateTime.now(), 2)));
-      // Yesterday: sleep only, forever (the Oct 10/12 shape).
+      // Yesterday has sleep and resting HR, with HRV missing.
       await store.mergeRefresh([
-        DailyBiometrics(date: yesterday, sleepMinutes: 480),
+        DailyBiometrics(
+            date: yesterday, sleepMinutes: 480, restingHrBpm: 60),
       ]);
       await store.mergeRefresh([
         DailyBiometrics(date: today, sleepMinutes: 420),
       ]);
-      // Pre-cutoff engine clock (Dec 10, 2026 morning fix; the
-      // cutoff moved to 08:00 on Dec 11, 2026): the
-      // fallback half of this test is unchanged, and today must
-      // stay pending — after 08:00 it would score provisionally.
+      // Run the morning capture path with today's sleep as its only leg.
       final morning = DateTime.now();
       await DailyScoreEngine(
               store: store,
@@ -948,14 +946,12 @@ void main() {
                   DateTime(morning.year, morning.month, morning.day, 7))
           .computeMissingScores(completeOnlyDate: today);
       final all = await store.readAll();
-      // Yesterday scored sleep-only (480 of 480 need → 100), its
-      // missing components honestly absent ("Not counted").
-      expect(all[yesterday]!.dailyScore, 100);
+      // (40 × 100 + 25 × 70) / 65 rounds to 88.
+      expect(all[yesterday]!.dailyScore, 88);
       expect(all[yesterday]!.scoreSleep, 100);
       expect(all[yesterday]!.scoreHrv, isNull);
-      expect(all[yesterday]!.scoreRestingHr, isNull);
-      // Gate does not leak: incomplete today stayed pending in
-      // the same run.
+      expect(all[yesterday]!.scoreRestingHr, 70);
+      // Today's sleep-only row stays pending in the same run.
       expect(all[today]!.dailyScore, isNull);
     });
 
@@ -1041,20 +1037,22 @@ void main() {
         (tester) async {
       final fake = _FakeStore();
       final store = _fakeStore(fake);
-      // Six HRV baseline days only — the target cannot score
-      // until a seventh baseline day exists.
+      // Resting HR already has seven baseline days. HRV needs
+      // one more baseline day to become the second counted leg.
       await store.mergeRefresh([
+        DailyBiometrics(
+            date: _priorDates(_target, 7).first, restingHrBpm: 60),
         for (final d in _priorDates(_target, 6))
-          DailyBiometrics(date: d, hrvRmssdMs: 40),
-        const DailyBiometrics(date: _target, hrvRmssdMs: 40),
+          DailyBiometrics(date: d, restingHrBpm: 60, hrvRmssdMs: 40),
+        const DailyBiometrics(date: _target, restingHrBpm: 54, hrvRmssdMs: 40),
       ]);
-      expect(computeDailyScore(await store.readAll(), _target), isNull);
+      expect(computeDailyScore(await store.readAll(), _target)?.legCount, 1);
       var snapshotCalls = 0;
       final forces = <bool>[];
       Future<bool> snapshot({bool force = false}) async {
         snapshotCalls++;
         forces.add(force);
-        // The snapshot lands the seventh baseline day.
+        // The snapshot fills HRV on the seventh baseline day.
         await store.mergeRefresh([
           DailyBiometrics(
               date: _priorDates(_target, 7).first, hrvRmssdMs: 40),
@@ -1070,7 +1068,8 @@ void main() {
       await tester.pump();
       expect(snapshotCalls, greaterThanOrEqualTo(1));
       expect(forces, everyElement(isFalse)); // never forced here
-      expect((await store.readAll())[_target]!.dailyScore, 70);
+      // (35 × 70 + 25 × 100) / 60 rounds to 83.
+      expect((await store.readAll())[_target]!.dailyScore, 83);
       // The C3-lengthened how-it-works paragraph pushes the
       // first history row below the ListView's initial build
       // window; scroll it into view before asserting on it.
@@ -1240,15 +1239,13 @@ void main() {
     });
 
     testWidgets(
-        'refresh during pending today scores immediately from '
-        'the snapshot data, complete or not', (tester) async {
+        'refresh during pending today leaves a sleep-only day '
+        'unscored', (tester) async {
       final fake = _FakeStore();
       final store = await seedPendingToday(fake);
       final now = DateTime.now();
       final todayStr = _ds(DateTime(now.year, now.month, now.day));
-      // The forced capture lands nothing new: the refresh must
-      // still score today sleep-only (420 of 480 need = 0.875,
-      // squared → 76.5625 → 77).
+      // The forced capture lands nothing new, so only sleep qualifies.
       final owner = DailyScoreRefreshOwner.withCapture(
         store: store,
         capture: ({bool force = false}) async => true,
@@ -1264,20 +1261,26 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       await tester.pump();
       final row = (await store.readAll())[todayStr]!;
-      expect(row.dailyScore, 77);
-      expect(row.scoreSleep, 77);
+      expect(row.dailyScore, isNull);
+      expect(row.scoreSleep, isNull);
       expect(row.scoreHrv, isNull);
       expect(row.scoreRestingHr, isNull);
-      expect(find.text('Daily Score: 77 · Good'), findsOneWidget);
-      expect(find.text('Not counted'), findsNWidgets(2));
-      // Write-once resumes: a later gated automatic run with
-      // drifted data never re-scores the manually scored day.
+      expect(find.textContaining('Daily Score:'), findsNothing);
+      expect(
+          find.text('The score for today is waiting on HRV and '
+              'resting heart rate.'),
+          findsOneWidget);
+      expect(
+          find.text('Still no score for this day: not enough stored '
+              'health data to score it yet.'),
+          findsOneWidget);
+      // A later automatic run still has only one leg after sleep changes.
       await store.mergeRefresh([
         DailyBiometrics(date: todayStr, sleepMinutes: 100),
       ]);
       await DailyScoreEngine(store: store)
           .computeMissingScores(completeOnlyDate: todayStr);
-      expect((await store.readAll())[todayStr]!.dailyScore, 77);
+      expect((await store.readAll())[todayStr]!.dailyScore, isNull);
     });
   });
 
@@ -1710,10 +1713,10 @@ void main() {
     });
 
     testWidgets(
-        'no-change while away for a day that HAS a score: no '
-        'deferred notice at all (Juno ruling)', (tester) async {
-      // A store whose target row is scored but has no baselines,
-      // so the recomputation is null → noChange.
+        'no-change while away for a legacy score with no counted '
+        'legs: shows the unscored notice', (tester) async {
+      // The legacy number has no counted legs, and there is no baseline
+      // to recompute a score from the stored resting HR.
       final fake = _FakeStore();
       final bare = _fakeStore(fake);
       await bare.mergeRefresh([
@@ -1730,12 +1733,17 @@ void main() {
       expect(outcome.status, DailyScoreRefreshStatus.noChange);
       await pumpDetail(
           tester, store: bare, date: '2026-10-16', owner: owner);
-      // The standing score renders; the "Still no score" line
-      // must NOT — the day has a score.
-      expect(find.textContaining('Still no score'), findsNothing);
+      expect(find.text('No score stored for this day.'), findsOneWidget);
+      expect(find.textContaining('Daily Score: 42'), findsNothing);
+      expect(
+          find.text('Still no score for this day: not enough stored '
+              'health data to score it yet.'),
+          findsOneWidget);
       expect(find.textContaining('Refresh failed'), findsNothing);
       expect(find.byType(SnackBar), findsNothing);
-      expect((await bare.readAll())['2026-10-16']!.dailyScore, 42);
+      final row = (await bare.readAll())['2026-10-16']!;
+      expect(row.dailyScore, 42);
+      expect(row.hasMinimumScore, isFalse);
     });
   });
 }

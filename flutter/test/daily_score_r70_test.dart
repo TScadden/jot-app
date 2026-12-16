@@ -407,35 +407,36 @@ void main() {
       const target = '2026-10-17';
       final priors = _priorDates(target, 28);
       await store.mergeRefresh([
-        for (final d in priors) DailyBiometrics(date: d, restingHrBpm: 60),
-        const DailyBiometrics(date: target, restingHrBpm: 54),
+        for (final d in priors)
+          DailyBiometrics(date: d, hrvRmssdMs: 40, restingHrBpm: 60),
+        const DailyBiometrics(date: target, hrvRmssdMs: 40, restingHrBpm: 54),
       ]);
       final engine = DailyScoreEngine(store: store);
       final written = await engine.computeMissingScores();
       expect(written, greaterThan(0));
       var all = await store.readAll();
-      expect(all[target]!.dailyScore, 100); // RHR-only, saturated
+      expect(all[target]!.dailyScore, 83); // (35 × 70 + 25 × 100) / 60
+      expect(all[target]!.scoreHrv, 70);
       expect(all[target]!.scoreRestingHr, 100);
       expect(all[target]!.scoreSleep, isNull);
       final frozenTarget = all[target];
 
       // Baseline drift: every prior day's resting HR changes
-      // (60 → 50 puts the target's 54 at +8% above baseline, which
-      // WOULD score 42 — outside the -10% saturation zone, so the
-      // freeze check below is not vacuous).
+      // (60 → 50 puts the target's 54 at +8% above baseline, reducing
+      // the resting-HR component to 42 and the fresh total to 58).
       await store.mergeRefresh([
         for (final d in priors) DailyBiometrics(date: d, restingHrBpm: 50),
       ]);
       // A fresh computation on the drifted data WOULD differ —
       // proving the freeze below is what protects the record.
       final drifted = await store.readAll();
-      expect(computeDailyScore(drifted, target)!.dailyScore, isNot(100));
+      expect(computeDailyScore(drifted, target)!.dailyScore, 58);
 
       final rewritten = await engine.computeMissingScores();
       expect(rewritten, 0);
       all = await store.readAll();
       expect(all[target], frozenTarget);
-      expect(all[target]!.dailyScore, 100);
+      expect(all[target]!.dailyScore, 83);
     });
 
     test('engine scores nothing when no baseline exists yet', () async {
@@ -701,15 +702,16 @@ void main() {
   });
 
   group('widgets: history + detail', () {
-    // 28 baseline days of resting HR 60 (Sep 18 – Oct 15, 2026),
-    // target day Oct 16 at 54 (RHR-only score, saturated 100).
+    // 28 baseline days at 40 ms HRV and 60 bpm resting HR. On Oct 16,
+    // 40 ms and 54 bpm score (35 × 70 + 25 × 100) / 60, rounded to 83.
     Future<HealthHistoryStore> seededStore() async {
       final fake = _FakeStore();
       final store = _fakeStore(fake);
       await store.mergeRefresh([
         for (final d in _priorDates('2026-10-16', 28))
-          DailyBiometrics(date: d, restingHrBpm: 60),
-        const DailyBiometrics(date: '2026-10-16', restingHrBpm: 54),
+          DailyBiometrics(date: d, hrvRmssdMs: 40, restingHrBpm: 60),
+        const DailyBiometrics(
+            date: '2026-10-16', hrvRmssdMs: 40, restingHrBpm: 54),
       ]);
       await DailyScoreEngine(store: store).computeMissingScores();
       return store;
@@ -725,11 +727,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       // The concept's 14-day chart card (Juno C5 heading).
       expect(find.text('Last 14 scored days'), findsOneWidget);
-      // Juno MF-2 (correction round): the "How this score works"
-      // body, verbatim — supersedes the C4 draft wording.
+      // The "How this score works" body includes Juno's ruled sentence.
       expect(
         find.text(
-            'Each day is compared with your own recent baseline: the most recent 28 days with data before it. Sleep counts 40%, HRV 35%, and resting heart rate 25%, counting only the parts with at least 7 baseline days. HRV is measured as RMSSD on Android and as SDNN on iPhone, two of the most-studied signals in physiology; the two are never mixed, and each day is compared only with earlier days measured the same way. A day is scored once and does not change on its own. You can refresh a day from its detail screen.'),
+            "Each day is compared with your own recent baseline: the most recent 28 days with data before it. Sleep counts 40%, HRV 35%, and resting heart rate 25%, counting only the parts with at least 7 baseline days. HRV is measured as RMSSD on Android and as SDNN on iPhone, two of the most-studied signals in physiology; the two are never mixed, and each day is compared only with earlier days measured the same way. A day's score can still change while its sleep, HRV, and resting heart rate are arriving. After that it stays put unless you refresh it."),
         findsOneWidget,
       );
       // The C3-lengthened how-it-works paragraph pushes the
@@ -739,12 +740,9 @@ void main() {
       await tester.pump();
       // Newest scored day first: Oct 16, 2026 was a Friday.
       expect(find.text('Fri, Oct 16'), findsOneWidget);
-      expect(find.text('100'), findsWidgets);
-      // Every scored day here is a partial-component day (resting
-      // heart rate only): the component line names it alone, and
-      // no row shows a multi-component " · "-joined line.
-      expect(find.text('Resting heart rate'), findsWidgets);
-      expect(find.textContaining('·'), findsNothing);
+      expect(find.text('83'), findsWidgets);
+      // Each scored day names only its two counted components.
+      expect(find.text('HRV (RMSSD) · Resting heart rate'), findsWidgets);
     });
 
     testWidgets('day detail shows inputs vs baselines + counted parts',
@@ -757,14 +755,14 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       // The concept's day chip + the resting-HR direction chip
       // (54 vs a 60 baseline is 10% below → "Below").
-      expect(find.text('Daily Score: 100 · Great'), findsOneWidget);
+      expect(find.text('Daily Score: 83 · Great'), findsOneWidget);
       expect(find.text('Below'), findsOneWidget);
       expect(find.text('54 bpm · your baseline 60 bpm'), findsOneWidget);
       expect(find.text('No sleep stored for this night.'), findsOneWidget);
-      expect(find.text('No HRV reading stored for this day.'), findsOneWidget);
-      expect(find.text('Not counted'), findsNWidgets(2));
+      expect(find.text('40.0 ms · your baseline 40 ms'), findsOneWidget);
+      expect(find.text('Not counted'), findsOneWidget);
       // Trend vs the previous scored day (Oct 15 scored 70).
-      expect(find.textContaining('Higher by 30'), findsOneWidget);
+      expect(find.textContaining('Higher by 13'), findsOneWidget);
       // Juno C7: the disclaimer footer ends the day-detail list.
       await tester.drag(find.byType(ListView), const Offset(0, -2000));
       await tester.pump();
@@ -828,15 +826,15 @@ void main() {
       final todayStr = _ds(DateTime(today.year, today.month, today.day));
       await store.mergeRefresh([
         for (final d in _priorDates(todayStr, 28))
-          DailyBiometrics(date: d, restingHrBpm: 60),
-        DailyBiometrics(date: todayStr, restingHrBpm: 54),
+          DailyBiometrics(date: d, hrvRmssdMs: 40, restingHrBpm: 60),
+        DailyBiometrics(date: todayStr, hrvRmssdMs: 40, restingHrBpm: 54),
       ]);
       // R70 fix pass (Vera F2) — TODAY RULE: Home's own trigger is
       // cut off before today, so today's score must already be
       // PERSISTED (this test's name) by the post-capture engine run.
       // Simulate that run here (no cutoff) before pumping Home.
       await DailyScoreEngine(store: store).computeMissingScores();
-      expect((await store.readAll())[todayStr]!.dailyScore, 100);
+      expect((await store.readAll())[todayStr]!.dailyScore, 83);
       await showHome(tester, store);
       // Redesign: the header pairing (circle + number + verdict
       // column) is gone. The corner band carries the bare face;
@@ -848,7 +846,7 @@ void main() {
       expect(
         // Start-anchored: the face's own painted number merges
         // into the same semantics node after the pairing label.
-        find.bySemanticsLabel(RegExp(r'^Daily Score 100, Great')),
+        find.bySemanticsLabel(RegExp(r'^Daily Score 83, Great')),
         findsOneWidget,
       );
       semantics.dispose();
