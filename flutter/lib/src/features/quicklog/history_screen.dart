@@ -4,6 +4,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:tabs_lab/src/data/support_report/report_vocab.dart';
+import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/text_caps.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
@@ -343,6 +345,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   @override
   void initState() {
     super.initState();
+    SupportReporter.instance.crumb(Crumb.screenHistory);
     _outbox.addListener(_onOutboxChanged);
     _load();
   }

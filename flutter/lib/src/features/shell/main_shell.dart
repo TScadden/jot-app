@@ -9,6 +9,8 @@ import 'package:tabs_lab/src/data/midnight_grace.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
+import 'package:tabs_lab/src/data/support_report/report_vocab.dart';
+import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
 import 'package:tabs_lab/src/data/location_service.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/heart/heart_screen.dart';
@@ -394,6 +396,17 @@ class _MainShellState extends State<MainShell>
   void _selectTab(DockTab tab) {
     if (tab == _tab) return; // Tapping the active tab: no transition.
     _trackTabScreen(tab);
+    // P3 support report breadcrumb: tab-level screens with a route
+    // name in the vocabulary (tools/heart have none). Leaf screens
+    // crumb from their own initState.
+    switch (tab) {
+      case DockTab.home:
+        SupportReporter.instance.crumb(Crumb.screenHome);
+      case DockTab.quickLog:
+        SupportReporter.instance.crumb(Crumb.screenQuickLog);
+      case DockTab.tools || DockTab.heart:
+        break;
+    }
     // Drawer nav fade: leaving Home always restores the dock. The
     // modal drawer makes this unreachable in practice (its scrim
     // blocks dock taps), but a stale true here would strand the

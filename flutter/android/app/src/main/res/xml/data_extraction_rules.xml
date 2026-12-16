@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P3 support report (Juno J-C 10): Android 12+ — keep
+     files/support_report/ (report queue, rotating install id) out of
+     both cloud backup and device-to-device transfer. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="support_report/" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="support_report/" />
+    </device-transfer>
+</data-extraction-rules>

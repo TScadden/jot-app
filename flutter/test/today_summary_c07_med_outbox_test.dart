@@ -66,6 +66,12 @@ class MedActionFakeBackend extends TabsBackend {
   Future<List<QuickLogCategory>> fetchLogCategories() async =>
       List.of(pulledCategories);
 
+  // P3: the outbox flush and Daily Summary post through the observed
+  // variant; route it to this fake's bool form.
+  @override
+  Future<WriteOutcome> postLogEntriesObserved(List<QuickLogEntry> e) async =>
+      WriteOutcome.local(await postLogEntries(e));
+
   @override
   Future<bool> postLogEntries(List<QuickLogEntry> entries) async {
     postAttempts.addAll(entries);

@@ -9,11 +9,15 @@ import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/migraine_time_format.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
+import 'package:tabs_lab/src/data/support_report/report_builder.dart';
+import 'package:tabs_lab/src/data/support_report/report_vocab.dart';
+import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/features/home/migraine_block.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
+import 'package:tabs_lab/src/features/support_report/report_toasts.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/notel_glass.dart';
@@ -1003,20 +1007,67 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     // the background through the serialized chain, then the
     // reconciling reload. A write that returns false restores
     // the row — no slide-and-stay, no phantom completion.
+    // P3 H2: the local write time, captured right before the slide.
+    final tappedAt = DateTime.now();
+    SupportReporter.instance.crumb(Crumb.summaryToggle);
     _slideOrVanish(item, _renderedIndexOf(item));
     _enqueueAction(() async {
-      final ok = switch (item.kind) {
+      const landed = PlanWriteResult(ok: true);
+      final result = switch (item.kind) {
         // Reminders train (Dec 1, 2026): reminder rows are never
         // produced or rendered anymore (notifications only), so
         // this arm is unreachable — it exists only to keep the
         // switch exhaustive over the stored-state kind enum.
-        PlanItemKind.reminder => true,
+        PlanItemKind.reminder => landed,
         PlanItemKind.habit =>
-          await _loader.setHabitCompleted(item, true),
-        PlanItemKind.medication => true, // unreachable (guard above)
+          await _loader.setHabitCompletedObserved(item, true),
+        PlanItemKind.medication => landed, // unreachable (guard above)
       };
-      if (!ok) _restoreItem(item);
+      if (!result.ok) {
+        _restoreItem(item);
+        _reportRevert(result, tappedAt);
+      }
     });
+  }
+
+  /// P3 H2 (J-C 8): after the restore, record the sync revert and show
+  /// the revert notice — a silent revert is no longer allowed. The
+  /// notice text shows even when no report could be built.
+  void _reportRevert(PlanWriteResult result, DateTime tappedAt) {
+    final reporter = SupportReporter.instance;
+    final leg = result.failedLeg;
+    reporter.crumb(Crumb.apiHabitLog, ok: leg != PlanWriteLeg.habitLog);
+    if (leg == PlanWriteLeg.completionEntry) {
+      reporter.crumb(Crumb.apiEntryWrite, ok: false);
+    }
+    final revert = RevertDetail(
+      entity: RevertEntity.summaryCompletion,
+      reason: switch (leg) {
+        PlanWriteLeg.habitLog => RevertReason.habitLogFailed,
+        PlanWriteLeg.completionEntry => RevertReason.completionEntryFailed,
+        _ => RevertReason.writeThrew,
+      },
+      msSinceWrite: DateTime.now().difference(tappedAt).inMilliseconds.clamp(0, 1 << 31),
+      // Other unsynced writes: the outbox plus this card's queued
+      // actions behind this one (the failed write is not counted).
+      pending: reporter.pendingWrites + (_queuedActions - 1).clamp(0, 1 << 31),
+    );
+    final outcome = result.outcome;
+    final handle = reporter.recordFailure(outcome != null
+        ? failureFromOutcome(outcome, Operation.summaryComplete,
+            kind: FailureKind.syncRevert,
+            code: result.habitLogLanded ? ClientErrorCode.writePartial : null,
+            revert: revert)
+        : FailureInput(
+            operation: Operation.summaryComplete,
+            kind: FailureKind.syncRevert,
+            errorCode: result.habitLogLanded
+                ? ClientErrorCode.writePartial
+                : ClientErrorCode.unexpectedThrow,
+            errorClass: result.thrownClass ?? ErrorClass.other,
+            revert: revert,
+          ));
+    if (mounted) showRevertNotice(context, handle);
   }
 
   void _onMedAction(TodayPlanItem item, DoseStatus status) {

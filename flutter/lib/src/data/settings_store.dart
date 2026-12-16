@@ -185,6 +185,13 @@ class SettingsStore extends ChangeNotifier {
   // and are owner-checked like the tombstones above.
   static const identityOwnerEmailKey = 'settings_identity_owner_email';
 
+  /// P3 support report (Juno copy 5): "Send reports automatically",
+  /// default OFF, and the "Last report: {code}" footnote. Device-only;
+  /// wiped with the rest of this store on logout, and the code also by
+  /// SupportReporter.onSignOut on session expiry.
+  static const supportAutoSendKey = 'settings_support_auto_send';
+  static const supportLastCodeKey = 'settings_support_last_code';
+
   Future<String?> Function(String key) _read =
       (key) => const FlutterSecureStorage().read(key: key);
   Future<void> Function(String key, String value) _write =
@@ -292,6 +299,25 @@ class SettingsStore extends ChangeNotifier {
     await _writeBool(usageAnalyticsKey, v);
     notifyListeners();
   }
+
+  /// Support report auto-send (J-C 9): default OFF; an unreadable or
+  /// garbage value reads OFF.
+  Future<bool> getSupportAutoSend() => _readBool(supportAutoSendKey, false);
+  Future<void> setSupportAutoSend(bool v) => _writeBool(supportAutoSendKey, v);
+
+  /// The last sent report's code (`XXXX-XXXX`), or null.
+  Future<String?> getSupportLastCode() async {
+    try {
+      return await _read(supportLastCodeKey);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// null deletes the key.
+  Future<void> setSupportLastCode(String? code) => code == null
+      ? _delete(supportLastCodeKey)
+      : _write(supportLastCodeKey, code);
 
   /// Opening sound: default ON (an unset, unreadable, or
   /// garbage value all read as ON — the sound is the shipped
@@ -900,6 +926,8 @@ class SettingsStore extends ChangeNotifier {
       intakeTargetsKey,
       intakePresetsKey,
       identityOwnerEmailKey,
+      supportAutoSendKey,
+      supportLastCodeKey,
       // VC 100129: the report generation journal is
       // account-bound outcome metadata — wiped with the rest
       // (key owned by report_generation_journal.dart).

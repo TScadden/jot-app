@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/data/support_report/report_vocab.dart';
+import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
 import 'package:tabs_lab/src/data/med_scan.dart';
 import 'package:tabs_lab/src/data/medication_change_events.dart';
@@ -145,6 +147,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> {
   @override
   void initState() {
     super.initState();
+    SupportReporter.instance.crumb(Crumb.screenMedications);
     _backend = widget.backend ?? TabsBackend();
     // H1-07 flush trigger: opening the Medications screen is a
     // standard retry opportunity for medication change events

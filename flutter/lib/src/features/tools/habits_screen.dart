@@ -5,9 +5,12 @@ import 'package:tabs_lab/src/data/habit_color.dart';
 import 'package:tabs_lab/src/data/habit_time.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
+import 'package:tabs_lab/src/data/support_report/report_vocab.dart';
+import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/features/home/streak_flame.dart';
+import 'package:tabs_lab/src/features/support_report/report_toasts.dart';
 import 'package:tabs_lab/src/features/tools/habit_strings.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
@@ -284,6 +287,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
     super.initState();
     _backend = widget.backend ?? TabsBackend();
     _entryMirror = TodaySummaryLoader(backend: _backend);
+    SupportReporter.instance.crumb(Crumb.screenHabits);
     _notifService =
         widget.notificationService ?? LocalReminderNotificationService();
     _habitTimeSync = HabitTimeReminderSync(_notifService);
@@ -451,10 +455,28 @@ class _HabitsScreenState extends State<HabitsScreen> {
     }
   }
 
-  void _showError(String message) {
+  /// P3 (J-copy 1): with a [report] and automatic sending off, the
+  /// message (text unchanged) gains a `Send report` action.
+  void _showError(String message, {ReportHandle? report}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(duration: kAppSnackBarDuration, content: Text(message)));
+    final action = sendReportAction(context, report);
+    ScaffoldMessenger.of(context).showSnackBar(action == null
+        ? SnackBar(duration: kAppSnackBarDuration, content: Text(message))
+        : appSnackBar(content: Text(message), action: action));
+  }
+
+  /// P3 H1: record a failed check-in write, after the rollback. Leg 2
+  /// (the completion-entry mirror) is a partial write: leg 1 landed.
+  ReportHandle? _reportToggleFailure(WriteOutcome outcome,
+      {required bool wasChecked, required bool partial}) {
+    final reporter = SupportReporter.instance;
+    reporter.crumb(Crumb.apiHabitLog, ok: partial);
+    if (partial) reporter.crumb(Crumb.apiEntryWrite, ok: false);
+    return reporter.recordFailure(failureFromOutcome(
+      outcome,
+      wasChecked ? Operation.habitUncheck : Operation.habitCheckin,
+      code: partial ? ClientErrorCode.writePartial : null,
+    ));
   }
 
   /// Native add: title (blank rejected, trimmed) → `POST /api/habits`
@@ -494,6 +516,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
             : formatHabitTargetTimeForStorage(_addTime!),
         color: _addColorHex,
       );
+      SupportReporter.instance.crumb(Crumb.habitCreate, ok: created != null);
       if (!mounted) return false;
       if (created == null) {
         const message =
@@ -1035,6 +1058,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
     _writing = true;
     try {
       final ok = await _backend.deleteHabit(habit.id);
+      SupportReporter.instance.crumb(Crumb.habitDelete, ok: ok);
       if (!mounted) return;
       if (!ok) {
         _showError(
@@ -1071,6 +1095,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
   Future<void> _toggleHabit(HabitDto habit) async {
     if (_writing) return;
     _writing = true;
+    SupportReporter.instance.crumb(Crumb.habitToggle);
     try {
       final today = todayDateString();
       final wasChecked = habit.logs.contains(today);
@@ -1097,15 +1122,18 @@ class _HabitsScreenState extends State<HabitsScreen> {
               h,
         ];
       });
-      final logged = await _backend.logHabitDetailed(
+      final loggedOutcome = await _backend.logHabitDetailedObserved(
         habitId: habit.id,
         date: today,
         completed: !wasChecked,
       );
+      final logged = loggedOutcome.classified;
       if (!mounted) return;
       if (logged != HabitWriteOutcome.success) {
         setState(() => _habits = previous);
-        _showError(_toggleFailureMessage(logged));
+        _showError(_toggleFailureMessage(logged),
+            report: _reportToggleFailure(loggedOutcome,
+                wasChecked: wasChecked, partial: false));
         return;
       }
       // Dad's field reports (Dec 6, 2026) — mirror the completion
@@ -1120,13 +1148,18 @@ class _HabitsScreenState extends State<HabitsScreen> {
       // with the same error as a failed habit write (both writes
       // are idempotent, so a retry converges), never a silent
       // split between the surfaces.
-      final mirrored = wasChecked
-          ? await _entryMirror.deleteHabitCompletionEntryDetailed(habit.title)
-          : await _entryMirror.postHabitCompletionEntryDetailed(habit.title);
+      final mirroredOutcome = wasChecked
+          ? await _entryMirror
+              .deleteHabitCompletionEntryDetailedObserved(habit.title)
+          : await _entryMirror
+              .postHabitCompletionEntryDetailedObserved(habit.title);
+      final mirrored = mirroredOutcome.classified;
       if (!mounted) return;
       if (mirrored != HabitWriteOutcome.success) {
         setState(() => _habits = previous);
-        _showError(_toggleFailureMessage(mirrored));
+        _showError(_toggleFailureMessage(mirrored),
+            report: _reportToggleFailure(mirroredOutcome,
+                wasChecked: wasChecked, partial: true));
         return;
       }
       _backend.invalidateSyncPull();

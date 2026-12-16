@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P3 support report (Juno J-C 10): the report queue and the rotating
+     install id live in files/support_report/ and must never be backed
+     up. Android 11 and lower (auto backup). Everything else keeps the
+     default auto-backup behaviour. -->
+<full-backup-content>
+    <exclude domain="file" path="support_report/" />
+</full-backup-content>

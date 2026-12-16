@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'quick_log_models.dart';
+import 'support_report/report_vocab.dart';
+import 'support_report/support_reporter.dart';
 import 'tabs_backend.dart';
 import 'uuid_v4.dart';
 
@@ -932,14 +934,17 @@ class LogEntryOutbox extends ChangeNotifier {
       if (signOutBegan()) return false;
 
       var ok = false;
+      WriteOutcome? outcome;
       _inFlightIds.add(next.entry.id);
       try {
-        ok = await backend.postLogEntries([next.entry]);
+        outcome = await backend.postLogEntriesObserved([next.entry]);
+        ok = outcome.ok;
       } catch (_) {
         ok = false;
       } finally {
         _inFlightIds.remove(next.entry.id);
       }
+      if (outcome != null) _reportFlushRefusal(outcome);
       // H1: the POST above may have landed after sign-out began
       // (this run was abandoned at the caller's timeout while the
       // POST was on the wire). The retain decision is being made
@@ -962,6 +967,21 @@ class LogEntryOutbox extends ChangeNotifier {
       }
     }
     return _records.isEmpty;
+  }
+
+  /// P3 H3 (design §1.3): a 4xx refusal is a report (`entry.sync`,
+  /// `http_error`), at most one per (op, status, server code) per 24 h.
+  /// Timeouts, no-response and 5xx are retryable outbox conditions and
+  /// report nothing. No UI; never awaited; never throws into flush.
+  static void _reportFlushRefusal(WriteOutcome outcome) {
+    try {
+      final status = outcome.status;
+      SupportReporter.instance.crumb(Crumb.apiEntryWrite, ok: outcome.ok);
+      if (status == null || status < 400 || status > 499) return;
+      SupportReporter.instance.recordFailure(failureFromOutcome(
+          outcome, Operation.entrySync,
+          kind: FailureKind.httpError, dedupe24h: true));
+    } catch (_) {}
   }
 
   String _versionKey(LogEntryOutboxRecord record) =>

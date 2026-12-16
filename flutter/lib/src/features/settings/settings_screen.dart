@@ -7,6 +7,10 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'package:tabs_lab/src/data/support_report/report_vocab.dart';
+import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
+import 'package:tabs_lab/src/features/support_report/report_toasts.dart';
+import 'package:tabs_lab/src/features/support_report/send_report_sheet.dart';
 import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/billing_models.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
@@ -528,6 +532,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   @override
   void initState() {
     super.initState();
+    SupportReporter.instance.crumb(Crumb.screenSettings);
     // Sync-settings package: re-probe Connected Apps state on
     // resume — returning from the system Health Connect
     // permission UI (or from HC settings) must repaint the
@@ -1665,6 +1670,14 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
+  /// P3 H4: the confirmation sheet, then send everything queued (or a
+  /// user_initiated report); the toast carries the last code.
+  Future<void> _sendSupportReport() async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (!await showSendReportSheet(context)) return;
+    showSendResult(messenger, await SupportReporter.instance.sendFromSettings());
+  }
+
   Widget _toggleRow(String title, String subtitle, bool value,
       ValueChanged<bool> onChanged,
       {Key? key}) {
@@ -2259,6 +2272,64 @@ class _SettingsScreenState extends State<SettingsScreen>
         ],
         padding: EdgeInsets.zero,
       ),
+      const SizedBox(height: 16),
+      // P3 support report (H4, Juno copy #5): in the MAIN Settings
+      // list — not the dev_access-gated Developer Terminal — so every
+      // tester can send a report.
+      _card([
+        InkWell(
+          key: const ValueKey('send_support_report_row'),
+          onTap: _sendSupportReport,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(
+              children: [
+                Icon(Icons.bug_report_outlined,
+                    color: NotelColors.textSecondary, size: 22),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(SupportReportCopy.settingsRow,
+                          style: TextStyle(
+                              color: NotelColors.textPrimary,
+                              fontWeight: FontWeight.w500,
+                              fontSize: 16)),
+                      const SizedBox(height: 2),
+                      Text(SupportReportCopy.settingsRowSubtitle,
+                          style: TextStyle(
+                              color: NotelColors.textSecondary,
+                              fontSize: 12)),
+                      ValueListenableBuilder<String?>(
+                        valueListenable: SupportReporter.instance.lastCode,
+                        builder: (_, code, _) => code == null
+                            ? const SizedBox.shrink()
+                            : Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: Text(
+                                    SupportReportCopy.lastReport(code),
+                                    style: TextStyle(
+                                        color: NotelColors.textSecondary,
+                                        fontSize: 11)),
+                              ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Divider(color: NotelColors.divider, height: 24),
+        _toggleRow(
+          SupportReportCopy.autoToggle,
+          SupportReportCopy.autoToggleSubtitle,
+          SupportReporter.instance.autoSend,
+          (v) => setState(() => SupportReporter.instance.setAutoSend(v)),
+          key: const ValueKey('support_auto_send_toggle'),
+        ),
+      ]),
       const SizedBox(height: 24),
       // 4. Log out pill (native :1142-1154, color 0xFF801515)
       SizedBox(
@@ -3476,6 +3547,18 @@ class _SettingsScreenState extends State<SettingsScreen>
             },
             key: const ValueKey('usage_analytics_toggle'),
           ),
+          const SizedBox(height: 16),
+          // P3 support report (Juno copy #6): the privacy materials'
+          // "Support reports" section, in this in-app privacy surface.
+          Text(SupportReportCopy.privacyHeading,
+              key: const ValueKey('support_reports_privacy_heading'),
+              style: TextStyle(
+                  color: NotelColors.textPrimary,
+                  fontWeight: FontWeight.w500)),
+          const SizedBox(height: 4),
+          Text(SupportReportCopy.privacyBody,
+              style:
+                  TextStyle(color: NotelColors.textSecondary, fontSize: 11)),
           const SizedBox(height: 16),
           Text(
               'You have the right to request deletion of all your sync information, logs, files, and credentials from our cloud servers and database permanently.',

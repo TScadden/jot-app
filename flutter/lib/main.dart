@@ -62,6 +62,7 @@ import 'package:tabs_lab/src/data/onboarding_sync_outbox.dart';
 import 'package:tabs_lab/src/data/labs_gate_verdict_store.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
+import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/tabs_day.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
@@ -121,6 +122,11 @@ Future<void> _bootstrap() async {
   // binding its integrations expect, and with no DSN it behaves as
   // the plain WidgetsFlutterBinding.
   SentryWidgetsFlutterBinding.ensureInitialized();
+  // P3 support report: UNAWAITED (design §2.2). Caches package/
+  // device/transport info once and installs its lifecycle and
+  // connectivity listeners; until it finishes, reports carry the
+  // schema-legal nulls. It never throws and never delays launch.
+  unawaited(SupportReporter.instance.init());
   // Round 19c fix (Vera BLOCKING 1) — account-bound warm: read the
   // stored session account first, and warm each cache against it.
   // A blob owned by a different account (or by no recorded account)
@@ -1359,6 +1365,9 @@ class _AppFlowState extends State<AppFlow>
   // here we only drop the account-bound in-memory caches and route
   // back to welcome via the existing logout mechanics.
   void _onSessionExpired() {
+    // P3 support report: session expiry ends the session, so it is a
+    // sign-out for the report queue, install id and breadcrumbs.
+    SupportReporter.instance.onSignOut();
     unawaited(HomeDataCache.instance.clear());
     unawaited(QuickLogCache.instance.clear());
     // Optimistic logging (F2): unconfirmed log entries are

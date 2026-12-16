@@ -17,6 +17,7 @@ import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/quick_log_cache.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
+import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
@@ -169,6 +170,11 @@ class AccountActions {
     // disk delete, and a surviving blob stays owner-guarded.
     await _bounded(HomeDataCache.instance.clear(), cacheStepTimeout);
     await _bounded(QuickLogCache.instance.clear(), cacheStepTimeout);
+    // P3 support report (Juno retention, J-C 10): the whole report
+    // queue, the install id and the breadcrumbs go on sign-out and
+    // account deletion — no retain path. Synchronous and never
+    // throws; its file deletes complete in the background.
+    SupportReporter.instance.onSignOut();
     // Optimistic logging (Oct 27, 2026): unconfirmed log entries
     // are account-bound health data — the wipe covers the outbox,
     // EXCEPT on the F2 retention path (logout / session expiry
