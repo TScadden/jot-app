@@ -14,6 +14,7 @@ import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/features/home/migraine_block.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
+import 'package:tabs_lab/src/features/tools/habit_strings.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/notel_glass.dart';
@@ -221,6 +222,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
   /// open, card setStates bump [_sheetTick] (see the [setState]
   /// override) so the sheet re-reads the card's current data.
   bool _sheetOpen = false;
+  bool _habitWriteRefused = false;
   final ValueNotifier<int> _sheetTick = ValueNotifier<int>(0);
 
   @override
@@ -549,6 +551,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
   Future<void> _openSheet() async {
     if (_sheetOpen) return;
     _sheetOpen = true;
+    _habitWriteRefused = false;
     // Reconcile against writes made OUTSIDE this card (Dec 10,
     // 2026 founder report): the plan is otherwise computed only
     // at mount and after this card's own plan-row actions, so an
@@ -701,6 +704,14 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                 ),
               ),
               const SizedBox(height: 6),
+              if (_habitWriteRefused)
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    HabitStrings.toggleRefusedMessage,
+                    style: TextStyle(color: NotelColors.textSecondary),
+                  ),
+                ),
               if (data == null || planRows.isEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 8.0),
@@ -1003,19 +1014,24 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     // the background through the serialized chain, then the
     // reconciling reload. A write that returns false restores
     // the row — no slide-and-stay, no phantom completion.
+    _habitWriteRefused = false;
     _slideOrVanish(item, _renderedIndexOf(item));
     _enqueueAction(() async {
+      var habitNotFound = false;
       final ok = switch (item.kind) {
         // Reminders train (Dec 1, 2026): reminder rows are never
         // produced or rendered anymore (notifications only), so
         // this arm is unreachable — it exists only to keep the
         // switch exhaustive over the stored-state kind enum.
         PlanItemKind.reminder => true,
-        PlanItemKind.habit =>
-          await _loader.setHabitCompleted(item, true),
+        PlanItemKind.habit => await _loader.setHabitCompleted(
+            item, true, onHabitNotFound: () => habitNotFound = true),
         PlanItemKind.medication => true, // unreachable (guard above)
       };
-      if (!ok) _restoreItem(item);
+      if (!ok) {
+        _habitWriteRefused = habitNotFound;
+        _restoreItem(item);
+      }
     });
   }
 

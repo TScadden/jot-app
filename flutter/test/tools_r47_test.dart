@@ -619,13 +619,12 @@ void main() {
       http.Request? seen;
       final backend = _backendWith(
         MockClient((request) async {
+          final row = {'id': 'h9', 'title': 'Stretch', 'logs': []};
+          if (request.method == 'GET') {
+            return http.Response(jsonEncode({'habits': [row]}), 200);
+          }
           seen = request;
-          return http.Response(
-            jsonEncode({
-              'habit': {'id': 'h9', 'title': 'Stretch', 'logs': []},
-            }),
-            200,
-          );
+          return http.Response(jsonEncode({'habit': row}), 200);
         }),
         token: 'tok',
       );
@@ -1198,21 +1197,20 @@ void main() {
   });
 
   group('r47 fix round hardening (optional, Vera notes)', () {
-    test('createHabit: a 2xx without a habit object is still success',
+    test('createHabit: a 2xx without a verifiable row fails',
         () async {
       final noHabit = _backendWith(
         MockClient((_) async => http.Response('{}', 200)),
         token: 'tok',
       );
       final habit = await noHabit.createHabit('Stretch');
-      expect(habit, isNotNull);
-      expect(habit!.title, 'Stretch');
+      expect(habit, isNull);
 
       final garbageBody = _backendWith(
         MockClient((_) async => http.Response('ok', 201)),
         token: 'tok',
       );
-      expect(await garbageBody.createHabit('Stretch'), isNotNull);
+      expect(await garbageBody.createHabit('Stretch'), isNull);
     });
 
     testWidgets('habits: a post-create refetch failure surfaces an error',
