@@ -2267,8 +2267,8 @@ class _SettingsScreenState extends State<SettingsScreen>
       const SizedBox(height: 16),
       // P3 client diagnostics reporter (H4, SPEC-P3-DESIGN.md Chapter 2
       // J-copy 5 & 6 and Chapter 3 §1.3 / §1.8): always in the main Settings
-      // list, never dev-gated behind Developer Terminal.
-      _sectionLabel(SupportReportCopy.privacyHeading),
+      // list, never dev-gated behind Developer Terminal. The ruled privacy
+      // section (heading + paragraph) lives in the Privacy & Deletion card.
       ValueListenableBuilder<SupportReporterSettingsState>(
         valueListenable: SupportReporter.instance.settingsListenable,
         builder: (context, reportState, _) {
@@ -2348,19 +2348,6 @@ class _SettingsScreenState extends State<SettingsScreen>
                   reportState.autoSend,
                   (v) => unawaited(SupportReporter.instance.setAutoSend(v)),
                   key: const ValueKey('send_reports_auto_toggle'),
-                ),
-              ),
-              Divider(color: NotelColors.divider, height: 1),
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  SupportReportCopy.privacyBody,
-                  key: const ValueKey('support_reports_privacy_body'),
-                  style: TextStyle(
-                    color: NotelColors.textSecondary,
-                    fontSize: 12,
-                    height: 1.4,
-                  ),
                 ),
               ),
             ],
@@ -3584,6 +3571,22 @@ class _SettingsScreenState extends State<SettingsScreen>
               await Analytics.setEnabled(v);
             },
             key: const ValueKey('usage_analytics_toggle'),
+          ),
+          const SizedBox(height: 16),
+          // P3 reporter privacy section (Juno J-copy 6), byte-exact copy.
+          Text(SupportReportCopy.privacyHeading,
+              style: TextStyle(
+                  color: NotelColors.textPrimary,
+                  fontWeight: FontWeight.w500)),
+          const SizedBox(height: 4),
+          Text(
+            SupportReportCopy.privacyBody,
+            key: const ValueKey('support_reports_privacy_body'),
+            style: TextStyle(
+              color: NotelColors.textSecondary,
+              fontSize: 12,
+              height: 1.4,
+            ),
           ),
           const SizedBox(height: 16),
           Text(
