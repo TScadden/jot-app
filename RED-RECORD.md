@@ -11,6 +11,8 @@
 | America/Denver | `Dart local zone: -07:00 Mountain Standard Time` (MST) | 20 | 19 | 512 | 0 |
 | UTC | `Dart local zone: +00:00 Mountain Standard Time` | 20 | 19 | 512 | 0 |
 
+These are the original B1 results. The two S1 Home cases are pending and are excluded from the tally. At reviewed head `17d87b1d`, the production and dependency trees match `bbfe9445`. The same Home widget assertions would therefore exercise the same implementation on both revisions.
+
 Windows reports its host zone name with the UTC process override. Dart's local offset was `+00:00` with `TZ=UTC`, and the host setting stayed in Denver.
 
 The existing slice covered Daily Score, Heart, intraday reads, and health-history store and sync suites. The integrated release head is reserved for the full suite. The expanded runner logs and zone probes are in the stage workdir's `tmp` directory under `b1-stage1-*`.
@@ -53,3 +55,24 @@ The existing slice covered Daily Score, Heart, intraday reads, and health-histor
 - `flutter/test/daily_score_r70_test.dart`
 - `flutter/test/daily_score_sync_test.dart`
 - `flutter/test/intraday_chunked_read_test.dart`
+
+## Acceptance coverage
+
+The A1–A14 definitions were reconstructed from the S1 review and this record. The table names cases from the original B1 slice and identifies the open Home coverage.
+
+| Item | Test names |
+| --- | --- |
+| A1 | `t1: past day with only resting HR stays unscored`, `t1: past day with only sleep stays unscored`, `t1: past day with only HRV stays unscored` |
+| A2 | `t2: one resting HR leg at the zero anchor stores no score` |
+| A3 | `t3: two legs use the rounded 40:35 renormalized mean`, `r7: two-leg detail shows score, band, and absent RHR` |
+| A4 | `t4: a third leg upgrades a two-leg score exactly once`, `t7: today at two legs scores before 08:00 and later upgrades`, `refresh upgrades a persisted two-leg score when sleep lands` |
+| A5 | `t5: changed values do not churn a two-leg score`, `t6: a complete score is write-once as values change` |
+| A6 | `t7: today with one leg stays unscored at 7:00`, `t7: today with one leg stays unscored at 9:00`, `t7: today at two legs scores before 08:00 and later upgrades` |
+| A7 | Open. Both Home status cases in `TEST-PLAN.md` still need executable widget coverage. `r3: missing HRV today is still waiting on data` covers only detail. |
+| A8 | `t8: a legacy one-leg score waits for a real two-leg result`, `t8: the detail read treats a one-leg legacy row as unscored`, `r6: a legacy one-leg record still reads as unscored` |
+| A9 | `one leg returns noChange and leaves the row untouched`, `two legs persist a score on an unscored day`, `refresh upgrades a persisted two-leg score when sleep lands` |
+| A10 | `one-leg record installs no score on an unscored day`, `two-leg record installs with the absent subscore null`, `three-leg record is final and a stale refresh cannot displace it` |
+| A11 | `t11: raw zero sleep never counts as a leg`, `t11: raw zero RMSSD never counts as a leg`, `t11: raw zero resting HR never counts as a leg`, `t11: stored zero sleep alone never persists a score`, `t11: stored zero RMSSD alone never persists a score`, `t11: stored zero resting HR alone never persists a score` |
+| A12 | `t11: raw zeros cannot skew the baseline medians`, `t11: raw zero baseline values cannot supply a seventh day`, `t11: zero nights cannot affect the sleep baseline or need` |
+| A13 | `r1: an existing HRV reading with five priors needs history`, `r2: late HRV that now counts gets the arrived-after reason`, `r3: missing HRV today is still waiting on data`, `r4: stored sleep with 13 prior nights needs more history`, `r5: a partial sleep session with history gets the arrival reason`, `r6: a legacy one-leg record still reads as unscored` |
+| A14 | `h1: a completed empty day shows the notice and both lines`, `h2: a partial day with samples keeps the notice`, `h3: failed read shows only the failure notice`, `h4: a complete day with samples shows neither notice` |
