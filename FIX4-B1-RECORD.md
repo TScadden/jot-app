@@ -56,3 +56,19 @@ admission:)` already receives the fence (`_sessionFenceNow()`); it is unused at 
 (or an equivalent store API, e.g. a public fence getter) and the r1c/r1e cases then pin it. r1a, r1b and r1d need no new API
 (warm must sample the fence at call time, the queued/held warm must abort).
 Required cross-cutting B2 fact for r3: revocation must still be durable when `_writeEpoch` throws (r3b/r3c).
+
+## Addendum 2026-12-17: Codex HOLD corrections (test-only)
+Codex returned B1 (CHECKPOINT-B1-codex.txt) for three coverage gaps. Only `flutter/test/energy_battery_revocation_test.dart`
+changed (plus a `_Disk.epochWrites` counter); no production edits. Existing cases are retained unchanged.
+
+Method: the same test file was copied into a scratch worktree at `79b6bb96` (fix3 base) and run there, then removed.
+Production code at the branch head is identical to the base (the B1 commit added only tests and this record).
+
+| Correction | New case | Base result and reason |
+|---|---|---|
+| 1 r1d stale arrival | `r1d2` (r1d retained): old-owner capture admitted (warmed, fence held), clear, new owner genuinely persists d2 via a real store, then the old capture resumes through `_productionCaptureSeam(admission:)`; asserts d2 and the epoch survive and d1 is absent | RED. New owner wiped (`newOwnerDay: false`) and epoch rotated: the stale warm hits the owner-mismatch branch and calls `_clearDisk()` |
+| 2 r2 live clear lock | `r2f-guard`: real clear held at epoch publication, second clear on another store must not enter publication (`epochWrites` stays 1, not complete in 400 ms) until release, then both complete (`epochWrites` 2) | GREEN at base by design: it guards against B2 stealing live clear locks, so it cannot be red against a correct lock. Stays green after B2 |
+| 3 r4 publication ordering | `r4c`: native queue + held battery write; asserts clear success observed with the durable epoch already changed and the write still unreleased. `r4d`: epoch publication held independently; clear must not report success while held, and after releasing only the epoch it must complete with the battery write still held | Both RED. `completed: false` (r4c) and `completedAfterEpoch: false` with `epochChanged: true` (r4d): epoch is durable but clear blocks behind the held native write. The no-premature-success half of r4d passes at base and is pinned for B2 |
+
+Tallies (revocation file): at base 79b6bb96 and at branch head: 4 passed, 17 failed (14 original reds + r1d2, r4c, r4d).
+Guards green: r1c-guard, r2d-guard, r2e-guard, r2f-guard. Isolation file: 9/9. `flutter analyze` on the test file: no issues.

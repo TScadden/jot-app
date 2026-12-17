@@ -73,6 +73,9 @@ class _Disk {
   _Gate? _nextBatteryRead;
   _Gate? _epochWriteGate;
   Object? epochWriteError;
+
+  /// Epoch writes that have entered publication (held or not).
+  int epochWrites = 0;
   bool nativeQueue = false;
   Future<void> _nativeTail = Future<void>.value();
 
@@ -106,6 +109,7 @@ class _Disk {
 
   Future<void> write(String key, String value) => _native(key, () async {
     if (key == _epochKey) {
+      epochWrites++;
       final gate = _epochWriteGate;
       if (gate != null) {
         _epochWriteGate = null;
@@ -456,6 +460,45 @@ void main() {
       },
     );
 
+    test(
+      'r1d2 stale capture resumed after a new owner persisted spares them',
+      () async {
+        final fg = await _open(disk);
+        await _finalize(fg, _anchor);
+
+        // Old-owner capture work admitted (warmed, fence held) before clear.
+        final worker = await _open(disk);
+        final admission = _sessionFenceNow();
+        await _within(fg.clear(), 'clear');
+
+        // The new owner genuinely persists through a real store.
+        final next = await _open(disk, owner: _newOwner);
+        await _within(_finalize(next, _d2), 'new owner write');
+        final epochBefore = disk.disk[_epochKey];
+        expect(epochBefore, isNotNull);
+
+        // The stale capture resumes through the admission-fence mirror.
+        await _within(
+          _productionCaptureSeam(worker, _owner, _d1, admission: admission),
+          'stale capture seam',
+        );
+
+        final cold = await _open(disk, owner: _newOwner);
+        expect(
+          (
+            newOwnerDay: cold.peekDay(_d2) != null,
+            staleDay: cold.peekDay(_d1) != null,
+            epoch: disk.disk[_epochKey],
+          ),
+          (newOwnerDay: true, staleDay: false, epoch: epochBefore),
+          reason:
+              'A capture admitted before the clear must abort at the '
+              "admission fence; it must not wipe the new owner's data or "
+              'rotate their epoch via the owner-mismatch branch.',
+        );
+      },
+    );
+
     test('r1e interrupted warm then capture seam does not admit', () async {
       final fg = await _open(disk);
       await _finalize(fg, _anchor);
@@ -560,6 +603,37 @@ void main() {
       await _within(warm, 'second warm');
       expect(second.peekDay(_d1), isNotNull);
     });
+
+    test(
+      'r2f-guard a live clear holder still excludes a second clear',
+      () async {
+        final fg = await _open(disk);
+        await _finalize(fg, _anchor);
+
+        final epochGate = disk.holdEpochWrite();
+        final first = fg.clear();
+        await epochGate.entered.timeout(_settle);
+        expect(disk.epochWrites, 1);
+
+        final second = _wire(disk).clear();
+        expect(
+          await _completesWithin(second, _quiet),
+          isFalse,
+          reason: 'A live clear holder must exclude a second clear.',
+        );
+        expect(
+          disk.epochWrites,
+          1,
+          reason: 'The second clear must not enter epoch publication yet.',
+        );
+
+        epochGate.release();
+        await _within(first, 'first clear');
+        await _within(second, 'second clear');
+        expect(disk.epochWrites, 2);
+        expect(disk.hasOwnerData, isFalse);
+      },
+    );
 
     test('r2e-guard clear finishes independently of a held writer', () async {
       final fg = await _open(disk);
@@ -781,6 +855,99 @@ void main() {
         }
         await _within(held, 'held write');
         await _within(clear, 'clear');
+      },
+    );
+
+    test(
+      'r4c durable epoch precedes held-write release and clear success',
+      () async {
+        final fg = await _open(disk);
+        await _finalize(fg, _anchor);
+        final holder = await _open(disk);
+        final epochBefore = disk.disk[_epochKey];
+
+        disk.nativeQueue = true;
+        final gate = disk.holdNextBatteryWrite();
+        final held = _finalize(holder, _d1);
+        await gate.entered.timeout(_settle);
+
+        var released = false;
+        String? epochAtSuccess;
+        bool? releasedAtSuccess;
+        final clear = fg.clear().then<void>((_) {
+          epochAtSuccess = disk.disk[_epochKey];
+          releasedAtSuccess = released;
+        });
+        unawaited(clear.then<void>((_) {}, onError: (Object _) {}));
+        final completed = await _completesWithin(clear, _quiet);
+        try {
+          expect(
+            (
+              completed: completed,
+              epochChanged:
+                  epochAtSuccess != null && epochAtSuccess != epochBefore,
+              releasedAtSuccess: releasedAtSuccess,
+            ),
+            (completed: true, epochChanged: true, releasedAtSuccess: false),
+            reason:
+                'Clear reports success only after the durable epoch changed, '
+                'and before the held native write is released.',
+          );
+        } finally {
+          released = true;
+          gate.release();
+        }
+        await _within(held, 'held write');
+        await _within(clear, 'clear');
+      },
+    );
+
+    test(
+      'r4d clear cannot report success while epoch publication is held',
+      () async {
+        final fg = await _open(disk);
+        await _finalize(fg, _anchor);
+        final holder = await _open(disk);
+        final epochBefore = disk.disk[_epochKey];
+
+        disk.nativeQueue = true;
+        final writeGate = disk.holdNextBatteryWrite();
+        final held = _finalize(holder, _d1);
+        await writeGate.entered.timeout(_settle);
+
+        final epochGate = disk.holdEpochWrite();
+        var done = false;
+        final clear = fg.clear().then<void>((_) => done = true);
+        unawaited(clear.then<void>((_) {}, onError: (Object _) {}));
+        await epochGate.entered.timeout(_settle);
+        await Future<void>.delayed(_quiet);
+        final prematurely = done;
+        final epochWhileHeld = disk.disk[_epochKey];
+
+        epochGate.release();
+        final completedAfterEpoch = await _completesWithin(clear, _quiet);
+        final epochAtSuccess = disk.disk[_epochKey];
+        writeGate.release();
+        await _within(held, 'held write');
+        await _within(clear, 'clear');
+
+        expect(
+          (
+            prematurely: prematurely,
+            epochWhileHeld: epochWhileHeld,
+            completedAfterEpoch: completedAfterEpoch,
+            epochChanged: epochAtSuccess != epochBefore,
+          ),
+          (
+            prematurely: false,
+            epochWhileHeld: epochBefore,
+            completedAfterEpoch: true,
+            epochChanged: true,
+          ),
+          reason:
+              'Clear must not report success until the epoch is durable, and '
+              'must then report it without waiting for the held native write.',
+        );
       },
     );
   });
