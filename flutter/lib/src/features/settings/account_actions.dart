@@ -234,7 +234,13 @@ class AccountActions {
     await _bounded(HealthHistoryStore.instance.clear(), cacheStepTimeout);
     // Energy Battery v1: account-bound device-local battery state —
     // logout / account deletion must invalidate its owner stamp and
-    // delete its blob alongside the health history store.
+    // delete its blob alongside the health history store. The store's
+    // revocation is fail-closed on its own: clear() rotates the process
+    // fence first, then publishes the epoch (falling back to a secure
+    // storage marker when the epoch file cannot be written), so abandoning
+    // this await at [cacheStepTimeout], or swallowing a failure here, never
+    // leaves the cleared owner's blob readable. A later authorized session
+    // recovers the store on its next warm.
     await _bounded(EnergyBatteryStore.instance.clear(), cacheStepTimeout);
     // Daily Score server sync (Oct 28, 2026): the pending-push
     // queue is owner-stamped account data — the same wipe covers
