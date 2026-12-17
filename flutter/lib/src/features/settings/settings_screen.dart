@@ -33,6 +33,10 @@ import 'package:tabs_lab/src/data/medications.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
+import 'package:tabs_lab/src/data/support_report/report_vocab.dart';
+import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
+import 'package:tabs_lab/src/features/support_report/report_toasts.dart';
+import 'package:tabs_lab/src/features/support_report/send_report_sheet.dart';
 import 'package:tabs_lab/src/data/onboarding_sync_outbox.dart';
 import 'package:tabs_lab/src/data/report_generation_service.dart';
 import 'package:tabs_lab/src/data/weekly_generation_claim.dart';
@@ -528,6 +532,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   @override
   void initState() {
     super.initState();
+    SupportReporter.instance.crumb(Crumb.screenSettings);
     // Sync-settings package: re-probe Connected Apps state on
     // resume — returning from the system Health Connect
     // permission UI (or from HC settings) must repaint the
@@ -2259,6 +2264,97 @@ class _SettingsScreenState extends State<SettingsScreen>
         ],
         padding: EdgeInsets.zero,
       ),
+      const SizedBox(height: 16),
+      // P3 client diagnostics reporter (H4, SPEC-P3-DESIGN.md Chapter 2
+      // J-copy 5 & 6 and Chapter 3 §1.3 / §1.8): always in the main Settings
+      // list, never dev-gated behind Developer Terminal. The ruled privacy
+      // section (heading + paragraph) lives in the Privacy & Deletion card.
+      ValueListenableBuilder<SupportReporterSettingsState>(
+        valueListenable: SupportReporter.instance.settingsListenable,
+        builder: (context, reportState, _) {
+          return _card(
+            [
+              InkWell(
+                key: const ValueKey('send_support_report_row'),
+                onTap: () => unawaited(promptAndSendSupportReport(context)),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.bug_report_outlined,
+                        color: NotelColors.primary,
+                        size: 22,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              SupportReportCopy.settingsRowLabel,
+                              style: TextStyle(
+                                color: NotelColors.textPrimary,
+                                fontWeight: FontWeight.w500,
+                                fontSize: 15,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              SupportReportCopy.settingsRowSubtitle,
+                              style: TextStyle(
+                                color: NotelColors.textSecondary,
+                                fontSize: 12,
+                              ),
+                            ),
+                            if (reportState.lastReportRef != null) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                SupportReportCopy.settingsRowFootnote(
+                                  reportState.lastReportRef!,
+                                ),
+                                key: const ValueKey('support_report_last_ref'),
+                                style: TextStyle(
+                                  color: NotelColors.textSecondary,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right,
+                        color: NotelColors.textSecondary,
+                        size: 20,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Divider(color: NotelColors.divider, height: 1),
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 10,
+                ),
+                child: _toggleRow(
+                  SupportReportCopy.settingsToggleLabel,
+                  SupportReportCopy.settingsToggleSubtitle,
+                  reportState.autoSend,
+                  (v) => unawaited(SupportReporter.instance.setAutoSend(v)),
+                  key: const ValueKey('send_reports_auto_toggle'),
+                ),
+              ),
+            ],
+            padding: EdgeInsets.zero,
+          );
+        },
+      ),
       const SizedBox(height: 24),
       // 4. Log out pill (native :1142-1154, color 0xFF801515)
       SizedBox(
@@ -3475,6 +3571,22 @@ class _SettingsScreenState extends State<SettingsScreen>
               await Analytics.setEnabled(v);
             },
             key: const ValueKey('usage_analytics_toggle'),
+          ),
+          const SizedBox(height: 16),
+          // P3 reporter privacy section (Juno J-copy 6), byte-exact copy.
+          Text(SupportReportCopy.privacyHeading,
+              style: TextStyle(
+                  color: NotelColors.textPrimary,
+                  fontWeight: FontWeight.w500)),
+          const SizedBox(height: 4),
+          Text(
+            SupportReportCopy.privacyBody,
+            key: const ValueKey('support_reports_privacy_body'),
+            style: TextStyle(
+              color: NotelColors.textSecondary,
+              fontSize: 12,
+              height: 1.4,
+            ),
           ),
           const SizedBox(height: 16),
           Text(

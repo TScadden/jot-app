@@ -17,6 +17,7 @@ import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/quick_log_cache.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
+import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
@@ -291,6 +292,10 @@ class AccountActions {
     try {
       DailyScoreRefreshOwner.instance.clear();
     } catch (_) {}
+    // P3 client diagnostics reporter (J retention, J-C 10): sign-out / account
+    // deletion wipes queue, install id, and in-memory breadcrumbs. Never throws
+    // and never blocks the logout chain.
+    SupportReporter.instance.onSignedOut();
     // Weekly Snapshot session cache (Oct 30, 2026): the cached
     // week is account-bound health data held in app-session
     // memory — logout / reset / account deletion drops it (and

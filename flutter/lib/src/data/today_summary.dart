@@ -11,6 +11,8 @@ import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
+import 'package:tabs_lab/src/data/support_report/report_vocab.dart';
+import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/features/home/vitals_strip.dart';
@@ -1172,6 +1174,31 @@ class TodaySummaryData {
   });
 }
 
+/// Which leg failed during [TodaySummaryLoader.setHabitCompletedObserved]
+/// (P3 diagnostics design §1.3 H2).
+enum PlanWriteFailedLeg {
+  habitLog,
+  completionEntry,
+  thrown,
+}
+
+/// Observed outcome of [TodaySummaryLoader.setHabitCompletedObserved].
+class PlanWriteResult {
+  const PlanWriteResult({
+    required this.ok,
+    required this.habitLogLanded,
+    this.failedLeg,
+    this.outcome,
+    this.thrownErrorClass,
+  });
+
+  final bool ok;
+  final bool habitLogLanded;
+  final PlanWriteFailedLeg? failedLeg;
+  final WriteOutcome? outcome;
+  final ErrorClass? thrownErrorClass;
+}
+
 /// Orchestrates one summary load + the plan-row actions. Every method
 /// is fail-safe (never throws): the card renders honest empty states
 /// on failure, and last-known values whenever the cache has them.
@@ -1472,8 +1499,9 @@ class TodaySummaryLoader {
   /// cannot be resolved or the post fails — the caller then treats
   /// the check-off as NOT landed (no phantom completion).
   Future<bool> _postCompletionEntry(String body, DateTime at) async =>
-      await _runEntryWrite(
-          () => _postCompletionEntryLocked(body, at, detailed: false)) ==
+      (await _runEntryWrite(
+              () => _postCompletionEntryLocked(body, at, detailed: false)))
+          .result ==
       HabitWriteOutcome.success;
 
   /// The body of [_postCompletionEntry], run inside
@@ -1488,15 +1516,20 @@ class TodaySummaryLoader {
   /// failure maps to [HabitWriteOutcome.noAnswer]; its callers read
   /// only success/failure. An unresolvable category is a local
   /// outcome, not a server answer: [HabitWriteOutcome.noAnswer].
-  Future<HabitWriteOutcome> _postCompletionEntryLocked(
-      String body, DateTime at,
-      {required bool detailed}) async {
+  ///
+  /// P3 (diagnostics H1/H2): the observed [WriteOutcome] of the post
+  /// rides alongside (null when no request was sent).
+  Future<({HabitWriteOutcome result, WriteOutcome? outcome})>
+      _postCompletionEntryLocked(String body, DateTime at,
+          {required bool detailed}) async {
     backend.invalidateSyncPull();
     final entries = await backend.fetchLogEntryDtos();
     final categories = await backend.fetchLogCategories();
     final goalsCategoryId = resolveSummaryCategoryId(categories,
         name: 'Goals & Habits', fallbackId: 4);
-    if (goalsCategoryId == null) return HabitWriteOutcome.noAnswer;
+    if (goalsCategoryId == null) {
+      return (result: HabitWriteOutcome.noAnswer, outcome: null);
+    }
     final todayStr = dateStrOf(at);
     for (final e in entries) {
       if (e.categoryId == goalsCategoryId &&
@@ -1504,7 +1537,7 @@ class TodaySummaryLoader {
           dateStrOf(DateTime.fromMillisecondsSinceEpoch(e.timestamp)) ==
               todayStr) {
         // Already logged — exactly one entry stands.
-        return HabitWriteOutcome.success;
+        return (result: HabitWriteOutcome.success, outcome: null);
       }
     }
     // GAP-18: fresh id = a random v4 UUID (was max + 1, the
@@ -1517,13 +1550,32 @@ class TodaySummaryLoader {
       manualText: '',
       timestamp: at.millisecondsSinceEpoch,
     );
-    final outcome = detailed
-        ? await backend.postLogEntriesDetailed([entry])
-        : (await backend.postLogEntries([entry])
+    final DetailedWrite write;
+    if (detailed) {
+      write = await backend.postLogEntriesDetailedObserved([entry]);
+    } else {
+      final observed = await backend.postLogEntriesObserved([entry]);
+      write = (
+        result: observed.ok
             ? HabitWriteOutcome.success
-            : HabitWriteOutcome.noAnswer);
-    if (outcome == HabitWriteOutcome.success) backend.invalidateSyncPull();
-    return outcome;
+            : HabitWriteOutcome.noAnswer,
+        outcome: observed,
+      );
+    }
+    _noteEntryWrite(write.outcome);
+    if (write.result == HabitWriteOutcome.success) {
+      backend.invalidateSyncPull();
+    }
+    return (result: write.result, outcome: write.outcome);
+  }
+
+  /// Reporter side effects of one entry-write leg (synchronous,
+  /// in-memory, never throws — the facade guards itself).
+  void _noteEntryWrite(WriteOutcome outcome) {
+    if (outcome.statusCode != null) {
+      SupportReporter.instance.noteHttpResponse();
+    }
+    SupportReporter.instance.crumb(Crumb.apiEntryWrite, ok: outcome.ok);
   }
 
   /// Posts the Round 41 completion entry for [habitTitle] — THE
@@ -1547,10 +1599,18 @@ class TodaySummaryLoader {
   /// 2xx is success. Daily Summary keeps the bool form.
   Future<HabitWriteOutcome> postHabitCompletionEntryDetailed(
           String habitTitle,
-          {DateTime? now}) =>
-      _runEntryWrite(() => _postCompletionEntryLocked(
-          habitCompletionBody(habitTitle), now ?? DateTime.now(),
-          detailed: true));
+          {DateTime? now}) async =>
+      (await postHabitCompletionEntryDetailedObserved(habitTitle, now: now))
+          .result;
+
+  /// [postHabitCompletionEntryDetailed] plus the observed outcome of
+  /// the post (P3 H1 leg 2; null when nothing was sent).
+  Future<({HabitWriteOutcome result, WriteOutcome? outcome})>
+      postHabitCompletionEntryDetailedObserved(String habitTitle,
+              {DateTime? now}) =>
+          _runEntryWrite(() => _postCompletionEntryLocked(
+              habitCompletionBody(habitTitle), now ?? DateTime.now(),
+              detailed: true));
 
   /// Removes today's standing completion entry for [habitTitle]
   /// (the un-complete mirror of [postHabitCompletionEntry], and
@@ -1560,9 +1620,10 @@ class TodaySummaryLoader {
   /// category cannot be resolved or the delete fails.
   Future<bool> deleteHabitCompletionEntry(String habitTitle,
           {DateTime? now}) async =>
-      await _runEntryWrite(() => _deleteHabitCompletionEntryLocked(
-          habitTitle, now ?? DateTime.now(),
-          detailed: false)) ==
+      (await _runEntryWrite(() => _deleteHabitCompletionEntryLocked(
+              habitTitle, now ?? DateTime.now(),
+              detailed: false)))
+          .result ==
       HabitWriteOutcome.success;
 
   /// Package B — [deleteHabitCompletionEntry] with the failure
@@ -1570,23 +1631,34 @@ class TodaySummaryLoader {
   /// check-in copy. Daily Summary keeps the bool form.
   Future<HabitWriteOutcome> deleteHabitCompletionEntryDetailed(
           String habitTitle,
-          {DateTime? now}) =>
-      _runEntryWrite(() => _deleteHabitCompletionEntryLocked(
-          habitTitle, now ?? DateTime.now(),
-          detailed: true));
+          {DateTime? now}) async =>
+      (await deleteHabitCompletionEntryDetailedObserved(habitTitle,
+              now: now))
+          .result;
+
+  /// [deleteHabitCompletionEntryDetailed] plus the observed outcome of
+  /// the delete (P3 H1 leg 2; null when nothing was sent).
+  Future<({HabitWriteOutcome result, WriteOutcome? outcome})>
+      deleteHabitCompletionEntryDetailedObserved(String habitTitle,
+              {DateTime? now}) =>
+          _runEntryWrite(() => _deleteHabitCompletionEntryLocked(
+              habitTitle, now ?? DateTime.now(),
+              detailed: true));
 
   /// The body of [deleteHabitCompletionEntry], run inside
   /// [_runEntryWrite]'s serialized section. [detailed] as in
   /// [_postCompletionEntryLocked].
-  Future<HabitWriteOutcome> _deleteHabitCompletionEntryLocked(
-      String habitTitle, DateTime at,
-      {required bool detailed}) async {
+  Future<({HabitWriteOutcome result, WriteOutcome? outcome})>
+      _deleteHabitCompletionEntryLocked(String habitTitle, DateTime at,
+          {required bool detailed}) async {
     backend.invalidateSyncPull();
     final entries = await backend.fetchLogEntryDtos();
     final categories = await backend.fetchLogCategories();
     final goalsCategoryId = resolveSummaryCategoryId(categories,
         name: 'Goals & Habits', fallbackId: 4);
-    if (goalsCategoryId == null) return HabitWriteOutcome.noAnswer;
+    if (goalsCategoryId == null) {
+      return (result: HabitWriteOutcome.noAnswer, outcome: null);
+    }
     final body = habitCompletionBody(habitTitle);
     final todayStr = dateStrOf(at);
     for (final e in entries) {
@@ -1594,76 +1666,84 @@ class TodaySummaryLoader {
           e.body.trim() == body &&
           dateStrOf(DateTime.fromMillisecondsSinceEpoch(e.timestamp)) ==
               todayStr) {
-        final outcome = detailed
-            ? await backend.deleteLogEntryDetailed(e.id)
-            : (await backend.deleteLogEntry(e.id)
+        final DetailedWrite write;
+        if (detailed) {
+          write = await backend.deleteLogEntryDetailedObserved(e.id);
+        } else {
+          final observed = await backend.deleteLogEntryObserved(e.id);
+          write = (
+            result: observed.ok
                 ? HabitWriteOutcome.success
-                : HabitWriteOutcome.noAnswer);
-        if (outcome == HabitWriteOutcome.success) {
+                : HabitWriteOutcome.noAnswer,
+            outcome: observed,
+          );
+        }
+        _noteEntryWrite(write.outcome);
+        if (write.result == HabitWriteOutcome.success) {
           backend.invalidateSyncPull();
         }
-        return outcome;
+        return (result: write.result, outcome: write.outcome);
       }
     }
     // Nothing stands — already un-completed.
-    return HabitWriteOutcome.success;
+    return (result: HabitWriteOutcome.success, outcome: null);
   }
 
-  // Reminders train (Dec 1, 2026): the loader's reminder
-  // checkbox action (Round 41's setReminderCompleted) is REMOVED
-  // with the reminder plan items themselves — reminders are
-  // notifications only and have no completion path here. The
-  // plan store's per-day reminder set remains readable for
-  // stored-state compatibility; nothing writes it from the
-  // summary anymore.
-
-  /// Habit checkbox — native `toggleHabit` → `POST /api/habits/log`
-  /// (payload byte-identical, kept first: streaks/widgets read the
-  /// habit-side record), PLUS the Round 41 completion entry (see
-  /// [habitCompletionBody]) that makes the check-off a real,
-  /// deletable log entry like a med take. Un-completing removes
-  /// the standing entry again (through
-  /// [deleteHabitCompletionEntry]) — before Dad's field reports
-  /// (Dec 6, 2026) it survived, so the plan kept reading the habit
-  /// complete after any surface un-checked it. False when either
-  /// record's write failed — the row keeps its current state and
-  /// does not dissolve, so a failed check-off never reads as done.
-  Future<bool> setHabitCompleted(TodayPlanItem item, bool completed,
+  /// Observed variant of [setHabitCompleted] (P3 design §1.3 H2).
+  Future<PlanWriteResult> setHabitCompletedObserved(
+      TodayPlanItem item, bool completed,
       {DateTime? now}) async {
     final at = now ?? DateTime.now();
     try {
-      final logged = await backend.logHabit(
+      final logOutcome = await backend.logHabitObserved(
         habitId: item.habitId,
         date: dateStrOf(at),
         completed: completed,
       );
-      if (!logged) return false;
-      // The completion entry lands NEXT — immediately after the
-      // habit-side record, never behind the notification
-      // re-projection below (Dad's field reports, Dec 6, 2026).
-      // The entry is the plan's ONLY completion evidence, and the
-      // re-projection's bridge calls can stall indefinitely (the
-      // settings screen's load-bearing-placement lesson): while
-      // it stalled, the entry never posted, the card's action
-      // chain never drained, and the item came right back on the
-      // next load with the two records split.
-      final entryOk = completed
-          ? await postHabitCompletionEntry(item.title, now: at)
-          : await deleteHabitCompletionEntry(item.title, now: at);
-      // The habit-side write landed, so the habit daily aggregate
-      // reminder re-projects (this path previously triggered no
-      // notification sync at all): completing the last habit
-      // drops tonight's 19:00 one-shot, un-completing re-arms it.
-      // It runs even when the entry write failed — the habit log,
-      // which is what its gate reads, already changed — and it is
-      // bounded, so a stalled bridge can never hold the check-off
-      // (or the card's chain behind it) hostage; the projection
-      // self-heals at the next sync.
+      if (logOutcome.statusCode != null) {
+        SupportReporter.instance.noteHttpResponse();
+      }
+      SupportReporter.instance.crumb(Crumb.apiHabitLog, ok: logOutcome.ok);
+      if (!logOutcome.ok) {
+        return PlanWriteResult(
+          ok: false,
+          habitLogLanded: false,
+          failedLeg: PlanWriteFailedLeg.habitLog,
+          outcome: logOutcome,
+        );
+      }
+      final entryResult = await _runEntryWrite(() => completed
+          ? _postCompletionEntryLocked(habitCompletionBody(item.title), at,
+              detailed: false)
+          : _deleteHabitCompletionEntryLocked(item.title, at,
+              detailed: false));
       await _resyncHabitDailyReminderBounded(at);
-      return entryOk;
-    } catch (_) {
-      return false;
+      if (entryResult.result != HabitWriteOutcome.success) {
+        return PlanWriteResult(
+          ok: false,
+          habitLogLanded: true,
+          failedLeg: PlanWriteFailedLeg.completionEntry,
+          outcome: entryResult.outcome,
+        );
+      }
+      return PlanWriteResult(
+        ok: true,
+        habitLogLanded: true,
+        outcome: entryResult.outcome ?? logOutcome,
+      );
+    } catch (e) {
+      return PlanWriteResult(
+        ok: false,
+        habitLogLanded: false,
+        failedLeg: PlanWriteFailedLeg.thrown,
+        thrownErrorClass: ErrorClass.fromObject(e),
+      );
     }
+  }
+
+  Future<bool> setHabitCompleted(TodayPlanItem item, bool completed,
+      {DateTime? now}) async {
+    return (await setHabitCompletedObserved(item, completed, now: now)).ok;
   }
 
   /// [_resyncHabitDailyReminder] with a hard bound (Dad's field

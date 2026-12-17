@@ -18,6 +18,8 @@ import 'package:tabs_lab/src/data/badge_store.dart';
 import 'package:tabs_lab/src/data/cosmetics_service.dart';
 import 'package:tabs_lab/src/data/gem_service.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/support_report/report_vocab.dart';
+import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart'
     show historyDateStr;
 import 'package:tabs_lab/src/data/health_history_store.dart';
@@ -1352,6 +1354,7 @@ class _HomeScreenState extends State<HomeScreen>
   @override
   void initState() {
     super.initState();
+    SupportReporter.instance.crumb(Crumb.screenHome);
     WidgetsBinding.instance.addObserver(this);
     unawaited(_resolveReportMembership());
     unawaited(_loadWrapped());

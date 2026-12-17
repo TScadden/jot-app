@@ -184,6 +184,12 @@ class SettingsStore extends ChangeNotifier {
   // switches by design); the identity keys are one account's data
   // and are owner-checked like the tombstones above.
   static const identityOwnerEmailKey = 'settings_identity_owner_email';
+  // P3 client diagnostics reporter (SPEC-P3-DESIGN.md §1.8):
+  // device-only settings for automatic sending (default OFF, J-C 9)
+  // and the last sent report reference code (`XXXX-XXXX`), cleared
+  // on sign-out with the rest of this store.
+  static const supportReportAutoSendKey = 'settings_support_report_auto_send';
+  static const supportReportLastRefKey = 'settings_support_report_last_ref';
 
   Future<String?> Function(String key) _read =
       (key) => const FlutterSecureStorage().read(key: key);
@@ -302,6 +308,36 @@ class SettingsStore extends ChangeNotifier {
       _readBool(openingSoundKey, true);
   Future<void> setOpeningSoundEnabled(bool v) =>
       _writeBool(openingSoundKey, v);
+
+  /// Support report automatic sending toggle (J-C 9): defaults OFF.
+  Future<bool> getSupportReportAutoSend() =>
+      _readBool(supportReportAutoSendKey, false);
+  Future<void> setSupportReportAutoSend(bool v) async {
+    await _writeBool(supportReportAutoSendKey, v);
+    notifyListeners();
+  }
+
+  /// Last sent support report reference code (`XXXX-XXXX`) for Settings footnote.
+  Future<String?> getSupportReportLastRef() async {
+    try {
+      final v = await _read(supportReportLastRefKey);
+      if (v == null || v.trim().isEmpty) return null;
+      return v.trim();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> setSupportReportLastRef(String? formattedRef) async {
+    try {
+      if (formattedRef == null || formattedRef.trim().isEmpty) {
+        await _delete(supportReportLastRefKey);
+      } else {
+        await _write(supportReportLastRefKey, formattedRef.trim());
+      }
+      notifyListeners();
+    } catch (_) {}
+  }
 
   /// The dev-only app background override as a '#RRGGBB' string,
   /// or null when unset (the resolved background is then the
@@ -900,6 +936,8 @@ class SettingsStore extends ChangeNotifier {
       intakeTargetsKey,
       intakePresetsKey,
       identityOwnerEmailKey,
+      supportReportAutoSendKey,
+      supportReportLastRefKey,
       // VC 100129: the report generation journal is
       // account-bound outcome metadata — wiped with the rest
       // (key owned by report_generation_journal.dart).

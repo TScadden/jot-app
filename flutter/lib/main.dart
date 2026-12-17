@@ -32,6 +32,8 @@ import 'package:tabs_lab/src/data/weekly_snapshot_cache.dart';
 import 'package:tabs_lab/src/data/launch_trace.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
+import 'package:tabs_lab/src/data/support_report/report_vocab.dart';
+import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
 import 'package:tabs_lab/src/data/water_derivation.dart';
 import 'package:tabs_lab/src/data/water_log_mirror.dart';
 import 'package:tabs_lab/src/data/water_reminders.dart';
@@ -107,6 +109,13 @@ import 'package:sentry_flutter/sentry_flutter.dart'
 /// (local debugPrint handlers only). See crash_reporting.dart.
 Future<void> main() async {
   await CrashReporting.run(_bootstrap);
+}
+
+/// Starts P3 client diagnostics reporter initialization unawaited so it can
+/// never delay the first frame (SPEC-P3-DESIGN.md failure mode #2).
+@visibleForTesting
+void startSupportReporterBootstrap({SupportReporter? reporter}) {
+  unawaited((reporter ?? SupportReporter.instance).init());
 }
 
 Future<void> _bootstrap() async {
@@ -327,6 +336,9 @@ Future<void> _bootstrap() async {
     hasSession: sessionEmail != null,
     snapshot: HomeDataCache.instance.snapshot,
   ));
+  // P3 client diagnostics reporter (SPEC-P3-DESIGN.md failure mode #2):
+  // unawaited so device/package/queue init can never delay first frame.
+  startSupportReporterBootstrap();
   DailyScoreRefreshOwner.instance.onRefreshed = () {
     unawaited(WearCompanionSync.instance.pushToday());
   };
@@ -913,6 +925,7 @@ class _AppFlowState extends State<AppFlow>
   // _onLoginSuccess / _onRegisterSuccess), so wiping here is
   // outcome-identical and keeps reset behavior exact.
   void _onLogout() {
+    SupportReporter.instance.onSignedOut();
     // Push infrastructure (Dec 3, 2026) — logout token cleanup.
     // The AUTHED unregister runs earlier, in AccountActions.logout
     // (while the session still exists); by the time this funnel
@@ -1359,6 +1372,7 @@ class _AppFlowState extends State<AppFlow>
   // here we only drop the account-bound in-memory caches and route
   // back to welcome via the existing logout mechanics.
   void _onSessionExpired() {
+    SupportReporter.instance.onSignedOut();
     unawaited(HomeDataCache.instance.clear());
     unawaited(QuickLogCache.instance.clear());
     // Optimistic logging (F2): unconfirmed log entries are
@@ -1491,6 +1505,7 @@ class _AppFlowState extends State<AppFlow>
   // fix). Both calls also bind the new account, so subsequent loads
   // stamp their cache blobs with this owner.
   void _onLoginSuccess(String email, bool emailVerified) {
+    SupportReporter.instance.onSignedIn();
     // Push infrastructure (Dec 3, 2026) — login token
     // registration: the session is already stored (LoginScreen),
     // so this device's FCM token registers against the account.
@@ -2119,6 +2134,7 @@ class _AppFlowState extends State<AppFlow>
   // taking the legacy-session home path — then enter the flow at
   // the consent step.
   void _onRegisterSuccess(String email, bool emailVerified) {
+    SupportReporter.instance.onSignedIn();
     // Push infrastructure (Dec 3, 2026) — registration is a login
     // for token purposes: the fresh session is stored, so the
     // device token registers now (it re-registers again at every
@@ -2897,10 +2913,12 @@ class _AppFlowState extends State<AppFlow>
     // wrapper capture.)
     if (state == AppLifecycleState.paused) {
       Analytics.capture(AnalyticsEvent.appBackgrounded);
+      SupportReporter.instance.setAppState(AppState.background);
     }
     // Forward resumes to the billing sync (native ON_RESUME →
     // checkSubscriptionStatus).
     if (state == AppLifecycleState.resumed) {
+      SupportReporter.instance.setAppState(AppState.foreground);
       _billingSync?.onResumed();
       // Migraine timer: a resume refreshes the ongoing
       // notification's elapsed text and retries pending Trends

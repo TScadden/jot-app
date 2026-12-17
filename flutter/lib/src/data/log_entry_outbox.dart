@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'quick_log_models.dart';
+import 'support_report/report_vocab.dart';
+import 'support_report/support_reporter.dart';
 import 'tabs_backend.dart';
 import 'uuid_v4.dart';
 
@@ -932,9 +934,11 @@ class LogEntryOutbox extends ChangeNotifier {
       if (signOutBegan()) return false;
 
       var ok = false;
+      WriteOutcome? outcome;
       _inFlightIds.add(next.entry.id);
       try {
-        ok = await backend.postLogEntries([next.entry]);
+        outcome = await backend.postLogEntriesObserved([next.entry]);
+        ok = outcome.ok;
       } catch (_) {
         ok = false;
       } finally {
@@ -959,6 +963,26 @@ class LogEntryOutbox extends ChangeNotifier {
         await _removeIfCurrent(next);
       } else {
         await _setStatusIfCurrent(next, LogEntrySyncStatus.failed);
+      }
+      if (outcome != null) {
+        if (outcome.statusCode != null) {
+          SupportReporter.instance.noteHttpResponse();
+        }
+        SupportReporter.instance.crumb(Crumb.apiEntryWrite, ok: ok);
+        final status = outcome.statusCode;
+        if (!ok &&
+            status != null &&
+            status >= 400 &&
+            status < 500 &&
+            status != 401) {
+          SupportReporter.instance.captureOutboxRefusal(
+            httpStatus: status,
+            serverCode: outcome.serverCode,
+            durationMs: outcome.durationMs,
+            requestId: RequestId.tryParse(outcome.requestId),
+            attempts: outcome.attempts,
+          );
+        }
       }
     }
     return _records.isEmpty;

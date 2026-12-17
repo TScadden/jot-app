@@ -15,6 +15,7 @@ import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/sleep_prior_source.dart';
 import 'package:tabs_lab/src/data/streak_engine.dart';
+import 'package:tabs_lab/src/data/support_report/report_vocab.dart';
 
 /// Round 13 — authenticated reads against the Tabs backend.
 /// Round 18 — extended: full sync-pull cache, profile blobs, friends,
@@ -62,6 +63,73 @@ enum AiTransportFailure {
   /// session token could not be read. No network was involved;
   /// this must never be recorded as a connection failure.
   preDispatch,
+}
+
+/// Observed outcome of an authenticated backend write (P3 diagnostics design
+/// step 0). Carries closed-vocabulary classification, HTTP status/headers,
+/// attempt count, and duration without importing or calling any reporter.
+class WriteOutcome {
+  const WriteOutcome({
+    this.response,
+    this.failure,
+    this.errorClass = ErrorClass.none,
+    this.attempts = 0,
+    this.refreshFailed = false,
+    this.durationMs,
+    this.requestId,
+    this.serverCode,
+    this.okOverride,
+  });
+
+  final http.Response? response;
+  final AiTransportFailure? failure;
+  final ErrorClass errorClass;
+  final int attempts;
+  final bool refreshFailed;
+  final int? durationMs;
+  final String? requestId;
+  final ServerCode? serverCode;
+  final bool? okOverride;
+
+  int? get statusCode => response?.statusCode;
+  bool get ok => okOverride ?? (response?.statusCode == 200);
+
+  /// This outcome with [ok] pinned to [value] (used where the caller's
+  /// success rule is not 200-only, e.g. Package B's any-2xx).
+  WriteOutcome withOk(bool value) => WriteOutcome(
+        response: response,
+        failure: failure,
+        errorClass: errorClass,
+        attempts: attempts,
+        refreshFailed: refreshFailed,
+        durationMs: durationMs,
+        requestId: requestId,
+        serverCode: serverCode,
+        okOverride: value,
+      );
+}
+
+/// A Package B [HabitWriteOutcome] together with the observed
+/// [WriteOutcome] behind it (P3 H1: the Habits screen keeps Package B's
+/// failure copy and reports the cause).
+typedef DetailedWrite = ({HabitWriteOutcome result, WriteOutcome outcome});
+
+class _OutcomeCapture {
+  WriteOutcome? outcome;
+}
+
+final Object _outcomeCaptureZoneKey = Object();
+
+String? _headerIgnoreCase(Map<String, String> headers, String name) {
+  final exact = headers[name];
+  if (exact != null) return exact;
+  final lower = name.toLowerCase();
+  final lowerVal = headers[lower];
+  if (lowerVal != null) return lowerVal;
+  for (final entry in headers.entries) {
+    if (entry.key.toLowerCase() == lower) return entry.value;
+  }
+  return null;
 }
 
 /// Package B (Juno ruling, Dec 11, 2026): how one habit check-in
@@ -483,70 +551,124 @@ class TabsBackend {
     Future<http.Response> Function(String token) send, {
     Duration timeout = requestTimeout,
   }) async {
-    // Phase 3: if a token refresh is ALREADY in flight (started
-    // by any caller — during a report generation, the collection
-    // stage's sync reads), wait for it to settle BEFORE reading
-    // the token and firing. The pre-fix code fired immediately
-    // with the stale token IN PARALLEL with the refresh: the Nov
-    // 9, 2026 report POST took a curable 401 that way, and its
-    // refresh-retry landed in the same second as a twin request
-    // (only the 401 kept the first from reaching Gemini). Waiting
-    // here makes every authed call — the report call included —
-    // order itself after the refresh instead of racing it. The
-    // refresh future never completes with an error
-    // ([_performRefresh] classifies every outcome), so awaiting
-    // it cannot throw; the token read below then sees the rotated
-    // pair the refresh saved (or the unchanged pair after a
-    // temporary failure, whose 401 path below still applies).
+    final outcome = await _sendAuthedObserved(send, timeout: timeout);
+    return (response: outcome.response, failure: outcome.failure);
+  }
+
+  /// Observed form of [_sendAuthedDetailed] (P3 design step 0): identical
+  /// transport and 401→refresh→single-retry behavior, plus closed-vocabulary
+  /// error classification, attempt count, elapsed ms, and response headers
+  /// (`X-Request-Id`, `X-Error-Code`). Never imports or calls any reporter.
+  Future<WriteOutcome> _sendAuthedObserved(
+    Future<http.Response> Function(String token) send, {
+    Duration timeout = requestTimeout,
+  }) async {
     final refreshInFlight = _refreshInFlight;
     if (refreshInFlight != null) {
-      // R-1 F4: this await is bounded — the refresh's network leg
-      // carries its own 20s timeout and its storage legs are
-      // bounded by [refreshStorageTimeout], so 45s comfortably
-      // covers a legitimate refresh; a wedged refresh must not
-      // wedge every authed call behind it. On timeout we proceed
-      // to the token read, exactly as if the refresh had settled.
       try {
         await refreshInFlight.timeout(refreshAwaitTimeout);
       } on TimeoutException {
         // Proceed: the token read below sees whatever is stored.
       }
     }
-    // R-1 F2: a token-read throw is a pre-dispatch failure with
-    // its own honest class — previously it propagated to the
-    // pipeline's catch-all and recorded as unknown/fatal.
     final String? token;
     try {
       token = await _sessionStore.readToken();
-    } catch (_) {
-      return (response: null, failure: AiTransportFailure.preDispatch);
+    } catch (e) {
+      return WriteOutcome(
+        failure: AiTransportFailure.preDispatch,
+        errorClass: ErrorClass.fromObject(e),
+        attempts: 0,
+      );
     }
     if (token == null || token.trim().isEmpty) {
-      return (response: null, failure: AiTransportFailure.noSession);
+      return const WriteOutcome(
+        failure: AiTransportFailure.noSession,
+        errorClass: ErrorClass.none,
+        attempts: 0,
+      );
     }
+    final sw = Stopwatch()..start();
+    var attempts = 1;
     http.Response response;
     try {
       response = await send(token).timeout(timeout);
-    } on TimeoutException {
-      return (response: null, failure: AiTransportFailure.timeout);
-    } catch (_) {
-      return (response: null, failure: AiTransportFailure.noResponse);
+    } on TimeoutException catch (e) {
+      sw.stop();
+      return WriteOutcome(
+        failure: AiTransportFailure.timeout,
+        errorClass: ErrorClass.fromObject(e),
+        attempts: attempts,
+        durationMs: sw.elapsedMilliseconds,
+      );
+    } catch (e) {
+      sw.stop();
+      return WriteOutcome(
+        failure: AiTransportFailure.noResponse,
+        errorClass: ErrorClass.fromObject(e),
+        attempts: attempts,
+        durationMs: sw.elapsedMilliseconds,
+      );
     }
-    if (response.statusCode != 401) return (response: response, failure: null);
+    if (response.statusCode != 401) {
+      sw.stop();
+      return WriteOutcome(
+        response: response,
+        errorClass: ErrorClass.none,
+        attempts: attempts,
+        durationMs: sw.elapsedMilliseconds,
+        requestId: _headerIgnoreCase(response.headers, 'X-Request-Id'),
+        serverCode: ServerCode.tryParse(
+          _headerIgnoreCase(response.headers, 'X-Error-Code'),
+        ),
+      );
+    }
     final outcome = await _refreshSingleFlight(failedToken: token);
     if (outcome is _RefreshSucceeded) {
+      attempts++;
       try {
-        return (
-          response: await send(outcome.token).timeout(timeout),
-          failure: null,
+        final retried = await send(outcome.token).timeout(timeout);
+        sw.stop();
+        return WriteOutcome(
+          response: retried,
+          errorClass: ErrorClass.none,
+          attempts: attempts,
+          durationMs: sw.elapsedMilliseconds,
+          requestId: _headerIgnoreCase(retried.headers, 'X-Request-Id'),
+          serverCode: ServerCode.tryParse(
+            _headerIgnoreCase(retried.headers, 'X-Error-Code'),
+          ),
         );
-      } on TimeoutException {
-        return (response: null, failure: AiTransportFailure.timeout);
-      } catch (_) {
-        return (response: null, failure: AiTransportFailure.noResponse);
+      } on TimeoutException catch (e) {
+        sw.stop();
+        return WriteOutcome(
+          failure: AiTransportFailure.timeout,
+          errorClass: ErrorClass.fromObject(e),
+          attempts: attempts,
+          durationMs: sw.elapsedMilliseconds,
+        );
+      } catch (e) {
+        sw.stop();
+        return WriteOutcome(
+          failure: AiTransportFailure.noResponse,
+          errorClass: ErrorClass.fromObject(e),
+          attempts: attempts,
+          durationMs: sw.elapsedMilliseconds,
+        );
       }
     }
-    return (response: response, failure: null);
+    sw.stop();
+    return WriteOutcome(
+      response: response,
+      errorClass: ErrorClass.none,
+      attempts: attempts,
+      refreshFailed: true,
+      durationMs: sw.elapsedMilliseconds,
+      requestId: _headerIgnoreCase(response.headers, 'X-Request-Id'),
+      serverCode: ServerCode.tryParse(
+        _headerIgnoreCase(response.headers, 'X-Error-Code'),
+      ),
+    );
   }
 
   /// Single-flight entry point: the first 401 starts the refresh;
@@ -980,24 +1102,53 @@ class TabsBackend {
   /// `LogHabitRequest{habit_id, completed_date, is_completed}`
   /// (JotApi.kt:427-431, 715-716). True on HTTP 200. Used by the
   /// Home Today Summary plan rows (native `TodayViewModel.toggleHabit`).
+  Future<WriteOutcome> logHabitObserved({
+    required String habitId,
+    required String date,
+    required bool completed,
+  }) {
+    return _captureObserved(
+      () => logHabit(
+        habitId: habitId,
+        date: date,
+        completed: completed,
+      ),
+    );
+  }
+
   Future<bool> logHabit({
     required String habitId,
     required String date,
     required bool completed,
   }) async {
-    final ok = await _postJson('/api/habits/log', {
+    final outcome = await _postJsonObserved('/api/habits/log', {
       'habit_id': habitId,
       'completed_date': date,
       'is_completed': completed,
     });
-    if (ok) invalidateHabits();
-    return ok;
+    _recordObservedOutcome(outcome);
+    if (outcome.ok) invalidateHabits();
+    return outcome.ok;
   }
 
   /// Package B — [logHabit] with the failure class kept (see
   /// [HabitWriteOutcome]), for the Habits screen's check-in copy.
   /// Same request; any 2xx is success. [logHabit] itself (Daily
   /// Summary's path) is unchanged.
+  Future<DetailedWrite> logHabitDetailedObserved({
+    required String habitId,
+    required String date,
+    required bool completed,
+  }) {
+    return _captureDetailed(
+      () => logHabitDetailed(
+        habitId: habitId,
+        date: date,
+        completed: completed,
+      ),
+    );
+  }
+
   Future<HabitWriteOutcome> logHabitDetailed({
     required String habitId,
     required String date,
@@ -2751,19 +2902,29 @@ class TabsBackend {
   /// on landing / never cached as fresh, on every instance, so
   /// no reader can allocate an entry id or derive plan state
   /// from a snapshot that predates this write.
+  Future<WriteOutcome> postLogEntriesObserved(List<QuickLogEntry> entries) {
+    return _captureObserved(() => postLogEntries(entries));
+  }
+
   Future<bool> postLogEntries(List<QuickLogEntry> entries) async {
-    final ok = await _postJson(
+    final outcome = await _postJsonObserved(
       '/api/sync/entries',
       {'entries': entries.map((e) => e.toSyncJson()).toList()},
     );
-    if (ok) _entriesMutationEpoch++;
-    return ok;
+    _recordObservedOutcome(outcome);
+    if (outcome.ok) _entriesMutationEpoch++;
+    return outcome.ok;
   }
 
   /// Package B — [postLogEntries] with the failure class kept (see
   /// [HabitWriteOutcome]). Used only by the Habits screen's
   /// completion-entry mirror; any 2xx is success and bumps the
   /// entries-mutation epoch exactly like [postLogEntries].
+  Future<DetailedWrite> postLogEntriesDetailedObserved(
+      List<QuickLogEntry> entries) {
+    return _captureDetailed(() => postLogEntriesDetailed(entries));
+  }
+
   Future<HabitWriteOutcome> postLogEntriesDetailed(
       List<QuickLogEntry> entries) async {
     final outcome = await _postJsonClassified(
@@ -2802,26 +2963,33 @@ class TabsBackend {
   /// as a post does, so it bumps the same entries-mutation epoch:
   /// a pull that started before the delete must never resurrect
   /// the deleted row as fresh state.
+  Future<WriteOutcome> deleteLogEntryObserved(String id) {
+    return _captureObserved(() => deleteLogEntry(id));
+  }
+
   Future<bool> deleteLogEntry(String id) async {
-    final ok = await _delete('/api/sync/entries/$id');
-    if (ok) {
+    final outcome = await _deleteObserved('/api/sync/entries/$id');
+    _recordObservedOutcome(outcome);
+    if (outcome.ok) {
       _entriesMutationEpoch++;
       // Water intake (Dec 5, 2026): a confirmed delete removes the
       // entry's derived drink (see LogEntryOutbox.deletionListeners).
       LogEntryOutbox.reportDeleted(id);
     }
-    return ok;
+    return outcome.ok;
   }
 
   /// Package B — [deleteLogEntry] with the failure class kept (see
   /// [HabitWriteOutcome]). Used only by the Habits screen's
   /// un-check mirror; any 2xx is success, with the same side
   /// effects as [deleteLogEntry].
+  Future<DetailedWrite> deleteLogEntryDetailedObserved(String id) {
+    return _captureDetailed(() => deleteLogEntryDetailed(id));
+  }
+
   Future<HabitWriteOutcome> deleteLogEntryDetailed(String id) async {
-    final sent = await _sendAuthedDetailed((token) => _client.delete(
-          Uri.parse('$_baseUrl/api/sync/entries/$id'),
-          headers: {'Authorization': 'Bearer $token'},
-        ));
+    final sent = await _deleteObserved('/api/sync/entries/$id');
+    _recordObservedOutcome(sent);
     final outcome = _classifyHabitWrite(sent.response);
     if (outcome == HabitWriteOutcome.success) {
       _entriesMutationEpoch++;
@@ -3449,12 +3617,83 @@ class TabsBackend {
     }
   }
 
+  void _recordObservedOutcome(WriteOutcome outcome) {
+    final capture = Zone.current[_outcomeCaptureZoneKey];
+    if (capture is _OutcomeCapture) {
+      capture.outcome = outcome;
+    }
+  }
+
+  /// Runs a primary `bool`-returning write method inside a per-call zone so
+  /// real [TabsBackend] instances surface their full [WriteOutcome] while any
+  /// subclass overriding only the `bool` method still runs its override.
+  Future<WriteOutcome> _captureObserved(Future<bool> Function() call) async {
+    final capture = _OutcomeCapture();
+    final sw = Stopwatch()..start();
+    final ok = await runZoned(
+      call,
+      zoneValues: <Object?, Object?>{_outcomeCaptureZoneKey: capture},
+    );
+    sw.stop();
+    final recorded = capture.outcome;
+    if (recorded != null && recorded.ok == ok) {
+      return recorded;
+    }
+    return WriteOutcome(
+      okOverride: ok,
+      durationMs: sw.elapsedMilliseconds,
+      attempts: 1,
+    );
+  }
+
+  /// The [HabitWriteOutcome] twin of [_captureObserved]: runs a Package B
+  /// `*Detailed` method (so a subclass override still runs) and pairs its
+  /// result with the observed [WriteOutcome], whose [WriteOutcome.ok] is
+  /// pinned to Package B's any-2xx success rule. When no consistent
+  /// outcome was recorded (an override that never reached the transport),
+  /// a bare outcome carrying only the result's success is returned.
+  Future<DetailedWrite> _captureDetailed(
+      Future<HabitWriteOutcome> Function() call) async {
+    final capture = _OutcomeCapture();
+    final sw = Stopwatch()..start();
+    final result = await runZoned(
+      call,
+      zoneValues: <Object?, Object?>{_outcomeCaptureZoneKey: capture},
+    );
+    sw.stop();
+    final success = result == HabitWriteOutcome.success;
+    final recorded = capture.outcome;
+    if (recorded != null && _classifyHabitWrite(recorded.response) == result) {
+      return (result: result, outcome: recorded.withOk(success));
+    }
+    return (
+      result: result,
+      outcome: WriteOutcome(
+        okOverride: success,
+        durationMs: sw.elapsedMilliseconds,
+        attempts: 1,
+      ),
+    );
+  }
+
   /// Authenticated POST with a JSON body → true on HTTP 200.
   /// Token used only in the header; never logged.
   ///
   /// Round 31 — routes through the 401→refresh→retry-once path
   /// unless [allowRefresh] is false (public auth endpoints such as
   /// logout, which native never intercepts).
+  Future<WriteOutcome> _postJsonObserved(
+      String path, Map<String, dynamic> body) {
+    return _sendAuthedObserved((token) => _client.post(
+          Uri.parse('$_baseUrl$path'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode(body),
+        ));
+  }
+
   Future<bool> _postJson(String path, Map<String, dynamic> body,
       {bool allowRefresh = true}) async {
     if (!allowRefresh) {
@@ -3476,15 +3715,14 @@ class TabsBackend {
         return false;
       }
     }
-    final response = await _sendAuthed((token) => _client.post(
+    return (await _postJsonObserved(path, body)).ok;
+  }
+
+  Future<WriteOutcome> _deleteObserved(String path) {
+    return _sendAuthedObserved((token) => _client.delete(
           Uri.parse('$_baseUrl$path'),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json',
-          },
-          body: jsonEncode(body),
+          headers: {'Authorization': 'Bearer $token'},
         ));
-    return response?.statusCode == 200;
   }
 
   /// Package B — authenticated POST with a JSON body, classified
@@ -3499,7 +3737,7 @@ class TabsBackend {
     } catch (_) {
       return HabitWriteOutcome.noAnswer;
     }
-    final sent = await _sendAuthedDetailed((token) => _client.post(
+    final sent = await _sendAuthedObserved((token) => _client.post(
           Uri.parse('$_baseUrl$path'),
           headers: {
             'Authorization': 'Bearer $token',
@@ -3507,6 +3745,7 @@ class TabsBackend {
           },
           body: encodedBody,
         ));
+    _recordObservedOutcome(sent);
     return _classifyHabitWrite(sent.response);
   }
 
@@ -3524,11 +3763,7 @@ class TabsBackend {
 
   /// Authenticated DELETE → true on HTTP 200.
   Future<bool> _delete(String path) async {
-    final response = await _sendAuthed((token) => _client.delete(
-          Uri.parse('$_baseUrl$path'),
-          headers: {'Authorization': 'Bearer $token'},
-        ));
-    return response?.statusCode == 200;
+    return (await _deleteObserved(path)).ok;
   }
 
   /// Authenticated DELETE with a JSON body → true on HTTP 200

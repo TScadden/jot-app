@@ -5,15 +5,20 @@ import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/daily_summary_open_signal.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/migraine_time_format.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
+import 'package:tabs_lab/src/data/support_report/report_builder.dart';
+import 'package:tabs_lab/src/data/support_report/report_vocab.dart';
+import 'package:tabs_lab/src/data/support_report/support_reporter.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/features/home/migraine_block.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
+import 'package:tabs_lab/src/features/support_report/report_toasts.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/notel_glass.dart';
@@ -1003,19 +1008,70 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     // the background through the serialized chain, then the
     // reconciling reload. A write that returns false restores
     // the row — no slide-and-stay, no phantom completion.
+    final tapAt = DateTime.now().toUtc();
+    SupportReporter.instance.crumb(Crumb.summaryToggle);
     _slideOrVanish(item, _renderedIndexOf(item));
     _enqueueAction(() async {
-      final ok = switch (item.kind) {
+      switch (item.kind) {
         // Reminders train (Dec 1, 2026): reminder rows are never
         // produced or rendered anymore (notifications only), so
         // this arm is unreachable — it exists only to keep the
         // switch exhaustive over the stored-state kind enum.
-        PlanItemKind.reminder => true,
-        PlanItemKind.habit =>
-          await _loader.setHabitCompleted(item, true),
-        PlanItemKind.medication => true, // unreachable (guard above)
-      };
-      if (!ok) _restoreItem(item);
+        case PlanItemKind.reminder:
+        case PlanItemKind.medication:
+          return;
+        case PlanItemKind.habit:
+          final result = await _loader.setHabitCompletedObserved(item, true);
+          if (!result.ok) {
+            _restoreItem(item);
+            final nowUtc = DateTime.now().toUtc();
+            final msSinceWrite =
+                nowUtc.difference(tapAt).inMilliseconds.clamp(0, 86400000);
+            final otherQueued = _queuedActions > 1 ? _queuedActions - 1 : 0;
+            final pending =
+                LogEntryOutbox.instance.records.length + otherQueued;
+            final reason = switch (result.failedLeg) {
+              PlanWriteFailedLeg.habitLog => RevertReason.habitLogFailed,
+              PlanWriteFailedLeg.completionEntry =>
+                RevertReason.completionEntryFailed,
+              PlanWriteFailedLeg.thrown || null => RevertReason.writeThrew,
+            };
+            final outcome = result.outcome;
+            final isPartial = result.habitLogLanded &&
+                result.failedLeg == PlanWriteFailedLeg.completionEntry;
+            final classified = classifyWriteOutcome(
+              outcome,
+              isPartialWrite: isPartial,
+            );
+            final errorClass = result.failedLeg == PlanWriteFailedLeg.thrown
+                ? (result.thrownErrorClass ?? ErrorClass.other)
+                : (outcome?.errorClass ?? ErrorClass.none);
+            final errorCode = result.failedLeg == PlanWriteFailedLeg.thrown
+                ? ClientErrorCode.unexpectedThrow
+                : classified.errorCode;
+            final report = SupportReporter.instance.captureRevert(
+              operation: Operation.summaryComplete,
+              revert: RevertDetail(
+                entity: RevertEntity.summaryCompletion,
+                reason: reason,
+                msSinceWrite: msSinceWrite,
+                pending: pending,
+              ),
+              errorClass: errorClass,
+              errorCode: errorCode,
+              attempts: outcome?.attempts ?? 0,
+              httpStatus: outcome?.statusCode,
+              serverCode: outcome?.serverCode,
+              durationMs: outcome?.durationMs,
+              requestId: RequestId.tryParse(outcome?.requestId),
+              failedAt: nowUtc,
+              authStateOverride: classified.authState,
+            );
+            if (mounted) {
+              showSyncRevertNotice(context, report: report);
+            }
+          }
+      }
     });
   }
 

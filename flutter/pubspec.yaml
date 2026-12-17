@@ -190,6 +190,11 @@ dependencies:
   # requires Dart >=3.14; this app's SDK is Dart 3.13.5, so 2.4.5 is
   # the newest pdfrx that resolves.
   pdfrx: ^2.4.5
+  # Support reporter (P3, Dec 2026) — local OS/hardware model and
+  # connectivity transport reads only (no network calls). Confined to
+  # lib/src/data/support_report/ by source-scan test.
+  device_info_plus: 13.3.0
+  connectivity_plus: 7.3.1
 
 dependency_overrides:
   # Labs (Dec 2026) — pdfrx 2.4.5's default engine (pdfrx_engine
