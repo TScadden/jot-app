@@ -182,12 +182,7 @@ class KnowledgeExtractionStore {
     _read = read;
     _write = write;
     if (delete != null) _delete = delete;
-    _generation++;
-    _loaded = false;
-    _owner = null;
-    _texts = {};
-    _failed = {};
-    _empty = {};
+    invalidateMirror();
   }
 
   @visibleForTesting
@@ -203,6 +198,9 @@ class KnowledgeExtractionStore {
   Set<String> _failed = {};
   Set<String> _empty = {};
   bool _loaded = false;
+  Future<void>? _loading;
+  Future<void>? _diskMutation;
+  final _backfills = <(int, String), Future<KnowledgeExtractionState>>{};
 
   // TAKEOVER Phase 4 fix (Vera BLOCK, sibling of CoachMemoryStore):
   // generation guard — [invalidateMirror] bumps it, and a [load]
@@ -210,6 +208,12 @@ class KnowledgeExtractionStore {
   // discards the (pre-external-write) blob it read instead of
   // repopulating the mirror with stale texts.
   int _generation = 0;
+  int get generation => _generation;
+
+  (String?, int) get _session => (_owner, _generation);
+
+  bool _isCurrent((String?, int) session) =>
+      _loaded && _owner != null && _session == session;
 
   /// Mirror-only invalidation for an EXTERNAL write to the disk
   /// blob (the migration import writes `knowledge_extracted_v1`
@@ -229,6 +233,7 @@ class KnowledgeExtractionStore {
     _empty = {};
     _owner = null;
     _loaded = false;
+    _loading = null;
   }
 
   static String? _normEmail(String? email) {
@@ -238,10 +243,19 @@ class KnowledgeExtractionStore {
 
   /// Loads (once) the cache for [email]. A foreign owner's blob is
   /// wiped, never returned.
-  Future<void> load(String? email) async {
+  Future<void> load(String? email) {
     final owner = _normEmail(email);
-    if (_loaded && _owner == owner) return;
+    if (_owner != owner && (_owner != null || _loading != null)) {
+      invalidateMirror();
+    }
+    if (_loaded && _owner == owner) return Future<void>.value();
     final generationAtStart = _generation;
+    return _loading ??= _load(owner, generationAtStart).whenComplete(() {
+      if (generationAtStart == _generation) _loading = null;
+    });
+  }
+
+  Future<void> _load(String? owner, int generationAtStart) async {
     _texts = {};
     _failed = {};
     _empty = {};
@@ -258,8 +272,12 @@ class KnowledgeExtractionStore {
     }
     String? raw;
     try {
+      final mutation = _diskMutation;
+      if (mutation != null) await mutation;
+      if (generationAtStart != _generation) return;
       raw = await _read(storageKey);
     } catch (_) {
+      if (generationAtStart != _generation) return;
       // A storage READ failure is neither missing nor corrupt: the
       // on-disk blob may be perfectly valid. Leave the store
       // unloaded and unowned so the next load retries the read and
@@ -271,20 +289,8 @@ class KnowledgeExtractionStore {
       _loaded = false;
       return;
     }
-    // An external write landed while the read was in flight
-    // (invalidateMirror bumped the generation): the blob just
-    // read predates it. Drop the mirror back to unloaded so the
-    // next load re-reads the current disk state, and mutate
-    // nothing — in particular, never run the owner-wipe below
-    // against a blob that may be the freshly imported one.
-    if (generationAtStart != _generation) {
-      _texts = {};
-      _failed = {};
-      _empty = {};
-      _owner = null;
-      _loaded = false;
-      return;
-    }
+    // An invalidated read must leave the new session's mirror and disk alone.
+    if (generationAtStart != _generation) return;
     if (raw == null || raw.isEmpty) {
       _loaded = true;
       return;
@@ -300,10 +306,8 @@ class KnowledgeExtractionStore {
       }
       if (_normEmail(decoded['owner'] as String?) != owner) {
         // Another account's extracted text: wipe, never surface.
-        try {
-          await _delete(storageKey);
-        } catch (_) {}
-        _loaded = true;
+        await _mutateDisk(() => _delete(storageKey));
+        if (generationAtStart == _generation) _loaded = true;
         return;
       }
       final texts = decoded['texts'];
@@ -350,6 +354,19 @@ class KnowledgeExtractionStore {
     }
   }
 
+  // Keep a sign-out deletion ordered after any write already in progress.
+  Future<void> _mutateDisk(Future<void> Function() mutate) {
+    final next = (_diskMutation ?? Future<void>.value()).then((_) async {
+      try {
+        await mutate();
+      } catch (_) {}
+    });
+    _diskMutation = next;
+    return next.whenComplete(() {
+      if (identical(_diskMutation, next)) _diskMutation = null;
+    });
+  }
+
   Future<void> _persist() async {
     // C-05b (PR #44 persist gate, health_history_store.dart): a
     // no-op until a disk load has SUCCEEDED in this session. After
@@ -360,20 +377,13 @@ class KnowledgeExtractionStore {
     // they simply never reach disk until a load succeeds.
     if (!_loaded) return;
     if (_owner == null) return;
-    try {
-      await _write(
-        storageKey,
-        jsonEncode({
-          'owner': _owner,
-          'texts': _texts,
-          'failed': _failed.toList(),
-          'empty': _empty.toList(),
-        }),
-      );
-    } catch (_) {
-      // A storage failure must not crash the caller; the in-memory
-      // mirror still serves this session.
-    }
+    final blob = jsonEncode({
+      'owner': _owner,
+      'texts': _texts,
+      'failed': _failed.toList(),
+      'empty': _empty.toList(),
+    });
+    await _mutateDisk(() => _write(storageKey, blob));
   }
 
   String? textFor(String id) => _texts[id];
@@ -480,37 +490,17 @@ class KnowledgeExtractionStore {
     return parts.join('\n\n');
   }
 
-  Future<void> clear() async {
-    _texts = {};
-    _failed = {};
-    _empty = {};
-    _owner = null;
-    _loaded = false;
-    try {
-      await _delete(storageKey);
-    } catch (_) {}
+  Future<void> clear() {
+    invalidateMirror();
+    return _mutateDisk(() => _delete(storageKey));
   }
 
   /// Drops the cache when the signed-in account differs from the
   /// blob's owner (main.dart's login/register hook, the
-  /// CoachMemoryStore pattern). [load] enforces the same rule, so
-  /// this is the eager path, not the only guard.
+  /// CoachMemoryStore pattern). [load] drops the foreign mirror
+  /// synchronously and shares the disk check with concurrent readers.
   Future<void> clearIfOwnerMismatch(String? email) async {
-    final owner = _normEmail(email);
-    if (owner == null) return;
-    if (_loaded && _owner == owner) return;
-    try {
-      final raw = await _read(storageKey);
-      if (raw == null || raw.isEmpty) return;
-      final decoded = jsonDecode(raw);
-      if (decoded is Map<String, dynamic> &&
-          _normEmail(decoded['owner'] as String?) == owner) {
-        return;
-      }
-    } catch (_) {
-      return;
-    }
-    await clear();
+    if (_normEmail(email) != null) await load(email);
   }
 }
 
@@ -786,8 +776,15 @@ class KnowledgeDocumentService {
   /// successful call with no readable text, failed when the call
   /// itself failed. Returns the resulting state.
   Future<KnowledgeExtractionState> extractFromBytes(
-      KnowledgeDocumentMeta doc, String base64Data) async {
-    final text = await backend.processDocument(doc.mimeType, base64Data);
+      KnowledgeDocumentMeta doc, String base64Data,
+      {bool keepPendingOnFailure = false}) async {
+    final session = store._session;
+    if (!store._isCurrent(session)) return KnowledgeExtractionState.pending;
+    String? text;
+    try {
+      text = await backend.processDocument(doc.mimeType, base64Data);
+    } catch (_) {}
+    if (!store._isCurrent(session)) return KnowledgeExtractionState.pending;
     if (text != null && text.trim().isNotEmpty) {
       await store.saveText(doc.id, text);
       return KnowledgeExtractionState.ready;
@@ -798,8 +795,27 @@ class KnowledgeDocumentService {
       await store.saveEmptyExtraction(doc.id);
       return KnowledgeExtractionState.empty;
     }
-    await store.markFailed(doc.id);
+    return _extractionFailure(doc.id, keepPendingOnFailure);
+  }
+
+  Future<KnowledgeExtractionState> _extractionFailure(
+      String id, bool keepPendingOnFailure) async {
+    if (keepPendingOnFailure) return KnowledgeExtractionState.pending;
+    await store.markFailed(id);
     return KnowledgeExtractionState.failed;
+  }
+
+  Future<void> restorePending(
+      String email, List<KnowledgeDocumentMeta> documents) async {
+    final session =
+        (KnowledgeExtractionStore._normEmail(email), store.generation);
+    await store.load(email);
+    for (final doc in documents) {
+      if (!store._isCurrent(session)) return;
+      if (store.stateFor(doc.id) == KnowledgeExtractionState.pending) {
+        await backfill(doc, keepPendingOnFailure: true);
+      }
+    }
   }
 
   /// Native backfill (`backfillDocumentExtractions` +
@@ -813,7 +829,9 @@ class KnowledgeDocumentService {
   /// on its own, so auto-retrying it would burn a Gemini call on
   /// every Settings open forever.
   Future<KnowledgeExtractionState> backfill(KnowledgeDocumentMeta doc,
-      {bool force = false}) async {
+      {bool force = false, bool keepPendingOnFailure = false}) async {
+    final session = store._session;
+    if (!store._isCurrent(session)) return KnowledgeExtractionState.pending;
     final current = store.stateFor(doc.id);
     if (current == KnowledgeExtractionState.ready) {
       return KnowledgeExtractionState.ready;
@@ -821,11 +839,28 @@ class KnowledgeDocumentService {
     if (current == KnowledgeExtractionState.empty && !force) {
       return KnowledgeExtractionState.empty;
     }
-    final b64 = await backend.fetchDocumentData(doc.id);
+    // Settings and sign-in use separate services over the same store.
+    final key = (session.$2, doc.id);
+    return store._backfills.putIfAbsent(
+      key,
+      () => _backfill(doc, session, keepPendingOnFailure)
+          .whenComplete(() {
+        store._backfills.remove(key);
+      }),
+    );
+  }
+
+  Future<KnowledgeExtractionState> _backfill(KnowledgeDocumentMeta doc,
+      (String?, int) session, bool keepPendingOnFailure) async {
+    String? b64;
+    try {
+      b64 = await backend.fetchDocumentData(doc.id);
+    } catch (_) {}
+    if (!store._isCurrent(session)) return KnowledgeExtractionState.pending;
     if (b64 == null || b64.isEmpty) {
-      await store.markFailed(doc.id);
-      return KnowledgeExtractionState.failed;
+      return _extractionFailure(doc.id, keepPendingOnFailure);
     }
-    return extractFromBytes(doc, b64);
+    return extractFromBytes(doc, b64,
+        keepPendingOnFailure: keepPendingOnFailure);
   }
 }

@@ -49,23 +49,17 @@
 /// Score sync.
 ///
 /// SPIKES INPUT SEND (S2, Dec 12, 2026 — `spike_input.dart`):
-/// each per-day row may also carry the OPTIONAL `spikeHighMs`
-/// field (the day's ≥100 bpm reading timestamps) from
-/// [spikeInputs], filled only by fully clean day reads — the
-/// capture's spike walk, and the light today-only send
-/// ([sendSpikeInputFor], driven by
-/// `HealthHistorySync.sendTodaySpikeInput`). A day without a
-/// pending input OMITS the key entirely (never `[]`). The rows'
-/// existing fields — `spikeCount` included — are the store's
-/// [DailyBiometrics.toJson], exactly as before. The input send
-/// runs under the same owner discipline and the same
-/// fire-and-forget, merge-upsert, next-run-re-sends tolerance as
-/// the full-series POST.
+/// The paired Spikes fields come from the capture's clean day read,
+/// an owner-matched saved HR series, or the light send's fresh read.
+/// `spikeHighMs` is omitted on days without qualifying readings.
 library;
 
 import 'dart:async';
 
+import 'package:tabs_lab/src/data/health_data.dart'
+    show computeDailyHrSpikeSummary;
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/spike_input.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 
@@ -110,34 +104,13 @@ class DailyBiometricsSync {
   /// JSON on every row.
   static const int postChunkSize = 1000;
 
-  /// POST [days], each row carrying its pending input from
-  /// [inputs] when one exists. True only when the batch landed.
-  Future<bool> _post(
-      List<DailyBiometrics> days, Map<String, List<int>> inputs) {
-    final legacyPoster = _poster;
-    if (!_sendsInputs && legacyPoster != null) return legacyPoster(days);
-    final rows = [
-      for (final d in days)
-        dailyBiometricsPayloadRow(d, spikeHighMs: inputs[d.date]),
-    ];
-    return _rowPoster?.call(rows) ?? _backend!.postDailyBiometricsRows(rows);
-  }
+  Future<bool> _postRows(List<Map<String, dynamic>> rows) =>
+      _rowPoster?.call(rows) ?? _backend!.postDailyBiometricsRows(rows);
 
   /// Whether this instance's POST carries Spikes inputs: always in
   /// production (the backend row POST) and with a [rowPoster];
   /// never through a test's typed-row [poster].
   bool get _sendsInputs => _rowPoster != null || _poster == null;
-
-  /// The pending inputs for [days]' dates (dates with none are
-  /// simply not in the map — absence).
-  Map<String, List<int>> _pendingInputsFor(List<DailyBiometrics> days) {
-    final out = <String, List<int>>{};
-    for (final d in days) {
-      final highMs = spikeInputs.highMsFor(d.date);
-      if (highMs != null) out[d.date] = highMs;
-    }
-    return out;
-  }
 
   Future<List<DailyBiometrics>> _fetch() =>
       _fetcher?.call() ?? _backend!.fetchDailyBiometrics();
@@ -196,6 +169,7 @@ class DailyBiometricsSync {
     // send its rows under an account we cannot prove owns them.
     if (store.warmLoadedUnownedData) return null;
     final owner = await _resolveOwner();
+    if (store.warmLoadedUnownedData) return null;
     final storeOwner = _normalizeEmail(store.ownerEmail);
     if (owner != null && storeOwner != null && owner != storeOwner) {
       return null;
@@ -203,31 +177,59 @@ class DailyBiometricsSync {
     return (owner: owner, storeOwner: storeOwner);
   }
 
-  /// S2 — the light today-only send's POST: one single-day row,
-  /// `{date, spikeHighMs}`, for [date]'s pending input, through
-  /// this service's POST under its owner gate. The row carries
-  /// ONLY the input (the merge-upsert never erases an absent
-  /// field), so no stored value — the count included — is
-  /// re-sent by this trigger. No pending input → nothing is sent
-  /// (absence) and the result is false. True only when the POST
-  /// landed; the input is then released. Never throws.
-  Future<bool> sendSpikeInputFor(String date) async {
+  /// POST today's timestamps and count from the same clean read. Never throws.
+  Future<bool> sendSpikeInputFor(
+    String date, {
+    required List<int> highMs,
+    required int spikeCount,
+    required HealthHistoryStoreStamp stamp,
+  }) async {
     try {
-      final highMs = spikeInputs.highMsFor(date);
-      if (highMs == null || !_sendsInputs) return false;
+      if (highMs.isEmpty || !_sendsInputs) return false;
+      // Let an older full-series POST settle before sending today's newer read.
+      await _inFlight;
       if (await _ownerGate() == null) return false;
-      final sent = {date: highMs};
-      final ok = await _post([DailyBiometrics(date: date)], sent);
-      if (ok) spikeInputs.releaseSent(sent);
-      return ok;
+      if (!store.stampIsCurrent(stamp)) return false;
+      return await _postRows([
+        dailyBiometricsPayloadRow(
+          DailyBiometrics(date: date, spikeCount: spikeCount),
+          spikeHighMs: highMs,
+        ),
+      ]);
     } catch (_) {
       return false;
     }
   }
 
+  Future<Map<String, dynamic>> _rowWithSavedSpikes(
+    DailyBiometrics row,
+    String? owner, {
+    required bool repair,
+  }) async {
+    final saved = await HeartDaySeriesStore.instance.readSavedDayForSync(
+      row.date,
+      owner,
+    );
+    if (saved == null) return row.toJson();
+    final today = DateTime.now().toIso8601String().substring(0, 10);
+    if (!saved.complete && row.date != today) return row.toJson();
+    // The cache can hold partial samples beyond its verified coverage.
+    final samples = saved.complete
+        ? saved.samples
+        : saved.samples.where((s) => s.timeMs < saved.coveredThroughMs).toList();
+    final highMs = extractSpikeHighMs(samples);
+    if (highMs == null) return row.toJson();
+    final count = computeDailyHrSpikeSummary(samples)!.spikeCount;
+    // A watch repair certifies the exact stored biometrics snapshot.
+    if (repair && count != row.spikeCount) return row.toJson();
+    return dailyBiometricsPayloadRow(row, spikeHighMs: highMs)
+      ..['spikeCount'] = count;
+  }
+
   Future<bool> _run({HealthCaptureCompletion? repair}) async {
     var sent = false;
     try {
+      await store.warmFromDisk();
       final stamp = store.ownerStamp;
       final gate = await _ownerGate();
       if (gate == null) return false;
@@ -243,18 +245,49 @@ class DailyBiometricsSync {
       final rows = repair == null
           ? (await store.readAll()).values.toList()
           : await store.readCaptureRepairRows(repair);
-      if (rows == null || (repair != null && !store.stampIsCurrent(stamp))) {
-        return false;
-      }
+      if (rows == null || !store.stampIsCurrent(stamp)) return false;
       rows.sort((a, b) => a.date.compareTo(b.date));
       for (var i = 0; i < rows.length; i += postChunkSize) {
         final end =
             i + postChunkSize > rows.length ? rows.length : i + postChunkSize;
         final chunk = rows.sublist(i, end);
-        final inputs = _pendingInputsFor(chunk);
-        final ok = await _post(chunk, inputs);
-        if (!ok) return false;
-        if (_sendsInputs) spikeInputs.releaseSent(inputs);
+        if (!_sendsInputs) {
+          if (!await _poster!(chunk)) return false;
+          continue;
+        }
+        final recorded = {
+          for (final row in chunk)
+            if (spikeInputs.isForOwner(row.date, stamp))
+              row.date: (
+                highMs: spikeInputs.highMsFor(row.date),
+                count: spikeInputs.countFor(row.date),
+              ),
+        };
+        final inputs = <String, List<int>>{};
+        final payload = <Map<String, dynamic>>[];
+        for (final row in chunk) {
+          final spike = recorded[row.date];
+          final highMs = spike?.highMs;
+          final count = spike?.count;
+          if (highMs != null && (repair == null || count == row.spikeCount)) {
+            final json = dailyBiometricsPayloadRow(row, spikeHighMs: highMs);
+            if (count != null) json['spikeCount'] = count;
+            payload.add(json);
+            inputs[row.date] = highMs;
+          } else if ((spike != null && (count == null || count == 0)) ||
+              (owner == null && _backend != null)) {
+            payload.add(row.toJson());
+          } else {
+            payload.add(
+              await _rowWithSavedSpikes(row, owner, repair: repair != null),
+            );
+          }
+        }
+        if (await _resolveOwner() != owner || !store.stampIsCurrent(stamp)) {
+          return false;
+        }
+        if (!await _postRows(payload)) return false;
+        spikeInputs.releaseSent(inputs);
       }
       sent = rows.isNotEmpty;
 

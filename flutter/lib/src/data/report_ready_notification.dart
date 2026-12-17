@@ -98,7 +98,7 @@ class LocalReportReadyNotifier implements ReportReadyNotifier {
       await NotificationBootstrap.initialize(_plugin);
     } else {
       await _plugin.initialize(
-        const InitializationSettings(
+        settings: const InitializationSettings(
           android: AndroidInitializationSettings('ic_stat_tabs'),
         ),
       );
@@ -113,10 +113,10 @@ class LocalReportReadyNotifier implements ReportReadyNotifier {
       final enabled = await _android?.areNotificationsEnabled() ?? false;
       if (!enabled) return false;
       await _plugin.show(
-        notificationId,
-        title,
-        body,
-        const NotificationDetails(
+        id: notificationId,
+        title: title,
+        body: body,
+        notificationDetails: const NotificationDetails(
           android: AndroidNotificationDetails(
             channelId,
             channelName,

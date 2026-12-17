@@ -13,7 +13,7 @@ import 'wrapped_models.dart';
 import 'wrapped_share.dart';
 
 /// The Wrapped viewer: a full-screen vertical card deck in the
-/// prototype's design (DESIGN §2 delivery, SPEC design of record).
+/// carousel design (DESIGN §2 delivery, Dec 12 founder rulings).
 /// Presented via [InPlacePageRoute] (the takeover must not travel)
 /// from the app-root presenter chain, the Home banner, or the
 /// quiet drawer/Tools entries.
@@ -236,9 +236,10 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
     // path so the binary gate can grep it in libapp.so (DESIGN §11).
     final marker = kTabsWrappedMarker;
     final size = MediaQuery.sizeOf(context);
+    final closingRows = _payload.closingSummaryRows;
     return Scaffold(
       key: ValueKey('wrappedViewer_$marker'),
-      backgroundColor: Colors.black,
+      backgroundColor: kWrappedNavy,
       body: Stack(
         children: [
           // Offscreen share/video hosts — one per card, always in
@@ -248,6 +249,7 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
               boundaryKey: _boundaryKeys[i],
               card: _payload.cards[i],
               year: _payload.year,
+              closingRows: closingRows,
             ),
           PageView.builder(
             controller: _pageController,
@@ -261,6 +263,7 @@ class _WrappedViewerScreenState extends State<WrappedViewerScreen> {
                 year: _payload.year,
                 width: size.width,
                 height: size.height,
+                closingRows: closingRows,
               );
             },
           ),

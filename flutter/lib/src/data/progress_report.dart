@@ -1506,7 +1506,7 @@ class ReportDataCollector {
     final days = await historyQueries.store.readAll();
     return {
       for (final e in days.entries)
-        if (e.value.dailyScore != null) e.key: e.value.dailyScore!,
+        if (e.value.hasMinimumScore) e.key: e.value.dailyScore!,
     };
   }
 

@@ -4320,6 +4320,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// cached text yet, one at a time, refreshing the tiles as each
   /// lands. Failures land in the store as the failed state.
   Future<void> _backfillKnowledgeDocs() async {
+    final generation = _kStore.generation;
     for (final doc in _data.documents) {
       if (_kStore.stateFor(doc.id) == KnowledgeExtractionState.ready) {
         continue;
@@ -4335,11 +4336,11 @@ class _SettingsScreenState extends State<SettingsScreen>
       try {
         await _kService.backfill(doc);
       } catch (_) {
-        await _kStore.markFailed(doc.id);
+        if (_kStore.generation == generation) await _kStore.markFailed(doc.id);
       } finally {
         _kBusyDocs.remove(doc.id);
       }
-      if (!mounted) return;
+      if (!mounted || _kStore.generation != generation) return;
       setState(() {});
     }
   }

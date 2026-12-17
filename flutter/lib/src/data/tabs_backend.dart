@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -84,6 +85,18 @@ enum HabitWriteOutcome {
   /// be sent (transport failure, timeout, no session, pre-dispatch
   /// fault), or a 401 the refresh path could not clear.
   noAnswer,
+}
+
+class _HabitSnapshot {
+  final List<HabitDto> habits;
+  final DateTime at;
+  final int epoch;
+  final Map<String, String> replacements;
+
+  const _HabitSnapshot(this.habits, this.at, this.epoch, this.replacements);
+
+  _HabitSnapshot withHabits(List<HabitDto> habits) =>
+      _HabitSnapshot(habits, at, epoch, replacements);
 }
 
 /// VC 100131 (Round 3) — the outcome of a report-result pickup
@@ -978,156 +991,252 @@ class TabsBackend {
   /// Round 35 — habit check-off write, mirroring native
   /// `HabitRepository.toggleHabitLog` → `POST /api/habits/log` with
   /// `LogHabitRequest{habit_id, completed_date, is_completed}`
-  /// (JotApi.kt:427-431, 715-716). True on HTTP 200. Used by the
+  /// (JotApi.kt:427-431, 715-716). Used by the
   /// Home Today Summary plan rows (native `TodayViewModel.toggleHabit`).
   Future<bool> logHabit({
     required String habitId,
     required String date,
     required bool completed,
-  }) async {
-    final ok = await _postJson('/api/habits/log', {
-      'habit_id': habitId,
-      'completed_date': date,
-      'is_completed': completed,
-    });
-    if (ok) invalidateHabits();
-    return ok;
-  }
+    VoidCallback? onHabitNotFound,
+  }) async =>
+      _habitWriteSucceeded(
+        await _writeHabit(habitId, log: (date: date, completed: completed)),
+        onHabitNotFound,
+      );
 
-  /// Package B — [logHabit] with the failure class kept (see
-  /// [HabitWriteOutcome]), for the Habits screen's check-in copy.
-  /// Same request; any 2xx is success. [logHabit] itself (Daily
-  /// Summary's path) is unchanged.
+  /// Records a check-in with the failure class needed for Package B copy.
   Future<HabitWriteOutcome> logHabitDetailed({
     required String habitId,
     required String date,
     required bool completed,
-  }) async {
-    final outcome = await _postJsonClassified('/api/habits/log', {
-      'habit_id': habitId,
-      'completed_date': date,
-      'is_completed': completed,
-    });
-    if (outcome == HabitWriteOutcome.success) invalidateHabits();
-    return outcome;
-  }
+  }) async =>
+      _classifyHabitWrite(await _writeHabit(
+        habitId,
+        log: (date: date, completed: completed),
+        acceptAny2xx: true,
+      ));
 
-  /// Round 47 — create a habit, mirroring native habit creation:
-  /// `POST /api/habits` with `{"title": ..., "target_time": ...}`
-  /// → `{"habit": {...}}`. Returns the created habit, or null on any
-  /// failure (the caller keeps the honest error path and re-fetches).
-  /// Accepts 200 or 201 (resource-created) like the native client's
-  /// 2xx handling; every other status is a failure.
-  ///
-  /// VC 100137 — [targetTime] is the stored-format value: exactly
-  /// `'Anytime'` (the default, native parity) or a zero-padded 24h
-  /// `'HH:mm'` string. It is sent verbatim; formatting/validation
-  /// of a picked time lives in `habit_time.dart`.
-  ///
-  /// Habits mosaic package (§2.1) — [color] is the picked palette
-  /// hex (`#RRGGBB`, see `habit_color.dart`). It is sent only when
-  /// provided: callers that pick no color keep the pre-package
-  /// body shape, and the server stores null (the client then
-  /// resolves the deterministic id fallback at render).
-  ///
-  /// Fix-round hardening: a 2xx response whose body lacks a usable
-  /// `habit` object is still a SUCCESS — the POST itself landed, so
-  /// reporting failure would invite a retry that creates a
-  /// duplicate. A placeholder carrying the requested title is
-  /// returned and the caller's re-fetch confirms the real row.
+  /// Creates a habit and returns the verified server row, or null on failure.
   Future<HabitDto?> createHabit(String title,
       {String targetTime = 'Anytime', String? color}) async {
-    final payload = <String, dynamic>{
-      'title': title,
-      'target_time': targetTime,
-    };
-    if (color != null) payload['color'] = color;
-    final response = await _sendAuthed((token) => _client.post(
-          Uri.parse('$_baseUrl/api/habits'),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json',
-          },
-          body: jsonEncode(payload),
-        ));
-    if (response == null ||
-        (response.statusCode != 200 && response.statusCode != 201)) {
-      return null;
-    }
+    final key = await _sessionKey();
+    final before = _habitsCacheBySession[key]?.habits ?? const <HabitDto>[];
+    final sent = await _postHabit(title, targetTime, color);
+    final id = _createdHabitId(sent.response);
+    if (id == null) return null;
     invalidateHabits();
-    try {
-      final decoded = jsonDecode(response.body);
-      if (decoded is Map<String, dynamic>) {
-        final habit = decoded['habit'];
-        if (habit is Map<String, dynamic>) return HabitDto.fromJson(habit);
-      }
-    } catch (_) {
-      // A 2xx with an unparseable body still means the POST landed.
-    }
-    return HabitDto(
-        id: '',
-        title: title,
-        logs: const [],
-        targetTime: targetTime,
-        color: color);
+    final sentKey = (_baseUrl, sent.token);
+    if (await _sessionKey() != sentKey) return null;
+    final habits = await fetchHabitsOrNull();
+    if (habits == null || await _sessionKey() != sentKey) return null;
+    return _verifiedHabit(habits, key == sentKey ? before : const [],
+        id, title, targetTime, color);
   }
 
-  /// VC 100137 — set (or clear) a habit's scheduled time:
-  /// `PATCH /api/habits/{id}` with `{"target_time": ...}` →
-  /// `{"habit": {...}}`. [targetTime] is the stored format
-  /// (`'Anytime'` or zero-padded 24h `'HH:mm'`). True ONLY on
-  /// HTTP 200; 400 (invalid value) and 404 (missing / not owned)
-  /// are failures, as are transport failure and no session. The
-  /// habits cache is invalidated on success only, so a caller's
-  /// re-fetch sees the new value.
-  ///
-  /// There is no generic PATCH helper in this file (checked:
-  /// `_postJson`/`_postJsonMap` are POST-only, `_delete` is
-  /// DELETE-only), so this routes through [_sendAuthed] directly,
-  /// exactly like [createHabit] does for its POST — the 401 →
-  /// refresh → retry-once semantics are identical.
   Future<bool> updateHabitTargetTime({
     required String habitId,
     required String targetTime,
-  }) async {
-    final response = await _sendAuthed((token) => _client.patch(
-          Uri.parse(
-              '$_baseUrl/api/habits/${Uri.encodeComponent(habitId)}'),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json',
-          },
-          body: jsonEncode({'target_time': targetTime}),
-        ));
-    if (response == null || response.statusCode != 200) return false;
-    invalidateHabits();
-    return true;
-  }
+    VoidCallback? onHabitNotFound,
+  }) =>
+      _patchHabit(habitId, {'target_time': targetTime}, onHabitNotFound);
 
-  /// Habits mosaic package (§2.1/§2.4) — set a habit's color:
-  /// `PATCH /api/habits/{id}` with `{"color": ...}`. Mirrors
-  /// [updateHabitTargetTime]'s contract exactly: [color] is a
-  /// palette hex (`#RRGGBB`, see `habit_color.dart`); true ONLY on
-  /// HTTP 200; 400 (invalid value) and 404 (missing / not owned)
-  /// are failures, as are transport failure and no session. The
-  /// habits cache is invalidated on success only, so a caller's
-  /// re-fetch sees the new value.
   Future<bool> updateHabitColor({
     required String habitId,
     required String color,
+    VoidCallback? onHabitNotFound,
+  }) =>
+      _patchHabit(habitId, {'color': color}, onHabitNotFound);
+
+  Future<bool> _patchHabit(String habitId, Map<String, dynamic> patch,
+      VoidCallback? onHabitNotFound) async =>
+      _habitWriteSucceeded(
+          await _writeHabit(habitId, patch: patch), onHabitNotFound);
+
+  /// VC 100274 (Package A) — ship marker for the habit
+  /// toggle-off fix (the [_habitNotFound] server-shape repair
+  /// below). Consumed on the live path: [_writeHabit] logs it
+  /// every time the not-found reconciliation retry fires, so the
+  /// shipped build carries the string on the fixed toggle path.
+  static const String habitToggleOffMarker = 'habit_toggle_off_v1';
+
+  static bool _habitWriteSucceeded(
+      http.Response? response, VoidCallback? onHabitNotFound) {
+    if (_habitNotFound(response)) onHabitNotFound?.call();
+    return response?.statusCode == 200;
+  }
+
+  Future<http.Response?> _writeHabit(
+    String habitId, {
+    ({String date, bool completed})? log,
+    Map<String, dynamic>? patch,
+    bool acceptAny2xx = false,
   }) async {
-    final response = await _sendAuthed((token) => _client.patch(
-          Uri.parse(
-              '$_baseUrl/api/habits/${Uri.encodeComponent(habitId)}'),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json',
-          },
-          body: jsonEncode({'color': color}),
-        ));
-    if (response == null || response.statusCode != 200) return false;
-    invalidateHabits();
-    return true;
+    final initialKey = await _sessionKey();
+    final initialEpoch = _habitsMutationEpoch;
+    final previous = _habitsCacheBySession[initialKey];
+    var id = habitId;
+    (String, String?)? sentKey;
+
+    Future<http.Response> send(String token, String target) {
+      if (log == null) {
+        return _client.patch(
+          Uri.parse('$_baseUrl/api/habits/${Uri.encodeComponent(target)}'),
+          headers: _habitHeaders(token),
+          body: jsonEncode(patch),
+        );
+      }
+      return _client.post(
+        Uri.parse('$_baseUrl/api/habits/log'),
+        headers: _habitHeaders(token),
+        body: jsonEncode({
+          'habit_id': target,
+          'completed_date': log.date,
+          'is_completed': log.completed,
+        }),
+      );
+    }
+
+    var response = await _sendAuthed((token) {
+      sentKey = (_baseUrl, token);
+      id = sentKey == initialKey
+          ? previous?.replacements[habitId] ?? habitId
+          : habitId;
+      return send(token, id);
+    });
+
+    if (_habitNotFound(response)) {
+      final key = sentKey;
+      if (key == null || await _sessionKey() != key) return response;
+      if (_habitsMutationEpoch == initialEpoch) invalidateHabits();
+      final habits = await fetchHabitsOrNull();
+      final replacement = _habitsCacheBySession[key]?.replacements[id] ?? id;
+      if (habits == null ||
+          !habits.any((habit) => habit.id == replacement)) {
+        return response;
+      }
+      id = replacement;
+      // VC 100274 (Package A): the reconciliation retry is firing
+      // — log the ship marker on this live path (see
+      // [habitToggleOffMarker]).
+      developer.log(habitToggleOffMarker, name: 'TabsBackend');
+      // This specific 404 refused the first write, so a retry cannot
+      // duplicate a log that already landed.
+      response = await _sendAuthed((token) {
+        if (token != key.$2) throw StateError('Habit session changed');
+        return send(token, id);
+      });
+    }
+
+    final accepted = response?.statusCode == 200 ||
+        (acceptAny2xx &&
+            _classifyHabitWrite(response) == HabitWriteOutcome.success);
+    if (accepted) {
+      final cached = _habitsCacheBySession[sentKey];
+      if (cached != null && log != null) {
+        _habitsCacheBySession[sentKey!] = cached.withHabits([
+          for (final habit in cached.habits)
+            if (habit.id != id)
+              habit
+            else
+              HabitDto(
+                id: habit.id,
+                title: habit.title,
+                logs: [
+                  ...habit.logs.where((date) => date != log.date),
+                  if (log.completed) log.date,
+                ],
+                targetTime: habit.targetTime,
+                color: habit.color,
+                createdAt: habit.createdAt,
+              ),
+        ]);
+      }
+      invalidateHabits();
+    }
+    return response;
+  }
+
+  static bool _habitNotFound(http.Response? response) {
+    if (response == null || response.statusCode != 404) return false;
+    try {
+      final body = jsonDecode(response.body);
+      if (body is! Map) return false;
+      if (body['code'] == 'HABIT_NOT_FOUND') return true;
+      // VC 100274 (Package A) — the real jot-server's own 404
+      // bodies: POST /api/habits/log answers
+      // {"error":"habit_not_found"} and PATCH /api/habits/:id
+      // answers {"error":"Habit not found"} (jot-server
+      // src/routes/habits.js). Before this fix the detector
+      // matched only the `code` shape, so the write-time
+      // reconciliation retry in [_writeHabit] never fired against
+      // the real server: a habit deleted and recreated server-side
+      // after the Habits screen loaded left the toggle writing to
+      // the stale id, and the write failed outright (Dad's
+      // toggle-off defect on VC 100273 — the screen reverted to
+      // the checked state while the Daily Summary, reading the
+      // recreated habit with no log for today, counted the habit
+      // as remaining).
+      final error = body['error'];
+      return error == 'habit_not_found' || error == 'Habit not found';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Map<String, String> _habitHeaders(String token) => {
+        'Authorization': 'Bearer $token',
+        'Content-Type': 'application/json',
+      };
+
+  Future<({http.Response? response, String? token})> _postHabit(
+      String title, String targetTime, String? color,
+      {String? sessionToken}) async {
+    String? sentToken;
+    final response = await _sendAuthed((token) {
+      if (sessionToken != null && token != sessionToken) {
+        throw StateError('Habit session changed');
+      }
+      sentToken = token;
+      return _client.post(
+        Uri.parse('$_baseUrl/api/habits'),
+        headers: _habitHeaders(token),
+        body: jsonEncode({
+          'title': title,
+          'target_time': targetTime,
+          if (color != null) 'color': color,
+        }),
+      );
+    });
+    return (response: response, token: sentToken);
+  }
+
+  /// Null means POST failed. An empty ID still requires verification.
+  static String? _createdHabitId(http.Response? response) {
+    if (_classifyHabitWrite(response) != HabitWriteOutcome.success) return null;
+    try {
+      final body = jsonDecode(response!.body);
+      final habit = body is Map ? body['habit'] : null;
+      return habit is Map ? _habitId(habit['id']) : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static String _habitId(dynamic id) {
+    if (id is String && id.trim().isNotEmpty) return id;
+    return id is num ? id.toString() : '';
+  }
+
+  static HabitDto? _verifiedHabit(List<HabitDto> pulled, List<HabitDto> before,
+      String id, String title, String targetTime, String? color) {
+    final priorIds = before.map((habit) => habit.id).toSet();
+    final matches = pulled.where((habit) =>
+        !priorIds.contains(habit.id) &&
+        habit.title.trim() == title.trim() &&
+        (id.isNotEmpty
+            ? habit.id == id
+            : habit.targetTime == targetTime && habit.color == color));
+    return matches.length == 1 ? matches.single : null;
   }
 
   /// Round 47 — delete a habit: `DELETE /api/habits/{id}` (native).
@@ -1136,8 +1245,16 @@ class TabsBackend {
   /// deliberately not built; the ONE update the server supports is
   /// the scheduled time ([updateHabitTargetTime], VC 100137).
   Future<bool> deleteHabit(String id) async {
+    final key = await _sessionKey();
     final ok = await _delete('/api/habits/${Uri.encodeComponent(id)}');
-    if (ok) invalidateHabits();
+    if (ok) {
+      final cached = _habitsCacheBySession[key];
+      if (cached != null) {
+        _habitsCacheBySession[key!] = cached.withHabits(
+            cached.habits.where((habit) => habit.id != id).toList());
+      }
+      invalidateHabits();
+    }
     return ok;
   }
 
@@ -2443,95 +2560,143 @@ class TabsBackend {
   /// Failures (null) are never cached — a failed read must not blank
   /// habits for the TTL window. Every successful habit write
   /// ([logHabit], [createHabit], [deleteHabit]) invalidates.
-  static final Map<
-      (String, String?),
-      ({
-        List<HabitDto> habits,
-        DateTime at,
-      })> _habitsCacheBySession = {};
+  static final Map<(String, String?), _HabitSnapshot> _habitsCacheBySession =
+      {};
   static final Map<(String, String?), Future<List<HabitDto>?>>
       _habitsInFlight = {};
 
-  /// Habits-cache mutation epoch (Dec 10, 2026) — the habits twin
-  /// of [_pullMutationEpoch]. Every successful habit write bumps it
-  /// (via [invalidateHabits], the one call all five write paths
-  /// funnel through on success only). [fetchHabitsOrNull] records
-  /// it when a fetch starts and stamps the cache on completion ONLY
-  /// if it is unchanged — the mirror of
-  /// `_getSyncPullEpochChecked`'s fetchEpoch discipline. Before
-  /// this counter existed, the habits cache had NO such protection:
-  /// a GET that started before a Done tap could land after it and
-  /// be stamped fresh for the full 5-minute TTL, so the Habits
-  /// screen rendered the habit unchecked (the founder's VC 100260
-  /// "habits keep coming back after I click Done").
+  static final Map<(String, String?), Future<List<HabitDto>>>
+      _habitsReconciling = {};
   static int _habitsMutationEpoch = 0;
 
-  /// Drops the cached habits list for every session. Called after
-  /// successful habit writes so post-write re-fetches stay honest.
-  /// Dec 10, 2026: also drops the IN-FLIGHT slot and bumps
-  /// [_habitsMutationEpoch] — the mirror of [invalidateSyncPull].
-  /// Dropping the slot cannot strand its awaiters (they hold the
-  /// future itself, and the slot's completion cleanup is
-  /// identical()-guarded); it only stops NEW callers from joining a
-  /// fetch that started before the write, and the epoch stops that
-  /// fetch from stamping its pre-write result into the cache when
-  /// it lands.
+  /// Expires the shared read and detaches any earlier GET. Keep the last
+  /// snapshot for reconciliation when the next server list arrives.
   void invalidateHabits() {
-    _habitsCacheBySession.clear();
     _habitsInFlight.clear();
     _habitsMutationEpoch++;
   }
 
+  /// Last reconciled list, including accepted check-ins, for the mounted
+  /// Habits tab to apply without issuing another GET after its write.
+  Future<List<HabitDto>?> lastKnownHabits() async =>
+      _habitsCacheBySession[await _sessionKey()]?.habits;
+
   /// Test-only: clears the shared pull/habits caches so suites that
-  /// reuse one session token across cases stay isolated (production
-  /// has exactly one session; the caches are keyed by it).
+  /// reuse one session token across cases stay isolated.
   @visibleForTesting
   static void debugResetSharedCaches() {
     _syncPullCacheBySession.clear();
     _syncPullInFlight.clear();
     _habitsCacheBySession.clear();
     _habitsInFlight.clear();
+    _habitsReconciling.clear();
+    _habitsMutationEpoch++;
   }
 
   Future<List<HabitDto>?> fetchHabitsOrNull() async {
     final key = await _sessionKey();
-    if (key != null) {
-      final entry = _habitsCacheBySession[key];
-      if (entry != null &&
-          DateTime.now().difference(entry.at) < syncPullTtl) {
-        return entry.habits;
-      }
-      final inFlight = _habitsInFlight[key];
-      if (inFlight != null) return inFlight;
+    if (key == null || key.$2 == null) return _fetchHabitsUncached();
+    final entry = _habitsCacheBySession[key];
+    final epoch = _habitsMutationEpoch;
+    if (entry != null &&
+        entry.epoch == epoch &&
+        DateTime.now().difference(entry.at) < syncPullTtl) {
+      return entry.habits;
     }
-    // Dec 10, 2026: record the mutation epoch at fetch start; the
-    // completion below stamps the cache only if no habit write
-    // landed while this fetch was in flight. The fetching caller
-    // still receives its result either way — only the stamp is
-    // gated, exactly as the epoch-checked sync pull gates its own.
-    final fetchEpoch = _habitsMutationEpoch;
+    final inFlight = _habitsInFlight[key];
+    if (inFlight != null) return inFlight;
+    // A write may invalidate a GET while it is re-creating a habit.
+    // Let that POST settle before starting a new pull that could re-create it.
+    final reconciling = _habitsReconciling[key];
+    if (reconciling != null) {
+      await reconciling;
+      return fetchHabitsOrNull();
+    }
+
     late final Future<List<HabitDto>?> future;
-    future = _fetchHabitsUncached().whenComplete(() {
-      if (key != null && identical(_habitsInFlight[key], future)) {
-        _habitsInFlight.remove(key);
+    future = (() async {
+      final pulled = await _fetchHabitsUncached();
+      if (pulled == null || await _sessionKey() != key) return pulled;
+      if (epoch != _habitsMutationEpoch) return pulled;
+      final replacements = <String, String>{...?entry?.replacements};
+      var result = pulled;
+      if (entry != null) {
+        final reconciliation = _reconcileHabits(
+            entry.habits, pulled, replacements, key.$2!, epoch);
+        _habitsReconciling[key] = reconciliation;
+        try {
+          result = await reconciliation;
+        } finally {
+          if (identical(_habitsReconciling[key], reconciliation)) {
+            _habitsReconciling.remove(key);
+          }
+        }
       }
+      if (epoch == _habitsMutationEpoch) {
+        _habitsCacheBySession[key] = _HabitSnapshot(result, DateTime.now(),
+            epoch, replacements);
+      }
+      return result;
+    })().whenComplete(() {
+      if (identical(_habitsInFlight[key], future)) _habitsInFlight.remove(key);
     });
-    if (key != null) _habitsInFlight[key] = future;
-    final result = await future;
-    if (result != null && key != null && fetchEpoch == _habitsMutationEpoch) {
-      _habitsCacheBySession[key] = (habits: result, at: DateTime.now());
-    }
-    return result;
+    return _habitsInFlight[key] = future;
   }
 
-  Future<List<HabitDto>?> _fetchHabitsUncached() async {
-    final body = await _getJson('/api/habits');
+  Future<List<HabitDto>> _reconcileHabits(
+    List<HabitDto> previous,
+    List<HabitDto> pulled,
+    Map<String, String> replacements,
+    String token,
+    int epoch,
+  ) async {
+    final claimed = previous.map((habit) => habit.id).toSet();
+    var habits = pulled;
+    for (final local in previous) {
+      if (epoch != _habitsMutationEpoch) break;
+      if (local.title.trim().isEmpty ||
+          habits.any((habit) => habit.id == local.id)) {
+        continue;
+      }
+      final matches = habits.where((habit) =>
+          !claimed.contains(habit.id) &&
+          habit.title == local.title &&
+          habit.targetTime == local.targetTime &&
+          habit.color == local.color);
+      HabitDto? replacement;
+      if (matches.length == 1) {
+        replacement = matches.single;
+      } else {
+        final sent = await _postHabit(local.title, local.targetTime, local.color,
+            sessionToken: token);
+        final id = _createdHabitId(sent.response);
+        if (id == null) continue;
+        final verified = await _fetchHabitsUncached(sessionToken: token);
+        if (verified == null) continue;
+        replacement = _verifiedHabit(verified, habits, id,
+            local.title, local.targetTime, local.color);
+        habits = verified;
+      }
+      if (replacement != null) {
+        final id = replacement.id;
+        claimed.add(id);
+        replacements.updateAll((_, value) => value == local.id ? id : value);
+        replacements[local.id] = id;
+      }
+    }
+    final ids = habits.map((habit) => habit.id).toSet();
+    replacements.removeWhere((_, target) => !ids.contains(target));
+    return habits;
+  }
+
+  Future<List<HabitDto>?> _fetchHabitsUncached({String? sessionToken}) async {
+    final body = await _getJson('/api/habits', sessionToken: sessionToken);
     if (body == null) return null;
     final habits = body['habits'];
     if (habits is! List) return null;
     final out = <HabitDto>[];
     for (final h in habits) {
-      if (h is Map<String, dynamic>) {
+      if (h is Map<String, dynamic> && _habitId(h['id']).isNotEmpty) {
         try {
           out.add(HabitDto.fromJson(h));
         } catch (_) {
@@ -3548,11 +3713,15 @@ class TabsBackend {
 
   /// Authenticated GET → decoded JSON object, or null on any failure.
   /// The token is used only here, in the header; never logged anywhere.
-  Future<Map<String, dynamic>?> _getJson(String path) async {
-    final response = await _sendAuthed((token) => _client.get(
-          Uri.parse('$_baseUrl$path'),
-          headers: {'Authorization': 'Bearer $token'},
-        ));
+  Future<Map<String, dynamic>?> _getJson(String path,
+      {String? sessionToken}) async {
+    final response = await _sendAuthed((token) {
+      if (sessionToken != null && token != sessionToken) {
+        throw StateError('Habit session changed');
+      }
+      return _client.get(Uri.parse('$_baseUrl$path'),
+          headers: {'Authorization': 'Bearer $token'});
+    });
     if (response == null || response.statusCode != 200) return null;
     try {
       final decoded = jsonDecode(response.body);

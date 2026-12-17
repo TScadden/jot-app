@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/medication_change_events.dart';
 import 'package:tabs_lab/src/data/medication_timeline.dart';
 import 'package:tabs_lab/src/data/medications.dart';
@@ -935,5 +936,27 @@ void main() {
       expect(seededSummary.medName, 'Med C');
       expect(seededSummary.eventType, 'start');
     });
+  });
+
+  // Vera B1 (Dec 16, 2026): legacy 1-leg rows are present but
+  // unscored; >= 2-leg rows keep their score.
+  test('B1 scoreMapFromHistoryRows maps a legacy 1-leg row to null', () {
+    final map = scoreMapFromHistoryRows(const {
+      '2026-12-01': DailyBiometrics(
+        date: '2026-12-01',
+        restingHrBpm: 72,
+        dailyScore: 0,
+        scoreRestingHr: 0,
+      ),
+      '2026-12-02': DailyBiometrics(
+        date: '2026-12-02',
+        dailyScore: 81,
+        scoreSleep: 80,
+        scoreHrv: 82,
+      ),
+    });
+    expect(map.containsKey('2026-12-01'), isTrue);
+    expect(map['2026-12-01'], isNull);
+    expect(map['2026-12-02'], 81);
   });
 }

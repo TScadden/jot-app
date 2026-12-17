@@ -451,6 +451,11 @@ class _HabitsScreenState extends State<HabitsScreen> {
     }
   }
 
+  Future<void> _applyReconciledHabits() async {
+    final habits = await _backend.lastKnownHabits();
+    if (mounted && habits != null) setState(() => _habits = habits);
+  }
+
   void _showError(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
@@ -598,14 +603,18 @@ class _HabitsScreenState extends State<HabitsScreen> {
     _writing = true;
     setState(() {});
     try {
+      var missing = false;
       final ok = await _backend.updateHabitTargetTime(
         habitId: habit.id,
         targetTime: targetTime,
+        onHabitNotFound: () => missing = true,
       );
       if (!mounted) return;
       if (!ok) {
-        _showError(
-            'Could not save that time. Check your connection and try again.');
+        if (missing) await _applyReconciledHabits();
+        _showError(missing
+            ? _toggleFailureMessage(HabitWriteOutcome.refused)
+            : 'Could not save that time. Check your connection and try again.');
         return;
       }
       _backend.invalidateSyncPull();
@@ -640,14 +649,19 @@ class _HabitsScreenState extends State<HabitsScreen> {
     _writing = true;
     setState(() {});
     try {
+      var missing = false;
       final ok = await _backend.updateHabitColor(
         habitId: habit.id,
         color: colorHex,
+        onHabitNotFound: () => missing = true,
       );
       if (!mounted) return false;
       if (!ok) {
-        const message =
-            'Could not save that color. Check your connection and try again.';
+        if (missing) await _applyReconciledHabits();
+        if (!mounted) return false;
+        final message = missing
+            ? _toggleFailureMessage(HabitWriteOutcome.refused)
+            : 'Could not save that color. Check your connection and try again.';
         if (onError != null) {
           onError(message);
         } else {
@@ -1102,24 +1116,15 @@ class _HabitsScreenState extends State<HabitsScreen> {
         date: today,
         completed: !wasChecked,
       );
+      final reconciled = await _backend.lastKnownHabits();
       if (!mounted) return;
       if (logged != HabitWriteOutcome.success) {
-        setState(() => _habits = previous);
+        setState(() => _habits = reconciled ?? previous);
         _showError(_toggleFailureMessage(logged));
         return;
       }
-      // Dad's field reports (Dec 6, 2026) — mirror the completion
-      // ENTRY Today's Plan derives habit completion from (the
-      // Round 41 entry-evidence rule; see
-      // TodaySummaryLoader.postHabitCompletionEntry). This
-      // screen's toggle used to write only the habit-side record
-      // above, so a check-off here left the habit standing open —
-      // then overdue — in Today's Plan, and un-checking left a
-      // standing entry the plan kept reading as done. One
-      // completion action, both records: a failed mirror reverts
-      // with the same error as a failed habit write (both writes
-      // are idempotent, so a retry converges), never a silent
-      // split between the surfaces.
+      if (reconciled != null) setState(() => _habits = reconciled);
+      // Mirror the accepted habit check-in into History.
       final mirrored = wasChecked
           ? await _entryMirror.deleteHabitCompletionEntryDetailed(habit.title)
           : await _entryMirror.postHabitCompletionEntryDetailed(habit.title);
@@ -1133,8 +1138,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
       // VC 100137: completing today lands today in the habit's
       // completed dates, so the re-projection cancels today's
       // pending one-shot; un-completing re-arms today when its
-      // time is still ahead. The list synced is the optimistic
-      // (server-confirmed) one already on screen.
+      // time is still ahead. The list on screen has the accepted check-in.
       // The same re-projection also re-arms/drops the habit
       // daily aggregate 19:00 one-shot (see
       // [_syncHabitNotifications]): completing the LAST habit

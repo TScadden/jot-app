@@ -929,8 +929,9 @@ class _HeartScreenState extends State<HeartScreen> {
             // whose source fetch was partial keeps its honest
             // banner, painted in the same paint as the bundle
             // (ACCEPTANCE D4).
-            _error =
-                resolvedDetail.partial ? heartPartialMessage : null;
+            _error = resolvedDetail.partial || _noReadingsDateStr == dateStr
+                ? heartPartialMessage
+                : null;
           });
         }
         return;
@@ -961,7 +962,7 @@ class _HeartScreenState extends State<HeartScreen> {
           if (_failedDateStr == dateStr) _failedDateStr = null;
           _storeRow = _store.peekDay(dateStr);
           _lastSyncAt = _effectiveLastSyncAt();
-          _error = null;
+          _error = series.samples.isEmpty ? heartPartialMessage : null;
         });
       }
       return;
@@ -1459,13 +1460,13 @@ class _HeartScreenState extends State<HeartScreen> {
           // the §1/§2 failure path for its STATE (Condition 1c)
           // but keeps the ruled partial sentence.
           _error = heartPartialMessage;
-        } else if (terminalBundle != null && terminalBundle.partial) {
+        } else if (terminalBundle?.partial ?? false) {
           // VERA-HEART2 (D4): the day is painting from its
           // stored bundle (the refill landed empty) — the
           // bundle's honest banner rides with its data.
           _error = heartPartialMessage;
         } else {
-          _error = null;
+          _error = _noReadingsDateStr == dateStr ? heartPartialMessage : null;
         }
       }
     });

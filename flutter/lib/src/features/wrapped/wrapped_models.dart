@@ -34,96 +34,44 @@ class WrappedRow {
   Map<String, dynamic> toJson() => {'label': label, 'value': value};
 }
 
-/// Per-topic color fields (SPEC "Design of record" table): 160deg
-/// three-stop gradients. The deck's color moves as the topics move;
-/// adjacent different-topic cards never share a field because the
-/// server assigns each card its topic's fieldId (§9 payload).
+const kWrappedNavy = Color(0xFF080E1A);
+
+/// The Dec 12, 2026 founder rulings set the design of record to the
+/// carousel swirl on Tabs deep navy across all fields. The two assets
+/// preserve the cover and topic framings of the same purple artwork.
+class WrappedSwirl {
+  const WrappedSwirl._();
+
+  Color get baseColor => kWrappedNavy;
+  String get coverAsset => 'assets/wrapped/swirl_cover.webp';
+  String get topicAsset => 'assets/wrapped/swirl_topic.webp';
+}
+
+/// Field ids remain part of the server payload and identify topic glyphs.
 class WrappedField {
   final String id;
-  final List<Color> stops;
 
-  /// g8 (the body report) is the one light field — its text renders
-  /// dark, exactly like the prototype's `.g8 { color:#1c1503 }`.
-  final bool darkText;
+  const WrappedField(this.id);
 
-  const WrappedField(this.id, this.stops, {this.darkText = false});
-
-  LinearGradient get gradient => LinearGradient(
-    begin: const Alignment(-0.34, -1),
-    end: const Alignment(0.34, 1),
-    colors: stops,
-    stops: const [0, 0.55, 1],
-  );
-
-  Color get textColor => darkText ? const Color(0xFF1C1503) : Colors.white;
+  WrappedSwirl get swirl => const WrappedSwirl._();
+  Color get textColor => const Color(0xFFF5F0E6);
 }
 
 const Map<String, WrappedField> kWrappedFields = {
-  'g1': WrappedField('g1', [
-    Color(0xFF1E0A3C),
-    Color(0xFF5B21B6),
-    Color(0xFF9333EA),
-  ]),
-  'g2': WrappedField('g2', [
-    Color(0xFF3B0764),
-    Color(0xFF7C3AED),
-    Color(0xFFC026D3),
-  ]),
-  'g3': WrappedField('g3', [
-    Color(0xFF450A0A),
-    Color(0xFFB91C1C),
-    Color(0xFFF97316),
-  ]),
-  'g4': WrappedField('g4', [
-    Color(0xFF500724),
-    Color(0xFFBE123C),
-    Color(0xFFFB7185),
-  ]),
-  'g5': WrappedField('g5', [
-    Color(0xFF172554),
-    Color(0xFF1D4ED8),
-    Color(0xFF38BDF8),
-  ]),
-  'g6': WrappedField('g6', [
-    Color(0xFF022C22),
-    Color(0xFF047857),
-    Color(0xFF34D399),
-  ]),
-  'g7': WrappedField('g7', [
-    Color(0xFF1A2E05),
-    Color(0xFF4D7C0F),
-    Color(0xFFA3E635),
-  ]),
-  'g8': WrappedField('g8', [
-    Color(0xFF3B2F0B),
-    Color(0xFFA16207),
-    Color(0xFFFACC15),
-  ], darkText: true),
-  'g9': WrappedField('g9', [
-    Color(0xFF111827),
-    Color(0xFF374151),
-    Color(0xFF6B7280),
-  ]),
-  'g10': WrappedField('g10', [
-    Color(0xFF082F2E),
-    Color(0xFF0F766E),
-    Color(0xFF2DD4BF),
-  ]),
-  'g11': WrappedField('g11', [
-    Color(0xFF2E1065),
-    Color(0xFF6D28D9),
-    Color(0xFFF59E0B),
-  ]),
-  'g12': WrappedField('g12', [
-    Color(0xFF0F0524),
-    Color(0xFF312E81),
-    Color(0xFF7C3AED),
-  ]),
-  'g13': WrappedField('g13', [
-    Color(0xFF082F49),
-    Color(0xFF0369A1),
-    Color(0xFF22D3EE),
-  ]),
+  'g1': WrappedField('g1'),
+  'g2': WrappedField('g2'),
+  'g3': WrappedField('g3'),
+  'g4': WrappedField('g4'),
+  'g5': WrappedField('g5'),
+  'g6': WrappedField('g6'),
+  'g7': WrappedField('g7'),
+  'g8': WrappedField('g8'),
+  'g9': WrappedField('g9'),
+  'g10': WrappedField('g10'),
+  'g11': WrappedField('g11'),
+  'g12': WrappedField('g12'),
+  'g13': WrappedField('g13'),
+  'g14': WrappedField('g14'),
 };
 
 /// Resolves a payload fieldId to its field; an unknown id falls
@@ -143,9 +91,7 @@ class WrappedCard {
   final String body;
   final List<WrappedRow> rows;
 
-  /// The FOR SCALE panel text (SPEC: labeled, boxed, relational).
-  /// Null = the card ships without a panel — absence is fine, a
-  /// forced panel is not (ACCEPTANCE F-8).
+  /// Optional comparison copy, carried inline on the topic face.
   final String? forScale;
 
   /// The small estimation/provenance line at the foot. Null when
@@ -284,6 +230,49 @@ class WrappedPayload {
     required this.windowEnd,
     required this.cards,
   });
+
+  static const closingPlaceholderRows = [
+    WrappedRow(label: 'entries logged', value: '—'),
+    WrappedRow(label: 'longest streak', value: '—'),
+    WrappedRow(label: 'heart spikes', value: '—'),
+    WrappedRow(label: 'hours slept', value: '—'),
+  ];
+
+  /// Older decks send an empty closing row list. Fill the four summary
+  /// tiles from the counts already available on their shareable faces.
+  List<WrappedRow> get closingSummaryRows {
+    final faces = {
+      for (final card in cards)
+        if (card.isShareable) card.streamId: card.shareVariant,
+    };
+    String? rowValue(String stream, String label) {
+      for (final row in faces[stream]?.rows ?? const <WrappedRow>[]) {
+        if (row.label == label) return row.value;
+      }
+      return null;
+    }
+
+    final integer = RegExp(r'^\d[\d,]*$');
+    final days = RegExp(r'^(\d[\d,]*) days?$');
+    final hours = RegExp(r'^(\d[\d,]*(?:\.\d+)?) hours across\b');
+    final logs = faces['logs']?.heroValue ?? rowValue('framing', 'Log entries');
+    final heart = faces['heart']?.heroValue;
+    final streak = days.firstMatch(rowValue('streaks', 'Best streak') ?? '')?.group(1);
+    final sleep = faces['sleep'];
+    // The legacy sleep hero is in full days. Its ruled body opens with
+    // the exact total hours, which avoids rounding up a tile from days.
+    final sleepHours = hours.firstMatch(sleep?.body ?? '')?.group(1);
+    final values = [
+      logs != null && integer.hasMatch(logs) ? logs : null,
+      streak,
+      heart != null && integer.hasMatch(heart) ? heart : null,
+      sleepHours,
+    ];
+    return [
+      for (final (index, row) in closingPlaceholderRows.indexed)
+        WrappedRow(label: row.label, value: values[index] ?? row.value),
+    ];
+  }
 
   factory WrappedPayload.fromJson(Map<String, dynamic> json) {
     final cardsRaw = json['cards'];

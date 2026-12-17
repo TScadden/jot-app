@@ -542,7 +542,7 @@ class LocalDailyScoreReadyNotifier implements DailyScoreReadyNotifier {
       await NotificationBootstrap.initialize(_plugin);
     } else {
       await _plugin.initialize(
-        const InitializationSettings(
+        settings: const InitializationSettings(
           android: AndroidInitializationSettings('ic_stat_tabs'),
         ),
       );
@@ -571,10 +571,10 @@ class LocalDailyScoreReadyNotifier implements DailyScoreReadyNotifier {
     // interface for the runner's call and is intentionally not
     // rendered here. See the class doc before changing this.
     await _plugin.show(
-      notificationId,
-      'Your Daily Score is ready',
-      'Tap to see your Daily Score for ${friendlyDate(date)}.',
-      const NotificationDetails(
+      id: notificationId,
+      title: 'Your Daily Score is ready',
+      body: 'Tap to see your Daily Score for ${friendlyDate(date)}.',
+      notificationDetails: const NotificationDetails(
         android: AndroidNotificationDetails(
           channelId,
           channelName,
@@ -758,7 +758,7 @@ class DailyScoreBackgroundRunner {
     final days = await _store.readAll();
     return {
       for (final e in days.entries)
-        if (e.value.dailyScore != null) e.key,
+        if (e.value.hasMinimumScore) e.key,
     };
   }
 

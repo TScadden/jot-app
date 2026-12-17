@@ -143,7 +143,7 @@ class LocalFriendNotifier implements FriendLocalNotifier {
       await NotificationBootstrap.initialize(_plugin);
     } else {
       await _plugin.initialize(
-        const InitializationSettings(
+        settings: const InitializationSettings(
           android: AndroidInitializationSettings('ic_stat_tabs'),
         ),
       );
@@ -162,10 +162,10 @@ class LocalFriendNotifier implements FriendLocalNotifier {
       final enabled = await _android?.areNotificationsEnabled() ?? false;
       if (!enabled) return false;
       await _plugin.show(
-        pluginIdFor(serverNotificationId),
-        title,
-        body,
-        const NotificationDetails(
+        id: pluginIdFor(serverNotificationId),
+        title: title,
+        body: body,
+        notificationDetails: const NotificationDetails(
           android: AndroidNotificationDetails(
             channelId,
             channelName,
