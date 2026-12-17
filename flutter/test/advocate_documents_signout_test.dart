@@ -116,8 +116,9 @@ class _Harness {
       if (!bytesStarted.isCompleted) bytesStarted.complete();
       final gate = holdBytes;
       if (gate != null) await gate.future;
-      if (failFirstBytes.remove(id))
+      if (failFirstBytes.remove(id)) {
         return _json({'error': 'mock outage'}, 503);
+      }
       if (!(documents[owner]?.contains(id) ?? false)) return _json({}, 404);
       return _json({'fileData': base64Encode(utf8.encode(id))});
     }

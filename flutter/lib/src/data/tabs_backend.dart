@@ -1203,7 +1203,7 @@ class TabsBackend {
         body: jsonEncode({
           'title': title,
           'target_time': targetTime,
-          if (color != null) 'color': color,
+          'color': ?color,
         }),
       );
     });
