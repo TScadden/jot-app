@@ -119,8 +119,7 @@ BatteryResolvedToday resolveTodayBattery({
         zoneMinutesSteady: zoneSteady,
         zoneMinutesHigh: zoneHigh,
         zoneMinutesPeak: zonePeak,
-        sentence:
-            'Learning your baseline on day ${clampedValidDays + 1} of $CALIBRATION_VALID_DAYS.',
+        sentence: 'We are learning your personal pattern.',
       ),
     );
   }

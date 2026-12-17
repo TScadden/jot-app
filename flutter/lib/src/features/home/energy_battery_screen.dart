@@ -127,13 +127,13 @@ class BatteryBreakdownData {
     required bool hasWatchData,
   }) {
     if (hold == BatteryHold.crash) {
-      return "Yesterday went over budget, so today's start is held at yesterday's level.";
+      return "Yesterday went over budget, so today's starting point is the same as it was before.";
     }
     if (hold == BatteryHold.overnightHr) {
-      return "Your resting heart rate ran high overnight, so today's start stays at yesterday's level.";
+      return "Your resting heart rate ran high overnight, so today's starting point remains consistent.";
     }
     if (!hasWatchData && startPercent != null) {
-      return 'No watch data yet today, so your battery will update when your watch syncs.';
+      return 'No data is available from your watch to update the battery status.';
     }
     if (euSpent <= 0 && scoreValue != null && startPercent != null) {
       return "Your score of $scoreValue set today's start at $startPercent%.";
