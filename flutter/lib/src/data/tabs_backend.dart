@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -1051,6 +1052,13 @@ class TabsBackend {
       _habitWriteSucceeded(
           await _writeHabit(habitId, patch: patch), onHabitNotFound);
 
+  /// VC 100274 (Package A) — ship marker for the habit
+  /// toggle-off fix (the [_habitNotFound] server-shape repair
+  /// below). Consumed on the live path: [_writeHabit] logs it
+  /// every time the not-found reconciliation retry fires, so the
+  /// shipped build carries the string on the fixed toggle path.
+  static const String habitToggleOffMarker = 'habit_toggle_off_v1';
+
   static bool _habitWriteSucceeded(
       http.Response? response, VoidCallback? onHabitNotFound) {
     if (_habitNotFound(response)) onHabitNotFound?.call();
@@ -1107,6 +1115,10 @@ class TabsBackend {
         return response;
       }
       id = replacement;
+      // VC 100274 (Package A): the reconciliation retry is firing
+      // — log the ship marker on this live path (see
+      // [habitToggleOffMarker]).
+      developer.log(habitToggleOffMarker, name: 'TabsBackend');
       // This specific 404 refused the first write, so a retry cannot
       // duplicate a log that already landed.
       response = await _sendAuthed((token) {
@@ -1148,7 +1160,24 @@ class TabsBackend {
     if (response == null || response.statusCode != 404) return false;
     try {
       final body = jsonDecode(response.body);
-      return body is Map && body['code'] == 'HABIT_NOT_FOUND';
+      if (body is! Map) return false;
+      if (body['code'] == 'HABIT_NOT_FOUND') return true;
+      // VC 100274 (Package A) — the real jot-server's own 404
+      // bodies: POST /api/habits/log answers
+      // {"error":"habit_not_found"} and PATCH /api/habits/:id
+      // answers {"error":"Habit not found"} (jot-server
+      // src/routes/habits.js). Before this fix the detector
+      // matched only the `code` shape, so the write-time
+      // reconciliation retry in [_writeHabit] never fired against
+      // the real server: a habit deleted and recreated server-side
+      // after the Habits screen loaded left the toggle writing to
+      // the stale id, and the write failed outright (Dad's
+      // toggle-off defect on VC 100273 — the screen reverted to
+      // the checked state while the Daily Summary, reading the
+      // recreated habit with no log for today, counted the habit
+      // as remaining).
+      final error = body['error'];
+      return error == 'habit_not_found' || error == 'Habit not found';
     } catch (_) {
       return false;
     }
