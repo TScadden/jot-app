@@ -14,7 +14,7 @@ import 'package:tabs_lab/src/data/energy_battery.dart'
         isBatteryCalibrationValid,
         isDateInBatteryTrailingWindow;
 import 'package:tabs_lab/src/data/energy_battery_store.dart'
-    show BatteryDaySummary, EnergyBatteryStore;
+    show BatteryDaySummary, BatterySessionFence, EnergyBatteryStore;
 import 'package:tabs_lab/src/data/health_data.dart'
     show HrSample, HrSpikeEvent, computeDailyHrSpikeSummary;
 import 'package:tabs_lab/src/data/hc_availability.dart';
@@ -1023,6 +1023,9 @@ class HealthHistorySync {
     void Function()? onScalarLegsComplete,
     void Function(Future<bool>)? onPost,
   }) async {
+    // Battery session authority at admission, taken before this capture's
+    // first await and carried through every battery warm and mutation below.
+    final batteryAdmission = EnergyBatteryStore.sessionFence;
     try {
       await _store.warmFromDisk();
       final stamp = _store.ownerStamp;
@@ -2199,6 +2202,7 @@ class HealthHistorySync {
             samples: walked.samples,
             nowMs: nowMs,
             historyStamp: stamp,
+            admission: batteryAdmission,
             spikeCount: walked.spikeCount,
           );
         }
@@ -2206,10 +2210,12 @@ class HealthHistorySync {
           todayStr: todayStr,
           nowMs: nowMs,
           historyStamp: stamp,
+          admission: batteryAdmission,
         );
         await _finalizePendingBatteryDays(
           todayStr: todayStr,
           historyStamp: stamp,
+          admission: batteryAdmission,
         );
         for (final walked in batteryWalkDays) {
           if (walked.dateStr != todayStr) continue;
@@ -2219,6 +2225,7 @@ class HealthHistorySync {
             samples: walked.samples,
             nowMs: nowMs,
             historyStamp: stamp,
+            admission: batteryAdmission,
             spikeCount: walked.spikeCount,
           );
         }
@@ -2391,6 +2398,7 @@ class HealthHistorySync {
     required List<HrSample> samples,
     required int nowMs,
     required HealthHistoryStoreStamp historyStamp,
+    required BatterySessionFence admission,
     int? spikeCount,
   }) async {
     final batteryStore = _batteryStore;
@@ -2398,11 +2406,13 @@ class HealthHistorySync {
     final owner = _store.ownerEmail;
     if (owner == null || !_store.stampIsCurrent(historyStamp)) return;
     try {
-      if (!batteryStore.isLoaded || batteryStore.ownerEmail != owner) {
-        await batteryStore.warmFromDisk(currentEmail: owner);
-      }
-      final batteryStamp = batteryStore.ownerStamp;
-      if (!_store.stampIsCurrent(historyStamp) || batteryStamp.email != owner) {
+      // The stamp is bound under the session authority this capture was
+      // admitted with; revoked work gets no stamp and stops here.
+      final batteryStamp = await batteryStore.admitCapture(
+        owner: owner,
+        admission: admission,
+      );
+      if (batteryStamp == null || !_store.stampIsCurrent(historyStamp)) {
         return;
       }
 
@@ -2509,17 +2519,20 @@ class HealthHistorySync {
     required String todayStr,
     required int nowMs,
     required HealthHistoryStoreStamp historyStamp,
+    required BatterySessionFence admission,
   }) async {
     final batteryStore = _batteryStore;
     if (batteryStore == null) return;
     final owner = _store.ownerEmail;
     if (owner == null || !_store.stampIsCurrent(historyStamp)) return;
     try {
-      if (!batteryStore.isLoaded || batteryStore.ownerEmail != owner) {
-        await batteryStore.warmFromDisk(currentEmail: owner);
-      }
-      final batteryStamp = batteryStore.ownerStamp;
-      if (!_store.stampIsCurrent(historyStamp) || batteryStamp.email != owner) {
+      // The stamp is bound under the session authority this capture was
+      // admitted with; revoked work gets no stamp and stops here.
+      final batteryStamp = await batteryStore.admitCapture(
+        owner: owner,
+        admission: admission,
+      );
+      if (batteryStamp == null || !_store.stampIsCurrent(historyStamp)) {
         return;
       }
 
@@ -2638,17 +2651,20 @@ class HealthHistorySync {
   Future<void> _finalizePendingBatteryDays({
     required String todayStr,
     required HealthHistoryStoreStamp historyStamp,
+    required BatterySessionFence admission,
   }) async {
     final batteryStore = _batteryStore;
     if (batteryStore == null) return;
     final owner = _store.ownerEmail;
     if (owner == null || !_store.stampIsCurrent(historyStamp)) return;
     try {
-      if (!batteryStore.isLoaded || batteryStore.ownerEmail != owner) {
-        await batteryStore.warmFromDisk(currentEmail: owner);
-      }
-      final batteryStamp = batteryStore.ownerStamp;
-      if (!_store.stampIsCurrent(historyStamp) || batteryStamp.email != owner) {
+      // The stamp is bound under the session authority this capture was
+      // admitted with; revoked work gets no stamp and stops here.
+      final batteryStamp = await batteryStore.admitCapture(
+        owner: owner,
+        admission: admission,
+      );
+      if (batteryStamp == null || !_store.stampIsCurrent(historyStamp)) {
         return;
       }
 
