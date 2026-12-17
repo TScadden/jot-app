@@ -44,7 +44,7 @@ abstract final class SupportReportCopy {
   // 6. Privacy materials (new section)
   static const String privacyHeading = 'Support reports';
   static const String privacyBody =
-      "If something goes wrong in Tabs, you can send us a support report, or turn on automatic reports in Settings. A report contains technical details only: the app and phone versions, your phone model, what failed and when, the error the app received, whether you were online, and the names of the last few screens and actions you used. It never contains your habits, medications, symptoms, health readings, anything you typed, your name, or your email. We don't link a report to your account unless you contact us and give us its code. Only the people fixing the problem can read reports, and we delete them automatically after 30 days.";
+      "If something goes wrong in Tabs, you can send us a support report, or turn on automatic reports in Settings. A report contains technical details only: the app and phone versions, your phone model, what failed and when, the error the app received, whether you were online, a random ID for this install of the app (not tied to your account), and the names of the last few screens and actions you used. It never contains your habits, medications, symptoms, health readings, anything you typed, your name, or your email. We don't link a report to your account unless you contact us and give us its code. Only the people fixing the problem can read reports, and we delete them automatically after 30 days.";
 }
 
 /// Builds a `Send report` [SnackBarAction] when [report] is non-null and
