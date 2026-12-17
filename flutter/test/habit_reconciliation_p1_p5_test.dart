@@ -78,8 +78,9 @@ class _MockHabitsServer {
           return http.Response('{"success":true}', 200);
         }
         if (path == '/api/habits') events.add(request.method);
-        if (path == '/api/habits/log')
+        if (path == '/api/habits/log') {
           events.add('log:${jsonDecode(request.body)['habit_id']}');
+        }
 
         if (request.method == 'GET' && path == '/api/habits') {
           getHabitsCount++;
@@ -247,8 +248,9 @@ void main() {
               success ? findsNothing : findsOneWidget);
           expect(find.text('\u2713 Done'),
               success ? findsOneWidget : findsNothing);
-          if (!success && !missing)
+          if (!success && !missing) {
             expect(find.text('Check in'), findsOneWidget);
+          }
         } else {
           final loader = summaryLoaderWith(backend);
           final item = (await loader.loadPlan(now: now)).plan.items.single;
