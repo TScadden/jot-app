@@ -228,7 +228,11 @@ BatteryFeatureDay buildBatteryFeatureDay({
   required int? spikeCount,
 }) {
   final date = batteryCalendarDate(summary.date);
-  final first = batteryDateKey(date.subtract(const Duration(days: 14)));
+  final first = batteryDateKey(
+    date.subtract(
+      Duration(days: EnergyBatteryConfig.defaults.normalizationWindowDays),
+    ),
+  );
   final next = batteryDateKey(date.add(const Duration(days: 1)));
   final historicalRows = [
     for (final entry in previousRowsByDate.entries)

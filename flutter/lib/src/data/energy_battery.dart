@@ -1,19 +1,26 @@
 import 'dart:math' as math;
 
+import 'energy_battery_config.dart';
+
+export 'energy_battery_config.dart';
+
+const _config = EnergyBatteryConfig.defaults;
+
 // Public contract name used by the learning counter.
 // ignore: constant_identifier_names
 const int CALIBRATION_VALID_DAYS = 7;
 
-const int batteryCalibrationWindowDays = 28;
+const int batteryCalibrationWindowDays =
+    EnergyBatteryConfig.defaultCalibrationWindowDays;
 const _minuteMs = Duration.millisecondsPerMinute;
-const _minimumB0 = 15.0;
-const _startTiers = [45, 60, 75, 90, 100];
+final _minimumB0 = _config.b0Floor;
+final _startTiers = _config.morningTiers;
 
 enum BatteryZone {
-  rest(0),
-  steady(0.25),
-  high(1),
-  peak(2);
+  rest(EnergyBatteryConfig.defaultRestRate),
+  steady(EnergyBatteryConfig.defaultSteadyRate),
+  high(EnergyBatteryConfig.defaultHighRate),
+  peak(EnergyBatteryConfig.defaultPeakRate);
 
   const BatteryZone(this.euPerMinute);
 
@@ -55,11 +62,14 @@ BatteryThresholds batteryThresholds(num rhrBaseline) {
   if (!rhrBaseline.isFinite || rhrBaseline <= 0) {
     throw ArgumentError.value(rhrBaseline, 'rhrBaseline');
   }
-  final tHigh = math.min(100.0, rhrBaseline + 30.0);
+  final tHigh = math.min(
+    _config.highLineCap,
+    rhrBaseline + _config.highLineOffset,
+  );
   return BatteryThresholds(
-    restCeiling: rhrBaseline + 10.0,
+    restCeiling: rhrBaseline + _config.restCeilingOffset,
     tHigh: tHigh,
-    tPeak: math.min(120.0, tHigh + 20.0),
+    tPeak: math.min(_config.peakCap, tHigh + _config.peakOffset),
   );
 }
 
@@ -148,7 +158,7 @@ Iterable<(int, BatteryZone, int)> batteryAccrualSegments(
     final ms = sample.timeMs;
     final representedMs = previousMs == null
         ? _minuteMs
-        : math.min(ms - previousMs, 5 * _minuteMs);
+        : math.min(ms - previousMs, _config.segmentCapMinutes * _minuteMs);
     yield (ms, thresholds.zoneFor(sample.bpm), representedMs);
     previousMs = ms;
   }
@@ -160,7 +170,7 @@ bool isBatteryCalibrationValid({
 }) => _isCalibrationValid(hasData, wakingCoverageMinutes);
 
 bool _isCalibrationValid(bool hasData, double wakingMinutes) =>
-    hasData && wakingMinutes >= 480;
+    hasData && wakingMinutes >= _config.validDayWakingMinutes;
 
 class BatteryCalibrationDay {
   const BatteryCalibrationDay({
@@ -195,7 +205,7 @@ double? calibrateBatteryB0(
   ]..sort();
   if (totals.length < requiredDays || totals.length < 2) return null;
   totals.removeLast();
-  return _median(totals).clamp(_minimumB0, 120.0);
+  return _median(totals).clamp(_minimumB0, _config.b0Ceiling);
 }
 
 /// Date-only values use UTC arithmetic so daylight-saving changes cannot
@@ -206,9 +216,8 @@ DateTime batteryCalendarDate(String date) =>
 String batteryDateKey(DateTime date) => date.toIso8601String().split('T').first;
 
 String batteryTrailingWindowStart(String asOfDate) => batteryDateKey(
-  batteryCalendarDate(
-    asOfDate,
-  ).subtract(const Duration(days: batteryCalibrationWindowDays)),
+  batteryCalendarDate(asOfDate)
+      .subtract(const Duration(days: batteryCalibrationWindowDays)),
 );
 
 bool isDateInBatteryTrailingWindow(String date, String asOfDate) {
@@ -238,7 +247,7 @@ double refineBatteryB0({
   if (totals.isEmpty) return floorAdjusted;
 
   final delta = _median(totals) - currentB0;
-  final limit = currentB0 * 0.05 * fullWeeks;
+  final limit = currentB0 * _config.refineWeeklyFraction * fullWeeks;
   final move = delta.clamp(-limit, crashHold ? 0.0 : limit);
   return math.max(_minimumB0, currentB0 + move);
 }
@@ -248,7 +257,9 @@ double aggregateBatteryEu({
   required num minutesOver120,
   required int spikeCount,
 }) =>
-    (minutesOver100 - minutesOver120) + 2.0 * minutesOver120 + 0.5 * spikeCount;
+    (minutesOver100 - minutesOver120) +
+    _config.peakEuWeight * minutesOver120 +
+    _config.spikeEuWeight * spikeCount;
 
 class BatteryMorningStart {
   const BatteryMorningStart({this.startPercent, this.hold = BatteryHold.none});
@@ -259,13 +270,14 @@ class BatteryMorningStart {
   bool get isPreStart => startPercent == null;
 }
 
-int _scoreTier(int score) => switch (score) {
-  >= 80 => 100,
-  >= 65 => 90,
-  >= 50 => 75,
-  >= 35 => 60,
-  _ => 45,
-};
+int _scoreTier(int score) {
+  final minimums = _config.scoreTierMinimums;
+  final tiers = _config.morningTiers;
+  for (var i = 0; i < minimums.length; i++) {
+    if (score >= minimums[i]) return tiers[tiers.length - 1 - i];
+  }
+  return tiers.first;
+}
 
 int applyBatteryTierSteps(int startPercent, int steps) {
   if (steps == 0) return math.max(_startTiers.first, startPercent);
