@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -16,6 +17,26 @@ import 'health_data.dart' show HrSample;
 import 'health_history_store.dart' show DailyBiometrics, HealthHistoryStore;
 
 typedef EnergyBatteryStoreStamp = ({String? email, int generation});
+
+/// The process-wide session authority a capture was admitted under.
+///
+/// A capture takes it once, before its first await, with
+/// [EnergyBatteryStore.sessionFence] and hands it to
+/// [EnergyBatteryStore.admitCapture]. Logout and account deletion rotate the
+/// underlying fence, so work admitted before a clear can never bind to, or
+/// mutate under, a later session.
+class BatterySessionFence {
+  const BatterySessionFence._(this._port);
+
+  final SendPort? _port;
+
+  @override
+  bool operator ==(Object other) =>
+      other is BatterySessionFence && other._port == _port;
+
+  @override
+  int get hashCode => _port.hashCode;
+}
 typedef BatteryScoreInputs = ({
   int? scoreValue,
   int legsPresent,
@@ -225,6 +246,22 @@ class EnergyBatteryStore {
   static const _writerLock = '${storageKey}_writer';
   static const _clearLock = '${storageKey}_clear';
   static const _memoryFence = '${storageKey}_memory_fence';
+
+  /// Fail-closed revocation marker kept in secure storage, a channel that is
+  /// independent of the epoch file. It names the epoch a clear could not
+  /// replace, so that epoch stays unreadable until a later authorized session
+  /// republishes a fresh one.
+  static const _revokedKey = '${storageKey}_revoked';
+
+  /// A clear waits this long for its blob delete, then completes. Durable
+  /// revocation is already published; a delete queued behind a held native
+  /// write stays dispatched, in order, and finishes in the background.
+  static const _scrubGrace = Duration(milliseconds: 100);
+
+  /// A contended lock is probed for a live holder after this long, and taken
+  /// over after two consecutive failed probes of the same holder.
+  static const _lockProbeAfter = Duration(milliseconds: 250);
+  static const _lockProbeTimeout = Duration(milliseconds: 400);
   static const _storage = FlutterSecureStorage();
 
   Future<String?> Function(String) _read = (key) => _storage.read(key: key);
@@ -300,21 +337,105 @@ class EnergyBatteryStore {
     if (_loaded && _loadedMemoryFence != _currentMemoryFence) _reset(null);
   }
 
+  /// The session authority a capture holds at admission. Sample it before the
+  /// capture's first await and pass it to [admitCapture].
+  static BatterySessionFence get sessionFence =>
+      BatterySessionFence._(_currentMemoryFence);
+
   // Each Android WorkManager engine shares the app process's name server.
   // Keep the clear lock independent so revocation never queues behind a writer.
+  //
+  // A holder answers liveness probes on its ticket port. WorkManager can
+  // destroy an engine without running the holder's `finally`, which leaves the
+  // name mapped to a port nobody listens on. A waiter that has been contended
+  // for a while probes the holder; two consecutive unanswered probes of the
+  // same holder mean its engine is gone, and the waiter takes the name over.
+  // A live holder always answers (its event loop is free while it awaits), so
+  // exclusion for live holders is preserved.
   static Future<T> _withLock<T>(String name, Future<T> Function() run) async {
-    final ticket = RawReceivePort();
+    final ticket = RawReceivePort((Object? message) {
+      if (message is SendPort) message.send(true);
+    });
     try {
+      final contended = Stopwatch()..start();
+      SendPort? suspect;
+      var unanswered = 0;
       while (!IsolateNameServer.registerPortWithName(ticket.sendPort, name)) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
+        if (contended.elapsed < _lockProbeAfter) continue;
+        final holder = IsolateNameServer.lookupPortByName(name);
+        if (holder == null) {
+          suspect = null;
+          unanswered = 0;
+          continue;
+        }
+        if (holder != suspect) {
+          suspect = holder;
+          unanswered = 0;
+        }
+        if (await _holderAnswers(holder)) {
+          unanswered = 0;
+          contended.reset();
+          continue;
+        }
+        if (++unanswered >= 2 &&
+            _takeOver(name, dead: holder, mine: ticket.sendPort)) {
+          break;
+        }
       }
       try {
         return await run();
       } finally {
-        IsolateNameServer.removePortNameMapping(name);
+        // Only the current holder releases: a holder that was wrongly taken
+        // over must not remove its successor's mapping.
+        if (IsolateNameServer.lookupPortByName(name) == ticket.sendPort) {
+          IsolateNameServer.removePortNameMapping(name);
+        }
       }
     } finally {
       ticket.close();
+    }
+  }
+
+  static Future<bool> _holderAnswers(SendPort holder) async {
+    final answered = Completer<bool>();
+    final reply = RawReceivePort((Object? _) {
+      if (!answered.isCompleted) answered.complete(true);
+    });
+    try {
+      holder.send(reply.sendPort);
+      return await answered.future.timeout(
+        _lockProbeTimeout,
+        onTimeout: () => false,
+      );
+    } finally {
+      reply.close();
+    }
+  }
+
+  /// Replaces [dead] with [mine] as the holder of [name]. The check, removal
+  /// and registration run with no await between them, under a short guard
+  /// name, so two waiters cannot both take over the same orphan.
+  static bool _takeOver(
+    String name, {
+    required SendPort dead,
+    required SendPort mine,
+  }) {
+    final guardName = '${name}_takeover';
+    final guard = RawReceivePort();
+    try {
+      if (!IsolateNameServer.registerPortWithName(guard.sendPort, guardName)) {
+        return false;
+      }
+      try {
+        if (IsolateNameServer.lookupPortByName(name) != dead) return false;
+        IsolateNameServer.removePortNameMapping(name);
+        return IsolateNameServer.registerPortWithName(mine, name);
+      } finally {
+        IsolateNameServer.removePortNameMapping(guardName);
+      }
+    } finally {
+      guard.close();
     }
   }
 
@@ -356,33 +477,130 @@ class EnergyBatteryStore {
     _calibration = null;
   }
 
-  Future<void> _clearDisk() => _withLock(_clearLock, () async {
+  /// Rotates the memory fence and publishes durable revocation of every blob
+  /// written under the previous epoch. Returns the new fence, or null when
+  /// [guarded] and the fence is no longer [admission] (the caller was revoked
+  /// and must not clear a newer session's data).
+  ///
+  /// Durable revocation is the epoch file. When that cannot be written, the
+  /// failed epoch is recorded in secure storage instead, so cold readers stay
+  /// closed until an authorized session republishes. Only if neither channel
+  /// takes the write does this throw (after a best-effort scrub).
+  Future<SendPort?> _revokeOwnerData({
+    bool guarded = false,
+    SendPort? admission,
+    bool deleteBlob = true,
+  }) => _withLock(_clearLock, () async {
+    if (guarded && admission != _currentMemoryFence) return null;
     final token = RawReceivePort();
+    final fence = token.sendPort;
     IsolateNameServer.removePortNameMapping(_memoryFence);
-    IsolateNameServer.registerPortWithName(token.sendPort, _memoryFence);
+    IsolateNameServer.registerPortWithName(fence, _memoryFence);
     token.close();
 
     final random = math.Random.secure();
     final epoch = base64UrlEncode(
       List.generate(16, (_) => random.nextInt(256)),
     );
-    await _writeEpoch(epoch);
-    await _delete(storageKey);
+    try {
+      await _writeEpoch(epoch);
+    } catch (error, stack) {
+      var unpublished = '*';
+      try {
+        unpublished = (await _readEpoch()) ?? '';
+      } catch (_) {}
+      try {
+        await _write(_revokedKey, unpublished);
+      } catch (_) {
+        // Neither durable channel took the revocation. Still dispatch the
+        // delete so the bytes go, then report the failure.
+        unawaited(_deleteBlobQuietly());
+        Error.throwWithStackTrace(error, stack);
+      }
+    }
+    if (deleteBlob) {
+      // Dispatched now, so the plugin's FIFO worker runs it before any write a
+      // later session dispatches. The clear is already durable: it does not
+      // wait on a delete queued behind a held native write.
+      await _deleteBlobQuietly().timeout(_scrubGrace, onTimeout: () {});
+    }
+    return fence;
   });
+
+  static bool _revocationClosed(String? marker, String? epoch) =>
+      marker != null && (marker == '*' || marker == (epoch ?? ''));
+
+  Future<void> _deleteBlobQuietly() async {
+    try {
+      await _delete(storageKey);
+    } catch (_) {
+      // Stale bytes stay unreadable by epoch or marker; a later warm scrubs.
+    }
+  }
+
+  /// Publishes a fresh epoch over a closed revocation marker. False leaves the
+  /// store closed (storage still failing, or this caller was revoked).
+  Future<bool> _recoverRevocation(SendPort? admission) =>
+      _withLock(_clearLock, () async {
+        if (admission != _currentMemoryFence) return false;
+        try {
+          final marker = await _read(_revokedKey);
+          if (!_revocationClosed(marker, await _readEpoch())) return true;
+          final random = math.Random.secure();
+          await _writeEpoch(
+            base64UrlEncode(List.generate(16, (_) => random.nextInt(256))),
+          );
+          await _delete(_revokedKey);
+          return true;
+        } catch (_) {
+          return false;
+        }
+      });
 
   Future<void> clear() async {
     _reset(null);
-    await _clearDisk();
+    await _revokeOwnerData();
   }
 
   Future<void> warmFromDisk({String? currentEmail}) {
     final expected = currentEmail?.trim().toLowerCase();
     if (expected == null || expected.isEmpty) return Future.value();
+    // The fence is sampled when the warm is requested, not when it finally
+    // runs, so a warm queued or held across a clear aborts.
+    return _warm(expected, _currentMemoryFence);
+  }
+
+  /// Binds a capture to the owner under the session authority it was admitted
+  /// with, and returns the stamp for its battery mutations; null when the
+  /// capture was revoked or could not bind. The stamp is only valid while this
+  /// store stays loaded under [admission]: any later clear resets the store,
+  /// so every mutation made with it aborts.
+  Future<EnergyBatteryStoreStamp?> admitCapture({
+    required String owner,
+    required BatterySessionFence admission,
+  }) async {
+    final expected = owner.trim().toLowerCase();
+    if (expected.isEmpty || admission._port != _currentMemoryFence) return null;
+    if (!isLoaded || _ownerEmail != expected) {
+      await _warm(expected, admission._port);
+    }
+    if (!isLoaded || _loadedMemoryFence != admission._port) return null;
+    final stamp = ownerStamp;
+    return stamp.email == expected ? stamp : null;
+  }
+
+  Future<void> _warm(String expected, SendPort? admission) {
     _forgetRevokedSession();
     if (expected != _ownerEmail) _reset(expected);
     final stamp = ownerStamp;
     return _enqueue(
       () => _withLock(_writerLock, () async {
+        var admitted = admission;
+        // Revoked work unbinds and stops; it never retries into a new epoch.
+        void abort() {
+          if (stampIsCurrent(stamp)) _reset(null);
+        }
+
         while (stampIsCurrent(stamp) && !_loaded) {
           // Wait for a clear already in progress only long enough to sample its
           // fence. Holding this lock across a blob read would stall logout.
@@ -390,20 +608,43 @@ class EnergyBatteryStore {
             _clearLock,
             () async => _currentMemoryFence,
           );
+          if (fence != admitted) return abort();
           var blob = _decodeBlob(await _read(storageKey));
           final epoch = await _readEpoch();
+          final marker = await _read(_revokedKey);
           if (!stampIsCurrent(stamp)) return;
-          if (fence != _currentMemoryFence) continue;
+          if (fence != _currentMemoryFence) return abort();
+          if (marker != null && !_revocationClosed(marker, epoch)) {
+            // An earlier failed clear was superseded by a published epoch.
+            try {
+              await _delete(_revokedKey);
+            } catch (_) {}
+          }
+          if (_revocationClosed(marker, epoch)) {
+            // A clear could not publish its epoch. Stay closed until storage
+            // lets an authorized session publish a fresh one.
+            if (!await _recoverRevocation(admitted) || !stampIsCurrent(stamp)) {
+              return abort();
+            }
+            continue;
+          }
           if (blob != null && blob['ownerEpoch'] != epoch) {
             // Serialized with persists so a scrub cannot erase a fresh write.
             await _delete(storageKey);
             blob = null;
           } else if (blob != null && blob['ownerEmail'] != expected) {
-            await _clearDisk();
+            final revoked = await _revokeOwnerData(
+              guarded: true,
+              admission: admitted,
+              deleteBlob: false,
+            );
+            if (revoked == null) return abort();
+            admitted = revoked;
+            await _delete(storageKey);
             continue;
           }
           if (!stampIsCurrent(stamp)) return;
-          if (fence != _currentMemoryFence) continue;
+          if (fence != _currentMemoryFence) return abort();
           if (blob != null) _adopt(_parseBlob(blob));
           _epoch = epoch;
           _loadedMemoryFence = fence;

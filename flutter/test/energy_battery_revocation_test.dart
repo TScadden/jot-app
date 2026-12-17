@@ -27,7 +27,6 @@ const _batteryKey = EnergyBatteryStore.storageKey;
 const _epochKey = '${_batteryKey}_epoch';
 const _writerLockName = '${_batteryKey}_writer';
 const _clearLockName = '${_batteryKey}_clear';
-const _memoryFenceName = '${_batteryKey}_memory_fence';
 
 const _settle = Duration(seconds: 5);
 const _quiet = Duration(milliseconds: 400);
@@ -203,40 +202,35 @@ Future<void> _captureWith(
   stamp: stamp,
 );
 
-/// The session fence the capture holds at admission: the process-wide memory
-/// fence the store rotates on clear (the name-server port under
-/// `${storageKey}_memory_fence`).
-SendPort? _sessionFenceNow() =>
-    IsolateNameServer.lookupPortByName(_memoryFenceName);
+/// The session fence the capture holds at admission: the process-wide
+/// authority the store rotates on clear (`EnergyBatteryStore.sessionFence`).
+BatterySessionFence _sessionFenceNow() => EnergyBatteryStore.sessionFence;
 
 /// Mirrors the production capture seam in
-/// `health_history_sync.dart` lines 2401-2404 (`_updateBatteryForDay`), 2517-2523
-/// (`_backfillBatteryFromHistory`) and 2646-2652 (`_finalizePendingBatteryDays`),
-/// followed by the first battery write that each of them performs with the
-/// stamp:
+/// `health_history_sync.dart` (`_updateBatteryForDay`,
+/// `_backfillBatteryFromHistory`, `_finalizePendingBatteryDays`), followed by
+/// the first battery write that each of them performs with the stamp:
 ///
-///     if (!batteryStore.isLoaded || batteryStore.ownerEmail != owner) {
-///       await batteryStore.warmFromDisk(currentEmail: owner);
-///     }
-///     final batteryStamp = batteryStore.ownerStamp;
-///     if (batteryStamp.email != owner) return;
+///     final admission = EnergyBatteryStore.sessionFence;   // before awaits
+///     final batteryStamp = await batteryStore.admitCapture(
+///         owner: owner, admission: admission);
+///     if (batteryStamp == null) return;
 ///     ... await batteryStore.writeSamples(..., stamp: batteryStamp);
 ///
-/// [admission] is the session fence the capture was admitted under. The
-/// production code does not carry it today, so this mirror cannot pass it
-/// anywhere yet: that is the missing seam B2 must add (see the record). B2
-/// threads it through this one helper.
+/// [admission] is the session fence the capture was admitted under (B2 wired
+/// it through `admitCapture`; at base 79b6bb96 the production code only
+/// warmed and took a fresh stamp, so this mirror ignored it).
 Future<void> _productionCaptureSeam(
   EnergyBatteryStore store,
   String owner,
   String date, {
-  required SendPort? admission,
+  required BatterySessionFence admission,
 }) async {
-  if (!store.isLoaded || store.ownerEmail != owner) {
-    await store.warmFromDisk(currentEmail: owner);
-  }
-  final batteryStamp = store.ownerStamp;
-  if (batteryStamp.email != owner) return;
+  final batteryStamp = await store.admitCapture(
+    owner: owner,
+    admission: admission,
+  );
+  if (batteryStamp == null) return;
   await _captureWith(store, date, batteryStamp);
 }
 
@@ -259,6 +253,28 @@ void _orphan(String name) {
   final dead = RawReceivePort();
   expect(IsolateNameServer.registerPortWithName(dead.sendPort, name), isTrue);
   dead.close();
+}
+
+/// Entry point of a separate Dart isolate that plays a lock holder: it listens
+/// on a real receive port and answers the store's liveness probes, as a
+/// healthy engine's ticket port does.
+void _remoteHolderMain(SendPort ready) {
+  final ticket = RawReceivePort((Object? message) {
+    if (message is SendPort) message.send(true);
+  });
+  ready.send(ticket.sendPort);
+}
+
+/// Spawns a real isolate and registers its live port as the holder of [name].
+/// Killing the isolate afterwards leaves the name mapped to a dead port, which
+/// is what an engine destroyed without unwinding its `finally` leaves behind.
+Future<Isolate> _spawnRemoteHolder(String name) async {
+  final ready = ReceivePort();
+  final isolate = await Isolate.spawn(_remoteHolderMain, ready.sendPort);
+  final ticket = await ready.first.timeout(_settle) as SendPort;
+  ready.close();
+  expect(IsolateNameServer.registerPortWithName(ticket, name), isTrue);
+  return isolate;
 }
 
 /// A blob exactly as a persisting owner session writes it.
@@ -581,6 +597,53 @@ void main() {
       await _within(cold.warmFromDisk(currentEmail: _owner), 'cold warm');
       expect(cold.peekDay(_anchor), isNotNull);
     });
+
+    test(
+      'r2g writer lock held by a live remote isolate excludes, then recovers '
+      'when that isolate is killed',
+      () async {
+        final fg = await _open(disk);
+        await _finalize(fg, _anchor);
+        final remote = await _spawnRemoteHolder(_writerLockName);
+
+        final cold = _wire(disk);
+        final warm = cold.warmFromDisk(currentEmail: _owner);
+        // Several probe rounds pass: a live holder in another isolate answers
+        // every one, so it keeps its lock.
+        expect(
+          await _completesWithin(warm, const Duration(milliseconds: 1800)),
+          isFalse,
+          reason: 'A live remote holder must keep excluding.',
+        );
+        remote.kill(priority: Isolate.immediate);
+        await _within(warm, 'warm after the holder isolate died');
+        expect(cold.peekDay(_anchor), isNotNull);
+      },
+    );
+
+    test(
+      'r2h clear lock held by a live remote isolate excludes, then recovers '
+      'when that isolate is killed',
+      () async {
+        final fg = await _open(disk);
+        await _finalize(fg, _anchor);
+        final before = disk.disk[_epochKey];
+        final remote = await _spawnRemoteHolder(_clearLockName);
+
+        final clear = fg.clear();
+        expect(
+          await _completesWithin(clear, const Duration(milliseconds: 1800)),
+          isFalse,
+          reason: 'A live remote clear holder must keep excluding.',
+        );
+        expect(disk.disk[_epochKey], before, reason: 'No epoch rotation yet.');
+        remote.kill(priority: Isolate.immediate);
+        await _within(clear, 'clear after the holder isolate died');
+        expect(disk.disk[_epochKey], allOf(isNotNull, isNot(before)));
+        final cold = await _open(disk);
+        expect(cold.peekDay(_anchor), isNull);
+      },
+    );
 
     test('r2d-guard a live writer holder still excludes', () async {
       final fg = await _open(disk);
