@@ -10,7 +10,9 @@ import 'package:tabs_lab/src/data/energy_battery.dart'
     show
         BatteryHold,
         BatteryHrSample,
+        EnergyBatteryConfig,
         aggregateBatteryEu,
+        isBatteryCalibrationDayEligible,
         isBatteryCalibrationValid,
         isDateInBatteryTrailingWindow;
 import 'package:tabs_lab/src/data/energy_battery_store.dart'
@@ -2525,9 +2527,11 @@ class HealthHistorySync {
   }
 
   /// Seeds aggregate-derived battery summaries from sanitized Health History
-  /// aggregates for covered trailing-window dates that have no battery summary
-  /// and no stored sample pairs. Evaluates waking validity independently from
-  /// Health Connect's waking-window minute aggregates (480-minute threshold).
+  /// aggregates for covered, calibration-eligible trailing-window dates that
+  /// have no battery summary and no stored sample pairs. Evaluates waking
+  /// validity from Health Connect's waking-window minute aggregates, with
+  /// coverage measured by the engine's capped-gap rule (480-minute
+  /// threshold).
   Future<void> _backfillBatteryFromHistory({
     required String todayStr,
     required int nowMs,
@@ -2555,8 +2559,22 @@ class HealthHistorySync {
         return;
       }
 
+      // Only calibration-eligible dates are seeded (Tyson's ruling,
+      // Dec 17, 2026): fresh history inside the last calibrationFreshDays
+      // days, or days counted forward from the account's first-bound
+      // date. Stale pre-account history is never seeded, so it can never
+      // count.
+      final boundDate = batteryStore.firstBoundDate;
       final candidateDates = rows.keys
-          .where((date) => isDateInBatteryTrailingWindow(date, todayStr))
+          .where(
+            (date) =>
+                isDateInBatteryTrailingWindow(date, todayStr) &&
+                isBatteryCalibrationDayEligible(
+                  date: date,
+                  asOfDate: todayStr,
+                  firstBoundDate: boundDate,
+                ),
+          )
           .toList()
         ..sort();
       if (candidateDates.isEmpty) return;
@@ -2606,14 +2624,32 @@ class HealthHistorySync {
         }
         if (aggOutcome.errorCode != null) continue;
 
+        // Waking coverage is measured with the engine's own rule, the
+        // one accrueBatteryDay applies to walked days: an occupied
+        // bucket covers its minute plus the gap to the next occupied
+        // bucket, capped at the config's segment cap. Counting distinct
+        // buckets instead would demand a reading every single minute —
+        // a density no real watch produces outside a workout — and a
+        // backfilled day could never be valid while the same day walked
+        // from samples is.
         final occupiedMinutes = <int>{
           for (final b in aggOutcome.value)
             if (b.avgBpm > 0 &&
                 b.timeMs >= wakingStartMs &&
                 b.timeMs < wakingEndMs)
               b.timeMs ~/ Duration.millisecondsPerMinute,
-        };
-        final wakingMinutes = occupiedMinutes.length.toDouble();
+        }.toList()..sort();
+        final capMinutes = EnergyBatteryConfig.defaults.segmentCapMinutes;
+        var coveredMinutes = 0.0;
+        int? previousMinute;
+        for (final minute in occupiedMinutes) {
+          final gap = previousMinute == null
+              ? 1
+              : minute - previousMinute;
+          coveredMinutes += gap > capMinutes ? capMinutes : gap;
+          previousMinute = minute;
+        }
+        final wakingMinutes = coveredMinutes;
         final legsPresent = row.dailyScore == null
             ? 0
             : [

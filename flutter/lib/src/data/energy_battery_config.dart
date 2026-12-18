@@ -12,6 +12,7 @@ class EnergyBatteryConfig {
   static const double defaultPeakRate = 2.0;
   static const int defaultCalibrationValidDays = 7;
   static const int defaultCalibrationWindowDays = 28;
+  static const int defaultCalibrationFreshDays = 7;
 
   const EnergyBatteryConfig({
     this.restRate = defaultRestRate,
@@ -29,6 +30,7 @@ class EnergyBatteryConfig {
     this.scoreTierMinimums = const [80, 65, 50, 35],
     this.calibrationValidDays = defaultCalibrationValidDays,
     this.calibrationWindowDays = defaultCalibrationWindowDays,
+    this.calibrationFreshDays = defaultCalibrationFreshDays,
     this.normalizationWindowDays = 14,
     this.validDayWakingMinutes = 480,
     this.segmentCapMinutes = 5,
@@ -65,6 +67,12 @@ class EnergyBatteryConfig {
   // Calibration.
   final int calibrationValidDays;
   final int calibrationWindowDays;
+
+  /// Fresh-history window for the initial calibration (Tyson's ruling,
+  /// Dec 17, 2026): stored history counts toward calibration only when it
+  /// reaches into the last this-many days; older history counts only when
+  /// it landed on or after the account's first-bound date.
+  final int calibrationFreshDays;
   final int normalizationWindowDays;
   final int validDayWakingMinutes;
   final int segmentCapMinutes;

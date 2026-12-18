@@ -311,6 +311,7 @@ class EnergyBatteryStore {
   final _features = <String, BatteryFeatureDay>{};
   final _startOverrides = <String, int>{};
   BatteryCalibrationState? _calibration;
+  String? _firstBoundDate;
   String? _ownerEmail;
   int _generation = 0;
   int _loadedPersistedGeneration = 0;
@@ -475,6 +476,7 @@ class EnergyBatteryStore {
     _features.clear();
     _startOverrides.clear();
     _calibration = null;
+    _firstBoundDate = null;
   }
 
   /// Rotates the memory fence and publishes durable revocation of every blob
@@ -646,6 +648,11 @@ class EnergyBatteryStore {
           if (!stampIsCurrent(stamp)) return;
           if (fence != _currentMemoryFence) return abort();
           if (blob != null) _adopt(_parseBlob(blob));
+          // The day this battery first bound to its owner: the anchor the
+          // calibration count runs forward from (Tyson's ruling,
+          // Dec 17, 2026). Stamped once, at first warm; a blob written
+          // before the field existed adopts the upgrade day the same way.
+          _firstBoundDate ??= batteryDateKey(DateTime.now());
           _epoch = epoch;
           _loadedMemoryFence = fence;
           _loaded = true;
@@ -728,6 +735,7 @@ class EnergyBatteryStore {
     }
     final rawGen = blob['persistedGeneration'];
     final persistedGeneration = rawGen is int && rawGen > 0 ? rawGen : 1;
+    final rawBound = blob['firstBoundDate'];
     return _BatteryBlobSnapshot(
       days: days,
       live: live,
@@ -735,6 +743,7 @@ class EnergyBatteryStore {
       features: features,
       startOverrides: startOverrides,
       calibration: calibrationState,
+      firstBoundDate: rawBound is String ? rawBound : null,
       persistedGeneration: persistedGeneration,
     );
   }
@@ -756,6 +765,10 @@ class EnergyBatteryStore {
       ..clear()
       ..addAll(snapshot?.startOverrides ?? const {});
     _calibration = snapshot?.calibration;
+    // A snapshot from a blob written before the field existed carries no
+    // bound date; keep the stamp this session already made rather than
+    // losing the anchor to a rebase.
+    _firstBoundDate = snapshot?.firstBoundDate ?? _firstBoundDate;
     _loadedPersistedGeneration = snapshot?.persistedGeneration ?? 0;
   }
 
@@ -779,6 +792,7 @@ class EnergyBatteryStore {
         'features': _features.map((date, day) => MapEntry(date, day.toJson())),
         'startOverrides': _startOverrides,
         'calibration': _calibration?._toJson(),
+        'firstBoundDate': ?_firstBoundDate,
       }),
     );
     if (epoch != await _readEpoch()) {
@@ -801,6 +815,11 @@ class EnergyBatteryStore {
 
   String? get ownerEmail => ownerStamp.email;
 
+  /// The date this battery first bound to its current owner — the
+  /// account-creation anchor the calibration count runs forward from.
+  /// Null until the store has warmed for an owner.
+  String? get firstBoundDate => isLoaded ? _firstBoundDate : null;
+
   bool get isLoaded {
     _forgetRevokedSession();
     return _loaded;
@@ -817,7 +836,12 @@ class EnergyBatteryStore {
             (day) =>
                 day.calibrationValidFlag &&
                 (beforeDate == null ||
-                    isDateInBatteryTrailingWindow(day.date, beforeDate)),
+                    (isDateInBatteryTrailingWindow(day.date, beforeDate) &&
+                        isBatteryCalibrationDayEligible(
+                          date: day.date,
+                          asOfDate: beforeDate,
+                          firstBoundDate: _firstBoundDate,
+                        ))),
           )
           .length;
 
@@ -1210,7 +1234,20 @@ class EnergyBatteryStore {
     ];
     final current = _calibration;
     if (current == null) {
-      final b0 = calibrateBatteryB0(days, requiredDays: requiredDays);
+      // The initial calibration counts only eligible days (Tyson's
+      // ruling, Dec 17, 2026): fresh history inside the last
+      // calibrationFreshDays days, or days counted forward from the
+      // account's first-bound date. Stale history never calibrates.
+      final eligible = [
+        for (final day in days)
+          if (isBatteryCalibrationDayEligible(
+            date: day.date,
+            asOfDate: asOfDate,
+            firstBoundDate: _firstBoundDate,
+          ))
+            day,
+      ];
+      final b0 = calibrateBatteryB0(eligible, requiredDays: requiredDays);
       if (b0 != null) {
         _calibration = BatteryCalibrationState(b0: b0, setOn: asOfDate);
       }
@@ -1247,6 +1284,7 @@ class _BatteryBlobSnapshot {
     required this.features,
     required this.startOverrides,
     required this.calibration,
+    required this.firstBoundDate,
     required this.persistedGeneration,
   });
 
@@ -1256,5 +1294,6 @@ class _BatteryBlobSnapshot {
   final Map<String, BatteryFeatureDay> features;
   final Map<String, int> startOverrides;
   final BatteryCalibrationState? calibration;
+  final String? firstBoundDate;
   final int persistedGeneration;
 }

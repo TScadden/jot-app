@@ -225,6 +225,34 @@ bool isDateInBatteryTrailingWindow(String date, String asOfDate) {
   return date.compareTo(first) >= 0 && date.compareTo(asOfDate) < 0;
 }
 
+/// The first date of the fresh-history window: the window
+/// [start, asOfDate) holds exactly
+/// [EnergyBatteryConfig.calibrationFreshDays] dates.
+String batteryFreshWindowStart(String asOfDate) => batteryDateKey(
+  batteryCalendarDate(asOfDate).subtract(
+    Duration(days: _config.calibrationFreshDays),
+  ),
+);
+
+/// Whether a past day may count toward the INITIAL calibration (Tyson's
+/// ruling, Dec 17, 2026). A day counts when it is fresh — inside the last
+/// [EnergyBatteryConfig.calibrationFreshDays] days before [asOfDate], so
+/// stored Health Connect history backfills the calibration — or when it
+/// landed on or after [firstBoundDate], the day the battery first bound
+/// to the account, so the count runs forward from account creation.
+/// Older history is stale and never counts; with no data at all the
+/// battery simply holds its pre-start form.
+bool isBatteryCalibrationDayEligible({
+  required String date,
+  required String asOfDate,
+  required String? firstBoundDate,
+}) {
+  if (date.compareTo(asOfDate) >= 0) return false;
+  if (date.compareTo(batteryFreshWindowStart(asOfDate)) >= 0) return true;
+  final bound = firstBoundDate;
+  return bound != null && date.compareTo(bound) >= 0;
+}
+
 double refineBatteryB0({
   required double currentB0,
   required Iterable<BatteryCalibrationDay> days,
