@@ -55,6 +55,7 @@
 library;
 
 import 'dart:async';
+import 'dart:developer' as developer;
 
 import 'package:tabs_lab/src/data/health_data.dart'
     show computeDailyHrSpikeSummary;
@@ -99,10 +100,21 @@ class DailyBiometricsSync {
   /// [SpikeInputLedger]); the history store is untouched.
   final SpikeInputLedger spikeInputs = SpikeInputLedger();
 
-  /// Rows per POST — far under the server's batch cap (5000);
-  /// keeps any single request body modest even with spike-event
-  /// JSON on every row.
-  static const int postChunkSize = 1000;
+  /// Rows per POST in the bulk series send — far under the
+  /// server's batch cap (5000), and small enough that one failed
+  /// chunk strands only its own days (Packet E, Dec 17, 2026:
+  /// the pre-fix 1000 put the whole series in a single call, so
+  /// one durable POST failure starved every day at once).
+  static const int postChunkSize = 50;
+
+  /// Packet E (watch-sync, Dec 17, 2026): names the post-path
+  /// shape that cannot starve the newest day — the newest day
+  /// posts alone first, the bulk follows newest-first in small
+  /// chunks, and a failed chunk no longer stops the chunks
+  /// behind it. Logged once per run so a field diagnosis can
+  /// tell which shape a build carries; the string is also the
+  /// release-bundle verification marker.
+  static const String watchSyncPostMarker = 'watch_sync_post_v2';
 
   Future<bool> _postRows(List<Map<String, dynamic>> rows) =>
       _rowPoster?.call(rows) ?? _backend!.postDailyBiometricsRows(rows);
@@ -229,6 +241,7 @@ class DailyBiometricsSync {
   Future<bool> _run({HealthCaptureCompletion? repair}) async {
     var sent = false;
     try {
+      developer.log(watchSyncPostMarker, name: 'DailyBiometricsSync');
       await store.warmFromDisk();
       final stamp = store.ownerStamp;
       final gate = await _ownerGate();
@@ -236,27 +249,48 @@ class DailyBiometricsSync {
       final owner = gate.owner;
       final storeOwner = gate.storeOwner;
 
-      // POST the full series, chunked. Any chunk failing stops
-      // the run: the next trigger re-sends everything (the merge
-      // is idempotent), so a partial run leaves no corrupt state.
-      // S2: each chunk's rows carry their dates' pending Spikes
-      // inputs; a landed chunk releases exactly what it sent, a
-      // failed chunk keeps them pending for the next run.
+      // POST the full series, chunked. S2: each chunk's rows
+      // carry their dates' pending Spikes inputs; a landed chunk
+      // releases exactly what it sent, a failed chunk keeps them
+      // pending for the next run.
+      //
+      // Packet E (watch-sync, Dec 17, 2026) — batch order and
+      // failure semantics. The shipped shape sent the series
+      // OLDEST-first in chunks of 1000 and stopped the run at
+      // the first failed chunk: with the whole series in a
+      // single call, one durable POST failure starved EVERY
+      // day — including the newest, the only row the watch
+      // summary reads — and every later run repeated the
+      // identical failure (the founder's watch froze at a
+      // 9:12 AM server stamp for 11+ hours). An ordinary run
+      // now posts the newest day ALONE first, then the bulk
+      // NEWEST-first in [postChunkSize] chunks, and a failed
+      // chunk no longer stops the chunks behind it. The merge
+      // is idempotent, so a partial run still leaves no corrupt
+      // state and the next trigger re-sends everything, exactly
+      // as before; the run returns true only when every batch
+      // landed. A repair run keeps the shipped shape exactly
+      // (ascending order, shipped chunk size, stop at the first
+      // failure): its certified-snapshot semantics are not this
+      // packet's to change.
       final rows = repair == null
           ? (await store.readAll()).values.toList()
           : await store.readCaptureRepairRows(repair);
       if (rows == null || !store.stampIsCurrent(stamp)) return false;
-      rows.sort((a, b) => a.date.compareTo(b.date));
-      for (var i = 0; i < rows.length; i += postChunkSize) {
-        final end =
-            i + postChunkSize > rows.length ? rows.length : i + postChunkSize;
-        final chunk = rows.sublist(i, end);
-        if (!_sendsInputs) {
-          if (!await _poster!(chunk)) return false;
-          continue;
-        }
+
+      // Set when the run's owner or stamp moves mid-run: the
+      // run must stop entirely (never post past an owner
+      // change), which [postBatch] reports as an ordinary
+      // not-landed batch plus this flag.
+      var ownerMoved = false;
+
+      // One batch of the series POST: builds the batch's
+      // payload exactly as the shipped loop did and posts it.
+      // Returns true only when the batch landed.
+      Future<bool> postBatch(List<DailyBiometrics> batch) async {
+        if (!_sendsInputs) return _poster!(batch);
         final recorded = {
-          for (final row in chunk)
+          for (final row in batch)
             if (spikeInputs.isForOwner(row.date, stamp))
               row.date: (
                 highMs: spikeInputs.highMsFor(row.date),
@@ -265,7 +299,7 @@ class DailyBiometricsSync {
         };
         final inputs = <String, List<int>>{};
         final payload = <Map<String, dynamic>>[];
-        for (final row in chunk) {
+        for (final row in batch) {
           final spike = recorded[row.date];
           final highMs = spike?.highMs;
           final count = spike?.count;
@@ -284,12 +318,53 @@ class DailyBiometricsSync {
           }
         }
         if (await _resolveOwner() != owner || !store.stampIsCurrent(stamp)) {
+          ownerMoved = true;
           return false;
         }
         if (!await _postRows(payload)) return false;
         spikeInputs.releaseSent(inputs);
+        return true;
       }
-      sent = rows.isNotEmpty;
+
+      var allLanded = true;
+      if (repair != null) {
+        rows.sort((a, b) => a.date.compareTo(b.date));
+        const repairChunkSize = 1000; // the shipped repair shape
+        for (var i = 0; i < rows.length; i += repairChunkSize) {
+          final end = i + repairChunkSize > rows.length
+              ? rows.length
+              : i + repairChunkSize;
+          if (!await postBatch(rows.sublist(i, end))) return false;
+        }
+      } else {
+        rows.sort((a, b) => b.date.compareTo(a.date));
+        // The newest day first, alone: it is the row the watch
+        // summary — and the server's per-date freshness stamp —
+        // reads, so it must never wait behind the bulk series.
+        // When the priority batch lands, the bulk skips that row
+        // (its payload already went out whole, ledger input
+        // included); when it fails, the row stays in the bulk
+        // and gets its second chance there.
+        var priorityLanded = false;
+        if (rows.isNotEmpty) {
+          priorityLanded = await postBatch([rows.first]);
+          if (!priorityLanded) {
+            if (ownerMoved) return false;
+            allLanded = false;
+          }
+        }
+        final bulkRows = priorityLanded ? rows.skip(1).toList() : rows;
+        for (var i = 0; i < bulkRows.length; i += postChunkSize) {
+          final end = i + postChunkSize > bulkRows.length
+              ? bulkRows.length
+              : i + postChunkSize;
+          if (!await postBatch(bulkRows.sublist(i, end))) {
+            if (ownerMoved) return false;
+            allLanded = false;
+          }
+        }
+      }
+      sent = allLanded && rows.isNotEmpty;
 
       // The session may have changed while the POST was in
       // flight: refuse to merge under a different owner than the
@@ -306,10 +381,16 @@ class DailyBiometricsSync {
 
       // GET + fill-only merge: server rows populate fields the
       // local day lacks (e.g. days synced from another device);
-      // local values always win.
-      final serverRows = await _fetch();
-      if (serverRows.isNotEmpty) {
-        await store.mergeFillGaps(serverRows);
+      // local values always win. The merge runs only after a
+      // fully landed POST (the shipped contract): a run whose
+      // batches did not all land reports false and merges
+      // nothing — the partial sends it did land stay landed,
+      // and the next trigger re-sends and merges then.
+      if (sent) {
+        final serverRows = await _fetch();
+        if (serverRows.isNotEmpty) {
+          await store.mergeFillGaps(serverRows);
+        }
       }
     } catch (_) {
       // A read or merge failure cannot undo a settled POST.
