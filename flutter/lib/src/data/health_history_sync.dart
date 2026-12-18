@@ -6,6 +6,15 @@ import 'package:tabs_lab/src/data/crash_reporting.dart';
 import 'package:tabs_lab/src/data/daily_score.dart';
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
 import 'package:tabs_lab/src/data/daily_biometrics_sync.dart';
+import 'package:tabs_lab/src/data/energy_battery.dart'
+    show
+        BatteryHold,
+        BatteryHrSample,
+        aggregateBatteryEu,
+        isBatteryCalibrationValid,
+        isDateInBatteryTrailingWindow;
+import 'package:tabs_lab/src/data/energy_battery_store.dart'
+    show BatteryDaySummary, BatterySessionFence, EnergyBatteryStore;
 import 'package:tabs_lab/src/data/health_data.dart'
     show HrSample, HrSpikeEvent, computeDailyHrSpikeSummary;
 import 'package:tabs_lab/src/data/hc_availability.dart';
@@ -271,6 +280,7 @@ class HealthHistorySync {
         _coverage = HcCoverageStore.instance,
         _seriesStore = HeartDaySeriesStore.instance,
         _detailStore = HeartDayDetailStore.instance,
+        _batteryStore = EnergyBatteryStore.instance,
         _readTimeout = HealthConnectService.readTimeout;
 
   /// Injectable for tests / WS2 wiring. [readTimeoutOverride]
@@ -299,6 +309,7 @@ class HealthHistorySync {
     HcCoverageStore? coverageStore,
     HeartDaySeriesStore? seriesStore,
     HeartDayDetailStore? detailStore,
+    EnergyBatteryStore? batteryStore,
   }) =>
       HealthHistorySync._(
           hc ?? HealthConnectService(),
@@ -310,7 +321,8 @@ class HealthHistorySync {
           workoutSync,
           coverageStore ?? HcCoverageStore.instance,
           seriesStore ?? HeartDaySeriesStore.instance,
-          detailStore);
+          detailStore,
+          batteryStore);
 
   HealthHistorySync._(
       this._hc,
@@ -322,7 +334,8 @@ class HealthHistorySync {
       this._workoutSync,
       this._coverage,
       this._seriesStore,
-      this._detailStore);
+      this._detailStore,
+      this._batteryStore);
 
   HealthConnectService _hc;
   HealthHistoryStore _store;
@@ -348,6 +361,11 @@ class HealthHistorySync {
   /// test constructions that leave it null run no backfill —
   /// the workout-leg pattern.
   final HeartDayDetailStore? _detailStore;
+
+  /// Energy Battery v1 — on-phone battery store updated on the capture write
+  /// path as each heart day's HR samples land. Injectable like [_detailStore];
+  /// [instance] passes [EnergyBatteryStore.instance].
+  final EnergyBatteryStore? _batteryStore;
 
   /// The Daily Score server-sync hook handed to the post-capture
   /// engine run (see the factory doc). Null = sync off.
@@ -1014,6 +1032,9 @@ class HealthHistorySync {
     void Function()? onScalarLegsComplete,
     void Function(Future<bool>)? onPost,
   }) async {
+    // Battery session authority at admission, taken before this capture's
+    // first await and carried through every battery warm and mutation below.
+    final batteryAdmission = EnergyBatteryStore.sessionFence;
     try {
       await _store.warmFromDisk();
       final stamp = _store.ownerStamp;
@@ -1800,6 +1821,8 @@ class HealthHistorySync {
       // failed.
       final spikeWalkAttemptedDates = <String>{};
       final spikeWalkFailedDates = <String>{};
+      final batteryWalkDays =
+          <({String dateStr, List<HrSample> samples, int? spikeCount})>[];
       {
         // Intraday heart-read fix (Dec 4, 2026) — the leg is
         // DAY-GRANULAR: each due day is read with the chunked
@@ -1969,6 +1992,14 @@ class HealthHistorySync {
               ownerEmail: historyOwner,
             );
           } catch (_) {}
+          // Energy Battery v1 capture seam: stage each clean heart day's
+          // samples here so battery start evaluation runs after the
+          // score-write phase of this same pass.
+          batteryWalkDays.add((
+            dateStr: dateStr,
+            samples: dayOutcome.value,
+            spikeCount: summary?.spikeCount,
+          ));
         }
       }
       final String? spikeSummaryErrorCode =
@@ -2173,6 +2204,45 @@ class HealthHistorySync {
           onlyDate: _historyDateStr(now),
         );
       }
+      if (!_store.stampIsCurrent(stamp)) return false;
+      if (_batteryStore != null) {
+        final todayStr = _historyDateStr(now);
+        for (final walked in batteryWalkDays) {
+          if (walked.dateStr == todayStr) continue;
+          await _updateBatteryForDay(
+            dateStr: walked.dateStr,
+            todayStr: todayStr,
+            samples: walked.samples,
+            nowMs: nowMs,
+            historyStamp: stamp,
+            admission: batteryAdmission,
+            spikeCount: walked.spikeCount,
+          );
+        }
+        await _backfillBatteryFromHistory(
+          todayStr: todayStr,
+          nowMs: nowMs,
+          historyStamp: stamp,
+          admission: batteryAdmission,
+        );
+        await _finalizePendingBatteryDays(
+          todayStr: todayStr,
+          historyStamp: stamp,
+          admission: batteryAdmission,
+        );
+        for (final walked in batteryWalkDays) {
+          if (walked.dateStr != todayStr) continue;
+          await _updateBatteryForDay(
+            dateStr: walked.dateStr,
+            todayStr: todayStr,
+            samples: walked.samples,
+            nowMs: nowMs,
+            historyStamp: stamp,
+            admission: batteryAdmission,
+            spikeCount: walked.spikeCount,
+          );
+        }
+      }
       // ── Pass diagnostics (DESIGN §5) ────────────────────────
       // Per-type due / read / failed counts for THIS pass —
       // counts only, no health values, no session content, no
@@ -2331,6 +2401,316 @@ class HealthHistorySync {
     }
   }
 
+  /// Energy Battery v1 capture seam: converts app [HrSample]s to engine
+  /// [BatteryHrSample]s and updates [EnergyBatteryStore] through its write
+  /// path only. Today accrues incrementally; past days finalize once and
+  /// accept late batches through the same write path.
+  Future<void> _updateBatteryForDay({
+    required String dateStr,
+    required String todayStr,
+    required List<HrSample> samples,
+    required int nowMs,
+    required HealthHistoryStoreStamp historyStamp,
+    required BatterySessionFence admission,
+    int? spikeCount,
+  }) async {
+    final batteryStore = _batteryStore;
+    if (batteryStore == null) return;
+    final owner = _store.ownerEmail;
+    if (owner == null || !_store.stampIsCurrent(historyStamp)) return;
+    try {
+      // The stamp is bound under the session authority this capture was
+      // admitted with; revoked work gets no stamp and stops here.
+      final batteryStamp = await batteryStore.admitCapture(
+        owner: owner,
+        admission: admission,
+      );
+      if (batteryStamp == null || !_store.stampIsCurrent(historyStamp)) {
+        return;
+      }
+
+      final scoreInputs = await batteryStore.readScoreInputs(
+        dateStr,
+        history: _store,
+      );
+      if (scoreInputs == null ||
+          !_store.stampIsCurrent(historyStamp) ||
+          !batteryStore.stampIsCurrent(batteryStamp)) {
+        return;
+      }
+
+      final morning = batteryStore.morningStartFor(dateStr, scoreInputs);
+      await batteryStore.updateCalibration(
+        asOfDate: dateStr,
+        stamp: batteryStamp,
+        crashHold:
+            morning.hold == BatteryHold.crash ||
+            batteryStore.previousDayCrashed(dateStr),
+      );
+      if (!_store.stampIsCurrent(historyStamp) ||
+          !batteryStore.stampIsCurrent(batteryStamp)) {
+        return;
+      }
+
+      final existing = batteryStore.peekDay(dateStr);
+      final closedSummary = await batteryStore.readSummary(dateStr);
+      final isToday = dateStr == todayStr;
+      final startTimestampMs = morning.startPercent == null
+          ? null
+          : (existing?.startTimestampMs ?? nowMs);
+
+      final daySeed = BatteryDaySummary(
+        date: dateStr,
+        rhrBaselineUsed: scoreInputs.rhrBaseline,
+        tHigh: null,
+        tPeak: null,
+        b0InForce: batteryStore.calibration?.b0,
+        startPercent: morning.startPercent,
+        hold: morning.hold,
+        scoreValue: scoreInputs.scoreValue,
+        legsPresent: scoreInputs.legsPresent,
+        startTimestampMs: startTimestampMs,
+        euSpent: 0,
+        zoneMinutesRest: 0,
+        zoneMinutesSteady: 0,
+        zoneMinutesHigh: 0,
+        zoneMinutesPeak: 0,
+        endRemainingPercent: null,
+        crashFlag: false,
+        calibrationValidFlag: false,
+        computedAtMs: nowMs,
+      );
+
+      // Convert app HrSample values to the engine's own sample type at this
+      // wiring layer (the engine imports nothing from the data layer).
+      final engineSamples = <BatteryHrSample>[
+        for (final s in samples)
+          if (s.bpm > 0) BatteryHrSample(timeMs: s.timeMs, bpm: s.bpm),
+      ];
+
+      await batteryStore.writeBatterySamples(
+        daySeed: daySeed,
+        samples: engineSamples,
+        computedAtMs: nowMs,
+        stamp: batteryStamp,
+        samplesAreComplete: !isToday,
+        spikeCount: spikeCount,
+      );
+
+      if (!isToday && closedSummary == null) {
+        final computed = batteryStore.peekDay(dateStr);
+        if (computed != null) {
+          await batteryStore.finalizeDay(
+            computed,
+            stamp: batteryStamp,
+            spikeCount: spikeCount,
+          );
+        }
+      } else if (isToday &&
+          scoreInputs.scoreValue != null &&
+          scoreInputs.legsPresent >= 2) {
+        await batteryStore.recordMorningScore(
+          dateStr,
+          (
+            scoreValue: scoreInputs.scoreValue,
+            legsPresent: scoreInputs.legsPresent,
+          ),
+          stamp: batteryStamp,
+        );
+      }
+    } catch (_) {
+      // Best-effort by design: battery persistence must never fail a Health
+      // Connect capture pass.
+    }
+  }
+
+  /// Seeds aggregate-derived battery summaries from sanitized Health History
+  /// aggregates for covered trailing-window dates that have no battery summary
+  /// and no stored sample pairs. Evaluates waking validity independently from
+  /// Health Connect's waking-window minute aggregates (480-minute threshold).
+  Future<void> _backfillBatteryFromHistory({
+    required String todayStr,
+    required int nowMs,
+    required HealthHistoryStoreStamp historyStamp,
+    required BatterySessionFence admission,
+  }) async {
+    final batteryStore = _batteryStore;
+    if (batteryStore == null) return;
+    final owner = _store.ownerEmail;
+    if (owner == null || !_store.stampIsCurrent(historyStamp)) return;
+    try {
+      // The stamp is bound under the session authority this capture was
+      // admitted with; revoked work gets no stamp and stops here.
+      final batteryStamp = await batteryStore.admitCapture(
+        owner: owner,
+        admission: admission,
+      );
+      if (batteryStamp == null || !_store.stampIsCurrent(historyStamp)) {
+        return;
+      }
+
+      final rows = await _store.readAll();
+      if (!_store.stampIsCurrent(historyStamp) ||
+          !batteryStore.stampIsCurrent(batteryStamp)) {
+        return;
+      }
+
+      final candidateDates = rows.keys
+          .where((date) => isDateInBatteryTrailingWindow(date, todayStr))
+          .toList()
+        ..sort();
+      if (candidateDates.isEmpty) return;
+
+      final seeded = <BatteryDaySummary>[];
+      for (final dateStr in candidateDates) {
+        if (batteryStore.peekDay(dateStr) != null ||
+            batteryStore.hasStoredSamples(dateStr)) {
+          continue;
+        }
+        final row = rows[dateStr];
+        if (row == null) continue;
+        final m100 = row.minutesOver100;
+        final m120 = row.minutesOver120;
+        final spikes = row.spikeCount;
+        if (m100 == null || m120 == null || spikes == null) continue;
+        if (m100 < 0 || m120 < 0 || spikes < 0 || m120 > m100) continue;
+
+        final eu = aggregateBatteryEu(
+          minutesOver100: m100,
+          minutesOver120: m120,
+          spikeCount: spikes,
+        );
+        if (!eu.isFinite || eu <= 0) continue;
+
+        final day = DateTime.parse(dateStr);
+        final wakingStartMs = DateTime(
+          day.year,
+          day.month,
+          day.day,
+          7,
+        ).millisecondsSinceEpoch;
+        final wakingEndMs = DateTime(
+          day.year,
+          day.month,
+          day.day,
+          23,
+        ).millisecondsSinceEpoch;
+
+        final aggOutcome = await _hc.readHrMinuteAggregates(
+          startMs: wakingStartMs,
+          endMs: wakingEndMs,
+        );
+        if (!_store.stampIsCurrent(historyStamp) ||
+            !batteryStore.stampIsCurrent(batteryStamp)) {
+          return;
+        }
+        if (aggOutcome.errorCode != null) continue;
+
+        final occupiedMinutes = <int>{
+          for (final b in aggOutcome.value)
+            if (b.avgBpm > 0 &&
+                b.timeMs >= wakingStartMs &&
+                b.timeMs < wakingEndMs)
+              b.timeMs ~/ Duration.millisecondsPerMinute,
+        };
+        final wakingMinutes = occupiedMinutes.length.toDouble();
+        final legsPresent = row.dailyScore == null
+            ? 0
+            : [
+                row.scoreSleep,
+                row.scoreHrv,
+                row.scoreRestingHr,
+              ].nonNulls.length;
+
+        seeded.add(
+          BatteryDaySummary(
+            date: dateStr,
+            rhrBaselineUsed: null,
+            tHigh: null,
+            tPeak: null,
+            b0InForce: null,
+            startPercent: null,
+            hold: BatteryHold.none,
+            scoreValue: row.dailyScore,
+            legsPresent: legsPresent,
+            startTimestampMs: null,
+            euSpent: eu,
+            zoneMinutesRest: 0,
+            zoneMinutesSteady: 0,
+            zoneMinutesHigh: 0,
+            zoneMinutesPeak: 0,
+            endRemainingPercent: null,
+            crashFlag: false,
+            calibrationValidFlag: isBatteryCalibrationValid(
+              hasData: true,
+              wakingCoverageMinutes: wakingMinutes,
+            ),
+            computedAtMs: nowMs,
+            aggregateDerived: true,
+          ),
+        );
+      }
+
+      if (seeded.isNotEmpty) {
+        await batteryStore.seedAggregateSummaries(seeded, stamp: batteryStamp);
+      }
+    } catch (_) {
+      // Best-effort by design: backfill must never fail a capture pass.
+    }
+  }
+
+  /// Finalizes any past live battery days that rolled over midnight without
+  /// being re-walked in this pass, then refreshes calibration as of [todayStr].
+  Future<void> _finalizePendingBatteryDays({
+    required String todayStr,
+    required HealthHistoryStoreStamp historyStamp,
+    required BatterySessionFence admission,
+  }) async {
+    final batteryStore = _batteryStore;
+    if (batteryStore == null) return;
+    final owner = _store.ownerEmail;
+    if (owner == null || !_store.stampIsCurrent(historyStamp)) return;
+    try {
+      // The stamp is bound under the session authority this capture was
+      // admitted with; revoked work gets no stamp and stops here.
+      final batteryStamp = await batteryStore.admitCapture(
+        owner: owner,
+        admission: admission,
+      );
+      if (batteryStamp == null || !_store.stampIsCurrent(historyStamp)) {
+        return;
+      }
+
+      for (final pastDate in batteryStore.unfinalizedPastDates(todayStr)) {
+        final live = batteryStore.peekDay(pastDate);
+        if (live != null) {
+          await batteryStore.finalizeDay(live, stamp: batteryStamp);
+        }
+      }
+
+      final todayInputs = await batteryStore.readScoreInputs(
+        todayStr,
+        history: _store,
+      );
+      if (todayInputs != null &&
+          _store.stampIsCurrent(historyStamp) &&
+          batteryStore.stampIsCurrent(batteryStamp)) {
+        final todayMorning = batteryStore.morningStartFor(
+          todayStr,
+          todayInputs,
+        );
+        await batteryStore.updateCalibration(
+          asOfDate: todayStr,
+          stamp: batteryStamp,
+          crashHold:
+              todayMorning.hold == BatteryHold.crash ||
+              batteryStore.previousDayCrashed(todayStr),
+        );
+      }
+    } catch (_) {
+      // Best-effort by design.
+    }
+  }
 }
 
 String _historyDateStr(DateTime d) =>

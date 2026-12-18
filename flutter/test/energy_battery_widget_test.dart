@@ -1,0 +1,1241 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:tabs_lab/src/data/energy_battery.dart';
+import 'package:tabs_lab/src/data/energy_battery_store.dart';
+import 'package:tabs_lab/src/data/hc_coverage.dart' show kHcCoverageTypes;
+import 'package:tabs_lab/src/data/hc_coverage_store.dart' show HcCoverageStore;
+import 'package:tabs_lab/src/data/health_connect_service.dart'
+    show HcReadOutcome, HealthConnectService, HrWindowLedger;
+import 'package:tabs_lab/src/data/health_data.dart' show HrSample;
+import 'package:tabs_lab/src/data/health_history_queries.dart'
+    show historyDateStr;
+import 'package:tabs_lab/src/data/health_history_store.dart'
+    show DailyBiometrics, HealthHistoryStore;
+import 'package:tabs_lab/src/data/health_history_sync.dart'
+    show HealthHistorySync;
+import 'package:tabs_lab/src/data/heart_day_series_store.dart'
+    show HeartDaySeriesStore;
+import 'package:tabs_lab/src/data/weather_api.dart';
+import 'package:tabs_lab/src/features/home/daily_score_circle.dart';
+import 'package:tabs_lab/src/features/home/energy_battery_screen.dart';
+import 'package:tabs_lab/src/features/home/energy_battery_stack.dart';
+import 'package:tabs_lab/src/features/home/home_screen.dart';
+import 'package:tabs_lab/src/theme/animations.dart';
+
+const _trackKey = ValueKey('energy-battery-glyph-track');
+const _fillKey = ValueKey('energy-battery-glyph-fill');
+const _stripKey = ValueKey('energy-battery-zone-strip');
+const _sentence = 'You spent most of the day in Rest.';
+
+final _stack = find.byType(EnergyBatteryStack, skipOffstage: false);
+final _screen = find.byType(EnergyBatteryScreen, skipOffstage: false);
+
+Finder _inside(Finder root, Finder leaf) =>
+    find.descendant(of: root, matching: leaf, skipOffstage: false);
+
+Finder _keyInside(Finder root, Key key) =>
+    _inside(root, find.byKey(key, skipOffstage: false));
+
+Finder _stackPercent() => _inside(
+  _stack,
+  find.textContaining('%', findRichText: true, skipOffstage: false),
+);
+
+double _area(Size size) => size.width * size.height;
+
+Future<void> _pumpStack(WidgetTester tester, BatteryStackState state) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: Center(child: EnergyBatteryStack(state: state)),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+// Home's first body band keeps the score face in the 62 dp right slot.
+// Add the battery directly below that face in the same slot.
+Widget _homeBand(BatteryStackState state) => MaterialApp(
+  home: Scaffold(
+    body: SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          StaggeredEntrance(
+            index: 0,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(width: 62, height: 34),
+                      const Expanded(child: SizedBox(height: 34)),
+                      SizedBox(
+                        width: 62,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SizedBox(
+                              width: 62,
+                              child: Semantics(
+                                button: true,
+                                child: InkWell(
+                                  onTap: () {},
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      minWidth: 48,
+                                      minHeight: 48,
+                                    ),
+                                    child: const Padding(
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                      ),
+                                      child: DailyScoreFace(
+                                        score: 81,
+                                        size: 54,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            EnergyBatteryStack(state: state),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  Positioned(
+                    left: 0,
+                    top: 0,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minWidth: 62),
+                      child: const SizedBox(height: 34),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  ),
+);
+
+final _summary = BatteryDaySummary(
+  date: '2026-12-15',
+  rhrBaselineUsed: 62,
+  tHigh: 92,
+  tPeak: 112,
+  b0InForce: 306.25,
+  startPercent: 75,
+  hold: BatteryHold.none,
+  scoreValue: 62,
+  legsPresent: 3,
+  startTimestampMs: 1797346800000,
+  euSpent: 98,
+  zoneMinutesRest: 492,
+  zoneMinutesSteady: 160,
+  zoneMinutesHigh: 34,
+  zoneMinutesPeak: 12,
+  endRemainingPercent: 43,
+  crashFlag: false,
+  calibrationValidFlag: true,
+  computedAtMs: 1797408000000,
+  version: 'energy_battery_v1',
+);
+
+Future<void> _pumpBreakdown(WidgetTester tester) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: EnergyBatteryScreen(
+        data: BatteryBreakdownData.fromSummary(
+          _summary,
+          pace: BatteryPace.ahead,
+          sentence: _sentence,
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  group('w1 Home stack', () {
+    testWidgets('active shows remaining percent and fills to that fraction', (
+      tester,
+    ) async {
+      for (final remaining in [43.0, 18.0]) {
+        await _pumpStack(
+          tester,
+          BatteryStackState.active(remainingPercent: remaining),
+        );
+        expect(
+          _inside(
+            _stack,
+            find.text('${remaining.toInt()}%', findRichText: true),
+          ),
+          findsOneWidget,
+        );
+        expect(_stackPercent(), findsOneWidget);
+
+        final track = tester.getSize(_keyInside(_stack, _trackKey));
+        final fill = tester.getSize(_keyInside(_stack, _fillKey));
+        expect(_area(track), greaterThan(0));
+        expect(_area(fill) / _area(track), closeTo(remaining / 100, 0.01));
+      }
+    });
+
+    testWidgets('learning shows its day and the named calibration total', (
+      tester,
+    ) async {
+      for (final validDays in [0, CALIBRATION_VALID_DAYS - 1]) {
+        await _pumpStack(
+          tester,
+          BatteryStackState.learning(validDays: validDays),
+        );
+        expect(
+          _inside(
+            _stack,
+            find.text('Day ${validDays + 1} of $CALIBRATION_VALID_DAYS'),
+          ),
+          findsOneWidget,
+        );
+        expect(_stackPercent(), findsNothing);
+      }
+    });
+
+    testWidgets('pre-start keeps the glyph and has no percent in its subtree', (
+      tester,
+    ) async {
+      await _pumpStack(tester, BatteryStackState.preStart());
+      expect(
+        tester.getSize(_keyInside(_stack, _trackKey)).height,
+        greaterThan(0),
+      );
+      expect(_stackPercent(), findsNothing);
+    });
+
+    testWidgets(
+      'no-data shows an empty glyph without a percent or day counter',
+      (tester) async {
+        await _pumpStack(tester, BatteryStackState.noData());
+        expect(
+          tester.getSize(_keyInside(_stack, _trackKey)).height,
+          greaterThan(0),
+        );
+        final fill = _keyInside(_stack, _fillKey);
+        if (fill.evaluate().isNotEmpty) {
+          expect(_area(tester.getSize(fill)), 0);
+        }
+        expect(_stackPercent(), findsNothing);
+        expect(
+          _inside(_stack, find.textContaining(RegExp(r'Day \d+ of'))),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'battery stack and Daily Score disc share the Home center axis',
+      (tester) async {
+        await tester.pumpWidget(
+          _homeBand(BatteryStackState.active(remainingPercent: 43)),
+        );
+        await tester.pumpAndSettle();
+
+        final face = find.byType(DailyScoreFace);
+        final disc = _inside(face, find.byType(CustomPaint));
+        expect(tester.getSize(disc), const Size(54, 54));
+        expect(
+          tester.getCenter(_stack).dx,
+          closeTo(tester.getCenter(disc).dx, 0.01),
+        );
+        expect(
+          tester.getCenter(_stack).dy,
+          greaterThan(tester.getCenter(disc).dy),
+        );
+      },
+    );
+  });
+
+  testWidgets(
+    'w2 breakdown shows the exact figures, zones and text inventory',
+    (tester) async {
+      await _pumpBreakdown(tester);
+
+      for (final (id, label, value) in [
+        ('started', 'Started', '75%'),
+        ('spent', 'Spent', '32%'),
+        ('pace', 'Pace', 'Ahead'),
+      ]) {
+        final figure = _keyInside(_screen, ValueKey('energy-battery-$id'));
+        expect(_inside(figure, find.text(label)), findsOneWidget);
+        expect(
+          _inside(figure, find.text(value, findRichText: true)),
+          findsOneWidget,
+        );
+      }
+
+      final strip = _keyInside(_screen, _stripKey);
+      final stripWidth = tester.getSize(strip).width;
+      expect(stripWidth, greaterThan(0));
+      var segmentWidthSum = 0.0;
+      for (final (zone, name, minutes, formatted) in [
+        ('rest', 'Rest', 492, '8h 12m'),
+        ('steady', 'Steady', 160, '2h 40m'),
+        ('high', 'High', 34, '34m'),
+        ('peak', 'Peak', 12, '12m'),
+      ]) {
+        final segment = _keyInside(
+          strip,
+          ValueKey('energy-battery-zone-$zone'),
+        );
+        final width = tester.getSize(segment).width;
+        expect(width, greaterThan(0));
+        expect(width / stripWidth, closeTo(minutes / 698, 0.003), reason: zone);
+        segmentWidthSum += width;
+
+        final legend = _keyInside(
+          _screen,
+          ValueKey('energy-battery-legend-$zone'),
+        );
+        expect(_inside(legend, find.text(name)), findsOneWidget);
+        expect(_inside(legend, find.text(formatted)), findsOneWidget);
+      }
+      expect(segmentWidthSum, closeTo(stripWidth, 1.0));
+
+      final textWidgets = tester.widgetList<Text>(
+        _inside(_screen, find.byType(Text, skipOffstage: false)),
+      );
+      expect(
+        textWidgets.map((text) => text.data ?? text.textSpan!.toPlainText()),
+        unorderedEquals(const [
+          '43%',
+          'Started',
+          'Spent',
+          'Pace',
+          'Ahead',
+          'Rest',
+          'Steady',
+          'High',
+          'Peak',
+          '8h 12m',
+          '2h 40m',
+          '34m',
+          '12m',
+          _sentence,
+        ]),
+      );
+    },
+  );
+
+  group('group 1 Home-to-breakdown score-existence gate', () {
+    const owner = 'owner@example.com';
+
+    WeatherApiClient makeWeatherApi() => WeatherApiClient(
+      client: MockClient((request) async {
+        if (request.url.host == 'ipinfo.io') {
+          return http.Response(
+            '{"city":"Orem","loc":"40.2969,-111.6946","country":"US"}',
+            200,
+          );
+        }
+        return http.Response(
+          '{"current":{"temperature_2m":55.0,"weather_code":2,"is_day":1}}',
+          200,
+        );
+      }),
+    );
+
+    Future<bool> instantSnapshot({bool force = false}) async => true;
+
+    Future<EnergyBatteryStore> makeBatteryStore({
+      required String today,
+      int calibrationDays = CALIBRATION_VALID_DAYS,
+    }) async {
+      final disk = <String, String>{};
+      final store = EnergyBatteryStore.testInstance();
+      store.debugSetStore(
+        read: (key) async => disk[key],
+        write: (key, value) async => disk[key] = value,
+        delete: (key) async => disk.remove(key),
+      );
+      await store.warmFromDisk(currentEmail: owner);
+      final stamp = store.ownerStamp;
+      final todayDate = batteryCalendarDate(today);
+      for (var i = 1; i <= calibrationDays; i++) {
+        final date = batteryDateKey(todayDate.subtract(Duration(days: i)));
+        final dayMs = DateTime.parse(date).millisecondsSinceEpoch;
+        await store.finalizeDay(
+          BatteryDaySummary(
+            date: date,
+            rhrBaselineUsed: 62,
+            tHigh: 92,
+            tPeak: 112,
+            b0InForce: 50,
+            startPercent: 75,
+            hold: BatteryHold.none,
+            scoreValue: 65,
+            legsPresent: 3,
+            startTimestampMs: dayMs,
+            euSpent: 50,
+            zoneMinutesRest: 400,
+            zoneMinutesSteady: 100,
+            zoneMinutesHigh: 0,
+            zoneMinutesPeak: 0,
+            endRemainingPercent: 25,
+            crashFlag: false,
+            calibrationValidFlag: true,
+            computedAtMs: dayMs,
+          ),
+          stamp: stamp,
+        );
+      }
+      await store.updateCalibration(asOfDate: today, stamp: stamp);
+      return store;
+    }
+
+    Future<HealthHistoryStore> makeHistoryStore({
+      required String today,
+      DailyBiometrics? todayRow,
+      int? landedScore,
+      int? landedSleep,
+      int? landedHrv,
+      int? landedRhr,
+    }) async {
+      final disk = <String, String>{};
+      final store = HealthHistoryStore.testInstance();
+      store.debugSetStore(
+        read: (key) async => disk[key],
+        write: (key, value) async => disk[key] = value,
+        delete: (key) async => disk.remove(key),
+      );
+      await store.warmFromDisk(currentEmail: owner);
+      final todayDate = batteryCalendarDate(today);
+      final rows = <DailyBiometrics>[
+        for (var i = 28; i >= 1; i--)
+          DailyBiometrics(
+            date: batteryDateKey(todayDate.subtract(Duration(days: i))),
+            restingHrBpm: 62,
+            sleepMinutes: 480,
+            hrvRmssdMs: 50,
+          ),
+        ?todayRow,
+      ];
+      await store.mergeCaptureLeg(
+        rows,
+        stamp: store.ownerStamp,
+        obtainedAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      if (landedScore != null) {
+        final persisted = await store.persistScore(
+          today,
+          dailyScore: landedScore,
+          scoreSleep: landedSleep,
+          scoreHrv: landedHrv,
+          scoreRestingHr: landedRhr,
+        );
+        expect(persisted, isTrue);
+      }
+      return store;
+    }
+
+    Future<void> pumpHome(
+      WidgetTester tester, {
+      required HealthHistoryStore historyStore,
+      required EnergyBatteryStore batteryStore,
+      Future<bool> Function({bool force})? snapshotCapture,
+    }) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(disableAnimations: true),
+            child: HomeScreen(
+              email: owner,
+              weatherApi: makeWeatherApi(),
+              healthHistoryStore: historyStore,
+              energyBatteryStore: batteryStore,
+              dailyScoreSnapshotCapture: snapshotCapture ?? instantSnapshot,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+    }
+
+    Future<void> openBreakdownFromHome(WidgetTester tester) async {
+      expect(_stack, findsOneWidget);
+      await tester.tap(_stack);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(_screen, findsOneWidget);
+    }
+
+    void expectNoPreStartFigures() {
+      expect(
+        _inside(
+          _screen,
+          find.textContaining('%', findRichText: true, skipOffstage: false),
+        ),
+        findsNothing,
+      );
+      expect(
+        _inside(
+          _keyInside(_screen, EnergyBatteryScreen.startedKey),
+          find.textContaining(
+            RegExp(r'\d'),
+            findRichText: true,
+            skipOffstage: false,
+          ),
+        ),
+        findsNothing,
+      );
+      expect(
+        _inside(
+          _keyInside(_screen, EnergyBatteryScreen.spentKey),
+          find.textContaining(
+            RegExp(r'\d'),
+            findRichText: true,
+            skipOffstage: false,
+          ),
+        ),
+        findsNothing,
+      );
+      expect(
+        _inside(_screen, find.text('Over', findRichText: true)),
+        findsNothing,
+      );
+    }
+
+    testWidgets(
+      'g1-4a zero legs landed shows no percent and no Started or Spent numbers in breakdown',
+      (tester) async {
+        final today = historyDateStr(DateTime.now());
+        final batteryStore = await makeBatteryStore(today: today);
+        final historyStore = await makeHistoryStore(today: today);
+
+        await pumpHome(
+          tester,
+          historyStore: historyStore,
+          batteryStore: batteryStore,
+        );
+        expect(_stackPercent(), findsNothing);
+
+        await openBreakdownFromHome(tester);
+        expectNoPreStartFigures();
+      },
+    );
+
+    testWidgets(
+      'g1-4b one leg landed shows no percent and no Started or Spent numbers in breakdown',
+      (tester) async {
+        final today = historyDateStr(DateTime.now());
+        final batteryStore = await makeBatteryStore(today: today);
+        final historyStore = await makeHistoryStore(
+          today: today,
+          todayRow: DailyBiometrics(date: today, sleepMinutes: 480),
+          landedScore: 100,
+          landedSleep: 100,
+        );
+
+        await pumpHome(
+          tester,
+          historyStore: historyStore,
+          batteryStore: batteryStore,
+        );
+        expect(_stackPercent(), findsNothing);
+
+        await openBreakdownFromHome(tester);
+        expectNoPreStartFigures();
+      },
+    );
+
+    testWidgets(
+      'g1-4c two raw legs with unlanded score shows no percent on Home or breakdown and no Started/Spent numbers',
+      (tester) async {
+        final today = historyDateStr(DateTime.now());
+        final batteryStore = await makeBatteryStore(today: today);
+        // Seed live watch HR samples accrued from local midnight before score lands.
+        final dayStart = DateTime.parse(today);
+        final samples = <HrSample>[
+          for (var m = 0; m < 40; m++)
+            HrSample(
+              timeMs: dayStart
+                  .add(Duration(hours: 8, minutes: m))
+                  .millisecondsSinceEpoch,
+              bpm: 80,
+            ),
+        ];
+        await batteryStore.writeSamples(
+          daySeed: BatteryDaySummary(
+            date: today,
+            rhrBaselineUsed: 62,
+            tHigh: 92,
+            tPeak: 112,
+            b0InForce: 50,
+            startPercent: null,
+            hold: BatteryHold.none,
+            scoreValue: null,
+            legsPresent: 0,
+            startTimestampMs: null,
+            euSpent: 0,
+            zoneMinutesRest: 0,
+            zoneMinutesSteady: 0,
+            zoneMinutesHigh: 0,
+            zoneMinutesPeak: 0,
+            endRemainingPercent: null,
+            crashFlag: false,
+            calibrationValidFlag: false,
+            computedAtMs: dayStart.millisecondsSinceEpoch,
+          ),
+          samples: samples,
+          computedAtMs: dayStart
+              .add(const Duration(hours: 8, minutes: 40))
+              .millisecondsSinceEpoch,
+          stamp: batteryStore.ownerStamp,
+        );
+
+        // Two calculable raw legs (sleep + HRV) but dailyScore is still null.
+        final historyStore = await makeHistoryStore(
+          today: today,
+          todayRow: DailyBiometrics(
+            date: today,
+            sleepMinutes: 480,
+            hrvRmssdMs: 50,
+          ),
+        );
+
+        await pumpHome(
+          tester,
+          historyStore: historyStore,
+          batteryStore: batteryStore,
+        );
+        expect(_stackPercent(), findsNothing);
+
+        await openBreakdownFromHome(tester);
+        expectNoPreStartFigures();
+      },
+    );
+
+    testWidgets(
+      'g1-5 learning state breakdown shows no percentages',
+      (tester) async {
+        final today = historyDateStr(DateTime.now());
+        final batteryStore = await makeBatteryStore(
+          today: today,
+          calibrationDays: 2,
+        );
+        expect(batteryStore.calibration, isNull);
+        final historyStore = await makeHistoryStore(
+          today: today,
+          todayRow: DailyBiometrics(
+            date: today,
+            sleepMinutes: 480,
+            hrvRmssdMs: 50,
+            restingHrBpm: 62,
+          ),
+          landedScore: 85,
+          landedSleep: 100,
+          landedHrv: 70,
+          landedRhr: 70,
+        );
+
+        await pumpHome(
+          tester,
+          historyStore: historyStore,
+          batteryStore: batteryStore,
+        );
+        expect(
+          _inside(_stack, find.text('Day 3 of $CALIBRATION_VALID_DAYS')),
+          findsOneWidget,
+        );
+        expect(_stackPercent(), findsNothing);
+
+        await openBreakdownFromHome(tester);
+        expectNoPreStartFigures();
+      },
+    );
+
+    testWidgets(
+      'g1-7 stored start from earlier pass with null current gate renders pre-start with no percent or stale Started figure',
+      (tester) async {
+        final today = historyDateStr(DateTime.now());
+        final batteryStore = await makeBatteryStore(today: today);
+        final dayStart = DateTime.parse(today);
+        final samples = <HrSample>[
+          for (var m = 0; m < 20; m++)
+            HrSample(
+              timeMs: dayStart
+                  .add(Duration(hours: 8, minutes: m))
+                  .millisecondsSinceEpoch,
+              bpm: 80,
+            ),
+        ];
+        // Seed a stale stored start (90%) from an earlier pass.
+        await batteryStore.writeSamples(
+          daySeed: BatteryDaySummary(
+            date: today,
+            rhrBaselineUsed: 62,
+            tHigh: 92,
+            tPeak: 112,
+            b0InForce: 50,
+            startPercent: 90,
+            hold: BatteryHold.none,
+            scoreValue: 75,
+            legsPresent: 2,
+            startTimestampMs: dayStart.millisecondsSinceEpoch,
+            euSpent: 0,
+            zoneMinutesRest: 0,
+            zoneMinutesSteady: 0,
+            zoneMinutesHigh: 0,
+            zoneMinutesPeak: 0,
+            endRemainingPercent: 90,
+            crashFlag: false,
+            calibrationValidFlag: false,
+            computedAtMs: dayStart.millisecondsSinceEpoch,
+          ),
+          samples: samples,
+          computedAtMs: dayStart
+              .add(const Duration(hours: 8, minutes: 20))
+              .millisecondsSinceEpoch,
+          stamp: batteryStore.ownerStamp,
+        );
+
+        // Current history gate has no landed score for today.
+        final historyStore = await makeHistoryStore(today: today);
+
+        await pumpHome(
+          tester,
+          historyStore: historyStore,
+          batteryStore: batteryStore,
+        );
+        expect(_stackPercent(), findsNothing);
+
+        await openBreakdownFromHome(tester);
+        expectNoPreStartFigures();
+      },
+    );
+
+    testWidgets(
+      'g1-8 landed score present with empty HR walk renders defined no-data state with no invented percent and no exception',
+      (tester) async {
+        final now = DateTime.now();
+        final today = historyDateStr(now);
+        final batteryStore = await makeBatteryStore(today: today);
+        final historyStore = await makeHistoryStore(
+          today: today,
+          todayRow: DailyBiometrics(
+            date: today,
+            sleepMinutes: 480,
+            hrvRmssdMs: 50,
+            restingHrBpm: 62,
+          ),
+          landedScore: 85,
+          landedSleep: 100,
+          landedHrv: 70,
+          landedRhr: 70,
+        );
+
+        // Run the real capture seam with an HR walk returning no samples.
+        final coverageDisk = <String, String>{};
+        final coverageStore = HcCoverageStore.testInstance();
+        coverageStore.debugSetStore(
+          read: (k) async => coverageDisk[k],
+          write: (k, v) async => coverageDisk[k] = v,
+          delete: (k) async => coverageDisk.remove(k),
+        );
+        await coverageStore.warmFromDisk(currentEmail: owner);
+        final todayDate = batteryCalendarDate(today);
+        final pastDates = [
+          for (var i = 1; i <= 180; i++)
+            batteryDateKey(todayDate.subtract(Duration(days: i))),
+        ];
+        final coveredAtMs = now
+            .add(const Duration(days: 2))
+            .millisecondsSinceEpoch;
+        for (final type in kHcCoverageTypes) {
+          await coverageStore.markRead(
+            dates: pastDates,
+            type: type,
+            readAtMs: coveredAtMs,
+            now: now,
+          );
+        }
+
+        final seriesFiles = <String, String>{};
+        String? seriesIndex;
+        final seriesStore = HeartDaySeriesStore.testInstance();
+        seriesStore.debugSetIO(
+          readDay: (d) async => seriesFiles[d],
+          writeDay: (d, json) async => seriesFiles[d] = json,
+          deleteDay: (d) async => seriesFiles.remove(d),
+          readIndex: () async => seriesIndex,
+          writeIndex: (json) async => seriesIndex = json,
+        );
+
+        final sync = HealthHistorySync.withDeps(
+          hc: _EmptyHrHealthConnect(),
+          store: historyStore,
+          now: () => now,
+          coverageStore: coverageStore,
+          seriesStore: seriesStore,
+          batteryStore: batteryStore,
+        );
+
+        await pumpHome(
+          tester,
+          historyStore: historyStore,
+          batteryStore: batteryStore,
+          snapshotCapture: ({bool force = false}) async {
+            await sync.captureInBackground();
+            return true;
+          },
+        );
+        expect(tester.takeException(), isNull);
+        expect(_stackPercent(), findsNothing);
+        expect(
+          tester.getSize(_keyInside(_stack, _trackKey)).height,
+          greaterThan(0),
+        );
+
+        await openBreakdownFromHome(tester);
+        expect(tester.takeException(), isNull);
+        // No invented remaining percent in the hero/body text and no invented
+        // Spent percent when the HR walk returned no samples.
+        expect(
+          _inside(
+            _screen,
+            find.textContaining('%', findRichText: false, skipOffstage: false),
+          ),
+          findsNothing,
+        );
+        expect(
+          _inside(
+            _keyInside(_screen, EnergyBatteryScreen.spentKey),
+            find.textContaining('%', findRichText: true, skipOffstage: false),
+          ),
+          findsNothing,
+        );
+        expect(
+          _inside(_screen, find.text('Over', findRichText: true)),
+          findsNothing,
+        );
+      },
+    );
+  });
+
+  group('group 2 production owner isolation (Home binding and stamp fence)', () {
+    const ownerA = 'account-a@example.com';
+    const ownerB = 'account-b@example.com';
+
+    WeatherApiClient makeWeatherApi() => WeatherApiClient(
+      client: MockClient((request) async {
+        if (request.url.host == 'ipinfo.io') {
+          return http.Response(
+            '{"city":"Orem","loc":"40.2969,-111.6946","country":"US"}',
+            200,
+          );
+        }
+        return http.Response(
+          '{"current":{"temperature_2m":55.0,"weather_code":2,"is_day":1}}',
+          200,
+        );
+      }),
+    );
+
+    Future<bool> instantSnapshot({bool force = false}) async => true;
+
+    Future<void> seedCalibratedOwner({
+      required EnergyBatteryStore store,
+      required String email,
+      required String today,
+      int? todayStartPercent,
+      double todayEuSpent = 15,
+    }) async {
+      await store.warmFromDisk(currentEmail: email);
+      final stamp = store.ownerStamp;
+      final todayDate = batteryCalendarDate(today);
+      for (var i = 1; i <= CALIBRATION_VALID_DAYS; i++) {
+        final date = batteryDateKey(todayDate.subtract(Duration(days: i)));
+        final dayMs = DateTime.parse(date).millisecondsSinceEpoch;
+        await store.finalizeDay(
+          BatteryDaySummary(
+            date: date,
+            rhrBaselineUsed: 62,
+            tHigh: 92,
+            tPeak: 112,
+            b0InForce: 50,
+            startPercent: 75,
+            hold: BatteryHold.none,
+            scoreValue: 65,
+            legsPresent: 3,
+            startTimestampMs: dayMs,
+            euSpent: 50,
+            zoneMinutesRest: 400,
+            zoneMinutesSteady: 100,
+            zoneMinutesHigh: 0,
+            zoneMinutesPeak: 0,
+            endRemainingPercent: 25,
+            crashFlag: false,
+            calibrationValidFlag: true,
+            computedAtMs: dayMs,
+          ),
+          stamp: stamp,
+        );
+      }
+      await store.updateCalibration(asOfDate: today, stamp: stamp);
+
+      final dayStart = DateTime.parse(today);
+      // 15 minutes at 92 bpm (High, 1.0 EU/min) -> 15 EU spent (30% of B0=50).
+      final samples = <HrSample>[
+        for (var m = 0; m <= 15; m++)
+          HrSample(
+            timeMs: dayStart
+                .add(Duration(hours: 8, minutes: m))
+                .millisecondsSinceEpoch,
+            bpm: 92,
+          ),
+      ];
+      await store.writeSamples(
+        daySeed: BatteryDaySummary(
+          date: today,
+          rhrBaselineUsed: 62,
+          tHigh: 92,
+          tPeak: 112,
+          b0InForce: 50,
+          startPercent: todayStartPercent,
+          hold: BatteryHold.none,
+          scoreValue: todayStartPercent == null ? null : 75,
+          legsPresent: todayStartPercent == null ? 0 : 3,
+          startTimestampMs: todayStartPercent == null
+              ? null
+              : dayStart.millisecondsSinceEpoch,
+          euSpent: todayEuSpent,
+          zoneMinutesRest: 0,
+          zoneMinutesSteady: 0,
+          zoneMinutesHigh: 0,
+          zoneMinutesPeak: 0,
+          endRemainingPercent: todayStartPercent == null
+              ? null
+              : todayStartPercent - (todayEuSpent / 50 * 100),
+          crashFlag: false,
+          calibrationValidFlag: false,
+          computedAtMs: dayStart.millisecondsSinceEpoch,
+        ),
+        samples: samples,
+        computedAtMs: dayStart
+            .add(const Duration(hours: 8, minutes: 15))
+            .millisecondsSinceEpoch,
+        stamp: stamp,
+      );
+    }
+
+    Future<HealthHistoryStore> makeOwnerHistory({
+      required String email,
+      required String today,
+      int? landedScore,
+    }) async {
+      final disk = <String, String>{};
+      final store = HealthHistoryStore.testInstance();
+      store.debugSetStore(
+        read: (key) async => disk[key],
+        write: (key, value) async => disk[key] = value,
+        delete: (key) async => disk.remove(key),
+      );
+      await store.warmFromDisk(currentEmail: email);
+      final todayDate = batteryCalendarDate(today);
+      await store.mergeCaptureLeg(
+        [
+          for (var i = 10; i >= 1; i--)
+            DailyBiometrics(
+              date: batteryDateKey(todayDate.subtract(Duration(days: i))),
+              restingHrBpm: 62,
+              sleepMinutes: 480,
+              hrvRmssdMs: 50,
+            ),
+          if (landedScore != null)
+            DailyBiometrics(
+              date: today,
+              restingHrBpm: 62,
+              sleepMinutes: 480,
+              hrvRmssdMs: 50,
+            ),
+        ],
+        stamp: store.ownerStamp,
+        obtainedAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      if (landedScore != null) {
+        await store.persistScore(
+          today,
+          dailyScore: landedScore,
+          scoreSleep: 100,
+          scoreHrv: 70,
+          scoreRestingHr: 70,
+        );
+      }
+      return store;
+    }
+
+    testWidgets(
+      'g2-1 pre-loaded singleton for account A shows none of A numbers when Home builds for account B',
+      (tester) async {
+        final today = historyDateStr(DateTime.now());
+        final singletonDisk = <String, String>{};
+        final singleton = EnergyBatteryStore.instance;
+        singleton.debugSetStore(
+          read: (key) async => singletonDisk[key],
+          write: (key, value) async => singletonDisk[key] = value,
+          delete: (key) async => singletonDisk.remove(key),
+        );
+
+        try {
+          // Pre-load the singleton with account A's calibrated active day (90% - 30% = 60%).
+          await singleton.clear();
+          await seedCalibratedOwner(
+            store: singleton,
+            email: ownerA,
+            today: today,
+            todayStartPercent: 90,
+            todayEuSpent: 15,
+          );
+          expect(singleton.ownerEmail, ownerA);
+          expect(singleton.calibration, isNotNull);
+          expect(singleton.peekDay(today)?.endRemainingPercent, isNotNull);
+
+          // Account B has its own history and no battery data.
+          final historyB = await makeOwnerHistory(email: ownerB, today: today);
+
+          // Build Home for account B using the production singleton binding path
+          // (no energyBatteryStore override).
+          await tester.pumpWidget(
+            MaterialApp(
+              home: MediaQuery(
+                data: const MediaQueryData(disableAnimations: true),
+                child: HomeScreen(
+                  email: ownerB,
+                  weatherApi: makeWeatherApi(),
+                  healthHistoryStore: historyB,
+                  dailyScoreSnapshotCapture: instantSnapshot,
+                ),
+              ),
+            ),
+          );
+
+          // First paint must not leak account A's percentage.
+          expect(
+            _stackPercent(),
+            findsNothing,
+            reason: 'First paint for account B must not show account A percent',
+          );
+
+          // Drive production bind and refresh with bounded pumps (no pumpAndSettle).
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 150));
+
+          // Account B's Home battery area must show none of A's numbers:
+          // not A's start/remaining percent and not A's calibration state.
+          expect(
+            _stackPercent(),
+            findsNothing,
+            reason:
+                'Post-refresh Home for account B must not show account A percent',
+          );
+          expect(
+            singleton.calibration,
+            isNull,
+            reason:
+                'Home for account B must not retain account A calibration state',
+          );
+        } finally {
+          // Clean up inside the FakeAsync zone so teardown cannot deadlock on
+          // a cross-zone _disk Future.
+          await singleton.clear();
+        }
+      },
+      timeout: const Timeout(Duration(seconds: 30)),
+    );
+
+    testWidgets(
+      'g2-3 refresh whose awaited storage read completes after owner stamp advances discards stale result',
+      (tester) async {
+        final today = historyDateStr(DateTime.now());
+
+        // Prepare a persisted calibrated blob for account B (pre-start with live watch HR).
+        final bDisk = <String, String>{};
+        final bSeeder = EnergyBatteryStore.testInstance();
+        bSeeder.debugSetStore(
+          read: (key) async => bDisk[key],
+          write: (key, value) async => bDisk[key] = value,
+          delete: (key) async => bDisk.remove(key),
+        );
+        await seedCalibratedOwner(
+          store: bSeeder,
+          email: ownerB,
+          today: today,
+          todayStartPercent: null,
+          todayEuSpent: 15,
+        );
+        final bBlobJson = bDisk[EnergyBatteryStore.storageKey]!;
+        expect(
+          (jsonDecode(bBlobJson) as Map<String, dynamic>)['ownerEmail'],
+          ownerB,
+        );
+
+        // Prepare a persisted HealthHistoryStore blob for account A (landed score 85 -> tier 100%).
+        final aHistoryDisk = <String, String>{};
+        final aHistorySeeder = HealthHistoryStore.testInstance();
+        aHistorySeeder.debugSetStore(
+          read: (key) async => aHistoryDisk[key],
+          write: (key, value) async => aHistoryDisk[key] = value,
+          delete: (key) async => aHistoryDisk.remove(key),
+        );
+        await aHistorySeeder.warmFromDisk(currentEmail: ownerA);
+        final todayDate = batteryCalendarDate(today);
+        await aHistorySeeder.mergeCaptureLeg(
+          [
+            for (var i = 10; i >= 1; i--)
+              DailyBiometrics(
+                date: batteryDateKey(todayDate.subtract(Duration(days: i))),
+                restingHrBpm: 62,
+                sleepMinutes: 480,
+                hrvRmssdMs: 50,
+              ),
+            DailyBiometrics(
+              date: today,
+              restingHrBpm: 62,
+              sleepMinutes: 480,
+              hrvRmssdMs: 50,
+            ),
+          ],
+          stamp: aHistorySeeder.ownerStamp,
+          obtainedAtMs: DateTime.now().millisecondsSinceEpoch,
+        );
+        await aHistorySeeder.persistScore(
+          today,
+          dailyScore: 85,
+          scoreSleep: 100,
+          scoreHrv: 70,
+          scoreRestingHr: 70,
+        );
+        final aHistoryBlob = aHistoryDisk[HealthHistoryStore.storageKey]!;
+
+        // Gate account A's initial history storage read with a Completer so we can
+        // genuinely advance the battery store's owner stamp mid-await.
+        final inFlightHistoryRead = Completer<String?>();
+        var historyReadCount = 0;
+        final historyA = HealthHistoryStore.testInstance();
+        historyA.debugSetStore(
+          read: (key) {
+            historyReadCount++;
+            if (historyReadCount == 1) return inFlightHistoryRead.future;
+            return Future.value(aHistoryDisk[key]);
+          },
+          write: (key, value) async => aHistoryDisk[key] = value,
+          delete: (key) async => aHistoryDisk.remove(key),
+        );
+
+        final batteryStore = EnergyBatteryStore.testInstance();
+        batteryStore.debugSetStore(
+          read: (key) async => bDisk[key],
+          write: (key, value) async => bDisk[key] = value,
+          delete: (key) async => bDisk.remove(key),
+        );
+        final stampBefore = batteryStore.ownerStamp;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MediaQuery(
+              data: const MediaQueryData(disableAnimations: true),
+              child: HomeScreen(
+                email: ownerA,
+                weatherApi: makeWeatherApi(),
+                healthHistoryStore: historyA,
+                energyBatteryStore: batteryStore,
+                dailyScoreSnapshotCapture: instantSnapshot,
+              ),
+            ),
+          ),
+        );
+        // Pump to start _loadDailyScore -> historyA.readAll(), which suspends on
+        // inFlightHistoryRead.future before _refreshEnergyBattery runs.
+        await tester.pump();
+        await tester.pump();
+        expect(historyReadCount, greaterThanOrEqualTo(1));
+        expect(_stackPercent(), findsNothing);
+
+        // Mid-await, genuinely advance the battery store's owner stamp by binding owner B.
+        await batteryStore.warmFromDisk(currentEmail: ownerB);
+        expect(batteryStore.ownerEmail, ownerB);
+        expect(batteryStore.stampIsCurrent(stampBefore), isFalse);
+
+        // Now complete account A's awaited history storage read.
+        inFlightHistoryRead.complete(aHistoryBlob);
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+
+        // The stale refresh for A must be discarded (or rebound cleanly) rather than
+        // serving a cross-account percentage computed from A's score over B's store.
+        expect(
+          _stackPercent(),
+          findsNothing,
+          reason:
+              'Stale in-flight refresh completed after owner stamp advanced must not serve cross-account percent',
+        );
+      },
+    );
+  });
+}
+
+class _EmptyHrHealthConnect extends HealthConnectService {
+  @override
+  Future<List<({String date, int bpm})>> readRestingHrHistory(int days) async =>
+      const [];
+
+  @override
+  Future<List<({String date, int mins, int deep})>> readSleepHistory(
+    int days,
+  ) async => const [];
+
+  @override
+  Future<List<({String date, int kcal})>> readCaloriesHistory(int days) async =>
+      const [];
+
+  @override
+  Future<List<({String date, int count})>> readSpikeCounts(int days) async =>
+      const [];
+
+  @override
+  Future<List<({int t, double ms, int tier})>> readHrvSamples(int days) async =>
+      const [];
+
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrDayChunked({
+    required DateTime day,
+    void Function(List<HrSample> accumulated, HrWindowLedger ledger)?
+    onProgress,
+    Duration windowTimeout = HealthConnectService.chunkedWindowTimeout,
+    Duration budget = HealthConnectService.chunkedDayBudget,
+    DateTime Function()? clock,
+    int? fromMs,
+    int? untilMs,
+    bool runToCompletion = false,
+  }) async => const HcReadOutcome(value: []);
+}

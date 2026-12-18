@@ -14,6 +14,7 @@ import 'package:tabs_lab/src/data/daily_score.dart';
 import 'package:tabs_lab/src/data/daily_score_refresh.dart'
     show ScoreCapture;
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
+import 'package:tabs_lab/src/data/energy_battery_store.dart';
 import 'package:tabs_lab/src/data/badge_store.dart';
 import 'package:tabs_lab/src/data/cosmetics_service.dart';
 import 'package:tabs_lab/src/data/gem_service.dart';
@@ -57,6 +58,8 @@ import 'package:tabs_lab/src/features/home/daily_score_circle.dart';
 import 'package:tabs_lab/src/features/home/daily_score_vocabulary.dart';
 import 'package:tabs_lab/src/features/home/event_counter_rotator.dart';
 import 'package:tabs_lab/src/features/home/daily_score_screen.dart';
+import 'package:tabs_lab/src/features/home/energy_battery_screen.dart';
+import 'package:tabs_lab/src/features/home/energy_battery_stack.dart';
 import 'package:tabs_lab/src/features/home/checkin_sheets.dart';
 import 'package:tabs_lab/src/features/home/checkin_summary_card.dart';
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart';
@@ -222,6 +225,10 @@ class HomeScreen extends StatefulWidget {
   /// shared history store singleton.
   final HealthHistoryStore? healthHistoryStore;
 
+  /// Energy Battery v1 — injectable for tests; defaults to the
+  /// shared battery store singleton.
+  final EnergyBatteryStore? energyBatteryStore;
+
   /// Daily Score snapshot capture (founder amendment, Oct 20,
   /// 2026) — injectable for tests; defaults to a non-forced capture
   /// through a [HealthHistorySync] bound to the score store, run
@@ -310,6 +317,7 @@ class HomeScreen extends StatefulWidget {
       this.settingsStore,
       this.onLogout,
       this.healthHistoryStore,
+      this.energyBatteryStore,
       this.dailyScoreSnapshotCapture,
       this.dailyScoreSync,
       this.billingService,
@@ -534,15 +542,123 @@ class _HomeScreenState extends State<HomeScreen>
   /// A two-leg score is provisional until the third component counts.
   bool _todayScoreProvisional = false;
 
+  BatteryResolvedToday? _batteryToday;
+
+  Future<void> _refreshEnergyBattery({
+    Map<String, DailyBiometrics>? historyRows,
+    EnergyBatteryStoreStamp? expectedBatteryStamp,
+    bool isRebind = false,
+  }) async {
+    final batteryStore =
+        widget.energyBatteryStore ?? EnergyBatteryStore.instance;
+    final historyStore = widget.healthHistoryStore ?? HealthHistoryStore.instance;
+    final today = historyDateStr(DateTime.now());
+    final expectedOwner =
+        (widget.email ?? historyStore.ownerEmail)?.trim().toLowerCase();
+    if (expectedOwner == null || expectedOwner.isEmpty) {
+      if (_batteryToday != null && mounted) {
+        setState(() => _batteryToday = null);
+      }
+      return;
+    }
+
+    // If the battery store's owner stamp changed while the caller was awaiting
+    // history rows, discard those rows so they can never be paired with a
+    // different owner's battery store.
+    var rows = historyRows;
+    if (expectedBatteryStamp != null &&
+        !batteryStore.stampIsCurrent(expectedBatteryStamp)) {
+      rows = null;
+      if (_batteryToday != null && mounted) {
+        setState(() => _batteryToday = null);
+      }
+    }
+
+    // Bind (or rebind) the battery store to the current owner before reading
+    // any calibration, summaries, or starts.
+    if (!batteryStore.isLoaded || batteryStore.ownerEmail != expectedOwner) {
+      if (_batteryToday != null && mounted) {
+        setState(() => _batteryToday = null);
+      }
+      try {
+        await batteryStore.warmFromDisk(currentEmail: expectedOwner);
+      } catch (_) {
+        // Fail soft when secure storage is unavailable (e.g., widget tests).
+        return;
+      }
+      if (!mounted) return;
+    }
+
+    final boundStamp = batteryStore.ownerStamp;
+    if (!batteryStore.isLoaded || boundStamp.email != expectedOwner) {
+      return;
+    }
+
+    BatteryScoreInputs? scoreInputs;
+    if (rows != null) {
+      if (historyStore.ownerEmail != null &&
+          historyStore.ownerEmail != expectedOwner) {
+        return;
+      }
+      scoreInputs = EnergyBatteryStore.scoreInputsFromHistory(rows, today);
+    } else {
+      final historyStamp = historyStore.ownerStamp;
+      try {
+        final all = await historyStore.readAll();
+        if (!mounted) return;
+        if (!batteryStore.stampIsCurrent(boundStamp) ||
+            (historyStamp.email != null &&
+                !historyStore.stampIsCurrent(historyStamp))) {
+          if (!isRebind) {
+            unawaited(_refreshEnergyBattery(isRebind: true));
+          }
+          return;
+        }
+        if (historyStore.ownerEmail != null &&
+            historyStore.ownerEmail != expectedOwner) {
+          return;
+        }
+        scoreInputs = EnergyBatteryStore.scoreInputsFromHistory(all, today);
+      } catch (_) {
+        scoreInputs = null;
+      }
+    }
+
+    if (!mounted) return;
+    if (!batteryStore.isLoaded ||
+        !batteryStore.stampIsCurrent(boundStamp) ||
+        batteryStore.ownerEmail != expectedOwner) {
+      if (!isRebind) {
+        unawaited(_refreshEnergyBattery(isRebind: true));
+      }
+      return;
+    }
+
+    final resolved = resolveTodayBattery(
+      store: batteryStore,
+      today: today,
+      expectedOwnerEmail: expectedOwner,
+      scoreInputs: scoreInputs,
+    );
+    if (mounted && batteryStore.stampIsCurrent(boundStamp)) {
+      setState(() => _batteryToday = resolved);
+    }
+  }
+
   Future<void> _loadDailyScore() async {
     final store = widget.healthHistoryStore ?? HealthHistoryStore.instance;
+    final batteryStore =
+        widget.energyBatteryStore ?? EnergyBatteryStore.instance;
     final today = historyDateStr(DateTime.now());
 
     // Derives today's score + pending flag from a store read —
     // the exact expressions this load has always used — and
     // paints only when they actually changed (no flicker on
     // repeated calls). Display derivation only: writes nothing.
-    void paintFrom(Map<String, DailyBiometrics> all) {
+    void paintFrom(
+      Map<String, DailyBiometrics> all, {
+      EnergyBatteryStoreStamp? batteryStampBefore,
+    }) {
       final row = all[today];
       final score = row?.hasMinimumScore == true ? row!.dailyScore : null;
       final provisional = score != null &&
@@ -580,6 +696,12 @@ class _HomeScreenState extends State<HomeScreen>
           _todayMissing = missing;
         });
       }
+      unawaited(
+        _refreshEnergyBattery(
+          historyRows: all,
+          expectedBatteryStamp: batteryStampBefore,
+        ),
+      );
     }
 
     // BACKGROUND REFRESH: the existing snapshot → compute →
@@ -607,10 +729,11 @@ class _HomeScreenState extends State<HomeScreen>
     // even when today's score was already sitting in the store.
     // This paint performs NO computeMissingScores run and
     // persists nothing.
+    final batteryStampBefore = batteryStore.ownerStamp;
     try {
       final all = await store.readAll();
       if (!mounted) return;
-      paintFrom(all);
+      paintFrom(all, batteryStampBefore: batteryStampBefore);
     } catch (_) {
       // The circle keeps its building state — never a fake number.
     }
@@ -622,11 +745,19 @@ class _HomeScreenState extends State<HomeScreen>
   Future<void> _refreshDailyScoreChain({
     required HealthHistoryStore store,
     required String today,
-    required void Function(Map<String, DailyBiometrics>) paintFrom,
+    required void Function(
+      Map<String, DailyBiometrics>, {
+      EnergyBatteryStoreStamp? batteryStampBefore,
+    }) paintFrom,
   }) async {
     Future<void> repaint() async {
+      final batteryStore =
+          widget.energyBatteryStore ?? EnergyBatteryStore.instance;
+      final batteryStampBefore = batteryStore.ownerStamp;
       final all = await store.readAll();
-      if (mounted) paintFrom(all);
+      if (mounted) {
+        paintFrom(all, batteryStampBefore: batteryStampBefore);
+      }
     }
 
     Future<void> finish(Future<bool> snapshot,
@@ -650,9 +781,14 @@ class _HomeScreenState extends State<HomeScreen>
       return;
     }
 
-    final capture =
-        HealthHistorySync.withDeps(store: store, scoreSync: _scoreSync)
-            .captureForScoreRepaint();
+    final capture = HealthHistorySync.withDeps(
+      store: store,
+      scoreSync: _scoreSync,
+      batteryStore: widget.energyBatteryStore ??
+          (widget.healthHistoryStore == null
+              ? EnergyBatteryStore.instance
+              : null),
+    ).captureForScoreRepaint();
     final scalarPaint = capture.scalarLegs.then((landed) async {
       if (!landed) return;
       try {
@@ -663,6 +799,20 @@ class _HomeScreenState extends State<HomeScreen>
     });
     unawaited(finish(capture.complete, scalarPaint: scalarPaint));
     await scalarPaint;
+  }
+
+  Future<void> _openEnergyBattery() async {
+    final batteryToday = _batteryToday;
+    if (batteryToday == null) return;
+    await Navigator.of(context).push(
+      SlidePageRoute(
+        reducedMotion: animationsDisabled(context),
+        builder: (_) => EnergyBatteryScreen(
+          data: batteryToday.breakdownData,
+        ),
+      ),
+    );
+    if (mounted) unawaited(_refreshEnergyBattery());
   }
 
   Future<void> _openDailyScore() async {
@@ -4474,6 +4624,11 @@ class _HomeScreenState extends State<HomeScreen>
                               ),
                             ),
                           ],
+                          if (_batteryToday != null)
+                            EnergyBatteryStack(
+                              state: _batteryToday!.stackState,
+                              onTap: () => unawaited(_openEnergyBattery()),
+                            ),
                         ],
                       ),
                     ),

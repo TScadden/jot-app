@@ -135,8 +135,9 @@ class _MockReconcileServer {
   MockClient client() => MockClient((request) async {
         final path = request.url.path;
         auth.add(request.headers['authorization']);
-        if (path.startsWith('/api/habits'))
+        if (path.startsWith('/api/habits')) {
           events.add('${request.method} $path');
+        }
         if (request.method == 'PATCH' && path.startsWith('/api/habits/')) {
           final row = habits
               .singleWhere((h) => h['id'] == request.url.pathSegments.last);
@@ -352,8 +353,9 @@ Map<String, bool> _cards(WidgetTester t) {
   final result = <String, bool>{};
   for (final w in t.widgetList<InkWell>(find.byType(InkWell))) {
     final key = w.key;
-    if (key is! ValueKey<String> || !key.value.startsWith('habit_time_'))
+    if (key is! ValueKey<String> || !key.value.startsWith('habit_time_')) {
       continue;
+    }
     final id = key.value.substring('habit_time_'.length);
     final card = find
         .ancestor(
