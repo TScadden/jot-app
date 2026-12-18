@@ -1028,9 +1028,53 @@ class TabsBackend {
     final sentKey = (_baseUrl, sent.token);
     if (await _sessionKey() != sentKey) return null;
     final habits = await fetchHabitsOrNull();
-    if (habits == null || await _sessionKey() != sentKey) return null;
+    if (await _sessionKey() != sentKey) return null;
+    if (habits == null) {
+      // Packet F (overnight bug hunt, Dec 18, 2026): the POST
+      // landed — the server issued the created habit in its
+      // response — but the verification pull failed, so there is
+      // no pulled list to verify against. Report the created
+      // habit from the POST response itself instead of reporting
+      // a failed create: the caller treats null as "Could not
+      // add that habit" and keeps the creation sheet open, which
+      // misreports a saved habit and invites a duplicate retry
+      // (the server then rejects it with a 409 title conflict).
+      // The caller's own refresh surfaces the connection error
+      // and preserves the on-screen list (the r48d contract).
+      developer.log(habitCreateVerifyMarker, name: 'TabsBackend');
+      // Only the habit the server itself returned counts: a 2xx
+      // whose body carries no created row stays a failed create
+      // (the r47 pin — nothing verifiable exists anywhere).
+      return _createdHabit(sent.response);
+    }
     return _verifiedHabit(habits, key == sentKey ? before : const [],
         id, title, targetTime, color);
+  }
+
+  /// Packet F — ship marker for the create-habit verification
+  /// fallback above (a landed create whose verification pull
+  /// failed is reported from the POST response, never as a
+  /// failed create). Consumed on the live path: [createHabit]
+  /// logs it every time the fallback fires, so the shipped
+  /// build carries the string on the fixed path.
+  static const String habitCreateVerifyMarker = 'habit_create_verify_v1';
+
+  /// The created habit carried in a successful POST /api/habits
+  /// response body (`{"habit": {...}}`), or null when the
+  /// response carries no parseable habit.
+  static HabitDto? _createdHabit(http.Response? response) {
+    if (_classifyHabitWrite(response) != HabitWriteOutcome.success) {
+      return null;
+    }
+    try {
+      final body = jsonDecode(response!.body);
+      final habit = body is Map ? body['habit'] : null;
+      return habit is Map
+          ? HabitDto.fromJson(habit.cast<String, dynamic>())
+          : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<bool> updateHabitTargetTime({
