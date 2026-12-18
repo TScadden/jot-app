@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
@@ -43,8 +42,11 @@ import 'package:tabs_lab/src/theme/animations.dart';
 ///   1 − seg(t, 3.30, 3.80), linear) until it disappears.
 /// - At 3.90s AppFlow slides the now-empty splash up and off (its
 ///   550ms exit sweep owns that part; see main.dart).
-/// - Exactly ONE heartbeat (lub-dub) plays at t = 1.55s so the lub
-///   lands as the QRS spike completes. No other sound.
+/// - Exactly ONE haptic pulse fires at the spike moment
+///   ([openingSpikeAtMs], when the trace draw reaches the QRS
+///   spike peak). No sound at all. (Dec 16, 2026 founder
+///   direction: the heartbeat sound the opening shipped with sat
+///   slightly off the spike; the pulse replaces it, on the spike.)
 ///
 /// tx(t) = 152·(1 − gl(t)) + 152·ret(t) composes the glide out and
 /// the spin return into the single center-x formula below.
@@ -57,16 +59,15 @@ import 'package:tabs_lab/src/theme/animations.dart';
 /// revised ending): the COMPLETE static composition renders without
 /// the "Tabs" word — logo at center (270, 480) full opacity, trace
 /// fully drawn at full opacity, no Text, no Opacity/Transform
-/// animation wrappers, no controller, no sound — and AppFlow removes
-/// it instantly at 3900ms.
+/// animation wrappers, no controller, no pulse — and AppFlow
+/// removes it instantly at 3900ms.
 ///
-/// Audio behavior (Dec 2, 2026): the heartbeat plays through
-/// [openingHeartbeatAudioContext], which never requests Android
-/// audio focus — it mixes over music playing in other apps instead
-/// of stopping it (the plugin default took focus and paused the
-/// user's music). The Opening sound setting (Settings → Customize,
-/// default ON) suppresses the heartbeat entirely when OFF: no
-/// player is invoked and the animation is unchanged.
+/// Sound and pulse behavior: the opening is silent (the Dec 1
+/// heartbeat sound and its Dec 2, 2026 no-audio-focus playback
+/// were retired with the player on Dec 17, 2026 — nothing plays,
+/// so nothing can take audio focus). The Opening sound setting
+/// (Settings → Customize, default ON) governs the pulse: when
+/// OFF, no pulse fires and the animation is unchanged.
 
 // ── Stage geometry ─────────────────────────────────────────────────
 
@@ -96,9 +97,19 @@ const double _openingWordFontSizeStagePx = 57.0;
 /// this point and runs its 550ms exit sweep (3.90–4.45s overall).
 const int openingDurationMs = 3900;
 
-/// When the single heartbeat fires (the clip's lub onset is 0.251s
-/// in, so the lub lands at ~1.80s as the QRS spike completes).
-const int openingHeartbeatAtMs = 1550;
+/// Path-length fraction of the QRS spike peak (416, 404) along
+/// the trace: cumulative length 332.53 of 583.97 stage px.
+const double openingSpikePeakPathFraction = 0.56942;
+
+/// When the single haptic pulse fires: the moment the trace draw
+/// reaches the QRS spike peak. [openingTraceProgressAt] inverts
+/// to seg ≈ 0.52424 at the peak fraction, i.e. 1100 + 1200 ×
+/// 0.52424 ≈ 1729.1ms; this constant is the first whole
+/// millisecond at which the drawn trace has reached the peak.
+/// (The retired heartbeat sound fired at 1550ms and its clip's
+/// 0.251s lub onset put the audible beat at ~1.80s — the
+/// off-the-spike placement the founder called out.)
+const int openingSpikeAtMs = 1730;
 
 double _seg(int ms, int startMs, int endMs) =>
     ((ms - startMs) / (endMs - startMs)).clamp(0.0, 1.0);
@@ -152,42 +163,19 @@ double openingTraceProgressAt(int ms) =>
 /// 2750ms — all the way into the background, gone.
 double openingTraceOpacityAt(int ms) => 1.0 - _seg(ms, 2300, 2750);
 
-/// The heartbeat's audio context (founder fix, Dec 2, 2026: "the
-/// opening screen stops my music"). Every field sits at the
-/// audioplayers default EXCEPT the Android audio focus, which is
-/// [AndroidAudioFocus.none]: the player never requests audio
-/// focus, so Android never delivers AUDIOFOCUS_LOSS to whatever
-/// else is playing (Spotify, Scadify, …) — the heartbeat mixes
-/// over the user's music at full volume, no pause, no duck. With
-/// the plugin default (`AndroidAudioFocus.gain`) the heartbeat's
-/// play request took focus for itself and stopped the music.
-final AudioContext openingHeartbeatAudioContext = AudioContext(
-  android: const AudioContextAndroid(
-    audioFocus: AndroidAudioFocus.none,
-  ),
-);
-
-/// Injectable heartbeat playback for tests. The default (null) is
-/// the real audioplayers implementation.
-typedef OpeningHeartbeatPlayer = Future<void> Function();
-
 /// Injectable read of the Opening sound setting for tests. The
 /// default (null) reads [SettingsStore.getOpeningSoundEnabled].
 typedef OpeningSoundSettingReader = Future<bool> Function();
 
 class SplashScreen extends StatefulWidget {
-  const SplashScreen({super.key, this.heartbeatPlayer, this.openingSoundEnabled});
-
-  /// Test seam for the one-shot heartbeat at t = 1550ms. When null,
-  /// the bundled `assets/audio/heartbeat.wav` plays via audioplayers.
-  final OpeningHeartbeatPlayer? heartbeatPlayer;
+  const SplashScreen({super.key, this.openingSoundEnabled});
 
   /// Test seam for the Opening sound setting (Settings →
-  /// Customize, default ON). When the resolved value is false,
-  /// the heartbeat is never played at all — no player is invoked;
-  /// the animation is identical. A read failure resolves to ON:
-  /// the sound is the shipped default and a broken store must
-  /// never silence it.
+  /// Customize, default ON). The setting governs the spike pulse:
+  /// when the resolved value is false, no pulse fires; the
+  /// animation is identical. A read failure resolves to ON: the
+  /// pulse is the shipped default and a broken store must never
+  /// suppress it.
   final OpeningSoundSettingReader? openingSoundEnabled;
 
   @override
@@ -197,15 +185,14 @@ class SplashScreen extends StatefulWidget {
 class _SplashScreenState extends State<SplashScreen>
     with SingleTickerProviderStateMixin {
   AnimationController? _controller;
-  Timer? _heartbeatTimer;
-  AudioPlayer? _audioPlayer;
+  Timer? _spikeTimer;
   bool _started = false;
   bool _reducedMotion = false;
-  bool _heartbeatFired = false;
+  bool _pulseFired = false;
 
   /// The Opening sound setting, resolved once when the opening
-  /// starts so the read overlaps the 1550ms runway instead of
-  /// delaying the heartbeat at fire time.
+  /// starts so the read overlaps the spike runway instead of
+  /// delaying the pulse at fire time.
   Future<bool>? _openingSoundFuture;
 
   @override
@@ -217,7 +204,7 @@ class _SplashScreenState extends State<SplashScreen>
     _started = true;
     _reducedMotion = animationsDisabled(context);
     if (_reducedMotion) {
-      // Static complete composition: no controller, no sound timer.
+      // Static complete composition: no controller, no pulse timer.
       return;
     }
     _controller = AnimationController(
@@ -225,9 +212,9 @@ class _SplashScreenState extends State<SplashScreen>
       duration: const Duration(milliseconds: openingDurationMs),
     )..forward();
     _openingSoundFuture = _resolveOpeningSound();
-    _heartbeatTimer = Timer(
-      const Duration(milliseconds: openingHeartbeatAtMs),
-      _fireHeartbeat,
+    _spikeTimer = Timer(
+      const Duration(milliseconds: openingSpikeAtMs),
+      _firePulse,
     );
   }
 
@@ -244,74 +231,28 @@ class _SplashScreenState extends State<SplashScreen>
     }
   }
 
-  void _fireHeartbeat() {
-    if (!mounted || _heartbeatFired) return;
-    _heartbeatFired = true;
-    unawaited(_fireHeartbeatGated());
+  void _firePulse() {
+    if (!mounted || _pulseFired) return;
+    _pulseFired = true;
+    unawaited(_firePulseGated());
   }
 
-  Future<void> _fireHeartbeatGated() async {
-    // Opening sound OFF: the heartbeat is never played — no
-    // player is constructed or invoked at all. The animation
+  Future<void> _firePulseGated() async {
+    // Opening sound OFF: the pulse never fires. The animation
     // above is untouched either way.
     final enabled = await (_openingSoundFuture ?? _resolveOpeningSound());
     if (!enabled || !mounted) return;
-    final player = widget.heartbeatPlayer;
     try {
-      if (player != null) {
-        await player();
-      } else {
-        await _playRealHeartbeat();
-      }
+      await HapticFeedback.vibrate();
     } catch (_) {
-      // Audio failure can never break app start.
+      // A failed pulse can never break app start.
     }
-  }
-
-  Future<void> _playRealHeartbeat() async {
-    try {
-      // Capability probe BEFORE constructing any AudioPlayer.
-      // Constructing one starts audioplayers' global scope, whose
-      // event-channel subscription surfaces a MissingPluginException
-      // through the services layer — uncatchable from app code —
-      // in environments where the plugin is not registered (widget
-      // tests). Probing the plugin's own global channel with its
-      // 'init' call fails as an ordinary catchable future error
-      // instead; where the plugin IS present, 'init' is the same
-      // call the plugin makes itself (idempotent) and playback
-      // proceeds. Audio failure can never break app start.
-      await const MethodChannel('xyz.luan/audioplayers.global')
-          .invokeMethod<void>('init');
-      final player = _audioPlayer ??= AudioPlayer();
-      // No audio focus, ever (see openingHeartbeatAudioContext):
-      // the heartbeat mixes over the user's other audio instead
-      // of stopping it.
-      await player.setAudioContext(openingHeartbeatAudioContext);
-      await player.play(AssetSource('audio/heartbeat.wav'));
-    } catch (_) {
-      // Plugin absent or audio failure: never break app start.
-    }
-  }
-
-  /// Returns a future that completes with null if [future] errors,
-  /// so plugin teardown failures never surface as unhandled async
-  /// errors.
-  static Future<void> _swallowErrors(Future<void> future) async {
-    try {
-      await future;
-    } catch (_) {}
   }
 
   @override
   void dispose() {
-    _heartbeatTimer?.cancel();
+    _spikeTimer?.cancel();
     _controller?.dispose();
-    final player = _audioPlayer;
-    if (player != null) {
-      // Error-swallowing: a failing dispose must not surface as an
-      // unhandled async error (see _fireHeartbeat).
-      unawaited(_swallowErrors(player.dispose()));
-    }
     super.dispose();
   }
 
