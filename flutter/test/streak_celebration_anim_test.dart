@@ -5,10 +5,12 @@ import 'package:tabs_lab/src/features/home/streak_celebration_screen.dart';
 import 'package:tabs_lab/src/features/home/streak_flame.dart';
 import 'package:tabs_lab/src/features/settings/streak_sim.dart';
 
-/// The rebuilt celebration sequence (Nov 18, 2026): in-place
-/// entrance, grey flame + OLD count, ignition with the count
-/// rolling UP old → new, week days loading in one by one, buttons
-/// LAST, tap-to-skip, and the reduced-motion final state. These
+/// The celebration sequence (rebuilt Nov 18, 2026; drop redesign
+/// Dec 19, 2026): in-place entrance, the week row on screen from
+/// the first frame, a lit flame dropping into today's circle, the
+/// hero (grey flame + OLD count) fading in, ignition with the count
+/// rolling UP old → new, buttons LAST, tap-to-skip, and the
+/// reduced-motion final state. These
 /// tests run the sequence WITHOUT disableAnimations (except the
 /// reduced-motion test itself) — the founder's acceptance
 /// descriptions are "how it goes up from 20" and "the days load
@@ -74,8 +76,8 @@ void main() {
       tester.widget<Opacity>(find.byKey(Key('celebrationWeekDay_$i'))).opacity;
 
   group('ignition sequence', () {
-    testWidgets('start state: grey flame + the OLD count, week and '
-        'buttons not yet in', (tester) async {
+    testWidgets('start state: grey flame + the OLD count, the week '
+        'row already in, buttons not yet in', (tester) async {
       await pumpCelebration(tester, data());
       final flame = tester.widget<StreakFlame>(find.byType(StreakFlame));
       expect(flame.lit, isFalse);
@@ -85,8 +87,10 @@ void main() {
             .data,
         '20',
       );
-      expect(weekDayOpacity(tester, 0), 0.0);
-      expect(weekDayOpacity(tester, 6), 0.0);
+      // The week is context, not news: it is there from frame one.
+      expect(weekDayOpacity(tester, 0), 1.0);
+      expect(weekDayOpacity(tester, 6), 1.0);
+      expect(find.byKey(const Key('celebrationDropFlame')), findsNothing);
       expect(buttonsOpacity(tester), 0.0);
     });
 
@@ -95,9 +99,12 @@ void main() {
       tester,
     ) async {
       await pumpCelebration(tester, data());
-      // Mid-roll (t ≈ 0.41 of 2.2 s): flame lit, both counts in
+      // Before ignition (1180 ms) the flame is still grey.
+      await tester.pump(const Duration(milliseconds: 1000));
+      expect(tester.widget<StreakFlame>(find.byType(StreakFlame)).lit, isFalse);
+      // Mid-roll (roll 1220–1640 ms): flame lit, both counts in
       // the roll stack.
-      await tester.pump(const Duration(milliseconds: 900));
+      await tester.pump(const Duration(milliseconds: 400));
       final flame = tester.widget<StreakFlame>(find.byType(StreakFlame));
       expect(flame.lit, isTrue);
       expect(find.byKey(const Key('celebrationOldCount')), findsOneWidget);
@@ -115,16 +122,17 @@ void main() {
       );
     });
 
-    testWidgets('week-row stagger: the days load in ONE BY ONE, '
-        'left to right', (tester) async {
+    testWidgets('the drop: a lit flame falls into today\'s circle, '
+        'then lands and is gone; every day stays in', (tester) async {
       await pumpCelebration(tester, data());
-      // t ≈ 1500 ms: day 0's window (1276–1452 ms) has completed;
-      // day 6's window (1870–2046 ms) has not started.
-      await tester.pump(const Duration(milliseconds: 1500));
-      expect(weekDayOpacity(tester, 0), 1.0);
-      expect(weekDayOpacity(tester, 6), 0.0);
-      // By the end of the sequence every day is in.
-      await tester.pump(const Duration(milliseconds: 800));
+      expect(find.byKey(const Key('celebrationTodayCircle')), findsOneWidget);
+      // Mid-fall (drop 260–620 ms).
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(find.byKey(const Key('celebrationDropFlame')), findsOneWidget);
+      // Landed: the flame is gone, today is stamped.
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(const Key('celebrationDropFlame')), findsNothing);
+      await tester.pump(const Duration(milliseconds: 1300));
       for (var i = 0; i < 7; i++) {
         expect(weekDayOpacity(tester, i), 1.0, reason: 'day $i');
       }

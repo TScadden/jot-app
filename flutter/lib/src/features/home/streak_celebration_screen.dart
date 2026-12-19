@@ -150,17 +150,21 @@ class StreakCelebrationData {
 }
 
 /// The celebration screen (streak upgrade deliverable 2; entrance
-/// + sequence rebuilt Nov 18, 2026).
+/// rebuilt Nov 18, 2026; sequence redesigned Dec 19, 2026 — the
+/// founder picked the "drop" option from the redesign mock, minus
+/// the chain links and the confetti).
 ///
 /// Fired ONCE per completion by the data layer's completion event
 /// (the watcher's fired marker governs). The screen appears IN
 /// PLACE (no slide — [InPlacePageRoute] on both the real and SIM
-/// paths) and plays the ignition sequence (~2.2 s): grey flame +
-/// the OLD count; ignition — the flame lights with an eruption and
-/// the count rolls UP old → new; a squash-and-stretch settle as
-/// "day streak" lands; the week row loads in ONE BY ONE, left to
-/// right; the milestone line and notices fade in; the buttons fade
-/// in LAST. The lit flame's subtle flicker then continues. A tap
+/// paths) and plays the drop sequence (~2.05 s): the week row
+/// alone, today an open ring; a lit flame drops into today and
+/// stamps it (fill, check, shockwave, sparks); a glow runs across
+/// the counted days; the row settles as the hero fades in (grey
+/// flame + the OLD count); ignition — the flame lights with a pop
+/// and glow and the count rolls UP old → new; "day streak", the
+/// gem lines, the milestone line and notices fade in; the buttons
+/// fade in LAST. The lit flame's subtle flicker then continues. A tap
 /// anywhere during the sequence skips to the final state;
 /// MediaQuery.disableAnimations renders the final state from the
 /// first frame.
@@ -229,10 +233,10 @@ class _StreakCelebrationScreenState extends State<StreakCelebrationScreen>
   final GlobalKey _cardKey = GlobalKey();
   bool _sharing = false;
 
-  /// The ignition sequence clock (~2.2 s; phase map in build).
+  /// The drop sequence clock (~2.05 s; phase map below).
   late final AnimationController _seq = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 2200),
+    duration: const Duration(milliseconds: _totalMs),
   );
 
   /// True once the sequence has finished (or was skipped, or
@@ -295,30 +299,69 @@ class _StreakCelebrationScreenState extends State<StreakCelebrationScreen>
     }
   }
 
-  // Sequence phase map (controller value t, ~2.2 s total):
-  // ignition at 0.30; the count rolls UP 0.30→0.52; "day streak"
-  // lands 0.50→0.62; the week days load in ONE BY ONE from 0.58,
-  // staggered 0.045 apart; the milestone line fades 0.88→0.96; the
-  // notices 0.90→0.98; the buttons fade in LAST, 0.94→1.00, and
-  // are tappable only once the sequence is done.
-  static const double _ignitionAt = 0.30;
-  static const double _rollEnd = 0.52;
+  // Sequence phase map, in milliseconds of the ~2.05 s clock
+  // (drop redesign, Dec 19, 2026 — founder picked option "B" from
+  // the redesign mock, without the chain links and without
+  // confetti):
+  //
+  //   0     the week row sits alone, a little high and a little
+  //         large; today is an empty dashed ring
+  //   260   a lit flame drops from above into today's ring
+  //   620   impact: today's circle stamps in (fill + check +
+  //         pulse), a shockwave ring and a burst of sparks
+  //   870+  a glow runs across the counted days, left to right
+  //   1060  the row settles into place while the hero (grey flame
+  //         + the OLD count) fades in above it
+  //   1180  ignition: the flame lights with a pop and the count
+  //         rolls UP old → new
+  //   1440  "day streak", then the gem lines, the milestone line
+  //         and notices; the buttons fade in LAST and are
+  //         tappable only once the sequence is done
+  static const int _totalMs = 2050;
+  static const double _dropAt = 260;
+  static const double _hitAt = 620;
+  static const double _riseAt = 1060;
+  static const double _riseMs = 420;
+  static const double _ignitionAt = 1180;
+  static const double _rollStart = _ignitionAt + 40;
+  static const double _rollEnd = _ignitionAt + 460;
 
-  double _phase(double t, double start, double end) =>
+  /// How far above its resting place the week row starts, and how
+  /// far the dropping flame falls into today's circle.
+  static const double _rowLift = 72;
+  static const double _dropHeight = 260;
+
+  static const Color _flameOrange = Color(0xFFFF6B4A);
+  static const Color _unlitGrey = Color(0xFF5A5A62);
+  static const Color _countedDay = Color(0xFF1C1C22);
+  static const Color _upcomingDay = Color(0xFF141418);
+  static const Color _openRing = Color(0xFF4A4A55);
+
+  /// The warm flame gradient (yellow core → orange → red), used
+  /// on the lit flame, the lit count and today's filled circle.
+  static const LinearGradient _fireGradient = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [Color(0xFFFFD36B), Color(0xFFFF8A3D), Color(0xFFFF4E3A)],
+    stops: [0.0, 0.45, 1.0],
+  );
+
+  double get _ms => _seq.value * _totalMs;
+
+  static double _phase(double t, double start, double end) =>
       ((t - start) / (end - start)).clamp(0.0, 1.0);
 
-  /// Flame eruption scale: a fast swell at ignition, then an
-  /// elastic settle that dips below 1 (the squash) before resting.
-  double _eruption(double t) {
-    if (t < _ignitionAt) return 1.0;
-    if (t < 0.44) {
-      return 1.0 +
-          0.30 * Curves.easeOut.transform(_phase(t, _ignitionAt, 0.44));
-    }
-    if (t < 0.66) {
-      return 1.30 - 0.30 * Curves.elasticOut.transform(_phase(t, 0.44, 0.66));
-    }
-    return 1.0;
+  static double _lerp(double a, double b, double x) => a + (b - a) * x;
+
+  static double _bump(double p) => math.sin(math.pi * p);
+
+  /// Fades a block in while lifting it [dy] px into place.
+  Widget _fadeUp(double p, Widget child, {double dy = 14}) {
+    final e = Curves.easeOutCubic.transform(p);
+    return Opacity(
+      opacity: e,
+      child: Transform.translate(offset: Offset(0, (1 - e) * dy), child: child),
+    );
   }
 
   @override
@@ -326,6 +369,11 @@ class _StreakCelebrationScreenState extends State<StreakCelebrationScreen>
     final data = widget.data;
     final next = nextMilestone(data.count);
     final distance = next - data.count;
+    const lineStyle = TextStyle(
+      fontSize: 16.5,
+      fontWeight: FontWeight.w700,
+      color: Color(0xFFD2D2DA),
+    );
     return Scaffold(
       backgroundColor: LabBlackColors.background,
       body: Stack(
@@ -343,48 +391,50 @@ class _StreakCelebrationScreenState extends State<StreakCelebrationScreen>
                 child: AnimatedBuilder(
                   animation: _seq,
                   builder: (context, _) {
-                    final t = _seq.value;
+                    final t = _ms;
+                    final milestoneP = _phase(
+                      t,
+                      _ignitionAt + 500,
+                      _ignitionAt + 740,
+                    );
+                    final noticeP = _phase(
+                      t,
+                      _ignitionAt + 520,
+                      _ignitionAt + 760,
+                    );
                     return Column(
                       children: [
-                        _flameAndCount(data, t),
+                        _hero(data, t),
                         const SizedBox(height: 40),
                         _weekRow(data, t),
                         const SizedBox(height: 16),
                         if (data.isMilestoneDay)
-                          Opacity(
-                            opacity: _phase(t, 0.88, 0.96),
-                            child: Text(
+                          _fadeUp(
+                            milestoneP,
+                            Text(
                               'You reached a milestone today: ${data.count} days.',
                               key: const Key('celebrationMilestoneLine'),
                               textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                fontSize: 16.5,
-                                fontWeight: FontWeight.w700,
-                                color: Color(0xFFC9CEEA),
-                              ),
+                              style: lineStyle,
                             ),
                           )
                         else if (distance > 0)
-                          Opacity(
-                            opacity: _phase(t, 0.88, 0.96),
-                            child: Text(
+                          _fadeUp(
+                            milestoneP,
+                            Text(
                               distance == 1
                                   ? '1 day to your next milestone'
                                   : '$distance days to your next milestone',
                               key: const Key('celebrationMilestoneLine'),
                               textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                fontSize: 16.5,
-                                fontWeight: FontWeight.w700,
-                                color: Color(0xFFC9CEEA),
-                              ),
+                              style: lineStyle,
                             ),
                           ),
                         if (data.freezeUsedNotice != null) ...[
                           const SizedBox(height: 16),
-                          Opacity(
-                            opacity: _phase(t, 0.90, 0.98),
-                            child: Text(
+                          _fadeUp(
+                            noticeP,
+                            Text(
                               data.freezeUsedNotice!,
                               key: const Key('celebrationFreezeNotice'),
                               textAlign: TextAlign.center,
@@ -398,9 +448,9 @@ class _StreakCelebrationScreenState extends State<StreakCelebrationScreen>
                         ],
                         if (data.earnedLandedNotice != null) ...[
                           const SizedBox(height: 12),
-                          Opacity(
-                            opacity: _phase(t, 0.90, 0.98),
-                            child: Text(
+                          _fadeUp(
+                            noticeP,
+                            Text(
                               data.earnedLandedNotice!,
                               key: const Key('celebrationEarnedNotice'),
                               textAlign: TextAlign.center,
@@ -418,12 +468,13 @@ class _StreakCelebrationScreenState extends State<StreakCelebrationScreen>
                         // before then skips the sequence instead —
                         // the GestureDetector above gets it because
                         // the buttons ignore pointers until done).
-                        Opacity(
-                          opacity: _phase(t, 0.94, 1.0),
-                          child: IgnorePointer(
+                        _fadeUp(
+                          _phase(t, _ignitionAt + 600, _ignitionAt + 860),
+                          IgnorePointer(
                             ignoring: !_done,
                             child: _buttons(context, data),
                           ),
+                          dy: 24,
                         ),
                       ],
                     );
@@ -437,106 +488,185 @@ class _StreakCelebrationScreenState extends State<StreakCelebrationScreen>
     );
   }
 
-  /// The flame (grey until ignition, lit from ignition on — its
-  /// own subtle flicker then continues), the count (the OLD count
-  /// until ignition, rolling UP to the new count at ignition), and
-  /// the "day streak" label landing as the settle completes.
-  Widget _flameAndCount(StreakCelebrationData data, double t) {
-    final eruption = _eruption(t);
-    // Squash-and-stretch across the settle window: the flame
-    // widens as it squashes vertically, then recovers.
-    final squash = t > 0.44 && t < 0.60
-        ? math.sin(math.pi * (t - 0.44) / 0.16) * 0.08
-        : 0.0;
-    return Column(
-      children: [
-        Transform(
-          alignment: Alignment.bottomCenter,
-          transform: Matrix4.identity()
-            ..scaleByDouble(eruption + squash, eruption - squash, 1, 1),
-          child: StreakFlame(lit: t >= _ignitionAt, size: 110),
-        ),
-        const SizedBox(height: 8),
-        _count(data, t),
-        Opacity(
-          opacity: Curves.easeOut.transform(_phase(t, 0.50, 0.62)),
-          child: const Text(
-            'day streak',
-            style: TextStyle(
-              fontSize: 30,
-              fontWeight: FontWeight.w800,
-              color: Color(0xFFFF6B4A),
-            ),
-          ),
-        ),
-        // Gems — Juno §3: the earn lines sit DIRECTLY UNDER the
-        // line that confirms the day counted toward the streak,
-        // as part of that same confirmation block (never a toast
-        // or banner). Each line renders only when its own grant
-        // was server-confirmed for this completion; the gem icon
-        // sits beside the base line, as on the Home pill.
-        if (data.gemLines.isNotEmpty) ...[
-          const SizedBox(height: 14),
-          Opacity(
-            opacity: _phase(t, 0.90, 0.98),
-            child: Column(
-              key: const Key('celebrationGemLines'),
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var i = 0; i < data.gemLines.length; i++) ...[
-                  if (i > 0) const SizedBox(height: 4),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      if (i == 0) ...[
-                        Image.asset(
-                          GemCopy.iconAsset,
-                          height: 18,
-                          fit: BoxFit.contain,
-                        ),
-                        const SizedBox(width: 6),
-                      ],
-                      Flexible(
-                        child: Text(
-                          data.gemLines[i],
-                          key: Key('celebrationGemLine$i'),
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
-                            color: kGemCountColor,
+  /// The hero block: hidden while the drop plays, it fades in as
+  /// the week row settles — grey flame + the OLD count — then
+  /// ignites: the flame lights with a pop and a warm glow, the
+  /// count rolls UP to the new count, and "day streak" lands.
+  Widget _hero(StreakCelebrationData data, double t) {
+    final heroIn = Curves.easeOutCubic.transform(
+      _phase(t, _riseAt - 80, _riseAt + 300),
+    );
+    final lit = t >= _ignitionAt;
+    final pop = _phase(t, _ignitionAt, _ignitionAt + 160);
+    final settle = _phase(t, _ignitionAt + 160, _ignitionAt + 600);
+    final scale = !lit
+        ? 1.0
+        : pop < 1
+        ? _lerp(0.9, 1.25, Curves.easeOutCubic.transform(pop))
+        : _lerp(1.25, 1.0, Curves.elasticOut.transform(settle));
+    const flameSize = 110.0;
+    final flame = StreakFlame(lit: lit, size: flameSize);
+    return Opacity(
+      opacity: heroIn,
+      child: Transform.translate(
+        offset: Offset(0, (1 - heroIn) * -16),
+        child: Column(
+          children: [
+            SizedBox(
+              width: flameSize,
+              height: flameSize,
+              child: Stack(
+                clipBehavior: Clip.none,
+                alignment: Alignment.center,
+                children: [
+                  // The warm glow behind the lit flame.
+                  if (lit)
+                    Positioned(
+                      left: -flameSize * 0.8,
+                      right: -flameSize * 0.8,
+                      top: -flameSize * 0.7,
+                      bottom: -flameSize * 0.9,
+                      child: IgnorePointer(
+                        child: Opacity(
+                          opacity:
+                              0.6 *
+                              Curves.easeOut.transform(
+                                _phase(t, _ignitionAt, _ignitionAt + 300),
+                              ),
+                          child: const DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: RadialGradient(
+                                colors: [
+                                  Color(0x8CFF783C),
+                                  Color(0x2EFF5A32),
+                                  Color(0x00FF5028),
+                                ],
+                                stops: [0.0, 0.4, 0.7],
+                              ),
+                            ),
                           ),
                         ),
                       ),
-                    ],
+                    ),
+                  Transform.scale(
+                    scale: scale,
+                    alignment: Alignment.bottomCenter,
+                    child: lit
+                        ? ShaderMask(
+                            blendMode: BlendMode.srcIn,
+                            shaderCallback: _fireGradient.createShader,
+                            child: flame,
+                          )
+                        : flame,
                   ),
                 ],
-              ],
+              ),
             ),
-          ),
-        ],
-      ],
+            const SizedBox(height: 8),
+            _count(data, t),
+            _fadeUp(
+              _phase(t, _ignitionAt + 260, _ignitionAt + 520),
+              const Text(
+                'day streak',
+                style: TextStyle(
+                  fontSize: 30,
+                  fontWeight: FontWeight.w800,
+                  color: _flameOrange,
+                ),
+              ),
+            ),
+            // Gems — Juno §3: the earn lines sit DIRECTLY UNDER the
+            // line that confirms the day counted toward the streak,
+            // as part of that same confirmation block (never a toast
+            // or banner). Each line renders only when its own grant
+            // was server-confirmed for this completion; the gem icon
+            // sits beside the base line, as on the Home pill.
+            if (data.gemLines.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              _fadeUp(
+                _phase(t, _ignitionAt + 420, _ignitionAt + 650),
+                Column(
+                  key: const Key('celebrationGemLines'),
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (var i = 0; i < data.gemLines.length; i++) ...[
+                      if (i > 0) const SizedBox(height: 4),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          if (i == 0) ...[
+                            Image.asset(
+                              GemCopy.iconAsset,
+                              height: 18,
+                              fit: BoxFit.contain,
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          Flexible(
+                            child: Text(
+                              data.gemLines[i],
+                              key: Key('celebrationGemLine$i'),
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: kGemCountColor,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 
-  /// The big count. Before ignition it reads the OLD count; at
-  /// ignition the new count rolls UP into place (an upward roll,
-  /// not a cut, not a fade); after the roll — and always under
-  /// reduced motion — it is the plain settled count text.
+  /// The big count. Before ignition it reads the OLD count in the
+  /// unlit grey; at ignition it turns to fire and the new count
+  /// rolls UP into place with a small overshoot; after the roll —
+  /// and always under reduced motion — it is the plain settled
+  /// count text.
   Widget _count(StreakCelebrationData data, double t) {
     const style = TextStyle(
       fontSize: 96,
       fontWeight: FontWeight.w900,
       height: 1.05,
-      color: Color(0xFFFF6B4A),
+      color: Colors.white,
     );
+    Widget fire(Widget child, double litP) {
+      final lit = ShaderMask(
+        blendMode: BlendMode.srcIn,
+        shaderCallback: _fireGradient.createShader,
+        child: child,
+      );
+      if (litP >= 1) return lit;
+      final grey = ColorFiltered(
+        colorFilter: const ColorFilter.mode(_unlitGrey, BlendMode.srcIn),
+        child: child,
+      );
+      if (litP <= 0) return grey;
+      return Stack(
+        children: [
+          Opacity(opacity: 1 - litP, child: grey),
+          Opacity(opacity: litP, child: lit),
+        ],
+      );
+    }
+
+    final litP = _phase(t, _ignitionAt, _ignitionAt + 160);
     final settled = Text(
       '${data.count}',
       key: const Key('celebrationCount'),
       style: style,
     );
-    if (data.oldCount == data.count || t >= _rollEnd) return settled;
-    final roll = Curves.easeOut.transform(_phase(t, _ignitionAt, _rollEnd));
+    if (data.oldCount == data.count || t >= _rollEnd) return fire(settled, 1);
+    final roll = Curves.easeOutBack.transform(_phase(t, _rollStart, _rollEnd));
     const lineBox = 96 * 1.05;
     return SizedBox(
       height: lineBox,
@@ -549,19 +679,22 @@ class _StreakCelebrationScreenState extends State<StreakCelebrationScreen>
           alignment: Alignment.topCenter,
           child: Transform.translate(
             offset: Offset(0, -lineBox * roll),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox(
-                  height: lineBox,
-                  child: Text(
-                    '${data.oldCount}',
-                    key: const Key('celebrationOldCount'),
-                    style: style,
+            child: fire(
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    height: lineBox,
+                    child: Text(
+                      '${data.oldCount}',
+                      key: const Key('celebrationOldCount'),
+                      style: style,
+                    ),
                   ),
-                ),
-                SizedBox(height: lineBox, child: settled),
-              ],
+                  SizedBox(height: lineBox, child: settled),
+                ],
+              ),
+              litP,
             ),
           ),
         ),
@@ -680,15 +813,28 @@ class _StreakCelebrationScreenState extends State<StreakCelebrationScreen>
     );
   }
 
-  /// The week row: the days LOAD IN one by one, left to right —
-  /// each pops (fade + overshoot scale) in turn after the count
-  /// settles. Freeze days keep the icy-blue flame treatment.
+  /// The week row: on screen from the first frame (it is context,
+  /// not news), a little high and a little large, then it settles
+  /// into place under the hero. Only TODAY animates: a lit flame
+  /// drops into its open ring and stamps it, and a glow then runs
+  /// across the counted days. Freeze days keep the icy-blue flame
+  /// treatment.
   Widget _weekRow(StreakCelebrationData data, double t) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        for (var i = 0; i < data.week.length; i++) _weekDay(data.week[i], i, t),
-      ],
+    final r = Curves.easeInOutCubic.transform(
+      _phase(t, _riseAt, _riseAt + _riseMs),
+    );
+    return Transform.translate(
+      offset: Offset(0, -_rowLift * (1 - r)),
+      child: Transform.scale(
+        scale: _lerp(1.1, 1.0, r),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            for (var i = 0; i < data.week.length; i++)
+              _weekDay(data.week[i], i, t),
+          ],
+        ),
+      ),
     );
   }
 
@@ -697,55 +843,298 @@ class _StreakCelebrationScreenState extends State<StreakCelebrationScreen>
     int index,
     double t,
   ) {
-    final p = _phase(t, 0.58 + index * 0.045, 0.66 + index * 0.045);
-    return Opacity(
-      key: Key('celebrationWeekDay_$index'),
-      opacity: p,
-      child: Transform.scale(
-        scale: 0.4 + 0.6 * Curves.easeOutBack.transform(p),
-        child: Column(
+    // The glow that runs across the counted days after impact.
+    final wave = day.counted
+        ? _bump(_phase(t, _hitAt + 250 + index * 55, _hitAt + 500 + index * 55))
+        : 0.0;
+    Widget circle;
+    if (day.restored) {
+      // Founder addition (Nov 18, 2026): a freeze-covered day
+      // renders with the freeze treatment — icy-blue filled
+      // circle + navy flame — never a check.
+      circle = const StreakFreezeDayCircle(size: 40);
+    } else if (day.isToday && day.counted) {
+      circle = _todayCircle(t);
+    } else {
+      circle = Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: day.counted ? _countedDay : _upcomingDay,
+        ),
+        child: day.counted
+            ? const Icon(Icons.check, size: 20, color: _flameOrange)
+            : null,
+      );
+    }
+    if (wave > 0) {
+      circle = Transform.scale(
+        scale: day.isToday ? 1.0 : 1 + 0.14 * wave,
+        child: Stack(
           children: [
-            Text(
-              day.label,
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-                color: day.isToday
-                    ? const Color(0xFFFF6B4A)
-                    : LabBlackColors.textSecondary,
+            circle,
+            Positioned.fill(
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Colors.white.withValues(alpha: 0.28 * wave),
+                  ),
+                ),
               ),
             ),
-            const SizedBox(height: 8),
-            // Founder addition (Nov 18, 2026): a freeze-covered
-            // day renders with the freeze treatment — icy-blue
-            // filled circle + navy flame — never a check.
-            if (day.restored)
-              const StreakFreezeDayCircle(size: 40)
-            else
-              Container(
+          ],
+        ),
+      );
+    }
+    return Opacity(
+      key: Key('celebrationWeekDay_$index'),
+      opacity: 1,
+      child: Column(
+        children: [
+          Text(
+            day.label,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: day.isToday ? _flameOrange : LabBlackColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          circle,
+        ],
+      ),
+    );
+  }
+
+  /// Today's circle: an open dashed ring until the dropping flame
+  /// lands, then it stamps in — the fire fill pops with overshoot,
+  /// the check draws on left to right, the circle pulses and glows,
+  /// a shockwave ring spreads and sparks fly.
+  Widget _todayCircle(double t) {
+    final dropP = _phase(t, _dropAt, _hitAt);
+    final fillP = _phase(t, _hitAt, _hitAt + 320);
+    final checkP = Curves.easeOutCubic.transform(
+      _phase(t, _hitAt + 160, _hitAt + 420),
+    );
+    final pulse = _bump(_phase(t, _hitAt, _hitAt + 380));
+    final glow = _bump(_phase(t, _hitAt + 100, _hitAt + 900));
+    final waveP = _phase(t, _hitAt, _hitAt + 480);
+    final sparkMs = t - _hitAt;
+    return SizedBox(
+      key: const Key('celebrationTodayCircle'),
+      width: 40,
+      height: 40,
+      child: Stack(
+        clipBehavior: Clip.none,
+        alignment: Alignment.center,
+        children: [
+          if (fillP < 1)
+            Opacity(
+              opacity: 1 - fillP,
+              child: const CustomPaint(
+                size: Size(40, 40),
+                painter: _DashedRingPainter(color: _openRing),
+              ),
+            ),
+          Transform.scale(
+            scale: 1 + 0.22 * pulse,
+            child: Transform.scale(
+              scale: fillP == 0 ? 0 : Curves.easeOutBack.transform(fillP),
+              child: Container(
                 width: 40,
                 height: 40,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: day.isToday
-                      ? const Color(0xFFFF6B4A)
-                      : day.counted
-                      ? const Color(0xFF1B2547)
-                      : const Color(0xFF131C33),
+                  gradient: const LinearGradient(
+                    begin: Alignment(-0.4, -1),
+                    end: Alignment(0.4, 1),
+                    colors: [Color(0xFFFF9A4A), Color(0xFFFF4E3A)],
+                  ),
+                  boxShadow: glow > 0
+                      ? [
+                          BoxShadow(
+                            color: const Color(0xCCFF643C),
+                            blurRadius: 18 * glow,
+                          ),
+                        ]
+                      : null,
                 ),
-                child: day.counted
-                    ? Icon(
-                        Icons.check,
-                        size: 20,
-                        color: day.isToday
-                            ? Colors.white
-                            : const Color(0xFFFF6B4A),
-                      )
-                    : null,
+                // The check draws on left to right: a left-anchored
+                // clip widens over the centered 20 px glyph box.
+                child: Center(
+                  child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: ClipRect(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          widthFactor: checkP,
+                          child: const Icon(
+                            Icons.check,
+                            size: 20,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               ),
-          ],
-        ),
+            ),
+          ),
+          if (waveP > 0 && waveP < 1)
+            IgnorePointer(
+              child: CustomPaint(
+                size: const Size(40, 40),
+                painter: _ShockwavePainter(progress: waveP),
+              ),
+            ),
+          if (sparkMs > 0 && sparkMs < 900)
+            IgnorePointer(
+              child: CustomPaint(
+                size: const Size(40, 40),
+                painter: _SparkBurstPainter(seconds: sparkMs / 1000),
+              ),
+            ),
+          // The lit flame falling into the ring.
+          if (dropP > 0 && dropP < 1)
+            Transform.translate(
+              offset: Offset(
+                0,
+                -_dropHeight * (1 - Curves.easeInCubic.transform(dropP)),
+              ),
+              child: Transform(
+                alignment: Alignment.bottomCenter,
+                transform: Matrix4.identity()
+                  ..scaleByDouble(1 - 0.1 * dropP, 1 + 0.25 * dropP, 1, 1),
+                child: ShaderMask(
+                  blendMode: BlendMode.srcIn,
+                  shaderCallback: _fireGradient.createShader,
+                  child: const Icon(
+                    Icons.local_fire_department,
+                    key: Key('celebrationDropFlame'),
+                    size: 40,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
+}
+
+/// The open ring today shows before the flame lands.
+class _DashedRingPainter extends CustomPainter {
+  final Color color;
+
+  const _DashedRingPainter({required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+    final rect = Offset.zero & size;
+    const dashes = 14;
+    const sweep = 2 * math.pi / dashes;
+    for (var i = 0; i < dashes; i++) {
+      canvas.drawArc(rect.deflate(1), i * sweep, sweep * 0.55, false, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DashedRingPainter old) => old.color != color;
+}
+
+/// The ring that spreads out from today's circle on impact.
+class _ShockwavePainter extends CustomPainter {
+  final double progress;
+
+  const _ShockwavePainter({required this.progress});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = 22 + 38 * Curves.easeOutCubic.transform(progress);
+    final paint = Paint()
+      ..color = const Color(0xFFFF8C50).withValues(alpha: 0.9 * (1 - progress))
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+    canvas.drawCircle(size.center(Offset.zero), r, paint);
+  }
+
+  @override
+  bool shouldRepaint(_ShockwavePainter old) => old.progress != progress;
+}
+
+/// The burst of sparks thrown up from today's circle on impact.
+/// Deterministic (fixed seed), so every celebration and every test
+/// frame draws the same burst.
+class _SparkBurstPainter extends CustomPainter {
+  final double seconds;
+
+  const _SparkBurstPainter({required this.seconds});
+
+  static const _colors = [
+    Color(0xFFFFD36B),
+    Color(0xFFFF9A4A),
+    Color(0xFFFF6B4A),
+  ];
+
+  static final List<
+    ({double angle, double speed, double size, double life, Color color})
+  >
+  _sparks = () {
+    final rnd = math.Random(11);
+    return [
+      for (var i = 0; i < 18; i++)
+        (
+          angle: -math.pi / 2 + (rnd.nextDouble() - 0.5) * math.pi * 1.3,
+          speed: 180 + rnd.nextDouble() * 200,
+          size: 3 + rnd.nextDouble() * 3,
+          life: 0.4 + rnd.nextDouble() * 0.4,
+          color: _colors[rnd.nextInt(_colors.length)],
+        ),
+    ];
+  }();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = size.center(Offset.zero);
+    const gravity = 600.0;
+    for (final s in _sparks) {
+      if (seconds >= s.life) continue;
+      final travel = s.speed * seconds * (1 - 0.35 * seconds);
+      final pos =
+          c +
+          Offset(
+            math.cos(s.angle) * travel,
+            math.sin(s.angle) * travel + gravity * seconds * seconds,
+          );
+      final lifeP = seconds / s.life;
+      final alpha = 1 - lifeP * lifeP * lifeP;
+      final radius = s.size / 2 * (1 - 0.5 * lifeP);
+      canvas.drawCircle(
+        pos,
+        radius * 1.8,
+        Paint()
+          ..color = s.color.withValues(alpha: 0.35 * alpha)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3),
+      );
+      canvas.drawCircle(
+        pos,
+        radius,
+        Paint()..color = s.color.withValues(alpha: alpha),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SparkBurstPainter old) => old.seconds != seconds;
 }
