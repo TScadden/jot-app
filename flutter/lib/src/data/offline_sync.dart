@@ -255,6 +255,31 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     await _persist();
   }
 
+  /// Read the already hydrated History snapshot without opening storage or
+  /// re-binding it. No owner, no snapshot; an empty list is confirmed data.
+  ({List<int> timestamps, DateTime? syncedAt})? peekLogWeek(String? owner) {
+    final expected = _normalizeOwner(owner);
+    final raw = _entries;
+    if (!_enabled || !_loaded || expected == null ||
+        _owner != expected || raw == null) {
+      return null;
+    }
+    return (timestamps: logTimestamps(raw), syncedAt: savedAt);
+  }
+
+  static List<int> logTimestamps(List<dynamic> entries) {
+    final result = <int>[];
+    for (final entry in entries) {
+      if (entry is! Map<String, dynamic>) continue;
+      final raw = entry['timestamp'];
+      final time = raw is num
+          ? (raw.isFinite ? raw.toInt() : null)
+          : raw is String ? int.tryParse(raw) : null;
+      if (time != null && time.abs() <= 8640000000000000) result.add(time);
+    }
+    return result;
+  }
+
   Future<List<QuickLogEntry>?> entries({String? owner}) async {
     if (!await _ensureFor(owner)) return null;
     final raw = _entries;

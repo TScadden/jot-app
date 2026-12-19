@@ -419,9 +419,9 @@ extension _HomeLayout on _HomeScreenState {
             index: 2,
             child: WeeklySnapshotCard(
               loadData: (metric) => _healthRepo.loadSnapshot(metric),
-              // WSNAP: store-first paint (no HC wait on cold open).
+              // Store-first paint, with an explicit owner for History logs.
               localData: (metric) =>
-                  _healthRepo.peekLocalSnapshot(metric),
+                  _healthRepo.peekLocalSnapshot(metric, owner: widget.email),
             ),
           ),
           // Clearance so the last content never hides behind the

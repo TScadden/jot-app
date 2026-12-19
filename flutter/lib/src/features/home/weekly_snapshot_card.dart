@@ -253,7 +253,8 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
       if (background) return;
       final painted = _loaded;
       setState(() {
-        if (painted == null || painted.isEmpty) {
+        if (metric != SnapshotMetric.logs &&
+            (painted == null || painted.isEmpty)) {
           _loaded = emptyMetricData(metric);
         }
         _loadInFlight = false;
@@ -343,8 +344,13 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     // load landed yet it must not paint as data while the first load
     // is in flight (founder, Dec 18 2026: "it said 0 logs, then my
     // logs loaded"). Show the loading state instead.
-    final showContent =
+    final logsUnavailable = _selected == SnapshotMetric.logs &&
+        widget.loadData != null &&
+        _loaded == null &&
+        (!_loadInFlight || _loadTimedOut);
+    final showContent = !logsUnavailable &&
         !data.isEmpty && (_loaded != null || !_loadInFlight || _loadTimedOut);
+    final lastSyncedAt = data.lastSyncedAt;
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 6.0),
       // Home finish (Dec 3, 2026): the SAME shared NotelGlass
@@ -371,6 +377,12 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
             const SizedBox(height: 8),
             if (showContent) ...[
               _headline(data),
+              if (lastSyncedAt != null)
+                Text(
+                  'Last synced ${MaterialLocalizations.of(context).formatShortDate(lastSyncedAt)}'
+                  ' · ${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(lastSyncedAt))}',
+                  style: TextStyle(color: NotelColors.textSecondary),
+                ),
               const SizedBox(height: 16),
               _tooltip(data),
               // Round 14 — keyed by metric + load generation so the
@@ -386,6 +398,12 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
               Align(alignment: Alignment.centerRight, child: _refreshButton()),
               if (_loadInFlight && !_loadTimedOut)
                 _loadingState()
+              else if (logsUnavailable)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 24),
+                  child: Text('Could not load your week. Tap refresh to try again.',
+                      textAlign: TextAlign.center),
+                )
               else
                 _emptyState(data),
             ],

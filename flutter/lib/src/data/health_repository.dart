@@ -14,6 +14,7 @@ import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot.dart';
 
@@ -442,11 +443,19 @@ class HealthRepository {
   /// layer attempts (the union fails closed per metric). Logs/
   /// habits/manual-BP and the Morning Score (Daily Ranking
   /// entries) come from the backend when a session token exists.
-  /// Never throws.
+  /// Logs reports a failed pull to the card so it can keep its saved week.
   Future<WeeklySnapshotMetricData> loadSnapshot(SnapshotMetric metric) async {
     final window = sevenDayWindow();
     final dateStrs = [for (final w in window) w.dateStr];
     final labels = [for (final w in window) w.dayLabel];
+    // Logs is server data and never depends on Health Connect.
+    if (metric == SnapshotMetric.logs) {
+      final pull = await backend.fetchSyncPull();
+      final entries = pull?['entries'];
+      if (entries is! List) throw StateError('Logs sync unavailable');
+      return buildLogsMetric(
+          dateStrs, labels, OfflineSyncSnapshot.logTimestamps(entries));
+    }
     final snapshot = await hc.probeAvailability();
     final missing = _missingForGates(snapshot);
     // The HC attempt verdict for THIS metric's load (BP decides
@@ -510,9 +519,7 @@ class HealthRepository {
               await _snapshotUnion(HistoryMetric.calories, dateStrs);
           return buildCaloriesMetric(dateStrs, labels, union.calories);
         case SnapshotMetric.logs:
-          final entries =
-              await _loggedIn() ? await backend.fetchLogEntries() : <int>[];
-          return buildLogsMetric(dateStrs, labels, entries);
+          throw StateError('Logs is handled before Health Connect');
         case SnapshotMetric.habitCompletion:
           final habits =
               await _loggedIn() ? await backend.fetchHabits() : <HabitDto>[];
@@ -645,7 +652,19 @@ class HealthRepository {
   /// metric is backend-sourced, the store is not warmed yet, or the
   /// store holds no value for this metric on any of the 7 days (so
   /// nothing here ever paints a fabricated week).
-  WeeklySnapshotMetricData? peekLocalSnapshot(SnapshotMetric metric) {
+  WeeklySnapshotMetricData? peekLocalSnapshot(SnapshotMetric metric,
+      {String? owner}) {
+    if (metric == SnapshotMetric.logs) {
+      final local = OfflineSyncSnapshot.instance.peekLogWeek(owner);
+      if (local == null) return null;
+      final window = sevenDayWindow();
+      return buildLogsMetric(
+        [for (final day in window) day.dateStr],
+        [for (final day in window) day.dayLabel],
+        local.timestamps,
+        lastSyncedAt: local.syncedAt,
+      );
+    }
     final hm = _historyMetricFor(metric);
     if (hm == null) return null;
     final store = historyQueries.store;

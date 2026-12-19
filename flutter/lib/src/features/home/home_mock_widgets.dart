@@ -628,7 +628,7 @@ String homeBatteryDetail(BatteryStackState? s) {
     BatteryStackMode.active when s.isOver => 'Over budget',
     BatteryStackMode.active => '${s.remainingPercent!.round()}% battery',
     BatteryStackMode.learning =>
-      'Learning · Day ${(s.validDays ?? 0) + 1}',
+      s.historyStatus ?? 'Learning · Day ${(s.validDays ?? 0) + 1}',
     BatteryStackMode.preStart => 'Starts with your day',
     BatteryStackMode.noData => 'No data yet',
   };

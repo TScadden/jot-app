@@ -13,6 +13,9 @@ import 'package:tabs_lab/src/data/energy_battery.dart'
         BatteryHrSample,
         EnergyBatteryConfig,
         aggregateBatteryEu,
+        batteryCalendarDate,
+        batteryDateKey,
+        batteryFreshWindowStart,
         isBatteryCalibrationDayEligible,
         isBatteryCalibrationValid,
         isDateInBatteryTrailingWindow;
@@ -1983,9 +1986,22 @@ class HealthHistorySync {
                 d.compareTo(windowStartStr) >= 0 &&
                 d.compareTo(todayStr) <= 0)
             .toSet();
+        final freshFloor = batteryFreshWindowStart(todayStr);
+        final prioritizeBattery = _batteryStore != null &&
+            historyOwner != null &&
+            _batteryStore.recentHistoryCompleteFor(todayStr) != true;
+        final remaining = dueInWindow.where((d) => d != todayStr).toList()
+          ..sort((a, b) {
+            if (prioritizeBattery) {
+              final aRecent = a.compareTo(freshFloor) >= 0;
+              final bRecent = b.compareTo(freshFloor) >= 0;
+              if (aRecent != bRecent) return aRecent ? -1 : 1;
+            }
+            return a.compareTo(b);
+          });
         final walkDates = <String>[
           if (dueInWindow.contains(todayStr)) todayStr,
-          ...dueInWindow.where((d) => d != todayStr).toList()..sort(),
+          ...remaining,
         ];
         final passStartedAt = _now();
         for (final dateStr in walkDates) {
@@ -2344,6 +2360,33 @@ class HealthHistorySync {
           historyStamp: stamp,
           admission: batteryAdmission,
         );
+        if (historyOwner != null && _store.stampIsCurrent(stamp)) {
+          final batteryStamp = await _batteryStore.admitCapture(
+            owner: historyOwner,
+            admission: batteryAdmission,
+          );
+          if (batteryStamp != null && _store.stampIsCurrent(stamp)) {
+            final marks = canMarkCoverage() && coverageOwner == historyOwner
+                ? _coverage.marks
+                : const <String, Map<String, int>>{};
+            final freshFloor = batteryCalendarDate(
+                batteryFreshWindowStart(todayStr));
+            final today = batteryCalendarDate(todayStr);
+            var complete = true;
+            for (var day = freshFloor;
+                day.isBefore(today);
+                day = day.add(const Duration(days: 1))) {
+              final date = batteryDateKey(day);
+              if (!spikeSummaryDurableDates.contains(date) &&
+                  marks[date]?['spikeSummary'] == null) {
+                complete = false;
+                break;
+              }
+            }
+            _batteryStore.noteRecentHistoryCheck(
+                stamp: batteryStamp, date: todayStr, complete: complete);
+          }
+        }
         for (final walked in batteryWalkDays) {
           if (walked.dateStr != todayStr) continue;
           await _updateBatteryForDay(

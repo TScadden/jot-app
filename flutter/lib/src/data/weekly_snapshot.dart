@@ -119,6 +119,7 @@ class WeeklySnapshotMetricData {
   final String averageOrTotalText;
   final bool isAvailable;
   final String? emptyMessage;
+  final DateTime? lastSyncedAt;
 
   const WeeklySnapshotMetricData({
     required this.metric,
@@ -126,6 +127,7 @@ class WeeklySnapshotMetricData {
     required this.averageOrTotalText,
     this.isAvailable = true,
     this.emptyMessage,
+    this.lastSyncedAt,
   });
 
   bool get isEmpty =>

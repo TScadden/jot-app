@@ -797,7 +797,7 @@ class TabsBackend {
       // Offline-streak package: keep the answered pull on disk so
       // History and the Daily Summary still have real data with no
       // connection. Signed-in sessions only; never awaited.
-      _saveOfflineSnapshot(body);
+      _saveOfflineSnapshot(body, key.generation);
       // A pull in flight across a sign-out (or account switch)
       // must not record the previous account's age: the generation
       // captured above no longer matches, so the record no-ops.
@@ -2508,18 +2508,13 @@ class TabsBackend {
 
   /// Log-entry timestamps (epoch ms) from `/api/sync/pull` `entries`.
   Future<List<int>> fetchLogEntries() async {
-    // Shared TTL pull cache; see fetchStreak.
+    // Shared TTL pull cache; see fetchStreak. Both the Today count and
+    // the Weekly chart use the same timestamp inclusion rules.
     final body = await fetchSyncPull();
     final entries = body?['entries'];
-    if (entries is! List) return const [];
-    final out = <int>[];
-    for (final e in entries) {
-      if (e is Map<String, dynamic>) {
-        final t = _asInt(e['timestamp']);
-        if (t != null) out.add(t);
-      }
-    }
-    return out;
+    return entries is List
+        ? OfflineSyncSnapshot.logTimestamps(entries)
+        : const [];
   }
 
   /// Habits from `GET /api/habits` → `{"habits": [...]}`.
@@ -2677,14 +2672,18 @@ class TabsBackend {
 
   /// Offline-streak package: writes the answered pull's offline
   /// fields to [OfflineSyncSnapshot]. Fire-and-forget; never throws.
-  void _saveOfflineSnapshot(Map<String, dynamic> body) {
+  void _saveOfflineSnapshot(Map<String, dynamic> body, int generation) {
     if (!persistOfflineSnapshot || !OfflineSyncSnapshot.instance.isEnabled) {
       return;
     }
     unawaited(() async {
       try {
-        await OfflineSyncSnapshot.instance
-            .savePull(body, owner: await readEmail());
+        await _sessionStore.withCredentials((current) async {
+          if (current != generation) return;
+          final owner = await readEmail();
+          if (owner == null) return;
+          await OfflineSyncSnapshot.instance.savePull(body, owner: owner);
+        });
       } catch (_) {}
     }());
   }

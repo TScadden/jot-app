@@ -35,13 +35,15 @@ class BatteryStackState {
     required this.mode,
     this.remainingPercent,
     this.validDays,
+    this.historyStatus,
   });
 
   const BatteryStackState.active({required double remainingPercent})
     : this._(mode: BatteryStackMode.active, remainingPercent: remainingPercent);
 
-  const BatteryStackState.learning({required int validDays})
-    : this._(mode: BatteryStackMode.learning, validDays: validDays);
+  const BatteryStackState.learning({required int validDays, String? historyStatus})
+    : this._(mode: BatteryStackMode.learning, validDays: validDays,
+        historyStatus: historyStatus);
 
   const BatteryStackState.preStart() : this._(mode: BatteryStackMode.preStart);
 
@@ -50,6 +52,7 @@ class BatteryStackState {
   final BatteryStackMode mode;
   final double? remainingPercent;
   final int? validDays;
+  final String? historyStatus;
 
   bool get isOver =>
       mode == BatteryStackMode.active &&
@@ -111,15 +114,30 @@ BatteryResolvedToday resolveTodayBattery({
 
   if (calibration == null) {
     final clampedValidDays = validDays.clamp(0, CALIBRATION_VALID_DAYS - 1);
+    final historyComplete = store.recentHistoryCompleteFor(today);
+    final historyStatus = clampedValidDays != 0
+        ? null
+        : switch (historyComplete) {
+            null => 'Rebuilding',
+            false => 'Recent data incomplete',
+            true => null,
+          };
     return BatteryResolvedToday(
-      stackState: BatteryStackState.learning(validDays: clampedValidDays),
+      stackState: BatteryStackState.learning(
+          validDays: clampedValidDays, historyStatus: historyStatus),
       breakdownData: BatteryBreakdownData(
         mode: BatteryStackMode.learning,
         zoneMinutesRest: zoneRest,
         zoneMinutesSteady: zoneSteady,
         zoneMinutesHigh: zoneHigh,
         zoneMinutesPeak: zonePeak,
-        sentence: 'We are learning your personal pattern.',
+        sentence: clampedValidDays != 0
+            ? 'We are learning your personal pattern.'
+            : switch (historyComplete) {
+                null => 'Checking recent Health Connect data for qualifying days.',
+                false => 'Some recent Health Connect days could not be checked yet.',
+                true => 'No recent days met the Battery learning requirements.',
+              },
       ),
     );
   }
@@ -291,7 +309,8 @@ class EnergyBatteryStack extends StatelessWidget {
       BatteryStackMode.learning => FittedBox(
         fit: BoxFit.scaleDown,
         child: Text(
-          'Day ${(state.validDays ?? 0) + 1} of $CALIBRATION_VALID_DAYS',
+          state.historyStatus ??
+              'Day ${(state.validDays ?? 0) + 1} of $CALIBRATION_VALID_DAYS',
           maxLines: 1,
           style: TextStyle(
             fontSize: 9.5,

@@ -646,8 +646,9 @@ WeeklySnapshotMetricData buildCaloriesMetric(
 WeeklySnapshotMetricData buildLogsMetric(
   List<String> dateStrs,
   List<String> dayLabels,
-  List<int> entryTimestampsMs,
-) {
+  List<int> entryTimestampsMs, {
+  DateTime? lastSyncedAt,
+}) {
   final counts = <String, int>{};
   for (final t in entryTimestampsMs) {
     final key = _dateStr(DateTime.fromMillisecondsSinceEpoch(t));
@@ -666,6 +667,7 @@ WeeklySnapshotMetricData buildLogsMetric(
     metric: SnapshotMetric.logs,
     points: points,
     averageOrTotalText: '7-Day Total: $total logs',
+    lastSyncedAt: lastSyncedAt,
   );
 }
 
