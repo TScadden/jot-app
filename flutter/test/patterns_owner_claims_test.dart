@@ -47,7 +47,9 @@ void main() {
     final expiry = _callbackBody(backend, '_definitiveFailure');
     final session = _source('lib/src/data/session_store.dart');
     expect(expiry, matches(r'await _sessionStore\.clearIfRejected\(generation, refreshToken\)[\s\S]*callback\(\);'));
-    expect(session, matches(r'Future<bool> clear\([^)]*\)\s*=>\s*PatternsCacheSession\.end\('));
+    // clear() may forget account-bound display state around the wipe
+    // (main's sleep prior + Labs verdict), but the wipe is the result.
+    expect(session, matches(r'Future<bool> clear\([^)]*\)(?:\s*=>|\s*async\s*\{[^}]*?return\s+await)\s*PatternsCacheSession\.end\('));
     expect(session, matches(r'clearIfRejected[\s\S]*PatternsCacheSession\.end\([\s\S]*isRejectedPair:.*readRefreshToken\(\) == refreshToken'));
     for (final store in _stores) {
       expect(cacheSession, contains('$store.instance.deleteForSession,'));
