@@ -72,11 +72,11 @@ dependencies:
   # Android — the Apple button never builds there.
   sign_in_with_apple: ^8.2.0
   # Round 30 — local notification scheduling (native parity for the
-  # Settings reminder toggles). Pinned to the last shipped Android SDK 36-compatible baseline.
+  # Settings reminder toggles). Pinned to the 19.x API line.
   # flutter_timezone supplies the device's IANA zone so daily
   # schedules land on local wall-clock times; timezone is the data
   # library flutter_local_notifications builds TZDateTime from.
-  flutter_local_notifications: 20.1.0
+  flutter_local_notifications: ^23.2.0
   # Daily Score background scoring (founder amendment #2, Oct 20,
   # 2026): periodic WorkManager task running the snapshot + gated
   # scoring pipeline with the app closed. Platform-deferred
@@ -111,7 +111,7 @@ dependencies:
   wear_bridge:
     path: plugins/wear_bridge
   flutter_timezone: ^5.1.1
-  timezone: 0.10.1
+  timezone: ^0.11.2
   flutter_secure_storage: ^11.2.0
   # Round 50 — home-screen widget bridge (Android AppWidget data
   # sync; the widget itself is native RemoteViews under android/).
@@ -301,6 +301,7 @@ flutter:
     - assets/images/onboarding_avatar_woman1.png
     - assets/images/onboarding_avatar_woman2.png
     - assets/images/ic_health_connect.png
+    - assets/health_providers/
     - assets/images/bandit_avatar.png
     - assets/images/bandit_avatar_blink.png
     - assets/images/bandit_full.png

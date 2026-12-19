@@ -10,6 +10,7 @@ import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/onboarding_store.dart';
 import 'package:tabs_lab/src/data/onboarding_sync_outbox.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/features/onboarding/conditions_screen.dart';
 import 'package:tabs_lab/src/features/onboarding/consent_screen.dart';
 import 'package:tabs_lab/src/features/onboarding/gems_onboarding_screen.dart';
@@ -18,6 +19,8 @@ import 'package:tabs_lab/src/features/onboarding/onboarding_connections_screen.d
 import 'package:tabs_lab/src/features/onboarding/profile_setup_screen.dart';
 import 'package:tabs_lab/src/features/onboarding/setup_loading_screen.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
+import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
+import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// The flow3 onboarding steps (founder, Nov 19, 2026):
 /// consent → profileSetup → conditions → connections → gems →
@@ -41,6 +44,10 @@ enum OnboardingStep {
   gems,
   membership,
   setupLoading,
+  // Append only: indices 0–6 are persisted in existing installs.
+  trackingProfile,
+  healthConnections,
+  notifications,
 }
 
 /// Flow3 onboarding shell. Owns the step sequence, the flag writes
@@ -61,6 +68,7 @@ class OnboardingFlow extends StatefulWidget {
   final OnboardingSyncOutbox? onboardingSyncOutbox;
   final HealthConnectService? healthConnectService;
   final ReminderNotificationService? notificationService;
+  final SessionStore? sessionStore;
 
   /// The app-owned billing service (single instance), forwarded
   /// to the membership step — consumed there, never constructed
@@ -110,6 +118,7 @@ class OnboardingFlow extends StatefulWidget {
     this.onboardingSyncOutbox,
     this.healthConnectService,
     this.notificationService,
+    this.sessionStore,
     this.billingService,
     this.revenueCatService,
     this.emailVerified = true,
@@ -127,6 +136,8 @@ class OnboardingFlow extends StatefulWidget {
 class _OnboardingFlowState extends State<OnboardingFlow> {
   late final OnboardingStore _store;
   late OnboardingStep _step;
+  bool _finishing = false;
+  bool _finishError = false;
 
   @override
   void initState() {
@@ -175,6 +186,9 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
         OnboardingStep.gems => AnalyticsOnboardingStep.gems,
         OnboardingStep.membership => AnalyticsOnboardingStep.membership,
         OnboardingStep.setupLoading => AnalyticsOnboardingStep.setupLoading,
+        OnboardingStep.trackingProfile => AnalyticsOnboardingStep.profileSetup,
+        OnboardingStep.healthConnections => AnalyticsOnboardingStep.connections,
+        OnboardingStep.notifications => AnalyticsOnboardingStep.setupLoading,
       };
 
   /// Gems boundary: post-account the flow advances to membership
@@ -223,6 +237,9 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
         OnboardingStep.gems => OnboardingStep.connections,
         OnboardingStep.membership => OnboardingStep.gems,
         OnboardingStep.setupLoading => OnboardingStep.membership,
+        OnboardingStep.trackingProfile => null,
+        OnboardingStep.healthConnections => OnboardingStep.trackingProfile,
+        OnboardingStep.notifications => OnboardingStep.healthConnections,
       };
 
   void _stepBack() {
@@ -257,6 +274,113 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
     widget.onComplete();
   }
 
+  /// Complete without a second welcome screen or sending profile text
+  /// through an AI model. Stage the profile before advancing so a network
+  /// failure can be retried by the existing, account-bound outbox.
+  Future<void> _finishNewOnboarding({required bool allowNotifications}) async {
+    if (_finishing) return;
+    setState(() {
+      _finishing = true;
+      _finishError = false;
+    });
+    if (allowNotifications) {
+      try {
+        await (widget.notificationService ?? LocalReminderNotificationService())
+            .requestNotificationsPermission();
+      } catch (_) {
+        // OS denial or channel failure is non-blocking; Settings can retry.
+      }
+    }
+    if (!mounted) return;
+    final backend = widget.backend ?? TabsBackend();
+    final outbox =
+        widget.onboardingSyncOutbox ?? OnboardingSyncOutbox.instance;
+    try {
+      final context = await _store.getUserContext();
+      final staged = await outbox.stageProfile(backend, {
+        if (context.trim().isNotEmpty) 'userContext': context,
+        'onboardingComplete': true,
+      });
+      if (!staged) throw StateError('Onboarding sync could not be queued');
+      if (!mounted) return;
+      await _store.setFlow3NotifPromptShown(true);
+      await _store.setOnboardingComplete(true);
+      await _store.clearStepMarker();
+      if (!mounted) return;
+      unawaited(outbox.flush(backend));
+      widget.onComplete();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _finishing = false;
+        _finishError = true;
+      });
+    }
+  }
+
+  Widget _notificationStep() {
+    return Scaffold(
+      backgroundColor: NotelColors.palette.background,
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              OnboardingHeader(
+                onBack: () {
+                  if (!_finishing) _stepBack();
+                },
+                trailingLabel: 'OPTIONAL',
+              ),
+              const SizedBox(height: 12),
+              const OnboardingProgressBar(currentSegment: 5),
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.only(top: 36, bottom: 12),
+                  children: [
+                    Text('Want reminders?',
+                        style: TextStyle(
+                            fontSize: 29,
+                            fontWeight: FontWeight.w800,
+                            color: NotelColors.textPrimary)),
+                    const SizedBox(height: 10),
+                    Text(
+                      'Tabs can notify you about check-ins and habits you '
+                      'choose to set up. You can change this in Settings.',
+                      style: TextStyle(color: NotelColors.textSecondary),
+                    ),
+                    const SizedBox(height: 20),
+                    const ListTile(
+                      title: Text('Evening check-in'),
+                      subtitle: Text('A reminder to log how your day went.'),
+                    ),
+                    const ListTile(
+                      title: Text('Habit reminders'),
+                      subtitle: Text('Only for reminders you turn on.'),
+                    ),
+                    if (_finishError)
+                      const Text('Could not finish setup. Please try again.'),
+                  ],
+                ),
+              ),
+              FilledButton(
+                onPressed: _finishing ? null : () => unawaited(
+                    _finishNewOnboarding(allowNotifications: true)),
+                child: const Text('Allow notifications'),
+              ),
+              TextButton(
+                onPressed: _finishing ? null : () => unawaited(
+                    _finishNewOnboarding(allowNotifications: false)),
+                child: const Text('Skip for now'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final bool interceptBack = _backTargetFor(_step) != null;
@@ -264,7 +388,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
       canPop: !interceptBack,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        _stepBack();
+        if (!_finishing) _stepBack();
       },
       child: AnimatedSwitcher(
         // Wave D (D1, SCORECARD-11 §4 item 1): fade/slide step
@@ -335,6 +459,22 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
             emailVerified: widget.emailVerified,
             onVerifyEmail: widget.onVerifyEmail,
           ),
+        OnboardingStep.trackingProfile => ProfileSetupScreen(
+            onBack: _stepBack,
+            onNavigateNext: () => _go(OnboardingStep.healthConnections),
+            onboardingStore: _store,
+            backend: widget.backend,
+            deferServerSync: true,
+            flexibleTrackingProfile: true,
+          ),
+        OnboardingStep.healthConnections => OnboardingConnectionsScreen(
+            onBack: _stepBack,
+            onNavigateNext: () => _go(OnboardingStep.notifications),
+            healthConnectService: widget.healthConnectService,
+            universalPicker: true,
+            sessionStore: widget.sessionStore,
+          ),
+        OnboardingStep.notifications => _notificationStep(),
         OnboardingStep.setupLoading => SetupLoadingScreen(
             onNavigateMain: () => unawaited(_onSetupComplete()),
             onboardingStore: _store,

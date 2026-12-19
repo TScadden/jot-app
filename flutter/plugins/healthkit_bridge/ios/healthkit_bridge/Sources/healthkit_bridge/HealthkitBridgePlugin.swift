@@ -311,6 +311,9 @@ public class HealthkitBridgePlugin: NSObject, FlutterPlugin {
     #if canImport(HealthKit)
     case "probeReadAccess":
       probeReadAccess(result: result)
+    case "readRecentTrackerEvidence":
+      let arguments = call.arguments as? [String: Any]
+      readRecentTrackerEvidence(source: arguments?["source"] as? String, result: result)
     case "requestPermissions":
       requestPermissions(result: result)
     case "startBackgroundDelivery":
@@ -697,6 +700,57 @@ public class HealthkitBridgePlugin: NSObject, FlutterPlugin {
   /// error class only). HealthKit never throws for a read denial
   /// (denied types read as no data), so this probe can never
   /// fabricate a grant verdict.
+  // Read only the sources of visible samples, without retrieving measurements.
+  // HealthKit intentionally makes read denial indistinguishable from absence.
+  private func readRecentTrackerEvidence(source: String?, result: @escaping FlutterResult) {
+    guard HKHealthStore.isHealthDataAvailable() else {
+      result("unverified")
+      return
+    }
+    let bundleId: String?
+    switch source {
+    case "phone": bundleId = nil
+    case "oura": bundleId = "com.ouraring.oura"
+    case "googleHealth": bundleId = "com.fitbit.FitbitMobile"
+    case "garmin": bundleId = "com.garmin.connect.mobile"
+    default:
+      result("unverified")
+      return
+    }
+    let end = Date()
+    let start = end.addingTimeInterval(-7 * 86_400)
+    let predicate = HKQuery.predicateForSamples(withStart: start, end: end)
+    let ids: [HKQuantityTypeIdentifier] = [
+      .stepCount, .heartRate, .restingHeartRate, .activeEnergyBurned,
+      .heartRateVariabilitySDNN
+    ]
+    var types: [HKSampleType] = ids.compactMap {
+      HKQuantityType.quantityType(forIdentifier: $0)
+    }.map { $0 as HKSampleType }
+    if let sleep = HKCategoryType.categoryType(forIdentifier: .sleepAnalysis) {
+      types.append(sleep)
+    }
+    let group = DispatchGroup()
+    var detected = false
+    var failed = false
+    for type in types {
+      group.enter()
+      let query = HKSourceQuery(sampleType: type, samplePredicate: predicate) { _, sources, error in
+        DispatchQueue.main.async {
+          if error != nil { failed = true }
+          if sources?.contains(where: { bundleId == nil || $0.bundleIdentifier == bundleId }) == true {
+            detected = true
+          }
+          group.leave()
+        }
+      }
+      store.execute(query)
+    }
+    group.notify(queue: .main) {
+      result(detected ? "detected" : failed ? "unverified" : "noData")
+    }
+  }
+
   private func probeReadAccess(result: @escaping FlutterResult) {
     guard let steps = HKQuantityType.quantityType(forIdentifier: .stepCount) else {
       fail(result, code: "PROBE_READ_FAILED", message: "Probe read failed.", error: nil)

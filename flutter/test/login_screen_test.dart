@@ -354,4 +354,63 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(api.registerCalls, 1);
   });
+
+  testWidgets('explicit Terms gate sends no registration before acceptance',
+      (tester) async {
+    final api = _GatedAuthApi();
+    AuthSuccess? registration;
+    await tester.pumpWidget(MaterialApp(
+      home: LoginScreen(
+        registrationTermsGate: true,
+        authApi: api,
+        sessionStore: FakeSessionStore(),
+        onRegisterSuccess: (result) => registration = result,
+      ),
+    ));
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'new@tabs.app');
+    await tester.enterText(fields.at(1), 'long-test-password');
+    await tester.tap(find.text('I confirm I am 13 or older.'));
+    await tester.pumpAndSettle();
+
+    final signUp = find.widgetWithText(ElevatedButton, 'Sign Up');
+    await tester.ensureVisible(signUp);
+    await tester.tap(signUp);
+    await tester.pumpAndSettle();
+    expect(find.text('Terms and privacy'), findsOneWidget);
+    expect(api.registerCalls, 0);
+    final continueButton =
+        find.byKey(const ValueKey('registration_terms_continue'));
+    await tester.ensureVisible(continueButton);
+    expect(tester.widget<FilledButton>(continueButton).onPressed, isNull);
+
+    await tester.ensureVisible(find.text('Decline'));
+    await tester.tap(find.text('Decline'));
+    await tester.pumpAndSettle();
+    expect(api.registerCalls, 0);
+    expect(registration, isNull);
+
+    await tester.ensureVisible(signUp);
+    await tester.tap(signUp);
+    await tester.pumpAndSettle();
+    final checkbox =
+        find.byKey(const ValueKey('registration_terms_accept_checkbox'));
+    await tester.ensureVisible(checkbox);
+    await tester.tap(checkbox);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(continueButton);
+    await tester.tap(continueButton);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(api.registerCalls, 1);
+
+    api.registerGate.complete(const LoginSuccess(
+      token: 'test-token',
+      refreshToken: 'test-refresh',
+      email: 'new@tabs.app',
+      emailVerified: false,
+    ));
+    await tester.pumpAndSettle();
+    expect(registration?.emailVerified, false);
+  });
+
 }

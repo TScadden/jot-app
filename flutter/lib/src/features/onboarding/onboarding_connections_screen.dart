@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/session_store.dart';
+import 'package:tabs_lab/src/features/connections/tracker_setup_button.dart';
 import 'package:tabs_lab/src/features/connections/health_connect_disclosure.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -39,6 +41,8 @@ class OnboardingConnectionsScreen extends StatefulWidget {
   /// probeIosAvailabilityGrantOnly / requestPermissionsGrantOnly).
   /// Post-account (default) behavior is unchanged.
   final bool preAccount;
+  final bool universalPicker;
+  final SessionStore? sessionStore;
 
   const OnboardingConnectionsScreen({
     super.key,
@@ -46,6 +50,8 @@ class OnboardingConnectionsScreen extends StatefulWidget {
     required this.onNavigateNext,
     this.healthConnectService,
     this.preAccount = false,
+    this.universalPicker = false,
+    this.sessionStore,
   });
 
   @override
@@ -338,8 +344,79 @@ class _OnboardingConnectionsScreenState
     if (skip == true && mounted) widget.onNavigateNext();
   }
 
+  Future<HealthPickerEvidence> _verifyTracker(HealthPickerSource source) async {
+    final session = widget.sessionStore;
+    if (widget.preAccount || session == null || !_connected) {
+      return HealthPickerEvidence.unverified;
+    }
+    try {
+      final stamp = await session.withCredentials((generation) async {
+        final owner = await session.readUserId() ?? await session.readEmail();
+        final token = await session.readToken();
+        if (generation == null || owner?.trim().isNotEmpty != true ||
+            token?.trim().isNotEmpty != true) {
+          return null;
+        }
+        return (generation: generation, owner: owner);
+      });
+      if (!mounted || !_connected || stamp == null) {
+        return HealthPickerEvidence.unverified;
+      }
+      final evidence = await _service.readRecentTrackerEvidence(source.name);
+      final current = await session.withCredentials((generation) async {
+        final owner = await session.readUserId() ?? await session.readEmail();
+        return generation == stamp.generation && owner == stamp.owner;
+      });
+      if (!mounted || !_connected || !current) {
+        return HealthPickerEvidence.unverified;
+      }
+      return switch (evidence) {
+        RecentTrackerEvidence.detected => HealthPickerEvidence.detected,
+        RecentTrackerEvidence.noData => HealthPickerEvidence.noData,
+        RecentTrackerEvidence.unverified => HealthPickerEvidence.unverified,
+      };
+    } catch (_) {
+      return HealthPickerEvidence.unverified;
+    }
+  }
+
+  Widget _universalPicker() => Scaffold(
+        backgroundColor: NotelColors.palette.background,
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                OnboardingHeader(onBack: widget.onBack, trailingLabel: 'OPTIONAL'),
+                const SizedBox(height: 12),
+                const OnboardingProgressBar(currentSegment: 4),
+                if (_error != null)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(_error!, style: TextStyle(color: NotelColors.textSecondary)),
+                  ),
+                Expanded(
+                  child: UniversalHealthPicker(
+                    isIOS: _service.isIOS,
+                    canRequest: !_connected && !_requesting,
+                    isConnected: _connected,
+                    unavailable: _iosUnavailable ||
+                        _status == HealthConnectStatus.unavailable,
+                    onContinue: _onConnectTap,
+                    onSkip: widget.onNavigateNext,
+                    verifySource: _verifyTracker,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
+    if (widget.universalPicker) return _universalPicker();
     return Scaffold(
       backgroundColor: NotelColors.palette.background,
       body: SafeArea(
