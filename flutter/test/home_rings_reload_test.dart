@@ -238,6 +238,28 @@ void main() {
     },
   );
 
+  testWidgets('disposing Home cancels exact health deadlines', (tester) async {
+    final pending = Completer<int?>();
+    await tester.pumpWidget(MaterialApp(
+      theme: notelDarkTheme(),
+      home: Scaffold(
+        body: HomeVitalsRings(
+          metrics: const [SnapshotMetric.calories, SnapshotMetric.restingHeartRate],
+          vitals: null,
+          readTodayHealth: (_, _) => pending.future,
+          onMetricChanged: (_, _) {},
+        ),
+      ),
+    ));
+    // No fake time advance: a native read can stay pending when leaving Home.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    // Late provider completion cannot repaint the disposed screen.
+    pending.complete(120);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
   test('Blood Pressure is not offered for a ring (founder, Dec 18 2026)',
       () {
     expect(kHomeRingChoices, isNot(contains(SnapshotMetric.bloodPressure)));

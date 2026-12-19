@@ -59,6 +59,9 @@ class _FakeHc extends HealthConnectService {
   Future<int?> readActiveCalories(String dateStr) async => 159;
 
   @override
+  bool get supportsExactHomeHealth => true;
+
+  @override
   Future<int?> readHomeHealthValue(String dateStr, {required bool totalCalories}) async =>
       totalCalories ? 275 : 58;
 

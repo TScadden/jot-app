@@ -1,10 +1,11 @@
 import 'dart:async';
 import 'dart:convert' show utf8;
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, debugPrint, defaultTargetPlatform;
+    show TargetPlatform, debugPrint, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
@@ -223,6 +224,11 @@ class HealthConnectService {
   /// construction. Tests inject the constructor's `isIOSOverride`
   /// to drive the iOS paths on a non-iOS host.
   bool get isIOS => _isIOS;
+
+  /// The exact Home record methods exist only on the native Android bridge.
+  /// Flutter's target platform can be themed or simulated; it doesn't
+  /// guarantee that the Android channel is present on this host.
+  bool get supportsExactHomeHealth => !_isIOS && !kIsWeb && Platform.isAndroid;
 
   /// Only the app lifecycle owner installs a callback. Ordinary service
   /// instances share this channel and must leave its handler alone.
@@ -1374,13 +1380,12 @@ class HealthConnectService {
   /// Exact Android reads for the Home rings. A null means a clean
   /// read with no record, or verified access denial; transient failures
   /// stay distinct so Home can keep a reading it already displayed.
+  /// The request owner bounds this call and cancels its deadline on disposal.
   Future<int?> readHomeHealthValue(String dateStr,
       {required bool totalCalories}) async {
     final method = totalCalories ? 'readTotalCalories' : 'readRestingHeartRate';
     try {
-      return await _channel
-          .invokeMethod<int>(method, {'dateStr': dateStr})
-          .timeout(readTimeout);
+      return await _channel.invokeMethod<int>(method, {'dateStr': dateStr});
     } on PlatformException catch (e) {
       if (_detailsOf(e) == 'SecurityException') return null;
       rethrow;

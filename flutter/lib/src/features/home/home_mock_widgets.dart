@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_repository.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot.dart';
 import 'package:tabs_lab/src/features/home/energy_battery_stack.dart';
@@ -221,6 +222,7 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings>
   final Map<SnapshotMetric, ({String date, HomeRingValue value})>
       _exactToday = {};
   final Set<SnapshotMetric> _reloadAfterFlight = {};
+  final _exactReads = <SnapshotMetric, ({Timer deadline, Completer<int?> result})>{};
 
   bool _usesExactHealth(SnapshotMetric m) => widget.readTodayHealth != null &&
       (m == SnapshotMetric.calories || m == SnapshotMetric.restingHeartRate);
@@ -258,6 +260,11 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    for (final request in _exactReads.values) {
+      request.deadline.cancel();
+      if (!request.result.isCompleted) request.result.complete(null);
+    }
+    _exactReads.clear();
     super.dispose();
   }
 
@@ -296,8 +303,20 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings>
 
   Future<void> _loadExactHealth(SnapshotMetric m) async {
     final date = _todayDate;
+    final reader = widget.readTodayHealth;
+    if (reader == null) return;
+    final result = Completer<int?>();
+    final deadline = Timer(HealthConnectService.readTimeout, () {
+      result.completeError(TimeoutException('Home health read expired'));
+    });
+    _exactReads[m] = (deadline: deadline, result: result);
+    unawaited(Future<int?>.sync(() => reader(m, date)).then<void>((value) {
+      if (!result.isCompleted) result.complete(value);
+    }, onError: (Object error, StackTrace stack) {
+      if (!result.isCompleted) result.completeError(error, stack);
+    }));
     try {
-      final value = await widget.readTodayHealth!(m, date);
+      final value = await result.future;
       if (!mounted || date != _todayDate || !widget.metrics.contains(m)) return;
       setState(() {
         if (value == null || value <= 0) {
@@ -309,6 +328,9 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings>
     } catch (_) {
       // A timeout or provider error isn't evidence that the reading vanished.
       // Only display a last-known reading if it still belongs to today.
+    } finally {
+      deadline.cancel();
+      _exactReads.remove(m);
     }
   }
 

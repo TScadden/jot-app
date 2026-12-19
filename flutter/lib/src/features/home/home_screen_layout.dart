@@ -217,12 +217,12 @@ extension _HomeLayout on _HomeScreenState {
             index: 0,
             child: HomeVitalsRings(
               key: ValueKey(widget.email?.trim().toLowerCase()),
-              readTodayHealth: _healthRepo.hc.isIOS
-                  ? null
-                  : (metric, date) => _healthRepo.hc.readHomeHealthValue(
+              readTodayHealth: _healthRepo.hc.supportsExactHomeHealth
+                  ? (metric, date) => _healthRepo.hc.readHomeHealthValue(
                         date,
                         totalCalories: metric == SnapshotMetric.calories,
-                      ),
+                      )
+                  : null,
               metrics: _ringMetrics,
               vitals: _vitals,
               onMetricChanged: _onRingMetricChanged,

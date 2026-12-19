@@ -1,0 +1,54 @@
+name: Verify phone Home health ring fix
+on:
+  push:
+    branches: [rusty/phone-health-ring-fix-100287]
+permissions:
+  contents: read
+jobs:
+  reproduce:
+    if: github.ref == 'refs/heads/rusty/phone-health-ring-fix-100287'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - name: Verify representative former failures and ring regression tests
+        working-directory: flutter
+        run: |
+          flutter pub get
+          flutter test --reporter expanded --concurrency=4 \
+            test/home_screen_test.dart test/home_mock_redesign_test.dart \
+            test/home_data_cache_test.dart test/energy_battery_store_test.dart \
+            test/hc_background_sync_test.dart test/ipad_layout_test.dart \
+            test/nav_bar_style_test.dart test/weekly_snapshot_reopen_performance_test.dart \
+            test/home_rings_reload_test.dart
+
+  full-regression-suite:
+    if: github.ref == 'refs/heads/rusty/phone-health-ring-fix-100287'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - name: Install dependencies
+        working-directory: flutter
+        run: flutter pub get
+      - name: Analyze
+        working-directory: flutter
+        run: flutter analyze
+      - name: Run the same full test gate as the release
+        working-directory: flutter
+        run: |
+          set -u
+          set +e
+          flutter test --machine > test-machine.json 2> test-stderr.log
+          echo $? > test-exit.txt
+          set -e
+          tail -n 30 test-stderr.log
+          TEST_EXIT_CODE="$(cat test-exit.txt)" python3 ../.github/scripts/baseline_gate.py test-machine.json
