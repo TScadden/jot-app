@@ -1,0 +1,31 @@
+name: Capture current Tabs onboarding
+on:
+  push:
+    branches: [rusty/onboarding-screen-capture]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - name: Render actual Flutter screens with fake data
+        working-directory: flutter
+        env:
+          ONBOARDING_CAPTURE_OUT: ${{ github.workspace }}/onboarding-captures
+        run: |
+          flutter pub get
+          flutter test test/onboarding_inventory_capture_test.dart --reporter expanded
+      - name: Archive captured screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tabs-onboarding-captures-100286
+          path: onboarding-captures/*.png
+          if-no-files-found: error
+          retention-days: 7
