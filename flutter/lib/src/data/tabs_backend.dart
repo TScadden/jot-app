@@ -3031,7 +3031,10 @@ class TabsBackend {
           Uri.parse('$_baseUrl/api/sync/entries/$id'),
           headers: {'Authorization': 'Bearer $token'},
         ));
-    final outcome = _classifyHabitWrite(sent.response);
+    // A 404 means the entry is already gone: the delete's goal holds.
+    final outcome = sent.response?.statusCode == 404
+        ? HabitWriteOutcome.success
+        : _classifyHabitWrite(sent.response);
     if (outcome == HabitWriteOutcome.success) {
       _entriesMutationEpoch++;
       LogEntryOutbox.reportDeleted(id);

@@ -1124,16 +1124,13 @@ class _HabitsScreenState extends State<HabitsScreen> {
         return;
       }
       if (reconciled != null) setState(() => _habits = reconciled);
-      // Mirror the accepted habit check-in into History.
-      final mirrored = wasChecked
+      // Mirror the accepted habit check-in into History. The habit
+      // log already landed, so a failed mirror (flaky network) must
+      // not revert the check-in or report the toggle as failed.
+      wasChecked
           ? await _entryMirror.deleteHabitCompletionEntryDetailed(habit.title)
           : await _entryMirror.postHabitCompletionEntryDetailed(habit.title);
       if (!mounted) return;
-      if (mirrored != HabitWriteOutcome.success) {
-        setState(() => _habits = previous);
-        _showError(_toggleFailureMessage(mirrored));
-        return;
-      }
       _backend.invalidateSyncPull();
       // VC 100137: completing today lands today in the habit's
       // completed dates, so the re-projection cancels today's

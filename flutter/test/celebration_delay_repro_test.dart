@@ -106,6 +106,7 @@ MockClient _mockWeather() => MockClient((request) async {
 /// extends to 30 (a milestone, like the founder's).
 class _DelayServer {
   final List<Map<String, dynamic>> serverEntries = [];
+  final Set<String> habitLogDates = {};
   int habitLogCalls = 0;
 
   _DelayServer() {
@@ -158,6 +159,16 @@ class _DelayServer {
     }
     if (request.url.path == '/api/habits/log') {
       habitLogCalls++;
+      // Reflect the check-in in later habit pulls, like the real
+      // server: completion reads the habit's server logs since the
+      // habit reconciliation change (1f23919, Dec 15, 2026).
+      final log = jsonDecode(request.body) as Map<String, dynamic>;
+      final date = log['completed_date'] as String;
+      if (log['is_completed'] == true) {
+        habitLogDates.add(date);
+      } else {
+        habitLogDates.remove(date);
+      }
       return http.Response('{"success":true}', 200);
     }
     if (request.url.path == '/api/habits') {
@@ -168,7 +179,7 @@ class _DelayServer {
               'id': 'h1',
               'title': 'Stretch',
               'target_time': 'Anytime',
-              'logs': <String>[],
+              'logs': habitLogDates.toList(),
             },
           ],
         }),

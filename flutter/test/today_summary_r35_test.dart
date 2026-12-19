@@ -1580,8 +1580,9 @@ void main() {
     // 2026. The habit twin below pins the same no-phantom rule
     // for the surviving toggle kind.)
 
-    test('R41 — habit check-off whose entry post FAILS reports '
-        'false even though the habit-side log landed', () async {
+    test('Dec 19 — habit check-off whose entry post FAILS still '
+        'reports true: the habit-side log landed, so the row must '
+        'not be restored', () async {
       final client = MockClient((request) async {
         if (request.url.path == '/api/habits/log') {
           return http.Response('{"success":true}', 200);
@@ -1604,7 +1605,30 @@ void main() {
         habitId: 'h1',
       );
       final ok = await loader.setHabitCompleted(item, true, now: _now);
-      expect(ok, isFalse);
+      expect(ok, isTrue);
+    });
+
+    test('habit check-off whose LOG write fails still reports false',
+        () async {
+      final client = MockClient((request) async {
+        if (request.url.path == '/api/habits/log') {
+          return http.Response('{"error":"down"}', 500);
+        }
+        if (request.url.path == '/api/sync/pull') {
+          return http.Response(jsonEncode(pullBody()), 200);
+        }
+        return http.Response('{}', 404);
+      });
+      final loader = loaderFor(client);
+      const item = TodayPlanItem(
+        kind: PlanItemKind.habit,
+        id: 'habit_h1',
+        title: 'Stretch',
+        timeDisplay: 'Anytime',
+        isCompleted: false,
+        habitId: 'h1',
+      );
+      expect(await loader.setHabitCompleted(item, true, now: _now), isFalse);
     });
   });
 

@@ -213,7 +213,12 @@ Future<HealthHistoryStore> seedFounderStore({
   store.debugReset();
   await store.mergeRefresh(founderStoreRows(partialSpikes: partialSpikes));
   for (final e in founderScoreMap().entries) {
-    await store.persistScore(e.key, dailyScore: e.value);
+    // Two legs equal to the score (founder's Dec 13, 2026 ruling:
+    // a score needs >= 2 of 3 legs; a leg-less row reads as an
+    // unscored legacy row). Same shape as the Dec 16 fixture pass
+    // (c6d586b): the score stays the legs' mean.
+    await store.persistScore(e.key,
+        dailyScore: e.value, scoreHrv: e.value, scoreRestingHr: e.value);
   }
   return store;
 }
