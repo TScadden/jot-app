@@ -71,5 +71,40 @@ void main() {
     await tester.pumpAndSettle();
     expect(loads, 3);
     expect(find.text('66'), findsOneWidget);
+
+    // Permission revoked: a load that succeeds with nothing for
+    // today clears the ring back to '--' instead of the stale 66.
+    rhr = null;
+    await tester.pumpWidget(rings(TodayVitals(logCountToday: 3)));
+    await tester.pumpAndSettle();
+    expect(loads, 4);
+    expect(find.text('66'), findsNothing);
+  });
+
+  testWidgets('rings Home vitals already cover read no snapshot', (
+    tester,
+  ) async {
+    final loaded = <SnapshotMetric>[];
+    await tester.pumpWidget(MaterialApp(
+      theme: notelDarkTheme(),
+      home: Scaffold(
+        body: HomeVitalsRings(
+          metrics: const [
+            SnapshotMetric.calories,
+            SnapshotMetric.sleepHours,
+            SnapshotMetric.logs,
+          ],
+          // Calories missing from vitals: that ring falls back.
+          vitals: TodayVitals(sleepMinutes: 420, logCountToday: 2),
+          loadData: (m) async {
+            loaded.add(m);
+            return _today(m, null);
+          },
+          onMetricChanged: (_, _) {},
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(loaded, [SnapshotMetric.calories]);
   });
 }

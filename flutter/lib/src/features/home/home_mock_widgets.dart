@@ -240,6 +240,8 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
 
   void _reload(Iterable<SnapshotMetric> metrics) {
     for (final m in metrics.toSet()) {
+      // Home's live vitals already cover this ring: no snapshot read.
+      if (_vitalsValue(m) != null) continue;
       if (_inFlight.contains(m)) continue;
       _inFlight.add(m);
       unawaited(_load(m).whenComplete(() => _inFlight.remove(m)));
@@ -265,34 +267,40 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
     if (loader == null) return;
     try {
       final fresh = _todayOf(await loader(m));
-      if (fresh != null && fresh.value != null && mounted) {
+      if (!mounted) return;
+      if (fresh != null && fresh.value != null) {
         setState(() => _snapshotToday[m] = fresh);
+      } else if (_snapshotToday.containsKey(m)) {
+        // A load that succeeded with nothing for today (permission
+        // revoked, data deleted) clears the ring back to '--'.
+        setState(() => _snapshotToday.remove(m));
       }
     } catch (_) {
       // Quiet: the ring keeps its last value or '--'.
     }
   }
 
-  HomeRingValue _valueFor(SnapshotMetric m) {
+  /// The ring's value from Home's live [TodayVitals], or null when
+  /// vitals don't cover it (then the snapshot loaders do).
+  HomeRingValue? _vitalsValue(SnapshotMetric m) {
     final v = widget.vitals;
-    if (_fromVitals(m) && v != null) {
-      switch (m) {
-        case SnapshotMetric.calories:
-          if (v.activeCalories != null) {
-            return HomeRingValue(v.activeCalories!.toDouble());
-          }
-        case SnapshotMetric.sleepHours:
-          if (v.sleepMinutes != null) {
-            return HomeRingValue(v.sleepMinutes! / 60.0);
-          }
-        case SnapshotMetric.logs:
-          return HomeRingValue(v.logCountToday.toDouble());
-        default:
-          break;
-      }
+    if (!_fromVitals(m) || v == null) return null;
+    switch (m) {
+      case SnapshotMetric.calories:
+        final c = v.activeCalories;
+        return c == null ? null : HomeRingValue(c.toDouble());
+      case SnapshotMetric.sleepHours:
+        final s = v.sleepMinutes;
+        return s == null ? null : HomeRingValue(s / 60.0);
+      case SnapshotMetric.logs:
+        return HomeRingValue(v.logCountToday.toDouble());
+      default:
+        return null;
     }
-    return _snapshotToday[m] ?? const HomeRingValue(null);
   }
+
+  HomeRingValue _valueFor(SnapshotMetric m) =>
+      _vitalsValue(m) ?? _snapshotToday[m] ?? const HomeRingValue(null);
 
   Future<void> _pick(int index) async {
     final current = widget.metrics[index];
