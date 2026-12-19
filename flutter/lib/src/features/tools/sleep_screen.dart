@@ -14,6 +14,17 @@ import 'package:tabs_lab/src/features/home/vitals_strip.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 
+/// Sleep redesign (founder pick "A. Ring", Dec 19, 2026) — the
+/// layout below the AppBar is now: hero ring for LAST NIGHT (or the
+/// picked night) against that night's target with the stage strip,
+/// Tonight + Sleep debt tiles, the 7-night bar chart (dashed target
+/// per night, tap a bar to select it, "vs last week" ghost bars in
+/// place of Compare Days / Weeks), and a row that opens the
+/// explanation sheet holding every ruled Sleep Need string. Sync is
+/// pull-to-refresh. The native 10-night hero "Deficit" is no longer
+/// shown (one debt number: the Sleep Need ledger). The notes below
+/// describe the earlier layout; the data paths are unchanged.
+///
 /// Round 18 (Team B) — Sleep tool port of the native `SleepScreen.kt`.
 /// Round 48 — completed to full native parity:
 ///
@@ -170,12 +181,13 @@ class SleepScreen extends StatefulWidget {
   /// calling this to switch the slot back to the Heart screen.
   final VoidCallback? onShowHeart;
 
-  const SleepScreen(
-      {super.key,
-      this.backend,
-      this.healthConnect,
-      this.historyQueries,
-      this.onShowHeart});
+  const SleepScreen({
+    super.key,
+    this.backend,
+    this.healthConnect,
+    this.historyQueries,
+    this.onShowHeart,
+  });
 
   @override
   State<SleepScreen> createState() => _SleepScreenState();
@@ -193,7 +205,10 @@ class _SleepScreenState extends State<SleepScreen> {
   /// yet; a replay whose current target is null renders the
   /// honest still-learning state.
   SleepNeedV2Replay? _sleepNeedV2;
-  List<({String date, int asleep, int? need})> _v2Bars = const [];
+
+  /// Each recorded night's target (date → minutes) from the replay:
+  /// the dashed marker on the week chart and the hero's "vs target".
+  Map<String, int> _targetByDate = const {};
 
   /// The v2 age prior in force: from the profile's age when a
   /// refresh has read it, else the unknown-age prior.
@@ -253,17 +268,34 @@ class _SleepScreenState extends State<SleepScreen> {
 
   String _selectedDate = _dateKey(DateTime.now());
   int? _selectedMins;
-  int? _debtMins;
   int? _deepMins;
   int? _lightMins;
   int? _remMins;
   int? _efficiency;
   List<({String dateStr, String dayLabel, int? mins})> _nights = const [];
 
-  String _compareMode = 'Days'; // native compareMode: "Days" | "Weeks"
-  ({String dateStr, int mins})? _compare;
+  /// Week chart "vs last week" overlay: ghost bars for the seven
+  /// nights before the window (replaces Compare Days / Weeks).
+  bool _compareLastWeek = false;
 
   bool get _isTodaySelected => _selectedDate == _dateKey(DateTime.now());
+
+  /// Sleep redesign (Dec 19, 2026): "last night" is the most recent
+  /// night — today's key once today's sleep has landed, else
+  /// yesterday's when it has data. Right after midnight today's key
+  /// is still empty, so the hero used to read "--"; it now opens on
+  /// yesterday instead.
+  String get _lastNightKey {
+    final now = DateTime.now();
+    final today = _dateKey(now);
+    final todayHas =
+        _history[today] != null || (_isTodaySelected && _selectedMins != null);
+    if (todayHas) return today;
+    final yesterday = _dateKey(DateTime(now.year, now.month, now.day - 1));
+    return _history[yesterday] != null ? yesterday : today;
+  }
+
+  bool get _isLastNightSelected => _selectedDate == _lastNightKey;
 
   @override
   void initState() {
@@ -276,8 +308,10 @@ class _SleepScreenState extends State<SleepScreen> {
 
   /// Guarded Health Connect read: a wedged channel must never hang
   /// the screen (see the class doc — this was the test-timeout cause).
-  Future<T?> _guarded<T>(Future<T> Function() call,
-      {Duration timeout = const Duration(seconds: 5)}) async {
+  Future<T?> _guarded<T>(
+    Future<T> Function() call, {
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
     try {
       return await call().timeout(timeout);
     } catch (_) {
@@ -315,7 +349,7 @@ class _SleepScreenState extends State<SleepScreen> {
     // the not-connected path, like a verified-missing permission.
     final connected =
         snapshot?.status != HealthConnectStatus.unavailable &&
-            hcShouldAttemptRead(sleepPermissions, snapshot?.missingIfKnown);
+        hcShouldAttemptRead(sleepPermissions, snapshot?.missingIfKnown);
     if (!connected) {
       if (!mounted) return;
       setState(() {
@@ -341,8 +375,8 @@ class _SleepScreenState extends State<SleepScreen> {
     // picked dates elsewhere on this screen, which a
     // today-anchored range read cannot serve).
     final partial = await _loadWindowFromUnion();
-    await _applySelected(_dateKey(DateTime.now()),
-        useProfileFallback: true);
+    await _applySelected(_dateKey(DateTime.now()), useProfileFallback: true);
+    if (!_isLastNightSelected) await _applySelected(_lastNightKey);
     if (partial) _capturePartialError();
     if (!mounted) return;
     setState(() {
@@ -385,9 +419,9 @@ class _SleepScreenState extends State<SleepScreen> {
       };
       if (map.isEmpty) return false;
       _history.addAll(map);
-      final today = _dateKey(DateTime.now());
-      _selectedDate = today;
-      _selectedMins = _history[today];
+      _selectedDate = _dateKey(DateTime.now());
+      _selectedDate = _lastNightKey;
+      _selectedMins = _history[_selectedDate];
       final window = sevenDayWindow();
       _nights = [
         for (final d in window)
@@ -417,31 +451,32 @@ class _SleepScreenState extends State<SleepScreen> {
     Map<String, int> napByDate = const {},
     Set<String> lateNapDates = const {},
   }) {
-    final dates = <String>{...stored.keys, ...merged.keys}.toList()
-      ..sort();
+    final dates = <String>{...stored.keys, ...merged.keys}.toList()..sort();
     final nights = <SleepNeedV2Night>[];
     for (final d in dates) {
       final tst = merged[d];
       if (tst == null || tst <= 0) continue;
       final row = stored[d];
       final storedTst = row?.sleepMinutes;
-      nights.add(SleepNeedV2Night(
-        date: d,
-        tstMinutes: tst,
-        altTstMinutes:
-            (storedTst != null && storedTst > 0 && storedTst != tst)
-                ? storedTst
-                : null,
-        napMinutes: napByDate[d] ?? 0,
-        napEndsLate: lateNapDates.contains(d),
-        hrvMs: row?.hrvRmssdMs ?? row?.hrvSdnnMs,
-        restingHrBpm: row?.restingHrBpm,
-        caloriesKcal: row?.caloriesKcal,
-      ));
+      nights.add(
+        SleepNeedV2Night(
+          date: d,
+          tstMinutes: tst,
+          altTstMinutes:
+              (storedTst != null && storedTst > 0 && storedTst != tst)
+              ? storedTst
+              : null,
+          napMinutes: napByDate[d] ?? 0,
+          napEndsLate: lateNapDates.contains(d),
+          hrvMs: row?.hrvRmssdMs ?? row?.hrvSdnnMs,
+          restingHrBpm: row?.restingHrBpm,
+          caloriesKcal: row?.caloriesKcal,
+        ),
+      );
     }
     if (nights.isEmpty) {
       _sleepNeedV2 = null;
-      _v2Bars = const [];
+      _targetByDate = const {};
       return;
     }
     final today = _dateKey(DateTime.now());
@@ -452,17 +487,10 @@ class _SleepScreenState extends State<SleepScreen> {
       todayNapEndsLate: lateNapDates.contains(today),
     );
     _sleepNeedV2 = replay;
-    final rows = replay.nights;
-    final recent = rows.length > 7 ? rows.sublist(rows.length - 7) : rows;
-    _v2Bars = [
-      for (final r in recent)
-        if (merged[r.date] != null)
-          (
-            date: r.date,
-            asleep: merged[r.date]!,
-            need: r.tonightNeedMinutes?.round(),
-          ),
-    ];
+    _targetByDate = {
+      for (final r in replay.nights)
+        if (r.tonightNeedMinutes != null) r.date: r.tonightNeedMinutes!.round(),
+    };
     unawaited(_maybeShowV2Notice());
   }
 
@@ -474,11 +502,13 @@ class _SleepScreenState extends State<SleepScreen> {
     if (_v2NoticeChecked) return;
     _v2NoticeChecked = true;
     try {
-      final dismissed = await const FlutterSecureStorage()
-          .read(key: '${sleepNeedV2Marker}_notice_dismissed');
+      final dismissed = await const FlutterSecureStorage().read(
+        key: '${sleepNeedV2Marker}_notice_dismissed',
+      );
       if (dismissed == 'true') return;
-      final existingUser = _queries.store.scoreMeta.values
-          .any((m) => m.algorithmVersion < 3);
+      final existingUser = _queries.store.scoreMeta.values.any(
+        (m) => m.algorithmVersion < 3,
+      );
       if (existingUser && mounted) {
         setState(() => _showV2Notice = true);
       }
@@ -528,9 +558,7 @@ class _SleepScreenState extends State<SleepScreen> {
     // window — including a successful range read that came back
     // empty: an empty window is NOT authoritative, so the per-day
     // reads still run as the second read.
-    if (union == null ||
-        union.failed(HistoryMetric.sleep) ||
-        !anyInWindow) {
+    if (union == null || union.failed(HistoryMetric.sleep) || !anyInWindow) {
       await _readMinutesFor(dates);
     }
     return union?.partial(HistoryMetric.sleep) ?? false;
@@ -548,8 +576,10 @@ class _SleepScreenState extends State<SleepScreen> {
   /// false — see [_load]. [storeOnly] serves the union from the
   /// local store alone (no Health Connect fetch) for the
   /// behind-paint first step.
-  Future<void> _refreshSleepNeed(
-      {bool guarded = true, bool storeOnly = false}) async {
+  Future<void> _refreshSleepNeed({
+    bool guarded = true,
+    bool storeOnly = false,
+  }) async {
     final gen = ++_sleepNeedGen;
     try {
       // Guarded like every other read on this screen: a wedged
@@ -601,7 +631,11 @@ class _SleepScreenState extends State<SleepScreen> {
         final window = sevenDayWindow();
         _nights = [
           for (final d in window)
-            (dateStr: d.dateStr, dayLabel: d.dayLabel, mins: _history[d.dateStr]),
+            (
+              dateStr: d.dateStr,
+              dayLabel: d.dayLabel,
+              mins: _history[d.dateStr],
+            ),
         ];
         _selectedMins ??= _history[_selectedDate];
       }
@@ -654,7 +688,8 @@ class _SleepScreenState extends State<SleepScreen> {
   Future<void> _readMinutesFor(List<String> dates) async {
     final missing = dates.where((d) => !_history.containsKey(d)).toList();
     if (missing.isEmpty) return;
-    final reads = await _guarded(
+    final reads =
+        await _guarded(
           () => Future.wait(missing.map((d) => _hc.readSleepMinutes(d))),
         ) ??
         const [];
@@ -676,47 +711,32 @@ class _SleepScreenState extends State<SleepScreen> {
     }
   }
 
-  Future<void> _applySelected(String dateStr,
-      {bool useProfileFallback = false}) async {
+  Future<void> _applySelected(
+    String dateStr, {
+    bool useProfileFallback = false,
+  }) async {
     // Perf package — the profile pull (network) and the stages
     // read (bridge) are independent: the pull starts FIRST so the
     // two overlap instead of paying them in series. Values and
     // precedence are unchanged.
     final profileFuture =
         (useProfileFallback && dateStr == _dateKey(DateTime.now()))
-            ? _fetchProfileOrNull()
-            : null;
-    final stages = await _guarded(() => _hc.readSleepStages(dateStr),
-        timeout: const Duration(seconds: 3));
+        ? _fetchProfileOrNull()
+        : null;
+    final stages = await _guarded(
+      () => _hc.readSleepStages(dateStr),
+      timeout: const Duration(seconds: 3),
+    );
     var mins = _history[dateStr] ?? _positiveOrNull(stages?.minutesAsleep);
-    int? profileDebt;
     if (profileFuture != null) {
       final profile = await profileFuture;
       mins ??= _asPositiveInt(profile?['todaySleepMins']);
-      profileDebt = _asInt(profile?['todaySleepDebt']);
     }
-    // Debt needs the 10 nights ending at the selected date.
-    final end = DateTime.tryParse(dateStr);
-    if (end != null) {
-      await _readMinutesFor([
-        for (var i = 9; i >= 0; i--)
-          _dateKey(DateTime(end.year, end.month, end.day - i)),
-      ]);
-      mins ??= _history[dateStr];
-    }
+    await _readMinutesFor([dateStr]);
+    mins ??= _history[dateStr];
     final window = sevenDayWindow();
     _selectedDate = dateStr;
     _selectedMins = mins;
-    // Today's deficit is the profile's synced native-computed value
-    // when present; a past date's deficit is computed locally from
-    // the nights read (native fetchSleepForDate). Vera F4: a past
-    // date whose 10-night window holds no real night at or before it
-    // gets null → "Deficit: --", never a fabricated 0 — even though
-    // _history is non-empty (it holds the recent nights).
-    _debtMins = profileDebt ??
-        (dateStr == _dateKey(DateTime.now())
-            ? null
-            : sleepDebtMinsOrNull(_history, dateStr));
     _deepMins = _positiveOrNull(stages?.deepMinutes);
     _lightMins = _positiveOrNull(stages?.lightMinutes);
     _remMins = _positiveOrNull(stages?.remMinutes);
@@ -747,17 +767,7 @@ class _SleepScreenState extends State<SleepScreen> {
     // debt window still reads per-day: a today-anchored range read
     // cannot serve arbitrary past dates.
     final partial = await _loadWindowFromUnion();
-    if (!_isTodaySelected) {
-      final end = DateTime.tryParse(_selectedDate);
-      if (end != null) {
-        await _readMinutesFor([
-          for (var i = 9; i >= 0; i--)
-            _dateKey(DateTime(end.year, end.month, end.day - i)),
-        ]);
-      }
-    }
-    await _applySelected(_selectedDate,
-        useProfileFallback: _isTodaySelected);
+    await _applySelected(_selectedDate, useProfileFallback: _isTodaySelected);
     if (partial) _capturePartialError();
     // The union load above already refreshed the store, so Sleep
     // Need settles store-only — no second range fetch in one sync.
@@ -789,50 +799,6 @@ class _SleepScreenState extends State<SleepScreen> {
     );
     if (picked == null || !mounted) return;
     await _selectDate(_dateKey(picked));
-  }
-
-  Future<void> _pickCompare() async {
-    final now = DateTime.now();
-    if (_compareMode == 'Days') {
-      final picked = await showDatePicker(
-        context: context,
-        initialDate: now,
-        firstDate: DateTime(now.year - 5),
-        lastDate: now,
-      );
-      if (picked == null || !mounted) return;
-      final key = _dateKey(picked);
-      await _readMinutesFor([key]);
-      final mins = _history[key];
-      if (!mounted) return;
-      setState(() {
-        // Native only sets a comparison when that date has data.
-        _compare = mins != null ? (dateStr: key, mins: mins) : null;
-      });
-    } else {
-      final picked = await showDateRangePicker(
-        context: context,
-        initialDateRange: DateTimeRange(
-          start: DateTime(now.year, now.month, now.day - 6),
-          end: now,
-        ),
-        firstDate: DateTime(now.year - 5),
-        lastDate: now,
-      );
-      if (picked == null || !mounted) return;
-      // Native uses the range's END date and averages its last 7 days.
-      final endKey = _dateKey(picked.end);
-      final end = picked.end;
-      await _readMinutesFor([
-        for (var i = 6; i >= 0; i--)
-          _dateKey(DateTime(end.year, end.month, end.day - i)),
-      ]);
-      final avg = sleepWeekAverage(_history, endKey);
-      if (!mounted) return;
-      setState(() {
-        _compare = avg != null ? (dateStr: endKey, mins: avg) : null;
-      });
-    }
   }
 
   static int? _asInt(dynamic v) {
@@ -873,7 +839,7 @@ class _SleepScreenState extends State<SleepScreen> {
                 onPressed: () => Navigator.of(context).pop(),
               ),
         title: Text(
-          'Sleep Profile',
+          'Sleep',
           style: TextStyle(
             fontSize: 20,
             fontWeight: FontWeight.bold,
@@ -887,32 +853,32 @@ class _SleepScreenState extends State<SleepScreen> {
           // not-connected state too.
           if (hosted)
             IconButton(
-              icon: Icon(Icons.favorite,
-                  color: NotelColors.textSecondary,
-                  semanticLabel: 'Heart'),
+              icon: Icon(
+                Icons.favorite,
+                color: NotelColors.textSecondary,
+                semanticLabel: 'Heart',
+              ),
               tooltip: 'Heart',
               onPressed: widget.onShowHeart,
             ),
           if (_connected) ...[
-            IconButton(
-              icon: Icon(Icons.sync,
-                  color: NotelColors.textSecondary,
-                  semanticLabel: 'Sync'),
-              onPressed: _refreshing ? null : _sync,
-            ),
-            if (!_isTodaySelected)
+            if (!_isLastNightSelected)
               IconButton(
-                icon: Icon(Icons.today,
-                    color: NotelColors.textSecondary,
-                    semanticLabel: 'Today'),
+                icon: Icon(
+                  Icons.today,
+                  color: NotelColors.textSecondary,
+                  semanticLabel: 'Today',
+                ),
                 onPressed: _refreshing
                     ? null
-                    : () => _selectDate(_dateKey(DateTime.now())),
+                    : () => _selectDate(_lastNightKey),
               ),
             IconButton(
-              icon: Icon(Icons.calendar_month,
-                  color: NotelColors.textSecondary,
-                  semanticLabel: 'Select Date'),
+              icon: Icon(
+                Icons.calendar_month,
+                color: NotelColors.textSecondary,
+                semanticLabel: 'Select Date',
+              ),
               onPressed: _refreshing ? null : _pickDate,
             ),
           ],
@@ -920,21 +886,21 @@ class _SleepScreenState extends State<SleepScreen> {
       ),
       body: _loading
           ? const SkeletonGroup(
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(16, 16, 16, 110),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SkeletonBox(height: 240, radius: 20),
-                  SizedBox(height: 16),
-                  SkeletonBox(height: 120, radius: 20),
-                ],
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(16, 16, 16, 110),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SkeletonBox(height: 240, radius: 20),
+                    SizedBox(height: 16),
+                    SkeletonBox(height: 120, radius: 20),
+                  ],
+                ),
               ),
-            ),
-          )
+            )
           : !_connected
-              ? _notConnectedState()
-              : _analysisView(),
+          ? _notConnectedState()
+          : _analysisView(),
     );
   }
 
@@ -960,11 +926,7 @@ class _SleepScreenState extends State<SleepScreen> {
                       ),
                     ),
                   ),
-                  const Icon(
-                    Icons.hotel,
-                    size: 64,
-                    color: NotelColors.primary,
-                  ),
+                  const Icon(Icons.hotel, size: 64, color: NotelColors.primary),
                 ],
               ),
             ),
@@ -1002,346 +964,402 @@ class _SleepScreenState extends State<SleepScreen> {
     );
   }
 
+  // ── Sleep redesign, option A "Ring" (founder pick, Dec 19, 2026) ──
+  // Layout: a hero ring for the selected night (last night by
+  // default) against that night's target, Tonight + Sleep debt
+  // tiles, the week chart (Weekly Snapshot style, dashed target per
+  // night, tap a bar to look at that night, "vs last week" ghost
+  // bars), and one row that opens the explanation sheet. Every
+  // Juno-ruled Sleep Need string is unchanged, byte-exact; the long
+  // ones moved into [_showSleepInfo]. The late-nap, heart-signal and
+  // definition-change notices still render inline when they apply.
+  // The old hero "Deficit" (the native 10-night model) is no longer
+  // shown: one debt number on the screen, the v2 slow ledger.
+
   Widget _analysisView() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
+    final current = _sleepNeedV2?.current;
+    return RefreshIndicator(
+      color: NotelColors.primary,
+      onRefresh: _sync,
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_refreshing) ...[
+              const LinearProgressIndicator(
+                color: NotelColors.primary,
+                backgroundColor: Colors.transparent,
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (_readError != null) ...[
+              Text(
+                _readError!,
+                style: TextStyle(fontSize: 13, color: NotelColors.error),
+              ),
+              const SizedBox(height: 12),
+            ],
+            _heroCard(),
+            const SizedBox(height: 12),
+            if (current == null || current.tonightNeedMinutes == null)
+              _learningCard()
+            else
+              _needTiles(current),
+            ..._needNotices(current),
+            const SizedBox(height: 12),
+            _weekCard(),
+            const SizedBox(height: 12),
+            _infoRow(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  BoxDecoration get _cardDecoration => BoxDecoration(
+    color: NotelColors.surface,
+    borderRadius: BorderRadius.circular(20),
+    border: Border.all(color: NotelColors.cardBorder),
+  );
+
+  TextStyle get _capsLabel => TextStyle(
+    fontSize: 12,
+    fontWeight: FontWeight.bold,
+    letterSpacing: 0.6,
+    color: NotelColors.textSecondary,
+  );
+
+  static const _dayShort = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+  /// "LAST NIGHT" for the most recent night, else "THU, DEC 17".
+  String get _heroLabel {
+    if (_isLastNightSelected) return 'LAST NIGHT';
+    final d = DateTime.tryParse(_selectedDate);
+    if (d == null) return _selectedDate;
+    return '${_dayShort[d.weekday - 1]}, ${_monthName(d.month)} ${d.day}'
+        .toUpperCase();
+  }
+
+  static String _signed(int mins) =>
+      '${mins >= 0 ? '+' : '-'}${_formatMins(mins.abs())}';
+
+  Widget _heroCard() {
+    final mins = _selectedMins;
+    final target = _targetByDate[_selectedDate];
+    final baseline = _sleepNeedV2?.current.baselineMinutes;
+    // Ring reference: the night's own target; without one, the
+    // estimated baseline; with neither, 8h (the native reference).
+    final reference = target ?? baseline?.round() ?? 480;
+    final fraction = (mins != null && reference > 0)
+        ? (mins / reference).clamp(0.0, 1.0)
+        : 0.0;
+    final hasStages =
+        _deepMins != null || _lightMins != null || _remMins != null;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+      decoration: _cardDecoration,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (_refreshing) ...[
-            const LinearProgressIndicator(
-              color: NotelColors.primary,
-              backgroundColor: Colors.transparent,
-            ),
-            const SizedBox(height: 16),
-          ],
-          if (_readError != null) ...[
-            Text(
-              _readError!,
-              style: TextStyle(
-                fontSize: 13,
-                color: NotelColors.error,
-              ),
-            ),
-            const SizedBox(height: 16),
-          ],
-          _heroCard(),
-          const SizedBox(height: 24),
-          _compareButtons(),
-          if (_compare != null) ...[
-            const SizedBox(height: 16),
-            _compareCard(),
-          ],
-          const SizedBox(height: 24),
-          _sleepNeedSection(),
-          const SizedBox(height: 24),
-          Text(
-            'Sleep Stages',
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              color: NotelColors.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 12),
           Row(
             children: [
-              Expanded(child: _stageCard('Deep', _deepMins)),
-              const SizedBox(width: 12),
-              Expanded(child: _stageCard('Light', _lightMins)),
+              Text(_heroLabel, style: _capsLabel),
+              const Spacer(),
+              if (mins != null && target != null)
+                Text(
+                  '${_signed(mins - target)} vs target',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: NotelColors.textSecondary,
+                  ),
+                ),
             ],
           ),
-          const SizedBox(height: 24),
-          _recentNights(),
+          const SizedBox(height: 8),
+          Center(
+            child: SizedBox(
+              width: 200,
+              height: 200,
+              child: CustomPaint(
+                painter: _SleepRingPainter(
+                  fraction: fraction.toDouble(),
+                  track: NotelColors.primary.withValues(alpha: 0.16),
+                  fill: NotelColors.primary,
+                ),
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        mins != null ? formatSleepHeroMins(mins) : '--',
+                        style: TextStyle(
+                          fontSize: 40,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -1,
+                          color: NotelColors.textPrimary,
+                        ),
+                      ),
+                      if (target != null) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          'of ${_formatMins(target)} target',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: NotelColors.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (hasStages) ...[const SizedBox(height: 16), _stageStrip()],
         ],
       ),
     );
   }
 
-  Widget _heroCard() {
-    final mins = _selectedMins;
-    final debt = _debtMins;
-
-    return GestureDetector(
-      onTap: _showSleepInfo,
-      child: Container(
-        padding: const EdgeInsets.all(24),
-        decoration: BoxDecoration(
-          color: NotelColors.surface,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: NotelColors.cardBorder),
-        ),
-        child: Column(
-          children: [
-            const Icon(
-              Icons.hotel,
-              size: 56,
-              color: NotelColors.primary,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              _isTodaySelected ? 'Time Asleep Today' : 'Daily Time Asleep',
-              style: TextStyle(
-                fontSize: 14,
-                color: NotelColors.textSecondary,
-              ),
-            ),
-            Text(
-              mins != null ? formatSleepHeroMins(mins) : '--',
-              style: TextStyle(
-                fontSize: 48,
-                fontWeight: FontWeight.w900,
-                color: NotelColors.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(
-                  Icons.history,
-                  size: 16,
-                  color: NotelColors.error,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  debt != null
-                      ? 'Deficit: -${formatSleepMinutes(debt.abs())}'
-                      : 'Deficit: --',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.bold,
-                    color: NotelColors.error,
+  /// Stage strip + legend. Shades of the one purple (no rainbow).
+  /// Missing stages read "--" (founder biometric rule).
+  Widget _stageStrip() {
+    final deepColor = NotelColors.primary.withValues(alpha: 0.6);
+    final lightColor = NotelColors.primaryText;
+    const remColor = NotelColors.primary;
+    final parts = [
+      (_deepMins ?? 0, deepColor),
+      (_lightMins ?? 0, lightColor),
+      (_remMins ?? 0, remColor),
+    ].where((p) => p.$1 > 0).toList();
+    Widget legend(String label, String value, Color? swatch) => Expanded(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              if (swatch != null) ...[
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: swatch,
+                    borderRadius: BorderRadius.circular(2),
                   ),
                 ),
+                const SizedBox(width: 5),
               ],
-            ),
-            const SizedBox(height: 8),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(
-                  Icons.auto_graph,
-                  size: 16,
-                  color: NotelColors.info,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  _remMins != null
-                      ? 'REM: ${_formatMins(_remMins!)}'
-                      : 'REM: --',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.bold,
-                    color: NotelColors.textPrimary,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              decoration: BoxDecoration(
-                color: NotelColors.primary.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: NotelColors.primary.withValues(alpha: 0.2),
-                ),
-              ),
-              child: Text(
-                _efficiency != null
-                    ? 'Efficiency: ${_efficiency!}%'
-                    : 'Efficiency: --',
+              Text(
+                label,
                 style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w900,
-                  color: NotelColors.primaryText,
+                  fontSize: 12,
+                  color: NotelColors.textSecondary,
                 ),
               ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.bold,
+              color: NotelColors.textPrimary,
+            ),
+          ),
+        ],
+      ),
+    );
+    String v(int? m) => m != null ? _formatMins(m) : '--';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: SizedBox(
+            height: 12,
+            child: Row(
+              children: [
+                for (var i = 0; i < parts.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 2),
+                  Expanded(
+                    flex: parts[i].$1,
+                    child: Container(color: parts[i].$2),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            legend('Deep', v(_deepMins), deepColor),
+            legend('Light', v(_lightMins), lightColor),
+            legend('REM', v(_remMins), remColor),
+            legend(
+              'Efficiency',
+              _efficiency != null ? '${_efficiency!}%' : '--',
+              null,
             ),
           ],
         ),
-      ),
+      ],
     );
   }
 
-  /// Sleep Need v2 — the section shows ONE headline number:
-  /// tonight's target (founder one-number decision, Dec 5,
-  /// 2026). The baseline estimate lives in the detail block at
-  /// the bottom of the card, under its own label with its range
-  /// (SPEC §7/§8). All copy is the Juno-ruled §8 set
-  /// (JUNO-REVIEW.md final set + JUNO-BUILD-ADDENDUM.md),
-  /// byte-exact; displayed values render at the §7 15-minute
-  /// rounding. With too few nights recorded, the section shows
-  /// the honest still-learning state, not a number.
-  Widget _sleepNeedSection() {
-    final current = _sleepNeedV2?.current;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Sleep Need',
-          style: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.bold,
-            color: NotelColors.textPrimary,
+  /// Too few nights for a target: the honest still-learning state.
+  Widget _learningCard() {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: _cardDecoration,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('TONIGHT', style: _capsLabel),
+          const SizedBox(height: 8),
+          Text(
+            'Still learning your pattern. Your sleep target will show here once at least 14 nights are recorded.',
+            style: TextStyle(
+              fontSize: 13,
+              height: 1.5,
+              color: NotelColors.textSecondary,
+            ),
           ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          'Tonight\'s target, from your recent nights',
-          style: TextStyle(
-            fontSize: 13,
-            color: NotelColors.textSecondary,
-          ),
-        ),
-        const SizedBox(height: 12),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: NotelColors.surface,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: NotelColors.cardBorder),
-          ),
-          child: (current == null || current.tonightNeedMinutes == null)
-              ? Text(
-                  'Still learning your pattern. Your sleep target will show here once at least 14 nights are recorded.',
-                  style: TextStyle(
-                    fontSize: 13,
-                    height: 1.5,
-                    color: NotelColors.textSecondary,
-                  ),
-                )
-              : _sleepNeedBody(current),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
   /// 15-minute display rounding (SPEC §7).
   static int _round15(num v) => (v / 15).round() * 15;
 
-  Widget _sleepNeedBody(SleepNeedV2Current current) {
+  /// Tonight's target + the slow-ledger sleep debt, as two tiles.
+  /// Tapping either opens the explanation sheet.
+  Widget _needTiles(SleepNeedV2Current current) {
     final tonight = _round15(current.tonightNeedMinutes!);
-    final lastBar = _v2Bars.isNotEmpty ? _v2Bars.last : null;
-    final maxScale = _v2Bars.fold<int>(
-      tonight,
-      (a, e) => e.asleep > a ? e.asleep : a,
-    );
     final debt = current.debtSlowMinutes;
-    final baseline = current.baselineMinutes;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (_showV2Notice) ...[
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: NotelColors.surfaceHigh,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'How tonight\'s number is figured has changed. Tabs used to blend your estimated sleep need and your recent shortfall into one figure. Tonight\'s target now keeps them separate underneath, so the number may sit higher or lower than the one you are used to. Your need has not changed — the math has.',
-                  style: TextStyle(
-                    fontSize: 12,
-                    height: 1.5,
-                    color: NotelColors.textSecondary,
-                  ),
-                ),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton(
-                    onPressed: _dismissV2Notice,
-                    child: const Text('Dismiss'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-        ],
-        Text(
-          'Tonight\'s sleep target: ${_formatMins(tonight)}',
-          style: TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.bold,
-            color: NotelColors.textPrimary,
-          ),
-        ),
-        if (lastBar != null) ...[
-          const SizedBox(height: 8),
-          Row(
+    final debtText = debt <= 0
+        ? 'None'
+        : debt >= sleepNeedDebtDisplayCapMinutes
+        ? '10h+'
+        : _formatMins(_round15(debt) < 15 ? 15 : _round15(debt));
+    Widget tile(String label, String value, String sub, Key key) => Expanded(
+      child: GestureDetector(
+        key: key,
+        onTap: _showSleepInfo,
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: _cardDecoration,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _needLabel('Last night asleep'),
-              const SizedBox(width: 8),
+              Text(label, style: _capsLabel),
+              const SizedBox(height: 8),
               Text(
-                _formatMins(lastBar.asleep),
+                value,
                 style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.bold,
+                  fontSize: 26,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: -0.5,
                   color: NotelColors.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                sub,
+                style: TextStyle(
+                  fontSize: 13,
+                  color: NotelColors.textSecondary,
                 ),
               ),
             ],
           ),
-        ],
-        if (current.lateNapToday) ...[
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: NotelColors.surfaceHigh,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: NotelColors.primary),
-            ),
-            child: Text(
-              'That late nap may make it harder to fall asleep tonight.',
-              style: TextStyle(
-                fontSize: 13,
-                height: 1.4,
-                color: NotelColors.textPrimary,
-              ),
-            ),
+        ),
+      ),
+    );
+    return Row(
+      children: [
+        tile(
+          'TONIGHT',
+          _formatMins(tonight),
+          'target',
+          const Key('sleep_tonight_tile'),
+        ),
+        const SizedBox(width: 12),
+        tile(
+          'SLEEP DEBT',
+          debtText,
+          debt <= 0
+              ? 'all caught up'
+              : current.capBindingStreak >= 7
+              ? 'clears over weeks'
+              : 'estimate',
+          const Key('sleep_debt_tile'),
+        ),
+      ],
+    );
+  }
+
+  /// Notices that stay on the screen when they apply: the one-time
+  /// definition change, a late nap, and the heart-signal hold.
+  List<Widget> _needNotices(SleepNeedV2Current? current) {
+    Widget box(Widget child, {bool accent = false}) => Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: NotelColors.surfaceHigh,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: accent ? NotelColors.primary : NotelColors.cardBorder,
           ),
-        ],
-        if (debt > 0) ...[
-          const SizedBox(height: 12),
+        ),
+        child: child,
+      ),
+    );
+    return [
+      if (current != null &&
+          current.tonightNeedMinutes != null &&
+          _showV2Notice)
+        box(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'How tonight\'s number is figured has changed. Tabs used to blend your estimated sleep need and your recent shortfall into one figure. Tonight\'s target now keeps them separate underneath, so the number may sit higher or lower than the one you are used to. Your need has not changed — the math has.',
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.5,
+                  color: NotelColors.textSecondary,
+                ),
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: _dismissV2Notice,
+                  child: const Text('Dismiss'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      if (current != null && current.lateNapToday)
+        box(
           Text(
-            debt >= sleepNeedDebtDisplayCapMinutes
-                ? 'Sleep debt: 10h or more'
-                : 'Sleep debt: about ${_formatMins(_round15(debt) < 15 ? 15 : _round15(debt))}',
+            'That late nap may make it harder to fall asleep tonight.',
             style: TextStyle(
               fontSize: 13,
-              fontWeight: FontWeight.w600,
+              height: 1.4,
               color: NotelColors.textPrimary,
             ),
           ),
-          const SizedBox(height: 4),
-          Text(
-            'Sleep debt is a model, not a measurement. It tracks the pattern of your short nights, not a substance in your body.',
-            style: TextStyle(
-              fontSize: 12,
-              height: 1.4,
-              color: NotelColors.textSecondary,
-            ),
-          ),
-        ],
-        if (current.capBindingStreak >= 7) ...[
-          const SizedBox(height: 12),
-          Text(
-            'Your recent shortfall is large enough that tonight\'s target is capped. Debt this size clears over weeks of meeting your baseline, not in one night.',
-            style: TextStyle(
-              fontSize: 12,
-              height: 1.4,
-              color: NotelColors.textSecondary,
-            ),
-          ),
-        ],
-        if (current.vetoActive) ...[
-          const SizedBox(height: 12),
+          accent: true,
+        ),
+      if (current != null && current.vetoActive)
+        box(
           Text(
             'Your overnight heart signals are off their usual baseline. Tabs can\'t tell why, so tonight\'s numbers are held steady while it lasts.',
             style: TextStyle(
@@ -1350,477 +1368,324 @@ class _SleepScreenState extends State<SleepScreen> {
               color: NotelColors.textSecondary,
             ),
           ),
-        ],
-        if (_v2Bars.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          Text(
-            'This week\'s balance',
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.bold,
-              color: NotelColors.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 12),
-          for (var i = 0; i < _v2Bars.length; i++) ...[
-            _needBarRow(
-              _v2Bars[i],
-              isLatest: i == _v2Bars.length - 1,
-              maxScale: maxScale,
-            ),
-            if (i < _v2Bars.length - 1) const SizedBox(height: 12),
-          ],
-        ],
-        if (baseline != null) ...[
-          const SizedBox(height: 16),
-          Divider(color: NotelColors.cardBorder, height: 1),
-          const SizedBox(height: 12),
-          Text(
-            'Your estimated sleep need: ${_formatMins(_round15(baseline))} (likely between ${_formatMins(_round15(baseline - current.halfRangeMinutes!))} and ${_formatMins(_round15(baseline + current.halfRangeMinutes!))})',
-            style: TextStyle(
-              fontSize: 13,
-              height: 1.5,
-              color: NotelColors.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            current.calibrated
-                ? 'Estimated from your alarm-free nights, when you woke on your own with no set wake time.'
-                : 'Still learning — this estimate gets firmer as Tabs sees more of your nights.',
-            style: TextStyle(
-              fontSize: 12,
-              height: 1.4,
-              color: NotelColors.textSecondary,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Sleep need can\'t be measured directly — by Tabs or by any wearable. Tabs estimates it from your sleep patterns over time, including nights when nothing wakes you.',
-            style: TextStyle(
-              fontSize: 12,
-              height: 1.4,
-              color: NotelColors.textSecondary,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Feeling fine on short sleep isn\'t proof you need less. In studies, people felt adapted while their performance kept declining.',
-            style: TextStyle(
-              fontSize: 12,
-              height: 1.4,
-              color: NotelColors.textSecondary,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'If you still feel unrefreshed after two weeks of meeting your target, or you snore loudly or stop breathing in your sleep, talk to a clinician. No app can rule out a sleep disorder.',
-            style: TextStyle(
-              fontSize: 12,
-              height: 1.4,
-              color: NotelColors.textSecondary,
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _needLabel(String label) {
-    return Text(
-      label,
-      style: TextStyle(
-        fontSize: 12,
-        color: NotelColors.textSecondary,
-      ),
-    );
-  }
-
-  /// One balance-bar row: the night's asleep against that
-  /// night's TARGET (the marker line), with the signed balance.
-  /// Status language is target language (Juno build addendum
-  /// §3): "Below target / Near target / Above target" — the word
-  /// "need" never labels a target figure.
-  Widget _needBarRow(
-    ({String date, int asleep, int? need}) night, {
-    required bool isLatest,
-    required int maxScale,
-  }) {
-    final parsed = DateTime.tryParse(night.date);
-    const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    final dayLabel =
-        parsed != null ? dayNames[parsed.weekday - 1] : night.date;
-    final balance = night.need == null ? null : night.asleep - night.need!;
-    final balanceText = balance == null
-        ? null
-        : '${balance >= 0 ? '+' : '-'}${_formatMins(balance.abs())}';
-    final statusLabel = balance == null
-        ? null
-        : balance < -15
-            ? 'Below target'
-            : balance > 15
-                ? 'Above target'
-                : 'Near target';
-    final fraction =
-        maxScale > 0 ? (night.asleep / maxScale).clamp(0.0, 1.0) : 0.0;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            SizedBox(
-              width: 36,
-              child: Text(
-                dayLabel,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: isLatest ? FontWeight.bold : FontWeight.w500,
-                  color: NotelColors.textPrimary,
-                ),
-              ),
-            ),
-            Text(
-              _formatMins(night.asleep),
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.bold,
-                color: isLatest
-                    ? NotelColors.textPrimary
-                    : NotelColors.textSecondary,
-              ),
-            ),
-            const Spacer(),
-            if (statusLabel != null)
-              Text(
-                statusLabel,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: isLatest ? FontWeight.bold : FontWeight.w500,
-                  color: isLatest
-                      ? NotelColors.primaryText
-                      : NotelColors.textSecondary,
-                ),
-              ),
-            if (balanceText != null) ...[
-              const SizedBox(width: 8),
-              Text(
-                balanceText,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: NotelColors.textSecondary,
-                ),
-              ),
-            ],
-          ],
         ),
-        const SizedBox(height: 4),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final need = night.need;
-            final needFraction = (need != null && maxScale > 0)
-                ? (need / maxScale).clamp(0.0, 1.0)
-                : null;
-            return SizedBox(
-              height: 8,
-              child: Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(4),
-                    child: Stack(
-                      children: [
-                        Container(
-                            height: 8, color: NotelColors.surfaceHigh),
-                        FractionallySizedBox(
-                          widthFactor: fraction,
-                          child: Container(
-                            height: 8,
-                            // Measured (Mira pass, Oct 17, 2026): the
-                            // old non-latest fill — primary @ 55% over
-                            // the surfaceHigh track — composites to
-                            // 2.21:1 against the track, so the bar's
-                            // end was hard to read. Solid primary
-                            // measures 4.21:1 against the track; the
-                            // latest night takes primaryText (6.18:1),
-                            // the same latest highlight the Daily
-                            // Score chart uses.
-                            color: isLatest
-                                ? NotelColors.primaryText
-                                : NotelColors.primary,
-                          ),
-                        ),
-                      ],
+    ];
+  }
+
+  /// Average of the real nights in [nights] (founder zero rule:
+  /// missing nights are skipped, never counted as 0).
+  static int? _avg(Iterable<int?> nights) {
+    final valid = nights.whereType<int>().where((m) => m > 0).toList();
+    if (valid.isEmpty) return null;
+    return (valid.reduce((a, b) => a + b) / valid.length).round();
+  }
+
+  String _shiftKey(String dateStr, int days) {
+    final d = DateTime.tryParse(dateStr);
+    if (d == null) return dateStr;
+    return _dateKey(DateTime(d.year, d.month, d.day + days));
+  }
+
+  /// The 7-night window ending today as a Weekly Snapshot-style bar
+  /// chart. Each bar is that night's sleep; the dashed tick is that
+  /// night's target. Tap a bar to show that night in the hero.
+  Widget _weekCard() {
+    final avg = _avg(_nights.map((n) => n.mins));
+    final lastWeek = [
+      for (final n in _nights) _history[_shiftKey(n.dateStr, -7)],
+    ];
+    final lastAvg = _avg(lastWeek);
+    final targets = [for (final n in _nights) _targetByDate[n.dateStr]];
+    final anyTarget = targets.any((t) => t != null);
+    var maxScale = 600;
+    for (var i = 0; i < _nights.length; i++) {
+      for (final v in [
+        _nights[i].mins,
+        targets[i],
+        if (_compareLastWeek) lastWeek[i],
+      ]) {
+        if (v != null && v > maxScale) maxScale = v;
+      }
+    }
+    maxScale = (maxScale * 1.12).round();
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
+      decoration: _cardDecoration,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text('LAST 7 NIGHTS', style: _capsLabel),
+              const Spacer(),
+              _compareChip(),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            avg != null
+                ? 'Average ${_formatMins(avg)}'
+                : 'Not enough sleep data yet',
+            style: TextStyle(
+              fontSize: avg != null ? 24 : 15,
+              fontWeight: avg != null ? FontWeight.w900 : FontWeight.normal,
+              color: avg != null
+                  ? NotelColors.textPrimary
+                  : NotelColors.textSecondary,
+            ),
+          ),
+          if (_compareLastWeek) ...[
+            const SizedBox(height: 4),
+            Text(
+              lastAvg != null
+                  ? 'Week before: ${_formatMins(lastAvg)}'
+                  : 'Week before: --',
+              style: TextStyle(fontSize: 13, color: NotelColors.textSecondary),
+            ),
+          ],
+          const SizedBox(height: 16),
+          SizedBox(
+            height: 150,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                for (var i = 0; i < _nights.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 8),
+                  Expanded(
+                    child: _weekBar(
+                      _nights[i],
+                      target: targets[i],
+                      ghost: _compareLastWeek ? lastWeek[i] : null,
+                      maxScale: maxScale,
                     ),
                   ),
-                  // This night's target as a marker line across
-                  // the bar: without it the bar showed asleep only
-                  // and the target comparison lived solely in the
-                  // +/- text. The marker protrudes 2dp above and
-                  // below onto the card surface, where
-                  // textPrimary measures 16.01:1.
-                  if (needFraction != null)
-                    Positioned(
-                      left: (needFraction * constraints.maxWidth - 1)
-                          .clamp(0.0, constraints.maxWidth - 2),
-                      top: -2,
-                      child: Container(
-                        width: 2,
-                        height: 12,
-                        color: NotelColors.textPrimary,
-                      ),
-                    ),
                 ],
-              ),
-            );
-          },
-        ),
-      ],
-    );
-  }
-
-  Widget _compareButtons() {
-    Widget button(String label, String mode) {
-      final selected = _compareMode == mode;
-      return Expanded(
-        child: FilledButton(
-          onPressed: _refreshing
-              ? null
-              : () {
-                  setState(() => _compareMode = mode);
-                  _pickCompare();
-                },
-          style: FilledButton.styleFrom(
-            backgroundColor:
-                selected ? NotelColors.primary : NotelColors.surfaceHigh,
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontWeight: FontWeight.bold,
-              color: selected ? Colors.white : NotelColors.textPrimary,
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Row(
-      children: [
-        button('Compare Days', 'Days'),
-        const SizedBox(width: 8),
-        button('Compare Weeks', 'Weeks'),
-      ],
-    );
-  }
-
-  Widget _compareCard() {
-    final compare = _compare!;
-    final isWeeks = _compareMode == 'Weeks';
-    final currentMins = isWeeks
-        ? (sleepWeekAverage(_history, _dateKey(DateTime.now())) ??
-            _selectedMins ??
-            0)
-        : (_selectedMins ?? 0);
-    final diff = currentMins - compare.mins;
-    final diffStr =
-        '${diff >= 0 ? '+' : '-'}${formatSleepMinutes(diff.abs())}';
-    final parsed = DateTime.tryParse(compare.dateStr);
-    final monthDay = parsed != null
-        ? '${_monthFull(parsed.month)} ${parsed.day}'
-        : compare.dateStr;
-    final displayDate = isWeeks ? 'Week ending $monthDay' : monthDay;
-
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 8, 8, 16),
-      decoration: BoxDecoration(
-        color: NotelColors.surfaceHigh,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: NotelColors.cardBorder),
-      ),
-      child: Column(
-        children: [
-          Align(
-            alignment: Alignment.topRight,
-            child: IconButton(
-              icon: Icon(Icons.close,
-                  color: NotelColors.textSecondary,
-                  semanticLabel: 'Clear Compare'),
-              onPressed: () => setState(() => _compare = null),
-            ),
-          ),
-          Text(
-            isWeeks ? 'Weekly Comparison' : 'Daily Comparison',
-            style: const TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              color: NotelColors.primary,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            '$displayDate: ${formatSleepHeroMins(compare.mins)} avg',
-            style: TextStyle(
-              fontSize: 16,
-              color: NotelColors.textPrimary,
-            ),
-          ),
-          Text(
-            isWeeks
-                ? 'This Week: ${formatSleepHeroMins(currentMins)} avg'
-                : 'Selected: ${formatSleepHeroMins(currentMins)}',
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
-              color: NotelColors.textPrimary,
+              ],
             ),
           ),
           const SizedBox(height: 8),
-          Text(
-            'Difference: $diffStr',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w900,
-              color: diff < 0 ? NotelColors.error : NotelColors.primary,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _stageCard(String label, int? mins) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: NotelColors.surface,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: NotelColors.cardBorder),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              color: NotelColors.textSecondary,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            mins != null ? _formatMins(mins) : '--',
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-              color: NotelColors.textPrimary,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _recentNights() {
-    final valid = _nights.where((n) => n.mins != null).toList();
-    final avgText = valid.isNotEmpty
-        ? '7-Day Average: ${_formatMins((valid.map((n) => n.mins!).reduce((a, b) => a + b) / valid.length).round())}'
-        : 'Not enough sleep data yet';
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Recent Nights',
-          style: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.bold,
-            color: NotelColors.textPrimary,
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          avgText,
-          style: TextStyle(
-            fontSize: 13,
-            color: NotelColors.textSecondary,
-          ),
-        ),
-        const SizedBox(height: 12),
-        Container(
-          decoration: BoxDecoration(
-            color: NotelColors.surface,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: NotelColors.cardBorder),
-          ),
-          child: Column(
+          Row(
             children: [
               for (var i = 0; i < _nights.length; i++) ...[
-                _nightRow(_nights[i]),
-                if (i < _nights.length - 1)
-                  Divider(
-                    height: 1,
-                    color: NotelColors.divider,
+                if (i > 0) const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _nights[i].dayLabel,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: _nights[i].dateStr == _selectedDate
+                          ? NotelColors.textPrimary
+                          : NotelColors.textSecondary,
+                    ),
                   ),
+                ),
+              ],
+            ],
+          ),
+          if (anyTarget || _compareLastWeek) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                if (anyTarget) ...[
+                  SizedBox(
+                    width: 18,
+                    height: 2,
+                    child: CustomPaint(
+                      painter: _DashPainter(NotelColors.textSecondary),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    'each night\'s target',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: NotelColors.textSecondary,
+                    ),
+                  ),
+                ],
+                if (_compareLastWeek) ...[
+                  if (anyTarget) const SizedBox(width: 14),
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: NotelColors.textSecondary.withValues(alpha: 0.35),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    'week before',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: NotelColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _compareChip() {
+    final on = _compareLastWeek;
+    return Semantics(
+      button: true,
+      selected: on,
+      child: InkWell(
+        key: const Key('sleep_compare_last_week'),
+        borderRadius: BorderRadius.circular(999),
+        onTap: () => setState(() => _compareLastWeek = !on),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            color: on ? NotelColors.primary.withValues(alpha: 0.14) : null,
+            border: Border.all(
+              color: on ? NotelColors.primary : NotelColors.fieldBorderIdle,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'vs last week',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.bold,
+                  color: on ? NotelColors.primaryText : NotelColors.textPrimary,
+                ),
+              ),
+              if (on) ...[
+                const SizedBox(width: 4),
+                Icon(Icons.check, size: 14, color: NotelColors.primaryText),
               ],
             ],
           ),
         ),
-      ],
+      ),
     );
   }
 
-  Widget _nightRow(({String dateStr, String dayLabel, int? mins}) night) {
-    final parts = night.dateStr.split('-');
-    final dateLabel = parts.length == 3
-        ? '${_monthName(int.tryParse(parts[1]) ?? 0)} ${int.tryParse(parts[2]) ?? 0}'
-        : night.dateStr;
-    final isSelected = night.dateStr == _selectedDate;
-    return InkWell(
+  Widget _weekBar(
+    ({String dateStr, String dayLabel, int? mins}) night, {
+    required int? target,
+    required int? ghost,
+    required int maxScale,
+  }) {
+    final selected = night.dateStr == _selectedDate;
+    final mins = night.mins;
+    return GestureDetector(
+      key: Key('sleep_week_bar_${night.dateStr}'),
+      behavior: HitTestBehavior.opaque,
       onTap: () => _selectDate(night.dateStr),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: LayoutBuilder(
+        builder: (context, c) {
+          const labelSpace = 20.0;
+          final plot = c.maxHeight - labelSpace;
+          double h(int m) => (m / maxScale).clamp(0.0, 1.0) * plot;
+          final barH = mins != null ? h(mins) : 0.0;
+          final barW = c.maxWidth.clamp(0.0, 30.0);
+          return Stack(
+            clipBehavior: Clip.none,
+            alignment: Alignment.bottomCenter,
+            children: [
+              if (ghost != null)
+                Positioned(
+                  bottom: 0,
+                  left: (c.maxWidth - barW) / 2 - 6,
+                  width: barW,
+                  height: h(ghost),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: NotelColors.textSecondary.withValues(alpha: 0.28),
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(9),
+                        bottom: Radius.circular(4),
+                      ),
+                    ),
+                  ),
+                ),
+              if (mins != null)
+                Positioned(
+                  bottom: 0,
+                  width: barW,
+                  height: barH,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? NotelColors.primaryText
+                          : NotelColors.primary,
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(9),
+                        bottom: Radius.circular(4),
+                      ),
+                    ),
+                  ),
+                ),
+              if (target != null)
+                Positioned(
+                  bottom: h(target) - 1,
+                  left: 0,
+                  right: 0,
+                  height: 2,
+                  child: CustomPaint(
+                    painter: _DashPainter(
+                      NotelColors.textPrimary.withValues(alpha: 0.75),
+                    ),
+                  ),
+                ),
+              Positioned(
+                // Above the bar AND the target tick, so the dashed
+                // line never strikes through the value.
+                bottom:
+                    (target != null && h(target) > barH ? h(target) : barH) + 4,
+                child: Text(
+                  mins != null ? (mins / 60).toStringAsFixed(1) : '--',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: selected
+                        ? NotelColors.textPrimary
+                        : NotelColors.textSecondary,
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _infoRow() {
+    return InkWell(
+      key: const Key('sleep_info_row'),
+      borderRadius: BorderRadius.circular(20),
+      onTap: _showSleepInfo,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        decoration: _cardDecoration,
         child: Row(
           children: [
-            const Icon(
-              Icons.bedtime,
-              size: 20,
-              color: NotelColors.primary,
-            ),
-            const SizedBox(width: 12),
-            Text(
-              night.dayLabel,
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.bold,
-                color: NotelColors.textPrimary,
+            Icon(Icons.info_outline, size: 20, color: NotelColors.primaryText),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'How Tabs figures these numbers',
+                style: TextStyle(
+                  fontSize: 14,
+                  color: NotelColors.textSecondary,
+                ),
               ),
             ),
-            const SizedBox(width: 8),
-            Text(
-              dateLabel,
-              style: TextStyle(
-                fontSize: 13,
-                color: NotelColors.textSecondary,
-              ),
-            ),
-            if (isSelected) ...[
-              const SizedBox(width: 8),
-              const Icon(Icons.check_circle,
-                  size: 14, color: NotelColors.primary),
-            ],
-            const Spacer(),
-            Text(
-              night.mins != null ? _formatMins(night.mins!) : '--',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.bold,
-                color: night.mins != null
-                    ? NotelColors.textPrimary
-                    : NotelColors.textSecondary,
-              ),
-            ),
+            Icon(Icons.chevron_right, color: NotelColors.textSecondary),
           ],
         ),
       ),
@@ -1829,66 +1694,180 @@ class _SleepScreenState extends State<SleepScreen> {
 
   String _monthName(int m) {
     const months = [
-      '', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+      '',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
     ];
     return (m >= 1 && m <= 12) ? months[m] : '';
   }
 
-  String _monthFull(int m) {
-    const months = [
-      '', 'January', 'February', 'March', 'April', 'May', 'June',
-      'July', 'August', 'September', 'October', 'November', 'December'
-    ];
-    return (m >= 1 && m <= 12) ? months[m] : '';
-  }
-
+  /// The explanation sheet: every ruled Sleep Need / debt / safety
+  /// string, byte-exact, that used to sit on the screen itself.
   void _showSleepInfo() {
-    showDialog<void>(
+    final current = _sleepNeedV2?.current;
+    final baseline = current?.baselineMinutes;
+    final debt = current?.debtSlowMinutes ?? 0;
+    TextStyle body() =>
+        TextStyle(fontSize: 14, height: 1.5, color: NotelColors.textSecondary);
+    Widget heading(String t) => Padding(
+      padding: const EdgeInsets.only(top: 16, bottom: 6),
+      child: Text(
+        t,
+        style: TextStyle(
+          fontSize: 18,
+          fontWeight: FontWeight.w900,
+          color: NotelColors.textPrimary,
+        ),
+      ),
+    );
+    Widget para(String t, {Color? color}) => Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Text(t, style: body().copyWith(color: color)),
+    );
+    showModalBottomSheet<void>(
       context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: NotelColors.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(24),
+      isScrollControlled: true,
+      backgroundColor: NotelColors.surface,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (context) => ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.85,
         ),
-        title: Text(
-          'Sleep Science',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            color: NotelColors.textPrimary,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              heading('Sleep need'),
+              if (current != null &&
+                  baseline != null &&
+                  current.halfRangeMinutes != null) ...[
+                para(
+                  'Your estimated sleep need: ${_formatMins(_round15(baseline))} (likely between ${_formatMins(_round15(baseline - current.halfRangeMinutes!))} and ${_formatMins(_round15(baseline + current.halfRangeMinutes!))})',
+                  color: NotelColors.textPrimary,
+                ),
+                para(
+                  current.calibrated
+                      ? 'Estimated from your alarm-free nights, when you woke on your own with no set wake time.'
+                      : 'Still learning — this estimate gets firmer as Tabs sees more of your nights.',
+                ),
+              ],
+              para(
+                'Sleep need can\'t be measured directly — by Tabs or by any wearable. Tabs estimates it from your sleep patterns over time, including nights when nothing wakes you.',
+              ),
+              para(
+                'Feeling fine on short sleep isn\'t proof you need less. In studies, people felt adapted while their performance kept declining.',
+              ),
+              heading('Sleep debt'),
+              para(
+                'Sleep debt is a model, not a measurement. It tracks the pattern of your short nights, not a substance in your body.',
+              ),
+              if (debt > 0 && (current?.capBindingStreak ?? 0) >= 7)
+                para(
+                  'Your recent shortfall is large enough that tonight\'s target is capped. Debt this size clears over weeks of meeting your baseline, not in one night.',
+                ),
+              heading('When to talk to someone'),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: NotelColors.surfaceHigh,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: NotelColors.cardBorder),
+                ),
+                child: Text(
+                  'If you still feel unrefreshed after two weeks of meeting your target, or you snore loudly or stop breathing in your sleep, talk to a clinician. No app can rule out a sleep disorder.',
+                  style: body().copyWith(color: NotelColors.textPrimary),
+                ),
+              ),
+            ],
           ),
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Tabs uses a 10-day rolling window to calculate your sleep debt. Surplus sleep (over 8h) is capped at 1.5h of recovery credit per night.',
-              style: TextStyle(
-                fontSize: 14,
-                color: NotelColors.textSecondary,
-              ),
-            ),
-            SizedBox(height: 12),
-            Text(
-              'REM sleep is crucial for cognitive function and emotional regulation. Most adults need 1.5h to 2h of REM per night.',
-              style: TextStyle(
-                fontSize: 14,
-                color: NotelColors.textSecondary,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text(
-              'Got it',
-              style: TextStyle(color: NotelColors.primary),
-            ),
-          ),
-        ],
       ),
     );
   }
+}
+
+/// The hero ring: a full track with the night's fraction of its
+/// reference drawn clockwise from 12 o'clock.
+class _SleepRingPainter extends CustomPainter {
+  _SleepRingPainter({
+    required this.fraction,
+    required this.track,
+    required this.fill,
+  });
+
+  final double fraction;
+  final Color track;
+  final Color fill;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const stroke = 16.0;
+    final rect = Rect.fromCircle(
+      center: size.center(Offset.zero),
+      radius: size.shortestSide / 2 - stroke / 2,
+    );
+    final base = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = stroke
+      ..color = track;
+    canvas.drawArc(rect, 0, 6.283185307179586, false, base);
+    if (fraction <= 0) return;
+    final arc = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = stroke
+      ..strokeCap = StrokeCap.round
+      ..color = fill;
+    canvas.drawArc(
+      rect,
+      -1.5707963267948966,
+      6.283185307179586 * fraction,
+      false,
+      arc,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_SleepRingPainter old) =>
+      old.fraction != fraction || old.track != track || old.fill != fill;
+}
+
+/// A horizontal dashed line across the painter's width.
+class _DashPainter extends CustomPainter {
+  _DashPainter(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = size.height;
+    const dash = 4.0, gap = 3.0;
+    var x = 0.0;
+    final y = size.height / 2;
+    while (x < size.width) {
+      canvas.drawLine(
+        Offset(x, y),
+        Offset((x + dash).clamp(0, size.width), y),
+        paint,
+      );
+      x += dash + gap;
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DashPainter old) => old.color != color;
 }

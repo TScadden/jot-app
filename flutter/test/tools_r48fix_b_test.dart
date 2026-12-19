@@ -319,7 +319,11 @@ void main() {
       expect(sleepDebtMinsOrNull({d2: 420}, d2), -60);
     });
 
-    testWidgets('pre-history night shows Deficit: --, never -0m',
+    // Sleep redesign (Dec 19, 2026): the hero no longer shows the
+    // native 10-night "Deficit" (the screen keeps one debt number,
+    // the Sleep Need ledger). The pre-history night still renders an
+    // honest "--" and never an invented 0.
+    testWidgets('pre-history night shows "--", never 0m or a Deficit',
         (tester) async {
       _bigSurface(tester);
       final now = DateTime.now();
@@ -335,14 +339,19 @@ void main() {
           healthConnect: _SleepFixHc(minutes),
         ),
       );
-      expect(find.text('Time Asleep Today'), findsOneWidget);
-      // The oldest Recent Night (6 days ago) predates every real
-      // night in history — its window is empty.
-      await tester.tap(find.byIcon(Icons.bedtime).first);
+      expect(find.text('LAST NIGHT'), findsOneWidget);
+      // The oldest night in the week chart (6 days ago) predates
+      // every real night in history.
+      final oldest = _key(calendarDaysBefore(now, 6));
+      await tester.tap(find.byKey(Key('sleep_week_bar_$oldest')));
       await tester.pumpAndSettle();
-      expect(find.text('Daily Time Asleep'), findsOneWidget);
-      expect(find.text('Deficit: --'), findsOneWidget);
-      expect(find.text('Deficit: -0m'), findsNothing);
+      expect(find.text('LAST NIGHT'), findsNothing);
+      expect(find.textContaining('Deficit'), findsNothing);
+      expect(find.text('0m'), findsNothing);
+      expect(find.text('--'), findsWidgets);
+      // These fakes leave the range/session reads on the real (absent)
+      // channel; let those calls' long timeout timers run out.
+      await tester.pump(const Duration(minutes: 2));
     });
   });
 
