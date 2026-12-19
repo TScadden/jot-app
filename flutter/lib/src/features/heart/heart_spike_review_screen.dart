@@ -313,13 +313,10 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
     final hasSpikes = count > 0;
     return Container(
       decoration: BoxDecoration(
-        color: hasSpikes ? NotelColors.errorTint : NotelColors.surface,
+        // Heart polish (Dec 2026): plain card, no red wash.
+        color: NotelColors.surface,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: hasSpikes
-              ? NotelColors.primary.withValues(alpha: 0.18)
-              : NotelColors.cardBorder,
-        ),
+        border: Border.all(color: NotelColors.cardBorder),
       ),
       padding: const EdgeInsets.all(16),
       child: Row(
@@ -328,12 +325,15 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
             width: 44,
             height: 44,
             decoration: BoxDecoration(
-              color: NotelColors.errorTintStrong,
+              color: NotelColors.primary.withValues(alpha: 0.14),
               shape: BoxShape.circle,
+              border: Border.all(
+                color: NotelColors.primary.withValues(alpha: 0.28),
+              ),
             ),
             alignment: Alignment.center,
             child: Icon(Icons.whatshot,
-                color: NotelColors.error, size: 24),
+                color: NotelColors.primary, size: 24),
           ),
           const SizedBox(width: 14),
           Expanded(
@@ -458,7 +458,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
           children: [
             Container(
               decoration: BoxDecoration(
-                color: NotelColors.errorTintStrong,
+                color: NotelColors.primary.withValues(alpha: 0.14),
                 borderRadius: BorderRadius.circular(8),
               ),
               padding: const EdgeInsets.symmetric(
@@ -466,7 +466,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
               child: Text(
                 '#${index + 1}',
                 style: TextStyle(
-                  color: NotelColors.error,
+                  color: NotelColors.primary,
                   fontSize: 11,
                   fontWeight: FontWeight.w900,
                 ),
@@ -507,7 +507,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
                 Text(
                   '${spike.peakBpm} bpm',
                   style: TextStyle(
-                    color: NotelColors.error,
+                    color: NotelColors.textPrimary,
                     fontWeight: FontWeight.w900,
                     fontSize: 15,
                   ),
@@ -632,7 +632,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
                   children: [
                     Container(
                       decoration: BoxDecoration(
-                        color: NotelColors.errorTintStrong,
+                        color: NotelColors.primary.withValues(alpha: 0.14),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       padding: const EdgeInsets.symmetric(
@@ -640,7 +640,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
                       child: Text(
                         '#${index + 1}',
                         style: TextStyle(
-                          color: NotelColors.error,
+                          color: NotelColors.primary,
                           fontSize: 11,
                           fontWeight: FontWeight.w900,
                         ),
@@ -681,7 +681,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
                         Text(
                           '${spike.peakBpm} bpm',
                           style: TextStyle(
-                            color: NotelColors.error,
+                            color: NotelColors.textPrimary,
                             fontWeight: FontWeight.w900,
                             fontSize: 15,
                           ),
@@ -711,7 +711,24 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
                       fontWeight: FontWeight.w600,
                     ),
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
+                  // Heart polish (Dec 2026): the readings around the
+                  // spike drawn as a small line, the 100 bpm spike
+                  // threshold dashed, above the first readings.
+                  if (contextReadings.length >= 2) ...[
+                    SizedBox(
+                      height: 64,
+                      child: CustomPaint(
+                        size: Size.infinite,
+                        painter: SpikeContextSparkPainter(
+                          readings: contextReadings,
+                          line: NotelColors.primary,
+                          guide: NotelColors.divider,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
                   for (final r in contextReadings.take(8)) ...[
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -727,7 +744,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
                           '${r.bpm} bpm',
                           style: TextStyle(
                             color: r.bpm >= 100
-                                ? NotelColors.error
+                                ? NotelColors.primary
                                 : NotelColors.textPrimary,
                             fontSize: 12,
                             fontWeight: r.bpm >= 100
@@ -747,4 +764,61 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
       ),
     );
   }
+}
+
+/// Heart polish (Dec 2026): the spike's surrounding readings as a
+/// small line chart with the 100 bpm threshold dashed. Display only;
+/// every point is a real reading from [spikeContextReadings].
+class SpikeContextSparkPainter extends CustomPainter {
+  final List<HrSample> readings;
+  final Color line;
+  final Color guide;
+
+  const SpikeContextSparkPainter({
+    required this.readings,
+    required this.line,
+    required this.guide,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (readings.length < 2) return;
+    final t0 = readings.first.timeMs;
+    final t1 = readings.last.timeMs;
+    var lo = readings.first.bpm, hi = readings.first.bpm;
+    for (final r in readings) {
+      if (r.bpm < lo) lo = r.bpm;
+      if (r.bpm > hi) hi = r.bpm;
+    }
+    final yLo = (lo < 100 ? lo : 100) - 4;
+    final yHi = (hi > 100 ? hi : 100) + 4;
+    double x(int t) =>
+        t1 == t0 ? size.width / 2 : (t - t0) / (t1 - t0) * size.width;
+    double y(num v) => size.height - (v - yLo) / (yHi - yLo) * size.height;
+    final gy = y(100);
+    final dash = Paint()
+      ..color = guide
+      ..strokeWidth = 1;
+    for (var dx = 0.0; dx < size.width; dx += 8) {
+      canvas.drawLine(Offset(dx, gy), Offset(dx + 4, gy), dash);
+    }
+    final path = Path()
+      ..moveTo(x(readings.first.timeMs), y(readings.first.bpm));
+    for (final r in readings.skip(1)) {
+      path.lineTo(x(r.timeMs), y(r.bpm));
+    }
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = line
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2
+        ..strokeJoin = StrokeJoin.round
+        ..strokeCap = StrokeCap.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant SpikeContextSparkPainter old) =>
+      old.readings != readings || old.line != line || old.guide != guide;
 }

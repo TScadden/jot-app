@@ -2470,8 +2470,10 @@ class _HeartScreenState extends State<HeartScreen> {
         children: [
           Row(
             children: [
-              const Icon(Icons.favorite, color: NotelColors.primary, size: 48),
-              const SizedBox(width: 16),
+              // Heart polish (Dec 2026): the heart sits in a soft
+              // purple disc, matching the spikes and source rows.
+              _iconDisc(Icons.favorite, size: 52),
+              const SizedBox(width: 14),
               // GAP-13: at 3.0 text scale the label + big number
               // outgrow the card next to the 48dp icon (+35px) —
               // the column flexes and both lines shrink to fit.
@@ -2530,34 +2532,52 @@ class _HeartScreenState extends State<HeartScreen> {
               Expanded(
                 flex: 5, // native weight 1.0 vs 1.2
                 child: _pill(
-                  color: NotelColors.legacyDarkAsleepPill,
-                  borderColor: NotelColors.legacyDarkAsleepPillBorder,
+                  color: NotelColors.background,
+                  borderColor: NotelColors.cardBorder,
                   icon: Icons.nights_stay,
-                  iconColor: NotelColors.legacyDarkAsleepInk,
+                  iconColor: NotelColors.primary,
                   text: data.asleepAvg != null
                       ? 'Asleep ${data.asleepAvg} bpm'
                       : 'Asleep -- bpm',
-                  textColor: NotelColors.legacyDarkAsleepInk,
+                  textColor: NotelColors.textPrimary,
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
                 flex: 6, // native weight 1.2 vs 1.0
                 child: _pill(
-                  color: NotelColors.legacyDarkLastPill,
-                  borderColor: NotelColors.legacyDarkLastPillBorder,
+                  color: NotelColors.background,
+                  borderColor: NotelColors.cardBorder,
                   icon: Icons.bar_chart,
-                  iconColor: NotelColors.info,
+                  iconColor: NotelColors.primary,
                   text: data.latest != null
                       ? 'Last ${data.latest!.bpm} bpm · ${formatHrTime(data.latest!.timeMs)}'
                       : 'Last -- bpm',
-                  textColor: NotelColors.info,
+                  textColor: NotelColors.textPrimary,
                 ),
               ),
             ],
           ),
         ],
       ),
+    );
+  }
+
+  /// Heart polish (Dec 2026): a glyph in a soft purple disc — the
+  /// one icon treatment shared by the summary, spikes and source
+  /// rows (replaces the solid heart, the red flame disc and the
+  /// navy source circle).
+  Widget _iconDisc(IconData icon, {double size = 40, Widget? child}) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: NotelColors.primary.withValues(alpha: 0.14),
+        shape: BoxShape.circle,
+        border: Border.all(color: NotelColors.primary.withValues(alpha: 0.28)),
+      ),
+      alignment: Alignment.center,
+      child: child ?? Icon(icon, color: NotelColors.primary, size: size * 0.5),
     );
   }
 
@@ -2572,10 +2592,10 @@ class _HeartScreenState extends State<HeartScreen> {
     return Container(
       decoration: BoxDecoration(
         color: color,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(color: borderColor),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
       child: Row(
         children: [
           Icon(icon, size: 14, color: iconColor),
@@ -2727,7 +2747,7 @@ class _HeartScreenState extends State<HeartScreen> {
                     width: 14,
                     height: 10,
                     decoration: BoxDecoration(
-                      color: NotelColors.restingSwatch,
+                      color: NotelColors.primary.withValues(alpha: 0.22),
                       borderRadius: BorderRadius.circular(2),
                     ),
                   ),
@@ -2747,11 +2767,15 @@ class _HeartScreenState extends State<HeartScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Container(
-                    width: 8,
-                    height: 8,
+                    width: 10,
+                    height: 10,
                     decoration: BoxDecoration(
-                      color: NotelColors.error,
+                      color: NotelColors.textPrimary,
                       shape: BoxShape.circle,
+                      border: Border.all(
+                        color: NotelColors.primary,
+                        width: 2.5,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -2803,15 +2827,13 @@ class _HeartScreenState extends State<HeartScreen> {
         _noReadingsDateStr == _dateStr;
     final loadLevel = card.loadLevel;
     final high = examined && loadLevel == 'High load';
+    // Heart polish (Dec 2026): one card style whatever the load —
+    // the High-load state is carried by the chip, not a red wash.
     return Container(
       decoration: BoxDecoration(
-        color: high ? NotelColors.errorTint : NotelColors.surface,
+        color: NotelColors.surface,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: high
-              ? NotelColors.primary.withValues(alpha: 0.18)
-              : NotelColors.cardBorder,
-        ),
+        border: Border.all(color: NotelColors.cardBorder),
       ),
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -2819,17 +2841,7 @@ class _HeartScreenState extends State<HeartScreen> {
         children: [
           Row(
             children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: NotelColors.errorTintStrong,
-                  shape: BoxShape.circle,
-                ),
-                alignment: Alignment.center,
-                child: Icon(Icons.whatshot,
-                    color: NotelColors.error, size: 20),
-              ),
+              _iconDisc(Icons.whatshot, size: 40),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -2864,11 +2876,11 @@ class _HeartScreenState extends State<HeartScreen> {
                         ),
                       ),
                       Text(
-                        loadLevel,
+                        'Over 100 bpm',
                         style: TextStyle(
-                          color: NotelColors.error,
+                          color: NotelColors.textSecondary,
                           fontSize: 13,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                     ] else
@@ -2912,8 +2924,13 @@ class _HeartScreenState extends State<HeartScreen> {
               if (examined)
                 Container(
                   decoration: BoxDecoration(
-                    color: NotelColors.errorTintStrong,
+                    color: high
+                        ? NotelColors.primary.withValues(alpha: 0.14)
+                        : Colors.transparent,
                     borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: NotelColors.primary.withValues(alpha: 0.45),
+                    ),
                   ),
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
@@ -2922,7 +2939,7 @@ class _HeartScreenState extends State<HeartScreen> {
                   child: Text(
                     loadLevel,
                     style: TextStyle(
-                      color: NotelColors.error,
+                      color: NotelColors.primary,
                       fontSize: 11,
                       fontWeight: FontWeight.bold,
                     ),
@@ -2932,22 +2949,31 @@ class _HeartScreenState extends State<HeartScreen> {
           ),
           if (examined) ...[
             const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                _spikeMetric(
-                  'Peak',
-                  card.maxBpm > 0 ? '${card.maxBpm}' : '--',
-                  'bpm',
-                  color: NotelColors.error,
+            // Heart polish (Dec 2026): hairlines above and below
+            // the metrics so they read as one band.
+            Container(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              decoration: BoxDecoration(
+                border: Border.symmetric(
+                  horizontal: BorderSide(color: NotelColors.divider),
                 ),
-                _spikeMetric(
-                  'Largest jump',
-                  card.maxDelta > 0 ? '+${card.maxDelta}' : '--',
-                  'bpm',
-                ),
-                _spikeMetric('Total', '${card.spikeCount}', 'events'),
-              ],
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  _spikeMetric(
+                    'Peak',
+                    card.maxBpm > 0 ? '${card.maxBpm}' : '--',
+                    'bpm',
+                  ),
+                  _spikeMetric(
+                    'Largest jump',
+                    card.maxDelta > 0 ? '+${card.maxDelta}' : '--',
+                    'bpm',
+                  ),
+                  _spikeMetric('Total', '${card.spikeCount}', 'events'),
+                ],
+              ),
             ),
           ] else if (data.storedSummaryOnly) ...[
             // Stored-summary day with a null stored count (1a): the
@@ -2962,7 +2988,6 @@ class _HeartScreenState extends State<HeartScreen> {
                   'Peak',
                   card.maxBpm > 0 ? '${card.maxBpm}' : '--',
                   'bpm',
-                  color: NotelColors.error,
                 ),
                 _spikeMetric(
                   'Largest jump',
@@ -3003,7 +3028,8 @@ class _HeartScreenState extends State<HeartScreen> {
           ],
           const SizedBox(height: 16),
           _GlassyButton(
-            color: NotelColors.legacyDarkReviewButton,
+            color: NotelColors.background,
+            borderColor: NotelColors.cardBorder,
             onTap: _openSpikeReview,
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -3024,11 +3050,7 @@ class _HeartScreenState extends State<HeartScreen> {
                     ),
                   ),
                 ),
-                Icon(
-                  Icons.arrow_forward,
-                  size: 18,
-                  color: NotelColors.textSecondary,
-                ),
+                Icon(Icons.arrow_forward, size: 18, color: NotelColors.primary),
               ],
             ),
           ),
@@ -3077,12 +3099,17 @@ class _HeartScreenState extends State<HeartScreen> {
       padding: const EdgeInsets.all(16),
       child: Row(
         children: [
+          // Heart polish (Dec 2026): same purple disc as the
+          // summary and spikes rows (was the navy connect circle).
           Container(
             width: 40,
             height: 40,
             decoration: BoxDecoration(
-              color: NotelColors.legacyDarkConnectCircle,
+              color: NotelColors.primary.withValues(alpha: 0.14),
               shape: BoxShape.circle,
+              border: Border.all(
+                color: NotelColors.primary.withValues(alpha: 0.28),
+              ),
             ),
             alignment: Alignment.center,
             // Gate 10 (Vera): on iOS the row must NOT render the
@@ -3191,9 +3218,15 @@ class _GlassyCard extends StatelessWidget {
 class _GlassyButton extends StatelessWidget {
   final Widget child;
   final Color color;
+  final Color? borderColor;
   final VoidCallback? onTap;
 
-  const _GlassyButton({required this.child, required this.color, this.onTap});
+  const _GlassyButton({
+    required this.child,
+    required this.color,
+    this.borderColor,
+    this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -3201,7 +3234,7 @@ class _GlassyButton extends StatelessWidget {
       color: color,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: color.withValues(alpha: 0.6)),
+        side: BorderSide(color: borderColor ?? color.withValues(alpha: 0.6)),
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
@@ -3303,36 +3336,17 @@ class _HeartPatternPainter extends CustomPainter {
       return painter.size;
     }
 
-    void dashedHLine(double y, Color color, double dash, double gap) {
-      final paint = Paint()
-        ..color = color
-        ..strokeWidth = 1;
-      var x = leftPad;
-      final endX = size.width - rightPad;
-      while (x < endX) {
-        final segEnd = math.min(x + dash, endX);
-        canvas.drawLine(Offset(x, y), Offset(segEnd, y), paint);
-        x += dash + gap;
-      }
-    }
-
-    void dashedVLine(double x, Color color, double dash, double gap) {
-      final paint = Paint()
-        ..color = color
-        ..strokeWidth = 1;
-      var y = topPad;
-      final endY = topPad + graphH;
-      while (y < endY) {
-        final segEnd = math.min(y + dash, endY);
-        canvas.drawLine(Offset(x, y), Offset(x, segEnd), paint);
-        y += dash + gap;
-      }
-    }
-
     // 1. Y grid + labels.
     for (final tick in [180, 140, 100, 60, 20]) {
       final y = yToPx(tick.toDouble());
-      dashedHLine(y, NotelColors.heartChartGridY, 6, 6);
+      // Heart polish (Dec 2026): solid hairline grid, no dashes.
+      canvas.drawLine(
+        Offset(leftPad, y),
+        Offset(leftPad + graphW, y),
+        Paint()
+          ..color = NotelColors.divider
+          ..strokeWidth = 1,
+      );
       final labelSize = measureLabel('$tick');
       drawLabel(
         '$tick',
@@ -3345,14 +3359,13 @@ class _HeartPatternPainter extends CustomPainter {
     final bandBottom = yToPx(45);
     canvas.drawRect(
       Rect.fromLTWH(leftPad, bandTop, graphW, bandBottom - bandTop),
-      Paint()..color = NotelColors.restingBand.withValues(alpha: 0.6),
+      Paint()..color = NotelColors.primary.withValues(alpha: 0.10),
     );
 
     // 3. X grid + labels at 0/6/12/18/24h.
     for (final hr in [0, 6, 12, 18, 24]) {
       final tickMs = dayStart.add(Duration(hours: hr)).millisecondsSinceEpoch;
       final x = xToPx(tickMs);
-      dashedVLine(x, NotelColors.heartChartGridX, 4, 4);
       final String label;
       if (use24Hour) {
         label = hr == 24 ? '00:00' : '${hr.toString().padLeft(2, '0')}:00';
@@ -3394,7 +3407,7 @@ class _HeartPatternPainter extends CustomPainter {
         Paint()
           ..color = NotelColors.primary
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.5
+          ..strokeWidth = 2
           ..strokeCap = StrokeCap.round
           ..strokeJoin = StrokeJoin.round,
       );
@@ -3408,8 +3421,16 @@ class _HeartPatternPainter extends CustomPainter {
     if (peak != null && peak.bpm > 0) {
       final px = xToPx(peak.timeMs);
       final py = yToPx(peak.bpm.toDouble());
-      canvas.drawCircle(Offset(px, py), 5, Paint()..color = NotelColors.error);
-      canvas.drawCircle(Offset(px, py), 2, Paint()..color = Colors.white);
+      canvas.drawCircle(
+        Offset(px, py),
+        6,
+        Paint()..color = NotelColors.primary,
+      );
+      canvas.drawCircle(
+        Offset(px, py),
+        3.5,
+        Paint()..color = NotelColors.textPrimary,
+      );
       final label = '${peak.bpm}';
       final labelSize = measureLabel(
         label,
@@ -3425,7 +3446,7 @@ class _HeartPatternPainter extends CustomPainter {
         Offset(clampedX, py - labelSize.height - 6),
         fontSize: 12,
         weight: FontWeight.bold,
-        color: NotelColors.error,
+        color: NotelColors.textPrimary,
       );
     }
   }
