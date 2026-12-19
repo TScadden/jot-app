@@ -26,6 +26,7 @@ import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/health_repository.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/midnight_grace.dart';
 import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
@@ -1222,7 +1223,18 @@ class _HomeScreenState extends State<HomeScreen>
   Future<void> _refreshMergedEntriesForEvaluation() async {
     try {
       _backend.invalidateSyncPull();
-      final entries = await _backend.fetchLogEntryDtos();
+      List<QuickLogEntry> entries;
+      if (OfflineSyncSnapshot.instance.isEnabled &&
+          await _backend.fetchSyncPull() == null) {
+        // Offline-streak package: an empty failed read must not wipe
+        // the merged view; fall back to the last answered pull.
+        final saved = await OfflineSyncSnapshot.instance
+            .entries(owner: await _backend.readEmail());
+        if (saved == null) return;
+        entries = saved;
+      } else {
+        entries = await _backend.fetchLogEntryDtos();
+      }
       if (!mounted) return;
       _deriveCheckInState(entries);
     } catch (_) {
@@ -1252,17 +1264,34 @@ class _HomeScreenState extends State<HomeScreen>
     DateTime? evidenceWindowEnd,
   }) async {
     final rec = await _healthRepo.loadStreakRecord();
-    final profile = await _backend.fetchProfile();
-    final categories = await _backend.fetchLogCategories();
+    var profile = await _backend.fetchProfile();
+    var categories = await _backend.fetchLogCategories();
     // P0 fix (Defect A2): the NULLABLE habits fetch — a failed
     // fetch (null) must not read as "no habits planned" in the
     // attestation below (fetchHabits collapses failure to []).
-    final habits = await _backend.fetchHabitsOrNull();
+    var habits = await _backend.fetchHabitsOrNull();
     String? email;
     try {
       email = await _backend.readEmail();
     } catch (_) {
       email = null;
+    }
+    // Offline-streak package (Dec 19, 2026): with no connection the
+    // plan inputs come from the last answered pull + habits list.
+    // Those are real loaded values (not defaults), so they attest
+    // the plan exactly as a live answer would; a phone that never
+    // had an answer still attests nothing.
+    final snap = OfflineSyncSnapshot.instance;
+    if (snap.isEnabled) {
+      profile ??= await snap.profile(owner: email);
+      habits ??= await snap.habits(owner: email);
+      if (categories.isEmpty) {
+        categories = await snap.categories(owner: email) ?? categories;
+      }
+    }
+    // Check-ins still waiting to be delivered read as made.
+    if (habits != null && HabitLogOutbox.instance.hasPending) {
+      habits = await HabitLogOutbox.instance.overlay(habits, owner: email);
     }
     final localState = await TodayPlanStore.instance.load(
       email: email,
@@ -1391,6 +1420,9 @@ class _HomeScreenState extends State<HomeScreen>
           graceStillActive: graceWindow == null
               ? null
               : () => identical(_grace?.activeWindow, graceWindow),
+          journalOwner: SummaryCompletionJournal.instance.isEnabled
+              ? await _backend.readEmail()
+              : null,
         );
         if (fired && graceWindow != null) {
           _grace?.resolveCompleted();
@@ -2269,6 +2301,20 @@ class _HomeScreenState extends State<HomeScreen>
       }
       await _outbox.load(ownerEmail: email);
       final pull = await _backend.fetchSyncPull();
+      if (pull == null && OfflineSyncSnapshot.instance.isEnabled) {
+        // Offline-streak package: no connection — derive from the
+        // last answered pull so the check-in (a Daily Summary leg)
+        // still reads and can be completed offline.
+        final snap = OfflineSyncSnapshot.instance;
+        final cats = await snap.categories(owner: email);
+        final saved = await snap.entries(owner: email);
+        if (cats == null || saved == null || !mounted) return;
+        _feelingCategoryId = resolveFeelingCategoryId(cats);
+        _flareCategoryId = resolveFlareCategoryId(cats);
+        _deriveCheckInState(saved);
+        if (mounted) setState(() {});
+        return;
+      }
       if (pull == null) return;
       final nicknameRaw = pull['nickname'];
       if (nicknameRaw is String) _nickname = nicknameRaw;
@@ -3158,6 +3204,62 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
+  /// Offline-streak package (founder ask, Dec 19, 2026): delivers
+  /// habit check-ins made offline, then counts every journaled Daily
+  /// Summary completion the streak record does not show yet
+  /// ([StreakStore.recordLateCompletions]: only a completion whose
+  /// moment fell before its day's reset counts, and a freeze spent
+  /// covering that day comes back). A day is marked reconciled only
+  /// against a server-answered record, so a completion another
+  /// device's settlement raced is re-checked once online.
+  /// Fail-soft.
+  Future<void> _reconcileLateCompletions(
+    ({
+      bool succeeded,
+      int? current,
+      int? best,
+      String? stateJson,
+      int? purchasedFreezes
+    }) rec,
+  ) async {
+    try {
+      final journal = SummaryCompletionJournal.instance;
+      if (!journal.isEnabled) return;
+      final email = await _backend.readEmail();
+      if (rec.succeeded && HabitLogOutbox.instance.hasPending) {
+        unawaited(TodaySummaryLoader(backend: _backend)
+            .flushOfflineHabitLogs());
+      }
+      final pending = await journal.unreconciled(owner: email);
+      if (pending.isEmpty) return;
+      final now = DateTime.now();
+      final outcome = await StreakStore.instance.recordLateCompletions(
+        completions: pending,
+        pullSucceeded: rec.succeeded,
+        seedCurrent: rec.current,
+        seedBest: rec.best,
+        seedStateJson: rec.stateJson,
+        seedPurchasedFreezes: rec.purchasedFreezes,
+        now: now,
+        push: _healthRepo.pushStreakRecord,
+      );
+      if (!rec.succeeded || !outcome.state.seeded) return;
+      final today = tabsDayStr(now);
+      await journal.markReconciled(
+        [
+          for (final c in pending)
+            if (c.day.compareTo(today) < 0 &&
+                outcome.state.summaryCompletedDays.contains(c.day))
+              c.day,
+        ],
+        owner: email,
+        now: now,
+      );
+    } catch (_) {
+      // Fail-soft: the journal keeps the completions for next open.
+    }
+  }
+
   /// Settle the streak engine for this app open against the
   /// authoritative server record, off the load's critical path.
   /// The engine records today (consuming the monthly save for a
@@ -3212,6 +3314,13 @@ class _HomeScreenState extends State<HomeScreen>
       // the summary the user actually completed. One-shot via the
       // predicate-version marker; fail-soft like everything here.
       await _maybeResettleSkippedDays(rec);
+      // Offline-streak package: count Daily Summaries completed in
+      // time whose completion has not reached the record yet, and
+      // give back any freeze spent covering them — BEFORE the
+      // rollover below would settle those days as missed.
+      if (SummaryCompletionJournal.instance.isEnabled) {
+        await _reconcileLateCompletions(rec);
+      }
       final engineState = await StreakStore.instance.recordOpen(
         pullSucceeded: rec.succeeded,
         seedCurrent: rec.current,

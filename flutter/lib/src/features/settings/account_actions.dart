@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/coach_memory_store.dart';
 import 'package:tabs_lab/src/data/daily_score_refresh_owner.dart';
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
@@ -170,6 +171,11 @@ class AccountActions {
     // disk delete, and a surviving blob stays owner-guarded.
     await _bounded(HomeDataCache.instance.clear(), cacheStepTimeout);
     await _bounded(QuickLogCache.instance.clear(), cacheStepTimeout);
+    // Offline-streak package: the saved offline copy of the last
+    // pull is account health data and goes with the account. (The
+    // offline habit queue and completion journal are owner-bound and
+    // kept for the same account's return, like the log outbox.)
+    await _bounded(OfflineSyncSnapshot.instance.clear(), cacheStepTimeout);
     // Optimistic logging (Oct 27, 2026): unconfirmed log entries
     // are account-bound health data — the wipe covers the outbox,
     // EXCEPT on the F2 retention path (logout / session expiry

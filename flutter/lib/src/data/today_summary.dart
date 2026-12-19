@@ -8,6 +8,7 @@ import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
@@ -1129,6 +1130,12 @@ class TodaySummaryLoader {
   /// R70 WS2 — the local-first union reader (store ∪ fresh HC).
   final HealthHistoryQueries historyQueries;
 
+  /// Offline-streak package: check-ins made with no connection.
+  final HabitLogOutbox outbox;
+
+  /// Offline-streak package: the last answered pull + habits.
+  final OfflineSyncSnapshot offlineSnapshot;
+
   TodaySummaryLoader({
     TabsBackend? backend,
     HealthConnectService? hc,
@@ -1137,6 +1144,8 @@ class TodaySummaryLoader {
     SessionStore? sessionStore,
     HealthHistoryQueries? historyQueries,
     ReminderNotificationService? notificationService,
+    HabitLogOutbox? outbox,
+    OfflineSyncSnapshot? offlineSnapshot,
   }) : this._internal(
           backend ?? TabsBackend(),
           hc ?? HealthConnectService(),
@@ -1145,6 +1154,8 @@ class TodaySummaryLoader {
           sessionStore ?? SessionStore(),
           historyQueries,
           notificationService,
+          outbox ?? HabitLogOutbox.instance,
+          offlineSnapshot ?? OfflineSyncSnapshot.instance,
         );
 
   TodaySummaryLoader._internal(
@@ -1155,6 +1166,8 @@ class TodaySummaryLoader {
     this.sessionStore,
     HealthHistoryQueries? queries,
     this.notificationService,
+    this.outbox,
+    this.offlineSnapshot,
   ) : historyQueries = queries ?? HealthHistoryQueries(hc: hc);
 
   Future<String?> _email() async {
@@ -1227,7 +1240,12 @@ class TodaySummaryLoader {
         ]);
         final entries = reads[0] as List<QuickLogEntry>;
         final categories = reads[1] as List<QuickLogCategory>;
-        final habits = reads[2] as List<HabitDto>;
+        // Offline-streak package: check-ins still waiting in the
+        // habit outbox read as made.
+        final pulledHabits = reads[2] as List<HabitDto>;
+        final habits = outbox.hasPending
+            ? await outbox.overlay(pulledHabits, owner: email)
+            : pulledHabits;
         final localState = reads[3] as TodayPlanLocalState;
         final medCategoryId = resolveSummaryCategoryId(categories,
             name: 'Medication', fallbackId: 8);
@@ -1255,6 +1273,22 @@ class TodaySummaryLoader {
     } catch (_) {
       // Fall through to the cache path — a summary load failure must
       // never surface as an error or a blank section.
+    }
+    // Offline-streak package: with no connection, rebuild today's
+    // plan from the last answered pull + habits (with queued
+    // check-ins applied), so the summary can still be worked
+    // through offline — including on a new day the last-known
+    // cache does not cover.
+    final offline =
+        offlineSnapshot.isEnabled ? await _offlinePlan(at, email) : null;
+    if (offline != null) {
+      _lastPlan = offline;
+      final cachedTrends =
+          (await cache.load(email: email, todayStr: todayStr))?.trends;
+      return TodaySummaryData(
+          plan: offline,
+          trends: cachedTrends ?? const <TrendComparison>[],
+          fromCache: true);
     }
     final cached = await cache.load(email: email, todayStr: todayStr);
     if (cached != null) {
@@ -1309,6 +1343,57 @@ class TodaySummaryLoader {
       fromCache: planData.fromCache,
       pullSucceeded: planData.pullSucceeded,
     );
+  }
+
+  /// Today's plan from [offlineSnapshot] (offline-streak package),
+  /// or null when no complete snapshot exists for this account.
+  Future<TodayPlanData?> _offlinePlan(DateTime at, String? email) async {
+    try {
+      final profile = await offlineSnapshot.profile(owner: email);
+      final rawHabits = await offlineSnapshot.habits(owner: email);
+      if (profile == null || rawHabits == null) return null;
+      final habits = await outbox.overlay(rawHabits, owner: email);
+      final categories =
+          await offlineSnapshot.categories(owner: email) ?? const [];
+      final saved = await offlineSnapshot.entries(owner: email) ?? const [];
+      final entries = LogEntryOutbox.instance.merge(saved);
+      final localState =
+          await planStore.load(email: email, todayStr: dateStrOf(at));
+      return buildTodayPlan(
+        medications: _parseMeds(profile),
+        reminders: _parseReminders(profile),
+        habits: habits,
+        localState: localState,
+        entries: entries,
+        medicationCategoryId: resolveSummaryCategoryId(categories,
+            name: 'Medication', fallbackId: 8),
+        now: at,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Delivers queued offline check-ins (offline-streak package):
+  /// each lands on its own day, and its History row carries the
+  /// moment it was tapped. Returns the number delivered. Never
+  /// throws.
+  Future<int> flushOfflineHabitLogs() async {
+    try {
+      return await outbox.flush(
+        backend,
+        owner: await _email(),
+        mirror: (log) async {
+          if (log.completed) {
+            await postHabitCompletionEntry(log.title, now: log.at);
+          } else {
+            await deleteHabitCompletionEntry(log.title, now: log.at);
+          }
+        },
+      );
+    } catch (_) {
+      return 0;
+    }
   }
 
   List<SummaryMedication> _parseMeds(Map<String, dynamic> profile) {
@@ -1554,18 +1639,35 @@ class TodaySummaryLoader {
   Future<bool> setHabitCompleted(TodayPlanItem item, bool completed,
       {DateTime? now, VoidCallback? onHabitNotFound}) async {
     final at = now ?? DateTime.now();
-    final bool logged;
+    HabitWriteOutcome outcome;
     try {
-      logged = await backend.logHabit(
+      outcome = await backend.logHabitWithOutcome(
         habitId: item.habitId,
         date: dateStrOf(at),
         completed: completed,
         onHabitNotFound: onHabitNotFound,
       );
     } catch (_) {
-      return false;
+      outcome = HabitWriteOutcome.noAnswer;
     }
-    if (!logged) return false;
+    if (outcome == HabitWriteOutcome.noAnswer) {
+      // Offline-streak package (Dec 19, 2026): no answer means no
+      // connection. The check-in waits in the habit outbox with the
+      // moment it was tapped and the day it belongs to, and counts
+      // on this phone right away; it is delivered (still dated
+      // today) when the connection returns.
+      return outbox.stage(
+        PendingHabitLog(
+          habitId: item.habitId,
+          title: item.title,
+          date: dateStrOf(at),
+          completed: completed,
+          at: at,
+        ),
+        owner: await _email(),
+      );
+    }
+    if (outcome != HabitWriteOutcome.success) return false;
     try {
       // Mirror the accepted check-in to History before the notification
       // projection, whose bridge can stall. Its verdict no longer

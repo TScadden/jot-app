@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'package:tabs_lab/src/data/health_data.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/streak_engine.dart';
 import 'package:tabs_lab/src/data/streak_store.dart';
@@ -331,8 +332,16 @@ class SummaryCompletionWatcher {
   bool _firing = false;
   String? _firedDayMemory;
 
-  SummaryCompletionWatcher({StreakStore? store, this.onCompletion})
-    : store = store ?? StreakStore.instance;
+  /// Offline-streak package: where each completion's moment is
+  /// recorded for late reconciliation.
+  final SummaryCompletionJournal journal;
+
+  SummaryCompletionWatcher({
+    StreakStore? store,
+    this.onCompletion,
+    SummaryCompletionJournal? journal,
+  })  : store = store ?? StreakStore.instance,
+        journal = journal ?? SummaryCompletionJournal.instance;
 
   @visibleForTesting
   void debugSetMarkerStore({
@@ -387,6 +396,7 @@ class SummaryCompletionWatcher {
     DateTime? fireableDayStartOverride,
     DateTime? evidenceWindowEnd,
     bool Function()? graceStillActive,
+    String? journalOwner,
   }) async {
     if (_firing) return false;
     final at = now ?? DateTime.now();
@@ -422,6 +432,22 @@ class SummaryCompletionWatcher {
     // the fire entirely: no counted day, no marker.
     if (graceStillActive != null && !graceStillActive()) {
       return false;
+    }
+
+    // Offline-streak package (Dec 19, 2026): the summary IS complete
+    // at [at], inside its own day. Journal that moment before the
+    // store call, so a completion the store cannot count now (no
+    // record anywhere yet) or that another device's settlement
+    // races still counts for this day once the record is reachable
+    // (StreakStore.recordLateCompletions). A grace completion lands
+    // after its day's boundary by design and counts through the
+    // live path only.
+    if (journalOwner != null && fireableDayStartOverride == null) {
+      try {
+        await journal.record(tabsDayStr(at), at, owner: journalOwner);
+      } catch (_) {
+        // Best-effort: the live completion below is unaffected.
+      }
     }
 
     _firing = true;

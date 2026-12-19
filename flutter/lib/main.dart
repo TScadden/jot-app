@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/auth_api.dart';
 import 'package:tabs_lab/src/data/bootstrap_batch.dart';
@@ -179,6 +180,13 @@ Future<void> _bootstrap() async {
         // Round 19c — same warm for Quick Log: cold starts seed last-known
         // categories / recents / count / membership instead of skeletons.
         QuickLogCache.instance.warmFromDisk(currentEmail: sessionEmail),
+        // Offline-streak package (Dec 19, 2026): the offline copy of
+        // the last pull, the offline habit check-in queue, and the
+        // completion journal. Owner-bound like the caches above.
+        OfflineSyncSnapshot.instance.warmFromDisk(currentEmail: sessionEmail),
+        HabitLogOutbox.instance.warmFromDisk(currentEmail: sessionEmail),
+        SummaryCompletionJournal.instance
+            .warmFromDisk(currentEmail: sessionEmail),
         // R70 fix pass (Vera F1 / Juno C1) — same account-bound warm for
         // the historical health store: a blob owned by a different
         // account is dropped here instead of seeding another account's

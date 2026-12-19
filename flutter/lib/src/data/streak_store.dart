@@ -297,7 +297,13 @@ class StreakStore {
           spoiledMonths: {...server.spoiledMonths, ...s.spoiledMonths},
           summaryCompletedDays: mergedCompleted,
           invalidatedDays: mergedInvalidated,
+          freezeKinds: {...server.freezeKinds, ...s.freezeKinds},
+          refundedDays: {...server.refundedDays, ...s.refundedDays},
         );
+        // Offline-streak package: a refunded freeze stays refunded
+        // through the union, and the refund's inventory change is
+        // applied once to counters that predate it.
+        s = applyRefundTombstones(s, counterSource: server);
       }
       // A2 FIELD-LEVEL MERGE for the purchased freeze: the concrete
       // stamp-comparison formula governs (it takes precedence over
@@ -669,6 +675,87 @@ class StreakStore {
       push: push,
     );
     return (state: nextState, completion: done.result);
+  }
+
+  /// Late Daily Summary completions (offline-streak package, Dec 19,
+  /// 2026): days whose summary was completed at a recorded moment
+  /// but whose completion never reached this record in time (the
+  /// phone was offline, the anti-fabrication rule refused it, or
+  /// another device settled the day first). Each completion counts
+  /// for its day only when its moment falls inside that day's Tabs
+  /// window ([recordLateCompletion]); a freeze spent covering such a
+  /// day is given back.
+  ///
+  /// Adoption, revalidation, anti-fabrication and push-back are
+  /// exactly [recordOpen]'s; the completions apply after
+  /// revalidation and before settlement. Returns the settled state
+  /// and the days that changed (newly counted or refunded), mapped
+  /// to the refunded freeze kind or null. Nothing is installed or
+  /// pushed when no day changed.
+  Future<({StreakState state, Map<String, String?> changed})>
+  recordLateCompletions({
+    required List<({String day, DateTime completedAt})> completions,
+    required bool pullSucceeded,
+    required int? seedCurrent,
+    required int? seedBest,
+    required String? seedStateJson,
+    int? seedPurchasedFreezes,
+    required DateTime now,
+    StreakSyncPush? push,
+  }) async {
+    await ensureLoaded();
+    if (!_loaded || completions.isEmpty) {
+      return (state: _state ?? StreakState.empty, changed: <String, String?>{});
+    }
+    final adoption = _adopt(
+      pullSucceeded: pullSucceeded,
+      seedCurrent: seedCurrent,
+      seedBest: seedBest,
+      seedStateJson: seedStateJson,
+      seedPurchasedFreezes: seedPurchasedFreezes,
+      now: now,
+      seedMode: _seedAdoption,
+    );
+    if (adoption == null || !adoption.state.seeded) {
+      return (state: StreakState.empty, changed: <String, String?>{});
+    }
+    final effective = _revalidate(
+      adoption.state,
+      freshSeed: adoption.freshSeed,
+      now: now,
+    );
+    final today = tabsDayStr(now);
+    var working = effective;
+    final changed = <String, String?>{};
+    final ordered = [...completions]..sort((a, b) => a.day.compareTo(b.day));
+    for (final c in ordered) {
+      // Today's completion belongs to the live watcher, not here.
+      if (c.day.compareTo(today) >= 0) continue;
+      final r = recordLateCompletion(
+        working,
+        summaryTabsDay: c.day,
+        completedAt: c.completedAt,
+      );
+      if (r.changed) {
+        working = r.state;
+        changed[c.day] = r.refundedKind;
+      }
+    }
+    if (changed.isEmpty) {
+      return (state: effective, changed: changed);
+    }
+    final next = settle(working, now);
+    _installAndPush(
+      effective: effective,
+      next: next,
+      pullSucceeded: pullSucceeded,
+      seedCurrent: seedCurrent,
+      seedBest: seedBest,
+      seedStateJson: seedStateJson,
+      now: now,
+      push: push,
+    );
+    return (state: next, changed: changed);
   }
 
   /// Dev "Restore Streak" (founder ask, Nov 19, 2026; dev_access
