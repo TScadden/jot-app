@@ -303,8 +303,8 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
           child: const Text('Finish & log')),
       ],
       if (_busy)
-        const Semantics(liveRegion: true, label: 'Updating attack',
-            child: LinearProgressIndicator()),
+        Semantics(liveRegion: true, label: 'Updating attack',
+            child: const LinearProgressIndicator()),
       if (_error != null)
         Semantics(liveRegion: true, child: Text(_error!, style: TextStyle(color: NotelColors.error))),
     ]);
