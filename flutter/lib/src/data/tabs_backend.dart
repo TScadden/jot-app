@@ -2731,6 +2731,12 @@ class TabsBackend {
     return parsed.records;
   }
 
+  /// Snapshot reads must distinguish a failed pull from a confirmed empty list.
+  Future<List<BpRecord>?> fetchConfirmedManualBpLogs() async {
+    final parsed = await _manualBpSource();
+    return parsed.sourceParsed ? parsed.records : null;
+  }
+
   /// VC 100132 (Problem 3) — Juno Round 4 Ruling 2's approved
   /// clean-empty signal for manual BP: true ONLY when the sync
   /// pull succeeded AND its profile carried a

@@ -1583,32 +1583,45 @@ class HealthConnectService {
 
   /// Blood pressure records `[{t, sys, dia}]` over `[now - days, now)`,
   /// sorted desc. Empty when unreadable.
-  Future<List<BpRecord>> readBloodPressure(int days) async {
+  Future<List<BpRecord>> readBloodPressure(int days) async =>
+      await _readBloodPressure(days, strict: false) ?? const [];
+
+  /// A clean empty response is different from a failed or missing read.
+  Future<List<BpRecord>?> readConfirmedBloodPressure(int days) =>
+      _readBloodPressure(days, strict: true);
+
+  Future<List<BpRecord>?> _readBloodPressure(int days,
+      {required bool strict}) async {
     try {
       final raw = await _channel
-          .invokeMethod<List>('readBloodPressure', {'days': days});
+          .invokeMethod<List>('readBloodPressure', {'days': days})
+          .timeout(readTimeout);
+      if (raw == null) return null;
       final out = <BpRecord>[];
-      for (final item in raw ?? const []) {
-        if (item is Map) {
-          final t = item['t'];
-          final sys = item['sys'];
-          final dia = item['dia'];
-          if (t is num && sys is num && dia is num) {
-            out.add(BpRecord(
-              systolic: sys.toInt(),
-              diastolic: dia.toInt(),
-              timeEpochMs: t.toInt(),
-            ));
-          }
+      for (final item in raw) {
+        final t = item is Map ? item['t'] : null;
+        final sys = item is Map ? item['sys'] : null;
+        final dia = item is Map ? item['dia'] : null;
+        if (t is num && t.isFinite && sys is num && sys.isFinite &&
+            dia is num && dia.isFinite) {
+          out.add(BpRecord(
+            systolic: sys.toInt(),
+            diastolic: dia.toInt(),
+            timeEpochMs: t.toInt(),
+          ));
+        } else if (strict) {
+          return null;
         }
       }
       return out;
     } on PlatformException catch (e) {
       _notePlatformError(e);
-      return const [];
+      return null;
     } on MissingPluginException {
       _noteReadError('NO_CHANNEL');
-      return const [];
+      return null;
+    } on TimeoutException {
+      return null;
     }
   }
 

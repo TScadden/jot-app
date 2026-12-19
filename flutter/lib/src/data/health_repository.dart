@@ -456,6 +456,28 @@ class HealthRepository {
       return buildLogsMetric(
           dateStrs, labels, OfflineSyncSnapshot.logTimestamps(entries));
     }
+    if (metric == SnapshotMetric.habitCompletion) {
+      final habits = await backend.fetchHabitsOrNull();
+      if (habits == null) throw StateError('Habit sync unavailable');
+      return buildHabitsMetric(dateStrs, labels, habits, true);
+    }
+    if (metric == SnapshotMetric.morningScore) {
+      if (!await _loggedIn()) {
+        return buildMorningScoreMetric(dateStrs, labels, const {});
+      }
+      final pull = await backend.fetchSyncPull();
+      final entries = pull?['entries'];
+      final categories = pull?['categories'];
+      if (entries is! List || categories is! List) {
+        throw StateError('Morning Score sync unavailable');
+      }
+      final sources = OfflineSyncSnapshot.decodeMorningScoreSources(entries, categories);
+      return buildMorningScoreMetric(dateStrs, labels,
+          deriveFeelingByDay(sources.entries, sources.categories));
+    }
+    if (metric == SnapshotMetric.bloodPressure) {
+      return loadHomeSnapshot(metric);
+    }
     final snapshot = await hc.probeAvailability();
     final missing = _missingForGates(snapshot);
     // The HC attempt verdict for THIS metric's load (BP decides
@@ -472,11 +494,7 @@ class HealthRepository {
           anySufficient: true),
       _ => false,
     };
-    final hcOnly = metric != SnapshotMetric.logs &&
-        metric != SnapshotMetric.habitCompletion &&
-        metric != SnapshotMetric.bloodPressure &&
-        metric != SnapshotMetric.morningScore;
-    if (!hcAttempt && hcOnly) return emptyMetricData(metric);
+    if (!hcAttempt) return emptyMetricData(metric);
     // R70 WS1b — a snapshot load that attempts an HC metric also
     // feeds the history store (throttled, fire-and-forget; the
     // load below is fail-soft and never throws past its honest
@@ -519,36 +537,55 @@ class HealthRepository {
               await _snapshotUnion(HistoryMetric.calories, dateStrs);
           return buildCaloriesMetric(dateStrs, labels, union.calories);
         case SnapshotMetric.logs:
-          throw StateError('Logs is handled before Health Connect');
         case SnapshotMetric.habitCompletion:
-          final habits =
-              await _loggedIn() ? await backend.fetchHabits() : <HabitDto>[];
-          return buildHabitsMetric(dateStrs, labels, habits, true);
         case SnapshotMetric.bloodPressure:
-          final records = <BpRecord>[];
-          if (hcShouldAttemptRead(bloodPressurePermissions, missing)) {
-            records.addAll(await hc.readBloodPressure(7));
-          }
-          if (await _loggedIn()) records.addAll(await backend.fetchManualBpLogs());
-          return buildBpMetric(dateStrs, labels, records);
         case SnapshotMetric.morningScore:
-          // The Daily Ranking lives in the sync pull (a Quick Log
-          // entry), not Health Connect — logged out means the honest
-          // empty week, exactly like Logs with no session.
-          if (!await _loggedIn()) {
-            return buildMorningScoreMetric(dateStrs, labels, const {});
-          }
-          final entries = await backend.fetchLogEntryDtos();
-          final categories = await backend.fetchLogCategories();
-          return buildMorningScoreMetric(
-            dateStrs,
-            labels,
-            deriveFeelingByDay(entries, categories),
-          );
+          throw StateError('Metric is handled before the shared Health Connect probe');
       }
     } catch (_) {
       return emptyMetricData(metric);
     }
+  }
+
+  /// Home's explicit owner is used only for the persistent BP snapshot.
+  Future<WeeklySnapshotMetricData> loadHomeSnapshot(
+      SnapshotMetric metric, {String? owner}) async {
+    if (metric != SnapshotMetric.bloodPressure) return loadSnapshot(metric);
+    final store = OfflineSyncSnapshot.instance;
+    final ticket = store.beginSnapshotBloodPressure(owner);
+    final now = DateTime.now();
+    final window = sevenDayWindow();
+    Future<List<BpRecord>?> phone() async {
+      final snapshot = await hc.probeAvailability();
+      if (!hcShouldAttemptRead(bloodPressurePermissions, _missingForGates(snapshot))) {
+        return const [];
+      }
+      return hc.readConfirmedBloodPressure(7);
+    }
+    Future<List<BpRecord>?> manual() async {
+      if (!await _loggedIn()) return null;
+      return backend.fetchConfirmedManualBpLogs();
+    }
+    Future<List<BpRecord>?> safely(Future<List<BpRecord>?> Function() work) async {
+      try {
+        return await work().timeout(HealthConnectService.readTimeout);
+      } catch (_) {
+        return null;
+      }
+    }
+    final (hcRecords, manualRecords) = await (safely(phone), safely(manual)).wait;
+    final records = [...?hcRecords, ...?manualRecords];
+    if (hcRecords == null || manualRecords == null) {
+      // Keep an existing complete chart if one source briefly fails.
+      if (store.peekSnapshotBloodPressure(owner, now) != null || records.isEmpty) {
+        throw StateError('Full blood pressure refresh unavailable');
+      }
+      // Real partial readings may paint, but never overwrite the saved week.
+    } else {
+      unawaited(store.saveSnapshotBloodPressure(owner, ticket, records, now));
+    }
+    return buildBpMetric([for (final day in window) day.dateStr],
+        [for (final day in window) day.dayLabel], records);
   }
 
   /// PACKAGE WSNAP (Dec 9, 2026) — the coverage type each
@@ -665,10 +702,35 @@ class HealthRepository {
         lastSyncedAt: local.syncedAt,
       );
     }
+    if (metric == SnapshotMetric.habitCompletion ||
+        metric == SnapshotMetric.morningScore ||
+        metric == SnapshotMetric.bloodPressure) {
+      final local = OfflineSyncSnapshot.instance;
+      final window = sevenDayWindow();
+      final dates = [for (final day in window) day.dateStr];
+      final labels = [for (final day in window) day.dayLabel];
+      if (metric == SnapshotMetric.habitCompletion) {
+        final habits = local.peekSnapshotHabits(owner);
+        return habits == null ? null : buildHabitsMetric(dates, labels, habits, true);
+      }
+      if (metric == SnapshotMetric.bloodPressure) {
+        final records = local.peekSnapshotBloodPressure(owner, DateTime.now());
+        return records == null ? null : buildBpMetric(dates, labels, records);
+      }
+      final sources = local.peekSnapshotMorningScore(owner);
+      if (sources == null) return null;
+      return buildMorningScoreMetric(dates, labels,
+          deriveFeelingByDay(sources.entries, sources.categories));
+    }
     final hm = _historyMetricFor(metric);
     if (hm == null) return null;
     final store = historyQueries.store;
-    if (!store.isWarmed) return null;
+    final requestedOwner = owner?.trim().toLowerCase();
+    if (!store.isWarmed ||
+        (requestedOwner != null && requestedOwner.isNotEmpty &&
+            store.ownerStamp.email != requestedOwner)) {
+      return null;
+    }
     try {
       final window = sevenDayWindow();
       final dateStrs = [for (final w in window) w.dateStr];

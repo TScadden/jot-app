@@ -415,14 +415,13 @@ extension _HomeLayout on _HomeScreenState {
             ),
           ),
           const SizedBox(height: 10),
-          StaggeredEntrance(
-            index: 2,
-            child: WeeklySnapshotCard(
-              loadData: (metric) => _healthRepo.loadSnapshot(metric),
-              // Store-first paint, with an explicit owner for History logs.
-              localData: (metric) =>
-                  _healthRepo.peekLocalSnapshot(metric, owner: widget.email),
-            ),
+          // The chart is already ready when cached; don't hide it behind
+          // another entrance fade while the person starts scrolling.
+          WeeklySnapshotCard(
+            loadData: (metric) =>
+                _healthRepo.loadHomeSnapshot(metric, owner: widget.email),
+            localData: (metric) =>
+                _healthRepo.peekLocalSnapshot(metric, owner: widget.email),
           ),
           // Clearance so the last content never hides behind the
           // floating nav dock (dock ≈ 56dp + 12dp + nav inset).

@@ -192,6 +192,12 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
   Map<String, dynamic>? _profile;
   List<dynamic>? _habits;
   int? _savedAtMs;
+  List<BpRecord>? _bpWeek;
+  DateTime? _bpWeekSavedAt;
+  int _bpWeekRead = 0;
+  List<int>? _cachedLogTimestamps;
+  List<HabitDto>? _cachedHabits;
+  ({List<QuickLogEntry> entries, List<QuickLogCategory> categories})? _cachedMorning;
 
   @override
   void resetData() {
@@ -200,6 +206,12 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     _profile = null;
     _habits = null;
     _savedAtMs = null;
+    _bpWeek = null;
+    _bpWeekSavedAt = null;
+    _bpWeekRead++;
+    _cachedLogTimestamps = null;
+    _cachedHabits = null;
+    _cachedMorning = null;
   }
 
   @override
@@ -212,6 +224,12 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
         : null;
     _habits = json['habits'] is List ? json['habits'] as List : null;
     _savedAtMs = json['savedAt'] is int ? json['savedAt'] as int : null;
+    final bp = json['snapshotBp'];
+    final bpAt = json['snapshotBpAt'];
+    if (bp is List && bpAt is String) {
+      _bpWeekSavedAt = DateTime.tryParse(bpAt);
+      if (_bpWeekSavedAt != null) _bpWeek = _decodeSnapshotRows(bp, BpRecord.fromJson);
+    }
   }
 
   @override
@@ -221,6 +239,13 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
         'profile': ?_profile,
         'habits': ?_habits,
         'savedAt': ?_savedAtMs,
+        'snapshotBpAt': ?_bpWeekSavedAt?.toIso8601String(),
+        if (_bpWeek case final records?)
+          'snapshotBp': [
+            for (final row in records)
+              {'systolic': row.systolic, 'diastolic': row.diastolic,
+               'timeEpochMs': row.timeEpochMs},
+          ],
       };
 
   /// When the snapshot was last refreshed from a live answer.
@@ -235,8 +260,15 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     final entries = body['entries'];
     final categories = body['categories'];
     final profile = body['profile'];
-    if (entries is List) _entries = entries;
-    if (categories is List) _categories = categories;
+    if (entries is List) {
+      _entries = entries;
+      _cachedLogTimestamps = null;
+      _cachedMorning = null;
+    }
+    if (categories is List) {
+      _categories = categories;
+      _cachedMorning = null;
+    }
     if (profile is Map<String, dynamic>) {
       _profile = {
         for (final k in profileKeys)
@@ -252,6 +284,7 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
   Future<void> saveHabits(List<dynamic> rawHabits, {String? owner}) async {
     if (!await _ensureFor(owner)) return;
     _habits = rawHabits;
+    _cachedHabits = null;
     await _persist();
   }
 
@@ -264,7 +297,75 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
         _owner != expected || raw == null) {
       return null;
     }
-    return (timestamps: logTimestamps(raw), syncedAt: savedAt);
+    return (timestamps: _cachedLogTimestamps ??= List.unmodifiable(logTimestamps(raw)),
+        syncedAt: savedAt);
+  }
+
+  List<HabitDto>? peekSnapshotHabits(String? owner) {
+    if (!_ownsSnapshot(owner)) return null;
+    final raw = _habits;
+    if (raw == null) return null;
+    return _cachedHabits ??= List.unmodifiable(
+        _decodeSnapshotRows(raw, HabitDto.fromJson).where((h) => h.id.isNotEmpty));
+  }
+
+  ({List<QuickLogEntry> entries, List<QuickLogCategory> categories})?
+      peekSnapshotMorningScore(String? owner) {
+    if (!_ownsSnapshot(owner)) return null;
+    final entries = _entries;
+    final categories = _categories;
+    if (entries == null || categories == null) return null;
+    return _cachedMorning ??= decodeMorningScoreSources(entries, categories);
+  }
+
+  bool _ownsSnapshot(String? owner) {
+    final expected = _normalizeOwner(owner);
+    return _enabled && _loaded && expected != null && _owner == expected;
+  }
+
+  static List<T> _decodeSnapshotRows<T>(List<dynamic> rows,
+      T Function(Map<String, dynamic>) parse) {
+    final out = <T>[];
+    for (final row in rows) {
+      if (row is! Map<String, dynamic>) continue;
+      try { out.add(parse(row)); } catch (_) {}
+    }
+    return out;
+  }
+
+  static ({List<QuickLogEntry> entries, List<QuickLogCategory> categories})
+      decodeMorningScoreSources(List<dynamic> entries, List<dynamic> categories) => (
+        entries: List.unmodifiable(_decodeSnapshotRows(entries, QuickLogEntry.fromJson)),
+        categories: List.unmodifiable(_decodeSnapshotRows(categories, QuickLogCategory.fromJson)),
+      );
+
+  List<BpRecord>? peekSnapshotBloodPressure(String? owner, DateTime now) {
+    if (!_ownsSnapshot(owner)) return null;
+    final records = _bpWeek;
+    final saved = _bpWeekSavedAt?.toLocal();
+    if (records == null || saved == null ||
+        DateTime.utc(now.year, now.month, now.day).difference(
+          DateTime.utc(saved.year, saved.month, saved.day)).inDays >= 7) {
+      return null;
+    }
+    if (records.isEmpty && (now.year != saved.year || now.month != saved.month || now.day != saved.day)) return null;
+    return List.unmodifiable(records);
+  }
+
+  int? beginSnapshotBloodPressure(String? owner) =>
+      _ownsSnapshot(owner) ? ++_bpWeekRead : null;
+
+  Future<void> saveSnapshotBloodPressure(
+      String? owner, int? ticket, List<BpRecord> records, DateTime now) async {
+    // Never warm or rebind from a network response. The account and
+    // its newest refresh must both still match the original read.
+    if (ticket == null || ticket != _bpWeekRead || !_ownsSnapshot(owner)) return;
+    final oldest = DateTime(now.year, now.month, now.day - 6).millisecondsSinceEpoch;
+    final newest = now.millisecondsSinceEpoch;
+    _bpWeek = [for (final row in records)
+      if (row.timeEpochMs >= oldest && row.timeEpochMs <= newest) row];
+    _bpWeekSavedAt = now;
+    await _persist();
   }
 
   static List<int> logTimestamps(List<dynamic> entries) {
