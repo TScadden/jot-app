@@ -1371,6 +1371,22 @@ class HealthConnectService {
   Future<int?> readActiveCalories(String dateStr) =>
       _readInt('readActiveCalories', {'dateStr': dateStr});
 
+  /// Exact Android reads for the Home rings. A null means a clean
+  /// read with no record, or verified access denial; transient failures
+  /// stay distinct so Home can keep a reading it already displayed.
+  Future<int?> readHomeHealthValue(String dateStr,
+      {required bool totalCalories}) async {
+    final method = totalCalories ? 'readTotalCalories' : 'readRestingHeartRate';
+    try {
+      return await _channel
+          .invokeMethod<int>(method, {'dateStr': dateStr})
+          .timeout(readTimeout);
+    } on PlatformException catch (e) {
+      if (_detailsOf(e) == 'SecurityException') return null;
+      rethrow;
+    }
+  }
+
   /// Sleep minutes for the day (duration − merged awake stages).
   /// Null when no session.
   Future<int?> readSleepMinutes(String dateStr) =>
