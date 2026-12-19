@@ -21,7 +21,7 @@ bool banditExplicitCalendarRequest(String text) => RegExp(
 /// Display metadata only. A model-written claim is never treated as a source.
 class CoachEvidence {
   const CoachEvidence(this.source, this.status, this.startDate, this.endDate,
-      this.recordCount, this.truncated);
+      this.recordCount, this.truncated, {this.dateBasis = 'utc', this.coveredDays, this.requestedDays, this.latestRecordDate});
 
   final String source;
   final String status;
@@ -29,6 +29,22 @@ class CoachEvidence {
   final String endDate;
   final int? recordCount;
   final bool truncated;
+  final String dateBasis;
+  final int? coveredDays;
+  final int? requestedDays;
+  final String? latestRecordDate;
+
+  Map<String, Object?> toJson() => {
+    'source': source, 'status': status, 'startDate': startDate,
+    'endDate': endDate, 'recordCount': recordCount, 'truncated': truncated,
+    'coverage': 'synced_records_only', 'dateBasis': dateBasis,
+    if (coveredDays != null) 'coveredDays': coveredDays,
+    if (requestedDays != null) 'requestedDays': requestedDays,
+    if (latestRecordDate != null) 'latestRecordDate': latestRecordDate,
+  };
+
+  String? get coverageSummary => coveredDays != null && requestedDays != null
+      ? '$coveredDays of $requestedDays days have synced records' : null;
 
   String get label => switch (source) {
         'logs' => 'Log entries',
@@ -48,30 +64,39 @@ class CoachEvidence {
   static List<CoachEvidence> parse(Object? raw) {
     if (raw is! List) return const [];
     final out = <CoachEvidence>[];
-    for (final row in raw.take(3)) {
+    for (final row in raw.take(6)) {
       if (row is! Map) continue;
       final source = row['source'];
       final status = row['status'];
       final start = row['startDate'];
       final end = row['endDate'];
       final count = row['recordCount'];
+      final basis = row['dateBasis'];
+      final days = row['coveredDays'];
+      final window = row['requestedDays'];
+      final latest = row['latestRecordDate'];
       if (source is! String ||
           !const {'logs', 'daily_scores', 'heart_rate_spikes'}.contains(source) ||
           status is! String ||
           !const {'available', 'empty', 'unavailable'}.contains(status) ||
           row['coverage'] != 'synced_records_only' ||
-          row['dateBasis'] != 'utc' ||
+          (basis != 'utc' && basis != 'local') ||
           start is! String ||
           end is! String ||
           !_canonicalDate(start) ||
           !_canonicalDate(end) ||
           start.compareTo(end) > 0 ||
           (count != null && (count is! int || count < 0)) ||
-          out.any((entry) => entry.source == source)) {
+          out.any((entry) => entry.source == source && entry.startDate == start && entry.endDate == end)) {
         continue;
       }
       out.add(CoachEvidence(
-          source, status, start, end, count as int?, row['truncated'] == true));
+          source, status, start, end, count as int?, row['truncated'] == true,
+          dateBasis: basis as String,
+          coveredDays: days is int && window is int && days >= 0 && days <= window ? days : null,
+          requestedDays: window is int && window >= 1 && window <= 30 ? window : null,
+          latestRecordDate: latest is String && _canonicalDate(latest) &&
+              latest.compareTo(start) >= 0 && latest.compareTo(end) <= 0 ? latest : null));
     }
     return List.unmodifiable(out);
   }
@@ -95,7 +120,7 @@ class BanditSourceCard extends StatelessWidget {
           alignment: Alignment.centerLeft,
           child: OutlinedButton.icon(
             icon: const Icon(Icons.source_outlined, size: 17),
-            label: Text('${evidence.label} · ${evidence.summary}'),
+            label: Text('Source: ${evidence.label} · ${evidence.summary}'),
             onPressed: () => showModalBottomSheet<void>(
               context: context,
               builder: (context) => SafeArea(
@@ -109,7 +134,12 @@ class BanditSourceCard extends StatelessWidget {
                           style: Theme.of(context).textTheme.titleLarge),
                       const SizedBox(height: 12),
                       Text(evidence.summary),
-                      Text('${evidence.startDate} to ${evidence.endDate} (UTC)'),
+                      Text('${evidence.startDate} to ${evidence.endDate}'
+                              '${evidence.dateBasis == 'local' ? ' (your time zone)' : ' (UTC)'}'),
+                        if (evidence.coverageSummary case final coverage?)
+                          Text(coverage),
+                        if (evidence.latestRecordDate case final latest?)
+                          Text('Most recent record: $latest'),
                       const SizedBox(height: 12),
                       const Text('This lookup only sees synced records. '
                           'It does not include data still on your device.'),
@@ -165,7 +195,7 @@ class BanditWelcome extends StatelessWidget {
                                 ?.copyWith(fontWeight: FontWeight.w800)),
                         const SizedBox(height: 6),
                         Text('What’s on your mind? Ask me about your logs, '
-                        'routines, or trends.',
+                        'routines, or trends. I’ll ask before saving anything.',
                         style: Theme.of(context).textTheme.bodyLarge),
                       ],
                     ),
@@ -176,8 +206,8 @@ class BanditWelcome extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           _row(Icons.insights_outlined, 'How did my week compare?',
-              () => onDraft('What stands out in my data from the last 7 days?',
-              )),
+              () => onDraft('Compare my last 7 days with the previous 7 days. '
+                  'Tell me which dates and Tabs data you used, and what is missing.')),
           _row(Icons.edit_note, 'What should I log?',
               () => onDraft('Based on my recent entries, suggest one useful '
                   'thing I could log. Don’t save anything yet.')),

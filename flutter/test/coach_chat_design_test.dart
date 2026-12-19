@@ -27,6 +27,18 @@ void main() {
     expect(CoachEvidence.parse(null), isEmpty);
   });
 
+  test('evidence round trips safe metadata for distinct local windows', () {
+    final thisWeek = row(count: 4)
+      ..addAll({'dateBasis': 'local', 'coveredDays': 3, 'requestedDays': 7,
+        'latestRecordDate': '2026-12-18', 'ignoreText': 'not provenance'});
+    final priorWeek = row(start: '2026-12-06', end: '2026-12-12', count: 3);
+    final items = CoachEvidence.parse([thisWeek, priorWeek]);
+    expect(items, hasLength(2));
+    expect(items.first.coverageSummary, '3 of 7 days have synced records');
+    expect(items.first.toJson().containsKey('ignoreText'), isFalse);
+    expect(CoachEvidence.parse(items.map((e) => e.toJson()).toList()).first.dateBasis, 'local');
+  });
+
   test('daily check-ins never imply Calendar', () {
     expect(banditExplicitCalendarRequest('Set up a daily check-in'), isFalse);
     expect(banditExplicitCalendarRequest('Add it to my Google Calendar'), isTrue);
@@ -48,6 +60,8 @@ void main() {
     await t.tap(find.text('Set a daily check-in reminder'));
     expect(drafts.last, contains('inside Tabs'));
     expect(drafts.last, isNot(contains('Calendar')));
+    await t.tap(find.text('How did my week compare?'));
+    expect(drafts.last, contains('previous 7 days'));
   });
 
   testWidgets('source card displays date and honest device-data bounds', (t) async {
@@ -56,7 +70,7 @@ void main() {
         evidence: CoachEvidence.parse([row(count: 5)]).single,
       )),
     ));
-    await t.tap(find.text('Log entries · 5 synced records'));
+    await t.tap(find.text('Source: Log entries · 5 synced records'));
     await t.pumpAndSettle();
     expect(find.text('2026-12-13 to 2026-12-19 (UTC)'), findsOneWidget);
     expect(find.textContaining('only sees synced records'), findsOneWidget);

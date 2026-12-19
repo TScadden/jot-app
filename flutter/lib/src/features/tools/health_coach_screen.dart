@@ -3,6 +3,12 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_timezone/flutter_timezone.dart';
+import 'package:timezone/data/latest.dart' as tzdata;
+import 'package:timezone/timezone.dart' as tz;
+import 'package:tabs_lab/src/data/coach_chat_metadata_store.dart';
+import 'package:tabs_lab/src/data/labs_api.dart';
+import 'package:tabs_lab/src/features/tools/ai_consent_gate.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
 import 'package:tabs_lab/src/features/tools/coach_chat_design.dart';
@@ -1444,7 +1450,9 @@ class CoachApprovalOutcome {
   /// for every other outcome.
   final int? deletedRows;
 
-  const CoachApprovalOutcome.success({this.deletedRows})
+  final bool? reminderAlarmScheduled;
+
+  const CoachApprovalOutcome.success({this.deletedRows, this.reminderAlarmScheduled})
       : ok = true,
         error = null,
         errorAsCoachMessage = false;
@@ -1452,7 +1460,8 @@ class CoachApprovalOutcome {
   const CoachApprovalOutcome.failure([this.error])
       : ok = false,
         errorAsCoachMessage = false,
-        deletedRows = null;
+        deletedRows = null,
+        reminderAlarmScheduled = null;
 
   /// A failure whose [error] is posted into the chat as a coach
   /// message (Round 54 calendar outcomes, native parity).
@@ -1460,7 +1469,8 @@ class CoachApprovalOutcome {
       : ok = false,
         error = message,
         errorAsCoachMessage = true,
-        deletedRows = null;
+        deletedRows = null,
+        reminderAlarmScheduled = null;
 }
 
 /// The typed-shortcut decision native `sendMessage` makes when the
@@ -2476,6 +2486,14 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
   /// slice that row at the viewport's top edge (see there).
   final GlobalKey _firstLabelKey = GlobalKey();
   bool _sending = false;
+  bool _loadingChatMetadata = false;
+  CoachChatMessage? _retryTurn;
+  bool _retryAllowed = false;
+  String _sendPhase = '';
+  final _chatMetadata = CoachChatMetadataStore.instance;
+  late final int _chatMetadataGeneration = _chatMetadata.generation;
+  bool get _pilot => widget.banditDesign &&
+      const bool.fromEnvironment('TABS_COACH_MCP_INTERNAL');
   bool _actionBusy = false;
 
   // Round 55 Step 1: the health block + body-load history are
@@ -2533,6 +2551,12 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     _createdAt = widget.sessionCreatedAt;
     _sessionPersisted = widget.sessionId != null;
     _messages = List.of(widget.initialMessages);
+    // Capture the fence before starting any asynchronous owner lookup.
+    _loadingChatMetadata = widget.banditDesign && _messages.isNotEmpty;
+    if (widget.banditDesign) {
+      final generation = _chatMetadataGeneration;
+      if (_loadingChatMetadata) unawaited(_restoreChatMetadata(generation));
+    }
     if (widget.sessionId == null) {
       // Native's new-session greeting (inserted into the session on
       // creation, i.e. at the first send). It only SEEDS the visible
@@ -2557,6 +2581,65 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     _input.dispose();
     _scroll.dispose();
     super.dispose();
+  }
+
+  Future<void> _restoreChatMetadata(int generation) async {
+    try {
+      final email = await _accountEmail();
+      if (!mounted) return;
+      final rows = await _chatMetadata.load(
+        generation: generation, email: email, sessionId: _sessionId,
+        messageIds: _messages.where((m) => m.role == 'coach').map((m) => m.id),
+      ).timeout(const Duration(seconds: 2));
+      if (!mounted || generation != _chatMetadata.generation) return;
+      setState(() {
+        _messages = [
+          for (final m in _messages) _withStoredMetadata(m, rows[m.id]),
+        ];
+      });
+    } catch (_) {
+      // History remains usable if device storage can't be opened.
+    } finally {
+      if (mounted) setState(() => _loadingChatMetadata = false);
+    }
+  }
+
+  CoachChatMessage _withStoredMetadata(
+      CoachChatMessage message, Map<String, dynamic>? row) {
+    if (row == null || message.role != 'coach') return message;
+    final evidence = CoachEvidence.parse(row['evidence']);
+    if (evidence.isNotEmpty) _evidenceByMessage[message.id] = evidence;
+    final resolutions = row['resolutions'];
+    if (resolutions is! Map) return message;
+    var text = message.content;
+    for (final entry in resolutions.entries) {
+      final tag = _tagKindByKind[entry.key];
+      final state = entry.value;
+      if (tag != null && (state == 'APPROVED' || state == 'DENIED')) {
+        text = rewriteProposalTag(text, tag, state as String);
+      }
+    }
+    return text == message.content ? message : message.copyWith(content: text);
+  }
+
+  Future<bool> _saveChatMetadata(String messageId, {
+    List<CoachEvidence>? evidence, String? action, String? resolution,
+  }) async {
+    try {
+      final expected = await _accountEmail();
+      final current = await _backend.readEmail();
+      if (expected == null || current == null ||
+          expected.trim().toLowerCase() != current.trim().toLowerCase()) {
+        return false;
+      }
+      return _chatMetadata.save(
+        generation: _chatMetadataGeneration, email: current, sessionId: _sessionId,
+        messageId: messageId, action: action, resolution: resolution,
+        evidence: evidence?.map((item) => item.toJson()).toList(),
+      );
+    } catch (_) {
+      return false;
+    }
   }
 
   void _scrollToBottom() {
@@ -2908,9 +2991,51 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     );
   }
 
+  Future<String?> _readChatTimeZone() async {
+    try {
+      final info = await FlutterTimezone.getLocalTimezone()
+          .timeout(const Duration(seconds: 1));
+      final id = info.identifier;
+      if (id != 'UTC' && !id.contains('/')) return null;
+      tzdata.initializeTimeZones();
+      return tz.getLocation(id).name;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _setSendPhase(String value) {
+    if (mounted) setState(() => _sendPhase = value);
+  }
+
+  void _failTurn(CoachChatMessage turn, String explanation,
+      {bool retryAllowed = true}) {
+    if (!mounted) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    setState(() {
+      _sending = false;
+      _sendPhase = '';
+      _retryTurn = turn;
+      _retryAllowed = retryAllowed;
+      _messages = [
+        for (final m in _messages) if (!m.id.startsWith('loading-')) m,
+        CoachChatMessage(id: newUuid(), sessionId: _sessionId, role: 'error',
+            content: explanation, timestamp: now),
+      ];
+    });
+    _scrollToBottom();
+  }
+
+  Future<void> _retrySend() async {
+    final turn = _retryTurn;
+    if (turn == null || !_retryAllowed || _sending || _actionBusy ||
+        _loadingChatMetadata) return;
+    await _runSend(turn, retry: true);
+  }
+
   Future<void> _send() async {
     final text = _input.text.trim();
-    if (text.isEmpty || _sending || _actionBusy) return;
+    if (text.isEmpty || _sending || _actionBusy || _loadingChatMetadata) return;
 
     // Native sendMessage: a typed approve/deny shortcut against the
     // last message's PENDING proposal resolves it without posting
@@ -2941,12 +3066,22 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       content: text,
       timestamp: now,
     );
+    await _runSend(userMsg);
+  }
+
+  Future<void> _runSend(CoachChatMessage userMsg, {bool retry = false}) async {
+    final text = userMsg.content;
+    final now = DateTime.now().millisecondsSinceEpoch;
     setState(() {
       _sending = true;
-      _input.clear();
+      _sendPhase = 'Preparing your Tabs data…';
+      _retryTurn = null;
+      _retryAllowed = false;
+      if (!retry) _input.clear();
       _messages = [
-        ..._messages,
-        userMsg,
+        for (final m in _messages)
+          if (!(retry && identical(m, _messages.last) && m.role == 'error')) m,
+        if (!retry) userMsg,
         CoachChatMessage(
           id: 'loading-$now',
           sessionId: _sessionId,
@@ -2958,6 +3093,15 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     });
     _scrollToBottom();
 
+    try {
+    if (_pilot && !await ensureAiConsent(context, api: LabsApi(backend: _backend))) {
+      _failTurn(userMsg, 'Bandit did not send this message. Review AI permission or try again.');
+      return;
+    }
+    if (!mounted) return;
+    final timeZoneFuture = _pilot ? _readChatTimeZone() : Future<String?>.value(null);
+    final contextFuture = _pilot ? _ensureCoachContext()
+        .timeout(const Duration(seconds: 3), onTimeout: () {}) : null;
     // Persist the session + user message first, like native's local
     // insert (server is this app's store, so failures are surfaced).
     var persistFailed = false;
@@ -2993,7 +3137,8 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
         .map((m) => m.toJson())
         .toList();
     final kb = '${widget.profile?['knowledgeBase'] ?? ''}'.trim();
-    await _ensureCoachContext();
+    await (contextFuture ?? _ensureCoachContext());
+    if (!mounted) return;
     // Round 54 — native computes the upcoming-events context on
     // every send (CoachViewModel.kt:1363). Connected: the live
     // bridge read, formatted exactly like native; a bridge failure
@@ -3019,11 +3164,13 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       calendarConnected: widget.calendarConnected,
       calendarEventsContext: calendarEventsContext,
     );
+    final timeZone = await timeZoneFuture;
+    if (!mounted) return;
     final body = {
       'messages': history,
-      if (widget.banditDesign &&
-          const bool.fromEnvironment('TABS_COACH_MCP_INTERNAL'))
-        'coachEvidence': true,
+      if (_pilot) 'coachEvidence': true,
+      if (_pilot && timeZone != null) 'timeZone': timeZone,
+      if (_pilot) 'calendarConnected': widget.calendarConnected,
       'userContext': widget.banditDesign
           ? '$contextText\n\n$banditTabsFirstPolicy' : contextText,
       'knowledgeBase': kb.isEmpty ? null : kb,
@@ -3041,7 +3188,9 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       ],
     };
 
-    final res = await _backend.postAi('/api/ai/coach', body);
+    _setSendPhase('Writing a reply…');
+    final detailed = _pilot ? await _backend.postAiDetailed('/api/ai/coach', body) : null;
+    final res = _pilot ? detailed?.body : await _backend.postAi('/api/ai/coach', body);
     if (!mounted) return;
     final reply = res?['result'];
     final withoutLoading = _messages
@@ -3054,6 +3203,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       final (cleanReply, rememberedFact) = extractCoachRememberLine(reply);
       if (rememberedFact != null) {
         await _captureMemory(rememberedFact, 'coach');
+        if (!mounted) return;
       }
       if (cleanReply.isEmpty) {
         // The reply was ONLY a memory line: there is no visible
@@ -3061,6 +3211,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
         // nothing is fabricated in its place.
         setState(() {
           _sending = false;
+          _sendPhase = '';
           _messages = withoutLoading;
         });
         _scrollToBottom();
@@ -3073,36 +3224,40 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
         content: cleanReply,
         timestamp: DateTime.now().millisecondsSinceEpoch,
       );
+      final evidence = widget.banditDesign
+          ? CoachEvidence.parse(res?['evidence']) : const <CoachEvidence>[];
       setState(() {
         _sending = false;
+        _sendPhase = '';
         _messages = [...withoutLoading, coachMsg];
-        if (widget.banditDesign) {
-          final evidence = CoachEvidence.parse(res?['evidence']);
-          if (evidence.isNotEmpty) _evidenceByMessage[coachMsg.id] = evidence;
-        }
+        if (evidence.isNotEmpty) _evidenceByMessage[coachMsg.id] = evidence;
       });
+      if (evidence.isNotEmpty) {
+        unawaited(_saveChatMetadata(coachMsg.id, evidence: evidence).then<void>((_) {}));
+      }
       final bumped = await _persistSession(coachMsg.timestamp);
       final msgsOk = await _persistMessages([coachMsg]);
       if (!(bumped && msgsOk)) _notifySyncFailure();
     } else {
-      // Visible error — never a fabricated reply. The error bubble
-      // is local-only and is never persisted.
-      setState(() {
-        _sending = false;
-        _messages = [
-          ...withoutLoading,
-          CoachChatMessage(
-            id: newUuid(),
-            sessionId: _sessionId,
-            role: 'error',
-            content:
-                'The coach could not reply right now. Check your connection and try again.',
-            timestamp: DateTime.now().millisecondsSinceEpoch,
-          ),
-        ];
-      });
+      final reason = !_pilot
+          ? 'The coach could not reply right now. Check your connection and try again.'
+          : switch (detailed?.statusCode) {
+              401 => 'Your session expired. Sign back in to use Bandit.',
+              403 => 'Bandit is not available for this account, or AI permission is off.',
+              429 => 'Bandit is busy. Wait a moment and try again.',
+              _ => detailed?.transportFailure == AiTransportFailure.timeout
+                  ? 'Bandit took too long to reply. Try again.'
+                  : 'Bandit could not reply right now. Try again.',
+            };
+      _failTurn(userMsg, reason,
+          retryAllowed: detailed?.statusCode != 401 && detailed?.statusCode != 403);
+      return;
     }
     _scrollToBottom();
+    } catch (_) {
+      _failTurn(userMsg, _pilot ? 'Bandit could not reply right now. Try again.' :
+          'The coach could not reply right now. Check your connection and try again.');
+    }
   }
 
   /// Native background title generation: POST /api/ai/coach/title,
@@ -3157,7 +3312,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     String kind, {
     required bool approve,
   }) async {
-    if (_actionBusy) return;
+    if (_actionBusy || _loadingChatMetadata) return;
     final parsed = message.parsed;
 
     if (approve &&
@@ -3199,7 +3354,8 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
           'note' => await _approveNote(parsed.noteText!),
           'file' => await _approveFile(parsed.fileName!),
           'list' => await _approveList(parsed),
-          'reminder' => await _approveReminder(parsed),
+          'reminder' => await _approveReminder(parsed,
+              receipt: jsonEncode([message.sessionId, message.id, 'reminder'])),
           'medication' => await _approveMedications(parsed.medications),
           'logEntry' => await _approveLogEntry(parsed),
           'counter' => await _approveCounter(parsed),
@@ -3243,7 +3399,10 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
           'list' =>
             'Awesome! I\'ve created the list "${parsed.listName}" with ${parsed.listItems.length} items.',
           'reminder' =>
-            'Done! I\'ve set a reminder for "${parsed.reminderTitle}"${_reminderTimeLabel(parsed.reminderTime)}.',
+            outcome.reminderAlarmScheduled == false && widget.banditDesign
+                ? 'I saved the reminder for "${parsed.reminderTitle}" in Tabs, '
+                  'but couldn’t schedule its notification.'
+                : 'Done! I\'ve set a reminder for "${parsed.reminderTitle}"${_reminderTimeLabel(parsed.reminderTime)}.',
           'medication' =>
             'Added medications: ${_medicationSummary(parsed.medications)}.',
           'logEntry' =>
@@ -3299,6 +3458,15 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
         toPersist.add(confirmationMsg);
       }
       if (!mounted) return;
+      if (widget.banditDesign) {
+        final recorded = await _saveChatMetadata(message.id, action: kind,
+            resolution: approve ? 'APPROVED' : 'DENIED')
+            .timeout(const Duration(seconds: 2), onTimeout: () => false);
+        if (!mounted) return;
+        if (!recorded) {
+          _snack('This chat may not show the latest action status after reopening.');
+        }
+      }
       setState(() {
         _messages = [
           for (final m in _messages)
@@ -3777,72 +3945,100 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
   /// the next id and to build the alarm-reconcile models (the
   /// ReminderDocument retention pattern, over raw rows).
   Future<CoachApprovalOutcome> _approveReminder(
-      CoachParsedContent parsed) async {
+      CoachParsedContent parsed, {required String receipt}) async {
+    const unconfirmed = CoachApprovalOutcome.failure(
+        'Tabs couldn’t confirm the reminder. Check Reminders before trying again.');
     try {
-      final granted = await runReminderCreatePermissionGate(
-        context: context,
-        notifs: _notifs,
-      );
-      if (!granted) {
-        return const CoachApprovalOutcome.failure(
-            coachReminderPermissionDeniedMessage);
-      }
-      final parts = (parsed.reminderTime ?? '').split(':');
-      final hour = parts.isNotEmpty
-          ? int.tryParse(parts[0].trim()) ?? 9
-          : 9;
-      final minute = parts.length > 1
-          ? int.tryParse(parts[1].trim()) ?? 0
-          : 0;
-      _backend.invalidateSyncPull();
-      final profile = await _backend.fetchProfile();
-      if (profile == null) {
-        return const CoachApprovalOutcome.failure();
-      }
-      final rows = decodeCoachProfileBlobRaw(profile['reminders']);
-      final mapRows = <Map<String, dynamic>>[
-        for (final row in rows)
-          if (coachRawRowMap(row) != null) coachRawRowMap(row)!,
+      final backend = _backend;
+      final generation = _chatMetadataGeneration;
+      final owner = (await backend.readEmail())?.trim().toLowerCase();
+      final expected = widget.accountEmail?.trim().toLowerCase();
+      Future<bool> stillCurrent() async => mounted &&
+          generation == _chatMetadata.generation &&
+          (expected == null || owner == expected) &&
+          (await backend.readEmail())?.trim().toLowerCase() == owner &&
+          mounted && generation == _chatMetadata.generation;
+      List<Map<String, dynamic>> maps(List<dynamic> raw) => [
+        for (final item in raw)
+          if (coachRawRowMap(item) != null) coachRawRowMap(item)!,
       ];
-      final newRow = buildReminderRow(
-        id: nextReminderId(mapRows),
-        title: parsed.reminderTitle!,
-        type: 'FIXED',
-        fixedHour: hour,
-        fixedMinute: minute,
-        intervalHours: 2,
-        intervalMinutes: 0,
-        startHour: 8,
-        startMinute: 0,
-        endHour: 21,
-        endMinute: 0,
-        isEnabled: true,
-        customDays: false,
-        dayConfigs: const [],
-      );
-      rows.add(newRow);
-      final saved = await _backend
-          .postSyncProfile({'reminders': jsonEncode(rows)});
-      if (!saved) return const CoachApprovalOutcome.failure();
-      // The row is saved; now schedule it. A scheduling failure
-      // never un-saves the row (the Reminders screen's rule) — it
-      // surfaces as a non-blocking note instead.
+      bool hasReceipt(List<Map<String, dynamic>> rows) =>
+          rows.any((row) => row['banditProposalReceipt'] == receipt);
+      if (!await stillCurrent()) return unconfirmed;
+      if (!widget.banditDesign) {
+        if (!mounted) return unconfirmed;
+        if (!await runReminderCreatePermissionGate(context: context, notifs: _notifs)) {
+          return const CoachApprovalOutcome.failure(coachReminderPermissionDeniedMessage);
+        }
+        if (!await stillCurrent()) return unconfirmed;
+      }
+      backend.invalidateSyncPull();
+      final profile = await backend.fetchProfile();
+      if (profile == null || !await stillCurrent()) return unconfirmed;
+      final rows = decodeCoachProfileBlobRaw(profile['reminders']);
+      var confirmed = maps(rows);
+      if (!hasReceipt(confirmed)) {
+        if (widget.banditDesign) {
+          if (!mounted) return unconfirmed;
+          final granted = await runReminderCreatePermissionGate(
+            context: context, notifs: _notifs,
+          );
+          if (!granted) {
+            return const CoachApprovalOutcome.failure(coachReminderPermissionDeniedMessage);
+          }
+          if (!await stillCurrent()) return unconfirmed;
+        }
+        final parts = (parsed.reminderTime ?? '').split(':');
+        final hour = parts.isNotEmpty ? int.tryParse(parts[0].trim()) ?? 9 : 9;
+        final minute = parts.length > 1 ? int.tryParse(parts[1].trim()) ?? 0 : 0;
+        final mapRows = confirmed;
+        final newRow = buildReminderRow(
+          id: nextReminderId(mapRows),
+          title: parsed.reminderTitle!,
+          type: 'FIXED',
+          fixedHour: hour,
+          fixedMinute: minute,
+          intervalHours: 2,
+          intervalMinutes: 0,
+          startHour: 8,
+          startMinute: 0,
+          endHour: 21,
+          endMinute: 0,
+          isEnabled: true,
+          customDays: false,
+          dayConfigs: const [],
+        )..['banditProposalReceipt'] = receipt;
+        rows.add(newRow);
+        final saved = await backend.postSyncProfile({'reminders': jsonEncode(rows)});
+        if (!await stillCurrent()) return unconfirmed;
+        if (saved) {
+          confirmed = [...confirmed, newRow];
+        } else {
+          // There may have been a lost acknowledgement. Read once,
+          // never re-append automatically.
+          backend.invalidateSyncPull();
+          final fresh = await backend.fetchProfile();
+          if (fresh == null || !await stillCurrent()) return unconfirmed;
+          confirmed = maps(decodeCoachProfileBlobRaw(fresh['reminders']));
+          if (!hasReceipt(confirmed)) return unconfirmed;
+        }
+      }
+      var alarmScheduled = false;
       try {
-        final alarmsOk = await reconcileReminderAlarms(
-          _notifs,
-          parseReminderModels([...mapRows, newRow]),
-        );
-        if (!alarmsOk) {
-          _snack('Reminder saved. The alarm could not be scheduled '
-              '— check notification permissions.');
+        if (await stillCurrent()) {
+          alarmScheduled = await reconcileReminderAlarms(
+              _notifs, parseReminderModels(confirmed));
         }
       } catch (_) {
+        // The reminder row is already saved; only its notification failed.
+      }
+      if (!alarmScheduled && !widget.banditDesign) {
         _snack('Reminder saved. The alarm could not be scheduled '
             '— check notification permissions.');
       }
-      return const CoachApprovalOutcome.success();
+      return CoachApprovalOutcome.success(reminderAlarmScheduled: alarmScheduled);
     } catch (_) {
-      return const CoachApprovalOutcome.failure();
+      return unconfirmed;
     }
   }
 
@@ -4008,10 +4204,19 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
                 labelKey: i == 0 ? _firstLabelKey : null,
                 message: _messages[i],
                 sources: _evidenceByMessage[_messages[i].id] ?? const [],
+                loadingLabel: widget.banditDesign ? _sendPhase : '',
+                sourceDetailsUnavailable: widget.banditDesign &&
+                    !_loadingChatMetadata && _messages[i].role == 'coach' &&
+                    _messages[i].content != coachWelcomeMessage &&
+                    widget.initialMessages.any((m) => m.id == _messages[i].id),
+                onRetry: widget.banditDesign && _retryAllowed &&
+                    _retryTurn != null && i == _messages.length - 1 &&
+                    _messages[i].role == 'error' && !_sending && !_actionBusy
+                        ? _retrySend : null,
                 simpleApprovalLabels: widget.banditDesign,
                 onCalendarConnect: _showCalendarSetup,
                 sessionMessages: _messages,
-                actionBusy: _actionBusy,
+                actionBusy: _actionBusy || _loadingChatMetadata,
                 calendarConnected: widget.calendarConnected,
                 onProposal: (kind, approve) => _resolveProposal(
                     _messages[i], kind,
@@ -4022,6 +4227,8 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
           _InputBar(
             controller: _input,
             sending: _sending,
+            actionBusy: _actionBusy || _loadingChatMetadata,
+            banditDesign: widget.banditDesign,
             onSend: _send,
           ),
         ],
@@ -4199,6 +4406,9 @@ class _CrisisResourceRow extends StatelessWidget {
 class _ChatBubble extends StatelessWidget {
   final CoachChatMessage message;
   final List<CoachEvidence> sources;
+  final String loadingLabel;
+  final VoidCallback? onRetry;
+  final bool sourceDetailsUnavailable;
   final bool simpleApprovalLabels;
   final VoidCallback? onCalendarConnect;
 
@@ -4223,6 +4433,9 @@ class _ChatBubble extends StatelessWidget {
     this.labelKey,
     required this.message,
     this.sources = const [],
+    this.loadingLabel = '',
+    this.onRetry,
+    this.sourceDetailsUnavailable = false,
     this.simpleApprovalLabels = false,
     this.onCalendarConnect,
     this.sessionMessages = const [],
@@ -4304,11 +4517,10 @@ class _ChatBubble extends StatelessWidget {
                 ),
                 decoration: BoxDecoration(color: color, borderRadius: radius),
                 child: isLoading
-                    ? const SizedBox(
-                        width: 40,
-                        child: LinearProgressIndicator(
-                            color: NotelColors.primary),
-                      )
+                    ? (loadingLabel.isEmpty
+                        ? const SizedBox(width: 40, child: LinearProgressIndicator(
+                            color: NotelColors.primary))
+                        : Semantics(liveRegion: true, child: Text(loadingLabel)))
                     : Text(
                         displayText,
                         style: TextStyle(
@@ -4326,7 +4538,11 @@ class _ChatBubble extends StatelessWidget {
                         ),
                       ),
               ),
+            if (isError && onRetry != null)
+              TextButton(onPressed: onRetry, child: const Text('Retry reply')),
             if (!isUser && !isError) ...[
+              if (sourceDetailsUnavailable && sources.isEmpty)
+                const Text('Source details aren’t available on this device.'),
               for (final evidence in sources) BanditSourceCard(evidence: evidence),
               ..._proposalWidgets(parsed),
             ],
@@ -4960,10 +5176,13 @@ class _ProposalCard extends StatelessWidget {
 class _InputBar extends StatelessWidget {
   final TextEditingController controller;
   final bool sending;
+  final bool actionBusy;
+  final bool banditDesign;
   final VoidCallback onSend;
 
   const _InputBar(
-      {required this.controller, required this.sending, required this.onSend});
+      {required this.controller, required this.sending, required this.onSend,
+       this.actionBusy = false, this.banditDesign = false});
 
   @override
   Widget build(BuildContext context) {
@@ -4984,7 +5203,9 @@ class _InputBar extends StatelessWidget {
                 style: TextStyle(
                     color: NotelColors.textPrimary, fontSize: 15),
                 decoration: InputDecoration(
-                  hintText: 'Ask $kCoachName anything...',
+                  hintText: banditDesign
+                      ? 'Ask $kCoachName about your Tabs data…'
+                      : 'Ask $kCoachName anything...',
                   hintStyle: TextStyle(
                       color: NotelColors.textSecondary),
                   filled: true,
@@ -5018,7 +5239,7 @@ class _InputBar extends StatelessWidget {
               width: 48,
               height: 48,
               child: ElevatedButton(
-                onPressed: sending ? null : onSend,
+                onPressed: sending || actionBusy ? null : onSend,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: NotelColors.primary,
                   foregroundColor: Colors.white,
