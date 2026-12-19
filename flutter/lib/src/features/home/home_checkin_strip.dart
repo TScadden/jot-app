@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/features/home/checkin_summary_card.dart'
     show SummaryFlareOrigin, checkInSummaryLabel;
@@ -92,21 +94,32 @@ String homeCheckInScoredLine({
 class HomeCheckInStrip extends StatelessWidget {
   final ValueChanged<int> onSelect;
 
-  const HomeCheckInStrip({super.key, required this.onSelect});
+  /// 0 → 1 while the answered strip falls out of the header
+  /// ([HomeHeaderCenter]); null while it is waiting for an answer.
+  final Animation<double>? drop;
+
+  /// The answered level, held white while the strip falls.
+  final int? selectedLevel;
+
+  const HomeCheckInStrip({
+    super.key,
+    required this.onSelect,
+    this.drop,
+    this.selectedLevel,
+  });
+
+  /// How far (in strip units) a chip falls: well past the header's
+  /// bottom hairline, where [HomeHeaderCenter] clips it away.
+  static const double dropDistance = 110;
 
   /// Home mock redesign (Dec 18, 2026, founder: "the 1–5 numbers
-  /// could look better"): the prompt over five tinted number chips,
-  /// red (1) to green (5), sized to sit in the 64dp header where the
-  /// Bandit bar goes. The word captions moved into each chip's
+  /// could look better"): the prompt over five black number chips
+  /// with white numbers (founder, same night: no rainbow red-to-green,
+  /// "just do black"); a pressed chip flips to white. Sized to sit
+  /// in the 64dp header where the Bandit bar goes. The word captions moved into each chip's
   /// semantics label ([feelingButtonSemantics]) so the strip fits the
   /// header; the tap path and keys are unchanged.
-  static Color levelColor(int level) => switch (level) {
-        1 => const Color(0xFFEF5350),
-        2 => const Color(0xFFFF9F43),
-        3 => const Color(0xFFFFD166),
-        4 => const Color(0xFF7BD88F),
-        _ => const Color(0xFF3DDC84),
-      };
+  static const Color chipColor = Color(0xFF000000);
 
   @override
   Widget build(BuildContext context) {
@@ -116,18 +129,23 @@ class HomeCheckInStrip extends StatelessWidget {
       children: [
         // The prompt is the control's label, not a focusable
         // element (Juno §6): semantics carry the full question.
-        Semantics(
-          label: kHomeCheckInPromptSemantics,
-          child: ExcludeSemantics(
-            child: Text(
-              kHomeCheckInPrompt,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.3,
-                color: NotelColors.textSecondary,
+        _Falling(
+          drop: drop,
+          interval: const Interval(0, 0.45, curve: Curves.easeIn),
+          fadeOnly: true,
+          child: Semantics(
+            label: kHomeCheckInPromptSemantics,
+            child: ExcludeSemantics(
+              child: Text(
+                kHomeCheckInPrompt,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.3,
+                  color: NotelColors.textSecondary,
+                ),
+                textAlign: TextAlign.center,
               ),
-              textAlign: TextAlign.center,
             ),
           ),
         ),
@@ -136,10 +154,20 @@ class HomeCheckInStrip extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             for (var level = 1; level <= 5; level++)
-              _CheckInChip(
-                level: level,
-                color: levelColor(level),
-                onTap: () => onSelect(level),
+              _Falling(
+                drop: drop,
+                // Staggered left to right, each accelerating down
+                // like it was let go.
+                interval: Interval(
+                  (level - 1) * 0.07,
+                  0.72 + (level - 1) * 0.07,
+                  curve: Curves.easeInCubic,
+                ),
+                child: _CheckInChip(
+                  level: level,
+                  selected: level == selectedLevel,
+                  onTap: () => onSelect(level),
+                ),
               ),
           ],
         ),
@@ -149,16 +177,16 @@ class HomeCheckInStrip extends StatelessWidget {
 }
 
 /// One number chip: a 36dp tinted circle inside a 44×44dp tap box.
-/// Pressing fills it with its level color.
+/// Pressing flips it to white with a black number.
 class _CheckInChip extends StatefulWidget {
   final int level;
-  final Color color;
+  final bool selected;
   final VoidCallback onTap;
 
   const _CheckInChip({
     required this.level,
-    required this.color,
     required this.onTap,
+    this.selected = false,
   });
 
   @override
@@ -170,7 +198,8 @@ class _CheckInChipState extends State<_CheckInChip> {
 
   @override
   Widget build(BuildContext context) {
-    final c = widget.color;
+    const c = HomeCheckInStrip.chipColor;
+    final lit = _pressed || widget.selected;
     return Semantics(
       button: true,
       label: feelingButtonSemantics(widget.level),
@@ -193,8 +222,14 @@ class _CheckInChipState extends State<_CheckInChip> {
               height: 36,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: _pressed ? c : c.withValues(alpha: 0.16),
-                border: Border.all(color: c.withValues(alpha: 0.7), width: 1.5),
+                color: lit ? Colors.white : c,
+                border: Border.all(
+                  // A white chip on a light header still needs an edge.
+                  color: lit
+                      ? Colors.black.withValues(alpha: 0.25)
+                      : Colors.white.withValues(alpha: 0.16),
+                  width: 1,
+                ),
               ),
               alignment: Alignment.center,
               child: ExcludeSemantics(
@@ -203,7 +238,7 @@ class _CheckInChipState extends State<_CheckInChip> {
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w800,
-                    color: _pressed ? const Color(0xFF111111) : c,
+                    color: lit ? c : Colors.white,
                   ),
                 ),
               ),
@@ -212,5 +247,147 @@ class _CheckInChipState extends State<_CheckInChip> {
         ),
       ),
     );
+  }
+}
+
+/// Moves [child] down by [HomeCheckInStrip.dropDistance] over
+/// [interval] of [drop] (or only fades it when [fadeOnly]).
+class _Falling extends StatelessWidget {
+  final Animation<double>? drop;
+  final Interval interval;
+  final bool fadeOnly;
+  final Widget child;
+
+  const _Falling({
+    required this.drop,
+    required this.interval,
+    required this.child,
+    this.fadeOnly = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final d = drop;
+    if (d == null) return child;
+    return AnimatedBuilder(
+      animation: d,
+      child: child,
+      builder: (context, child) {
+        final t = interval.transform(d.value);
+        if (fadeOnly) return Opacity(opacity: 1 - t, child: child);
+        return Transform.translate(
+          offset: Offset(0, t * HomeCheckInStrip.dropDistance),
+          child: child,
+        );
+      },
+    );
+  }
+}
+
+/// The header's center slot (Home mock redesign, Dec 18, 2026): the
+/// 1–5 check-in while it is due, the "Talk with Bandit…" bar after.
+///
+/// When the check-in is answered (founder, same night): the chips
+/// all drop, vanish as they pass the header's bottom hairline (this
+/// slot clips at the header's edge), and then the Bandit bar fades
+/// back in. With system animations off it swaps at once.
+class HomeHeaderCenter extends StatefulWidget {
+  final bool showCheckIn;
+  final ValueChanged<int> onSelect;
+  final Widget bandit;
+
+  const HomeHeaderCenter({
+    super.key,
+    required this.showCheckIn,
+    required this.onSelect,
+    required this.bandit,
+  });
+
+  static const Duration dropDuration = Duration(milliseconds: 650);
+  static const Duration fadeDuration = Duration(milliseconds: 280);
+
+  @override
+  State<HomeHeaderCenter> createState() => _HomeHeaderCenterState();
+}
+
+class _HomeHeaderCenterState extends State<HomeHeaderCenter>
+    with TickerProviderStateMixin {
+  late final AnimationController _drop = AnimationController(
+    vsync: this,
+    duration: HomeHeaderCenter.dropDuration,
+  );
+  late final AnimationController _fade = AnimationController(
+    vsync: this,
+    duration: HomeHeaderCenter.fadeDuration,
+    value: 1,
+  );
+  bool _dropping = false;
+  int? _selected;
+
+  @override
+  void didUpdateWidget(covariant HomeHeaderCenter oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.showCheckIn && !widget.showCheckIn) {
+      _leave();
+    } else if (!oldWidget.showCheckIn && widget.showCheckIn) {
+      // A new day's check-in (or a rollback): show it straight away.
+      _drop.stop();
+      _fade.value = 1;
+      _dropping = false;
+      _selected = null;
+    }
+  }
+
+  Future<void> _leave() async {
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      _fade.value = 1;
+      return;
+    }
+    setState(() => _dropping = true);
+    _fade.value = 0;
+    try {
+      await _drop.forward(from: 0).orCancel;
+    } on TickerCanceled {
+      return;
+    }
+    if (!mounted || widget.showCheckIn) return;
+    setState(() {
+      _dropping = false;
+      _selected = null;
+    });
+    unawaited(_fade.forward(from: 0));
+  }
+
+  @override
+  void dispose() {
+    _drop.dispose();
+    _fade.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget child;
+    if (widget.showCheckIn || _dropping) {
+      final strip = FittedBox(
+        fit: BoxFit.scaleDown,
+        child: HomeCheckInStrip(
+          onSelect: (level) {
+            _selected = level;
+            widget.onSelect(level);
+          },
+          drop: _dropping ? _drop : null,
+          selectedLevel: _dropping ? _selected : null,
+        ),
+      );
+      child = _dropping
+          ? IgnorePointer(child: ExcludeSemantics(child: strip))
+          : strip;
+    } else {
+      child = FadeTransition(opacity: _fade, child: widget.bandit);
+    }
+    // Clip at the slot's edges, which are the header's: a falling
+    // chip disappears as it crosses the bottom hairline.
+    return ClipRect(child: Center(child: child));
   }
 }

@@ -440,8 +440,10 @@ void main() {
 
         // Merged flow: the strip clears for the rest of the
         // energy day and the scored line replaces it on the Today
-        // Summary card face (no exit-slide state).
+        // Summary card face. The answered chips first drop out of
+        // the header (Dec 18, 2026), so wait out that animation.
         await tester.pump(const Duration(milliseconds: 400));
+        await tester.pump(HomeHeaderCenter.dropDuration);
         await tester.pump();
         expect(find.text('How are you feeling?'), findsNothing);
         expect(find.byType(HomeCheckInStrip), findsNothing);
