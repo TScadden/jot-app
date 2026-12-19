@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 
 import 'package:tabs_lab/src/data/crash_reporting.dart';
 import 'package:tabs_lab/src/data/daily_score.dart';
@@ -883,11 +883,15 @@ class HealthHistorySync {
         bypassThrottle: bypassThrottle,
         backgroundDoor: backgroundDoor,
         coordinated: coordinate,
-        onScalarLegsComplete: () => scalarLegs.complete(true),
-        onPost: post.complete,
+        onScalarLegsComplete: () {
+          if (!scalarLegs.isCompleted) scalarLegs.complete(true);
+        },
+        onPost: (sent) {
+          if (!post.isCompleted) post.complete(sent);
+        },
       );
       if (!post.isCompleted) post.complete(false);
-      capture.complete(ran);
+      if (!capture.isCompleted) capture.complete(ran);
       if (coordinate) await post.future;
     }
 
@@ -921,10 +925,32 @@ class HealthHistorySync {
       }
     }
 
-    unawaited(run.then<void>((_) => finish()));
+    // Watch freeze fix (Dec 19, 2026): a capture that stalls (a
+    // Health Connect read that never returns, or a claim that never
+    // arrives) used to stay in flight for the life of the isolate.
+    // Every app open joined it, so nothing was read or posted again
+    // until the app was killed. Past [captureStallLimit] the flight
+    // settles as not-run so the next trigger starts a fresh one; the
+    // stalled work's late results are dropped.
+    final stall = Timer(captureStallLimit, () {
+      if (!post.isCompleted) post.complete(false);
+      if (!capture.isCompleted) capture.complete(false);
+    });
+    unawaited(run.then<void>((_) {
+      stall.cancel();
+      finish();
+    }));
     unawaited(execute());
     return run;
   }
+
+  /// How long one capture flight may stay unsettled before it is
+  /// abandoned. Longer than any honest capture (a single Health
+  /// Connect request times out at 4m30s); shorter than the native
+  /// claim's 12-minute expiry, so a stalled foreground flight
+  /// clears first.
+  @visibleForTesting
+  static Duration captureStallLimit = const Duration(minutes: 10);
 
   /// Reads the Health Connect windows and merge-refreshes them into
   /// the history store. The reads run CRITICAL-FIRST — resting HR,

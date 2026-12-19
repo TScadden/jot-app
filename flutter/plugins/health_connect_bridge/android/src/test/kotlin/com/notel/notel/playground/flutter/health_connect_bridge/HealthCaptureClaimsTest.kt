@@ -5,7 +5,7 @@ import org.junit.Test
 
 class HealthCaptureClaimsTest {
     @Test fun serializesEnginesAndIgnoresForeignOrStaleReleases() {
-        val claims = HealthCaptureClaims()
+        val claims = HealthCaptureClaims(schedule = { _, _ -> })
         val first = Any()
         val second = Any()
         val grants = mutableListOf<Long>()
@@ -27,7 +27,7 @@ class HealthCaptureClaimsTest {
     }
 
     @Test fun detachingAnEngineDropsItsQueuedAndActiveClaims() {
-        val claims = HealthCaptureClaims()
+        val claims = HealthCaptureClaims(schedule = { _, _ -> })
         val first = Any()
         val second = Any()
         val third = Any()
@@ -41,5 +41,47 @@ class HealthCaptureClaimsTest {
         assertEquals(listOf(first), granted)
         claims.detach(first)
         assertEquals(listOf(first, third), granted)
+    }
+
+    @Test fun aStalledHolderExpiresAndTheNextWaiterIsGranted() {
+        val timers = mutableListOf<Pair<Long, () -> Unit>>()
+        val claims = HealthCaptureClaims(maxHoldMs = 1_000L) { delay, action -> timers.add(delay to action) }
+        val stalled = Any()
+        val app = Any()
+        val grants = mutableListOf<Pair<Any, Long>>()
+        claims.acquire(stalled) { grants.add(stalled to it) }
+        claims.acquire(app) { grants.add(app to it) }
+        assertEquals(listOf(stalled), grants.map { it.first })
+        assertEquals(1_000L, timers.single().first)
+
+        timers.removeAt(0).second()
+        assertEquals(listOf(stalled, app), grants.map { it.first })
+
+        // The expired holder's late release must not free the new holder.
+        claims.release(stalled, grants[0].second)
+        val third = Any()
+        claims.acquire(third) { grants.add(third to it) }
+        assertEquals(2, grants.size)
+
+        claims.release(app, grants[1].second)
+        assertEquals(listOf(stalled, app, third), grants.map { it.first })
+    }
+
+    @Test fun anExpiryForAReleasedClaimDoesNothing() {
+        val timers = mutableListOf<() -> Unit>()
+        val claims = HealthCaptureClaims(maxHoldMs = 1_000L) { _, action -> timers.add(action) }
+        val first = Any()
+        val second = Any()
+        val grants = mutableListOf<Long>()
+        claims.acquire(first) { grants.add(it) }
+        claims.release(first, grants.single())
+        claims.acquire(second) { grants.add(it) }
+        claims.acquire(first) { grants.add(it) }
+        assertEquals(2, grants.size)
+
+        timers[0]() // the first claim's stale timer
+        assertEquals(2, grants.size)
+        timers[1]() // the second claim's own timer
+        assertEquals(3, grants.size)
     }
 }
