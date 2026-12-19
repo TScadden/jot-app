@@ -401,7 +401,7 @@ void main() {
       ));
       await tester.pump();
       expectNoException(tester);
-      expect(find.byKey(const ValueKey('vitalsStripCompact')), findsOneWidget);
+      expect(find.byKey(const ValueKey('home_header_center')), findsOneWidget);
       await expectScrollable(tester);
       // Let the staggered-entrance delay timers fire.
       await tester.pump(const Duration(milliseconds: 700));
@@ -550,7 +550,7 @@ void main() {
       ));
       await tester.pump();
       expectNoException(tester);
-      expect(find.byKey(const ValueKey('vitalsStripCompact')), findsOneWidget);
+      expect(find.byKey(const ValueKey('home_header_center')), findsOneWidget);
       await expectScrollable(tester);
       await tester.pump(const Duration(milliseconds: 700));
       expectNoException(tester);

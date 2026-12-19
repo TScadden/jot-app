@@ -17,17 +17,13 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
-import 'package:tabs_lab/src/features/home/bandit_reading_slot.dart';
 import 'package:tabs_lab/src/features/home/checkin_summary_card.dart';
-import 'package:tabs_lab/src/features/home/daily_score_circle.dart';
 import 'package:tabs_lab/src/features/home/home_checkin_strip.dart';
 import 'package:tabs_lab/src/features/home/daily_score_screen.dart';
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart';
 import 'package:tabs_lab/src/features/badges/badges_screen.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/home/today_summary_card.dart';
-import 'package:tabs_lab/src/features/home/vitals_strip.dart';
-import 'package:tabs_lab/src/features/home/weekly_snapshot_card.dart';
 import 'package:tabs_lab/src/features/settings/settings_screen.dart';
 import 'package:tabs_lab/src/features/tools/community_screen.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -352,10 +348,15 @@ void main() {
       // (Lane 2, Nov 29, 2026). R5 moved Medications above Badges.
       expect(find.text('Generate Weekly Report'), findsOneWidget);
       expect(find.text('Wrapped'), findsOneWidget);
+      // Home mock redesign (Dec 18, 2026): Streak and Gems rows
+      // keep those screens reachable now that the pills left
+      // Home — nine rows.
+      expect(find.text('Streak'), findsOneWidget);
+      expect(find.text('Gems'), findsOneWidget);
       expect(
         find.descendant(
             of: find.byType(Drawer), matching: find.byType(InkWell)),
-        findsNWidgets(7),
+        findsNWidgets(9),
       );
       expect(
         tester
@@ -592,206 +593,7 @@ void main() {
     });
   });
 
-  group('vitals pill', () {
-    for (final (label, size) in [
-      ('360', const Size(1080, 2400)),
-      ('390', const Size(1170, 2532)),
-    ]) {
-      testWidgets(
-          'pill is centered between the corner buttons at ${label}dp '
-          'and renders the compact size', (tester) async {
-        await _pumpHome(
-          tester,
-          physicalSize: size,
-          entries: [
-            for (var i = 0; i < 10; i++)
-              _entry(id: '${100 + i}', categoryId: '1', body: 'entry $i'),
-          ],
-        );
-
-        final pill = tester
-            .getRect(find.byKey(const ValueKey('vitalsStripCompact')));
-        final drawerBtn =
-            tester.getRect(find.byKey(const ValueKey('home_drawer_button')));
-        final gear =
-            tester.getRect(find.byKey(const ValueKey('home_settings_gear')));
-        debugPrint(
-            'VITALS PILL AFTER @$label: ${pill.width} x ${pill.height}');
-        // Centered by construction: the pill's center x is the
-        // midpoint between the two corner buttons' centers (±1dp).
-        // Header alignment package (Nov 10, 2026): the buttons sit
-        // in symmetric 62dp slots with their 40dp circles (and the
-        // drawer's 48dp keyed InkWell) centered in them, so each
-        // keyed rect's CENTER is its circle's center — the pill
-        // centers on the full header width, the buttons' midpoint.
-        final midpoint = (drawerBtn.center.dx + gear.center.dx) / 2;
-        expect(pill.center.dx, closeTo(midpoint, 1.0));
-        // Compact contract: content-width (BEFORE was 328dp wide
-        // at 360dp) and shorter than the old ≈40–41dp strip.
-        expect(pill.width, lessThan(328));
-        expect(pill.height, lessThan(40));
-        // The four values render (74 HR · 159 cal · 10 logs ·
-        // 8h30m sleep).
-        expect(find.text('74'), findsWidgets);
-        expect(find.text('159'), findsOneWidget);
-        expect(find.text('10'), findsWidgets);
-      });
-    }
-  });
-
-  group('header alignment (Nov 10, 2026 founder rulings)', () {
-    for (final (label, size) in [
-      ('360', const Size(1080, 2400)),
-      ('390', const Size(1170, 2532)),
-    ]) {
-      testWidgets(
-          'corner buttons share a center axis with the columns under '
-          'them at ${label}dp; pill stepped up and centered', (tester) async {
-        await _pumpHome(
-          tester,
-          physicalSize: size,
-          entries: [
-            for (var i = 0; i < 10; i++)
-              _entry(id: '${100 + i}', categoryId: '1', body: 'entry $i'),
-          ],
-        );
-
-        final drawer =
-            tester.getRect(find.byKey(const ValueKey('home_drawer_button')));
-        final gear =
-            tester.getRect(find.byKey(const ValueKey('home_settings_gear')));
-        final pill =
-            tester.getRect(find.byKey(const ValueKey('vitalsStripCompact')));
-        final face = tester.getRect(find.byType(DailyScoreFace));
-
-        // The streak stack's axis: the stack's one house pill
-        // (scope #5, Nov 20, 2026: the trophy pill is gone; no gem
-        // balance in this harness, so the current-streak pill is
-        // the only pill) sits on the stack's center axis (the stack
-        // centers it in its 62dp slot).
-        final stack = find.byType(HomeStreakStack);
-        final pillContainers = find.descendant(
-          of: stack,
-          matching: find.byWidgetPredicate((w) =>
-              w is Container &&
-              w.decoration is BoxDecoration &&
-              (w.decoration as BoxDecoration).borderRadius != null),
-        );
-        final pillRects = <Rect>[
-          for (var i = 0; i < pillContainers.evaluate().length; i++)
-            if ((tester.getRect(pillContainers.at(i)).height - 34).abs() <
-                0.6)
-              tester.getRect(pillContainers.at(i)),
-        ];
-        expect(pillRects, hasLength(1));
-
-        // Ruling A: shared center axes within ~1dp.
-        expect(pillRects[0].center.dx, closeTo(drawer.center.dx, 1.0),
-            reason: 'streak stack axis vs drawer button axis');
-        expect(face.center.dx, closeTo(gear.center.dx, 1.0),
-            reason: 'Daily Score axis vs gear axis');
-
-        // Ruling B: the pill stepped up to ≈250–270 × 38–40dp and
-        // sits centered between the corner buttons with equal
-        // gaps to the two 40dp circles.
-        expect(pill.width, inInclusiveRange(250, 270));
-        expect(pill.height, inInclusiveRange(38, 40));
-        final gapL = pill.left - (drawer.center.dx + 20);
-        final gapR = (gear.center.dx - 20) - pill.right;
-        expect(gapL, closeTo(gapR, 1.0));
-        expect(gapL, greaterThan(0));
-        await _drainScoreChain(tester);
-      });
-    }
-  });
-
-  group('corner band', () {
-    testWidgets(
-        'streak stack: CURRENT (flame 18) only — no trophy/best pill '
-        '(scope #5)', (tester) async {
-      await _pumpHome(
-        tester,
-        physicalSize: const Size(1080, 2400),
-        entries: [_entry(id: '41', categoryId: '1', body: 'headache')],
-      );
-
-      final stack = find.byType(HomeStreakStack);
-      expect(stack, findsOneWidget);
-      // Scope #5 (Nov 20, 2026, founder direction): the 🏆
-      // best-streak pill is removed from Home. The best value (68
-      // in this harness's profile) no longer renders in the stack
-      // at all — the record lives on the streak screen.
-      expect(
-          find.descendant(of: stack, matching: find.text('🏆')),
-          findsNothing);
-      expect(
-          find.descendant(of: stack, matching: find.text('68')),
-          findsNothing);
-      // Added scope (Nov 19, 2026): CURRENT's flame is the streak
-      // icon, not the 🔥 emoji text.
-      expect(
-          find.descendant(of: stack, matching: find.text('🔥')),
-          findsNothing);
-      final flame = tester.getRect(find.descendant(
-          of: stack, matching: find.byIcon(Icons.local_fire_department)));
-      // The current value rides its pill: 18 beside the flame
-      // (same row band, ± a few dp).
-      final current = tester.getRect(
-          find.descendant(of: stack, matching: find.text('18')));
-      expect(current.center.dy, closeTo(flame.center.dy, 6));
-    });
-  });
-
   group('check-in relocation + Bandit overlap (round 4)', () {
-    testWidgets(
-        'unscored: the flat strip renders in the top area between '
-        'the streak stack and the Daily Score face — no container, '
-        'tap targets 44dp', (tester) async {
-      await _pumpHome(
-        tester,
-        physicalSize: const Size(1080, 2400),
-        entries: [_entry(id: '41', categoryId: '1', body: 'headache')],
-      );
-
-      // The input is on Home now, in the top strip — the old
-      // sheet-hosted card is gone from Home entirely.
-      expect(find.byType(HomeCheckInStrip), findsOneWidget);
-      expect(find.byType(FeelingCheckInCard), findsNothing);
-      // Juno SS1: the strip prompt is the lowercase ruled string.
-      expect(find.text('how are you feeling?'), findsOneWidget);
-      // Ruled word captions ride under the numbers.
-      expect(find.text('Really bad'), findsOneWidget);
-      expect(find.text('Really good'), findsOneWidget);
-
-      // Flat presentation: no Container (hence no box / card /
-      // pill background) anywhere inside the strip.
-      expect(
-        find.descendant(
-            of: find.byType(HomeCheckInStrip),
-            matching: find.byType(Container)),
-        findsNothing,
-      );
-
-      // Position: centered in the corner band's center slot —
-      // right of the streak stack's 62dp slot, left of the Daily
-      // Score face's 62dp slot, centered on the screen axis.
-      final strip = tester.getRect(find.byType(HomeCheckInStrip));
-      final stack = tester.getRect(find.byType(HomeStreakStack));
-      final face = tester.getRect(find.byType(DailyScoreFace));
-      expect(strip.left, greaterThanOrEqualTo(stack.right - 1));
-      expect(strip.right, lessThanOrEqualTo(face.left + 1));
-      expect(strip.center.dx, closeTo(180, 1.5));
-      expect(face.center.dx, closeTo(360 - 31, 1.0));
-
-      // Invisible tap targets: exactly 44×44dp per number.
-      for (var level = 1; level <= 5; level++) {
-        final box = tester
-            .getSize(find.byKey(ValueKey('home_checkin_number_$level')));
-        expect(box.width, 44);
-        expect(box.height, 44);
-      }
-      await _drainScoreChain(tester);
-    });
 
     testWidgets(
         'tapping 3 in the strip commits Daily Ranking through Home '
@@ -884,43 +686,6 @@ void main() {
       await _drainScoreChain(tester);
     });
 
-    for (final (label, size) in [
-      ('360', const Size(1080, 2400)),
-      ('390', const Size(1170, 2532)),
-    ]) {
-      testWidgets(
-          'Bandit slot is 282 wide and the Today Summary card '
-          'tucks over its bottom edge by 32dp at ${label}dp; '
-          'Weekly Snapshot stays in the first viewport',
-          (tester) async {
-        await _pumpHome(
-          tester,
-          physicalSize: size,
-          entries: [_entry(id: '41', categoryId: '1', body: 'headache')],
-        );
-
-        final bandit = tester.getRect(find.descendant(
-          of: find.byType(BanditReadingSlot),
-          matching: find.byType(Image),
-        ));
-        expect(bandit.width, closeTo(282, 1.0));
-        expect(bandit.height,
-            closeTo(BanditReadingSlot.slotHeight, 1.5));
-
-        final card = tester.getRect(find.byType(TodaySummaryCard));
-        // Widget-level overlap 32dp (round 5; the opaque surface
-        // covers 26dp of the chair after the card's 6dp top
-        // margin, so the border crosses the chair ~8dp above its
-        // bottom rim instead of meeting it).
-        expect(bandit.bottom - card.top, closeTo(32, 1.5));
-        expect(card.top, greaterThan(bandit.top));
-
-        final weekly = tester.getRect(find.byType(WeeklySnapshotCard));
-        expect(weekly.top, greaterThan(card.bottom - 1));
-        expect(weekly.top, lessThan(size.height / 3.0));
-        await _drainScoreChain(tester);
-      });
-    }
   });
 
   group('summary card header trailing (seventh ruling)', () {

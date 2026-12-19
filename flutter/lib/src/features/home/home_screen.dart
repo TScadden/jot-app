@@ -3,8 +3,6 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:geolocator/geolocator.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
 import 'package:tabs_lab/src/data/correlation_engine.dart'
@@ -31,12 +29,12 @@ import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
+import 'package:tabs_lab/src/data/weekly_snapshot.dart';
 import 'package:tabs_lab/src/data/streak_engine.dart';
 import 'package:tabs_lab/src/data/streak_store.dart';
 import 'package:tabs_lab/src/data/summary_completeness.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
-import 'package:tabs_lab/src/data/water_store.dart';
 import 'package:tabs_lab/src/features/home/friend_streak_goes_up_presenter.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_entry_screen.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_models.dart';
@@ -53,17 +51,17 @@ import 'package:tabs_lab/src/features/badges/badge_strings.dart';
 import 'package:tabs_lab/src/features/badges/badge_widget.dart';
 import 'package:tabs_lab/src/features/badges/badges_screen.dart';
 import 'package:tabs_lab/src/features/connections/connections_screen.dart';
-import 'package:tabs_lab/src/features/home/bandit_reading_slot.dart';
 import 'package:tabs_lab/src/features/home/daily_score_circle.dart';
 import 'package:tabs_lab/src/features/home/daily_score_vocabulary.dart';
-import 'package:tabs_lab/src/features/home/event_counter_rotator.dart';
 import 'package:tabs_lab/src/features/home/daily_score_screen.dart';
 import 'package:tabs_lab/src/features/home/energy_battery_screen.dart';
 import 'package:tabs_lab/src/features/home/energy_battery_stack.dart';
+import 'package:tabs_lab/src/features/home/home_mock_widgets.dart';
+import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
+import 'package:tabs_lab/src/features/tools/health_coach_screen.dart';
 import 'package:tabs_lab/src/features/home/checkin_sheets.dart';
 import 'package:tabs_lab/src/features/home/checkin_summary_card.dart';
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart';
-import 'package:tabs_lab/src/features/home/grace_band.dart';
 import 'package:tabs_lab/src/features/home/flare_day_logging.dart';
 import 'package:tabs_lab/src/features/home/intake_logging.dart';
 import 'package:tabs_lab/src/features/home/good_day_logging.dart';
@@ -80,9 +78,6 @@ import 'package:tabs_lab/src/features/home/chest_drop_presenter.dart';
 import 'package:tabs_lab/src/features/home/gem_store_screen.dart';
 import 'package:tabs_lab/src/features/home/streak_screen.dart';
 import 'package:tabs_lab/src/features/home/today_summary_card.dart';
-import 'package:tabs_lab/src/features/home/water_summary_row.dart';
-import 'package:tabs_lab/src/features/home/vitals_strip.dart';
-import 'package:tabs_lab/src/features/home/weather_sheet.dart';
 import 'package:tabs_lab/src/features/home/weekly_snapshot_card.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -336,8 +331,6 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen>
     with WidgetsBindingObserver {
-  int? _temp;
-  bool _weatherLoaded = false;
 
 
   /// The resolved Daily Score server sync (Oct 28, 2026): an
@@ -347,14 +340,6 @@ class _HomeScreenState extends State<HomeScreen>
   DailyScoreSync? get _scoreSync =>
       widget.dailyScoreSync ??
       (widget.healthHistoryStore == null ? DailyScoreSync.instance : null);
-
-  /// Round 14 — condition fields for the living header icon.
-  int? _weatherCode;
-  bool _isDay = true;
-
-  /// Country code from the IP fetch — reused for units when the user
-  /// upgrades to GPS weather via the weather-icon tap.
-  String _countryCode = 'US';
 
   // ── Round 13: real health data ──────────────────────────────────────────
   late final HealthRepository _healthRepo;
@@ -418,12 +403,6 @@ class _HomeScreenState extends State<HomeScreen>
   /// in any other outcome, and whenever the wedge itself clears.
   String? _hcRepairError;
 
-  /// Round 15c — once-per-day count-up gate. False until the gate
-  /// resolves; true only on the first home view of the day. On later
-  /// views the numbers render instantly (watching them count up again
-  /// reads as "no data yet").
-  bool _countUpsAnimate = false;
-
   // ── Round 21: feeling check-in ───────────────────────────────────
   /// False until the sync pull proves no check-in exists for the
   /// current energy day (native's view model also starts hidden and
@@ -431,13 +410,52 @@ class _HomeScreenState extends State<HomeScreen>
   /// keeps the card hidden — the honest state, never a guess.
   bool _feelingVisible = false;
 
-  /// Round 5 (workstream f) — the band counters' fade-in
-  /// generation. 0 means "no in-session log transition has
-  /// happened" (a cold open, scored or not): the band counters
-  /// render plainly. Each in-session visible→logged transition
-  /// bumps it, and the band wraps the counters in a fresh
-  /// fade-in keyed by it (see _bandCounters).
-  int _bandRevealGen = 0;
+  /// Home mock redesign (Dec 18, 2026): the three vitals rings'
+  /// metrics, left to right; swapped by tapping a ring and kept in
+  /// [SettingsStore.homeRingMetricsKey].
+  List<SnapshotMetric> _ringMetrics = kDefaultHomeRingMetrics;
+
+  Future<void> _loadRingMetrics() async {
+    final keys = await _settingsStore.getHomeRingMetricKeys();
+    if (!mounted || keys == null) return;
+    setState(() => _ringMetrics = parseHomeRingMetrics(keys));
+  }
+
+  void _onRingMetricChanged(int index, SnapshotMetric metric) {
+    final next = List<SnapshotMetric>.of(_ringMetrics);
+    next[index] = metric;
+    setState(() => _ringMetrics = next);
+    unawaited(_settingsStore
+        .setHomeRingMetricKeys(next.map((m) => m.stableKey).toList()));
+  }
+
+  /// The header's Bandit bar — opens the coach (Bandit), replacing
+  /// the old Tools-only entry point. Membership gating stays inside
+  /// [HealthCoachScreen].
+  Future<void> _openCoach() async {
+    await Navigator.of(context).push(
+      SlidePageRoute(
+        reducedMotion: animationsDisabled(context),
+        builder: (_) => HealthCoachScreen(
+          backend: _backend,
+          notificationService: _checkInNotifs,
+          accountEmail: widget.email,
+        ),
+      ),
+    );
+  }
+
+  /// The LOGS tile — today's log history; the count refreshes on
+  /// return (an entry may have been edited or deleted there).
+  Future<void> _openLogHistory() async {
+    await Navigator.of(context).push(
+      SlidePageRoute(
+        reducedMotion: animationsDisabled(context),
+        builder: (_) => HistoryScreen(backend: _backend),
+      ),
+    );
+    if (mounted) unawaited(_loadHealthData());
+  }
 
   /// Double-tap guard (native `tapInFlight`): one tap, one entry.
   bool _feelingTapInFlight = false;
@@ -498,17 +516,6 @@ class _HomeScreenState extends State<HomeScreen>
   /// (SettingsStore), loaded by [_loadIntakeState].
   List<IntakeTargetVersion> _intakeTargetVersions = const [];
   IntakeTargetVersion? _intakeTargetsToday;
-  IntakePresets _intakePresets = IntakePresets.seed();
-
-  /// True while the R4 seed label is in its first presentation.
-  bool _intakeSeedLabelVisible = false;
-
-  /// The most recent card-logged event (the Undo target). Session
-  /// state only, like the counter interaction it mirrors.
-  String? _intakeLastEntryId;
-
-  /// Commit guard: a double-tap retries the stage, never duplicates.
-  bool _intakeCommitInFlight = false;
 
   LogEntryOutbox get _outbox => widget.logEntryOutbox ?? LogEntryOutbox.instance;
 
@@ -1441,18 +1448,11 @@ class _HomeScreenState extends State<HomeScreen>
   /// open/close transitions concern Home's own state.
   GraceWindow? _graceSeenWindow;
 
-  /// Whether the grace band element is mounted in the center slot.
-  /// True from the window's open until its fade-out completes (the
-  /// band reports that itself), so the counters return only after
-  /// the fade — never underneath it.
-  bool _graceBandMounted = false;
-
   void _onGraceChanged() {
     if (!mounted) return;
     final active = _grace?.activeWindow;
     if (identical(active, _graceSeenWindow)) return;
     _graceSeenWindow = active;
-    if (active != null) _graceBandMounted = true;
     // The operative day flipped (window opened or closed): the
     // check-in derivation reads the closing day during grace and
     // the wall-clock day otherwise, so re-derive and repaint.
@@ -1511,7 +1511,6 @@ class _HomeScreenState extends State<HomeScreen>
       grace.onGraceEnded = _onGraceEnded;
       grace.addListener(_onGraceChanged);
       _graceSeenWindow = grace.activeWindow;
-      _graceBandMounted = grace.isActive;
       // Provisional window (the crossing happened while Home was
       // not mounted — e.g. the user was on another tab): resolve
       // it against the real evidence now that Home is here. If the
@@ -1599,7 +1598,6 @@ class _HomeScreenState extends State<HomeScreen>
     if (cached.vitalsLoaded || cached.streakLoaded || cached.countersLoaded) {
       LaunchTrace.instance.mark(LaunchTrace.homeSeededFromCache);
     }
-    _resolveCountUpGate();
     // Bandit cosmetics cold-start fix (Nov 29, 2026): the app-open
     // cosmetics refresh fires HERE, at Home init, independently of
     // the gems settle chain — parallel and fail-soft, with its own
@@ -1613,6 +1611,7 @@ class _HomeScreenState extends State<HomeScreen>
     // app init (CosmeticsService.hydrateFromDisk in main.dart).
     unawaited(_refreshCosmeticsOnOpen());
     _loadHealthData();
+    unawaited(_loadRingMetrics());
     _loadCheckInState();
     _outbox.addListener(_onCheckInOutboxChanged);
     _loadIntakeState();
@@ -1649,7 +1648,6 @@ class _HomeScreenState extends State<HomeScreen>
             cached.vitalsLoaded ||
             cached.streakLoaded,
       ));
-      _loadWeather();
     });
   }
 
@@ -1776,10 +1774,8 @@ class _HomeScreenState extends State<HomeScreen>
       // Settings (targets + presets) are device-local; they load
       // independently of the pull.
       final versions = await _intakeSettings.loadTargets();
-      final presets = await _intakeSettings.loadPresets();
       if (!mounted) return;
       _intakeTargetVersions = versions;
-      _intakePresets = presets;
       final pull = await _backend.fetchSyncPull();
       if (pull == null) return;
       final nicknameRaw = pull['nickname'];
@@ -1799,24 +1795,10 @@ class _HomeScreenState extends State<HomeScreen>
         }
         return;
       }
-      _intakePullIds = entries.map((e) => e.id).toSet();
       _deriveIntakeState(entries);
-      if (presets.seedLabelPending &&
-          _intakeCategoryId != null &&
-          _intakeTotals != null &&
-          WaterStore.instance.featureEnabled) {
-        // Vera C3 — R4: the seed label renders at the seed's FIRST
-        // PRESENTATION, which is only proven now: the pull landed,
-        // Hydration resolved, the derivation succeeded, AND a water
-        // goal is in effect (the Dec 6, 2026 Home gate — without a
-        // goal the card does not present, so the label must not be
-        // consumed), so the card below actually presents the seeds.
-        // The stored flag flips only here, so it never renders
-        // again — and a first load that missed above leaves it
-        // pending, unconsumed.
-        _intakeSeedLabelVisible = true;
-        unawaited(_intakeSettings.markSeedLabelShown());
-      }
+      // Home mock redesign (Dec 18, 2026): the intake card left
+      // Home, so the one-time R4 seed label is no longer consumed
+      // here — it stays pending for a surface that presents it.
       // A plain setState so the card appears even on a no-data day
       // (the derivation only fires on a totals change; the category
       // resolving is itself a render change).
@@ -1824,244 +1806,6 @@ class _HomeScreenState extends State<HomeScreen>
     } catch (_) {
       // Honest unrendered state — the card never renders on a guess.
     }
-  }
-
-  /// Whether [entry] is known to exist server-side: the outbox
-  /// classifies it so, or the last pull carried it.
-  bool _intakeServerKnown(QuickLogEntry entry) =>
-      _outbox.isServerKnown(entry.id) || (_intakePullIds.contains(entry.id));
-
-  /// Ids present in the most recent raw pull (before the outbox
-  /// overlay) — refreshed by every intake load/commit re-pull.
-  Set<String> _intakePullIds = const {};
-
-  /// One quick-add tap on [kind]: a configured preset logs one
-  /// event with the remembered amounts; an unconfigured kind opens
-  /// the editor instead of logging an invented amount (spec §4.2).
-  Future<void> _onIntakeQuickAdd(String kind) async {
-    final preset = _intakePresets[kind];
-    if (preset == null || !preset.isConfigured) {
-      await _openIntakeEditor(initialKind: kind);
-      return;
-    }
-    final draft = IntakeDraft(
-      kind: kind,
-      fluidMl: preset.fluidMl,
-      sodiumMg: preset.sodiumMg,
-      saltMg: preset.saltMg,
-      time: DateTime.now(),
-    );
-    await _commitIntakeCreate(draft);
-  }
-
-  /// Creates one intake entry from [draft] through the outbox.
-  /// Returns true only when the LOCAL stage succeeded — a failed
-  /// push never un-logs (the entry stays staged with its sync
-  /// badge in History), and totals include it throughout because
-  /// derivation reads the merged local view.
-  Future<bool> _commitIntakeCreate(IntakeDraft draft) async {
-    if (_intakeCommitInFlight) return false;
-    final categoryId = _intakeCategoryId;
-    if (categoryId == null) return false;
-    _intakeCommitInFlight = true;
-    try {
-      // Re-check against a FRESH pull before writing (the flare /
-      // check-in precedent): fresh category resolution before the
-      // outbox allocates the new entry's id (a v4 UUID since
-      // GAP-18; the pull no longer feeds allocation).
-      _backend.invalidateSyncPull();
-      final pull = await _backend.fetchSyncPull();
-      List<QuickLogEntry> entries = _intakeEntries;
-      var resolvedCategoryId = categoryId;
-      if (pull != null) {
-        entries = await _backend.fetchLogEntryDtos();
-        final categories = await _backend.fetchLogCategories();
-        // Vera note 3: a FRESH pull that misses Hydration is a
-        // miss — never file under the stale cached id.
-        final freshCategoryId = resolveIntakeCategoryId(categories);
-        if (freshCategoryId == null) {
-          _intakeCategoryId = null;
-          if (mounted) setState(() {});
-          return false;
-        }
-        resolvedCategoryId = freshCategoryId;
-        _intakeCategoryId = resolvedCategoryId;
-        _intakePullIds = entries.map((e) => e.id).toSet();
-      }
-      final id = await _outbox.allocateEntryIdForBackend(
-        backend: _backend,
-      );
-      final entry = buildIntakeEntry(
-        id: id,
-        categoryId: resolvedCategoryId,
-        draft: draft,
-      );
-      // Local persistence FIRST; only a successful stage applies on
-      // screen.
-      final staged = await _outbox.stageForBackend(
-        entry,
-        backend: _backend,
-        serverKnown: false,
-      );
-      if (!staged) return false;
-      if (!mounted) return true;
-      setState(() => _intakeLastEntryId = entry.id);
-      _deriveIntakeState([...entries, entry]);
-      unawaited(_outbox.flush(_backend));
-      return true;
-    } catch (_) {
-      return false;
-    } finally {
-      _intakeCommitInFlight = false;
-    }
-  }
-
-  /// The editor's save: create (through [_commitIntakeCreate]) or
-  /// edit in place (same id, body + payload rewritten together).
-  /// Either way the saved amounts become the kind's remembered
-  /// preset (spec §4.2).
-  Future<bool> _saveIntakeFromEditor(
-    IntakeDraft draft,
-    QuickLogEntry? existing,
-  ) async {
-    final bool ok;
-    if (existing == null) {
-      ok = await _commitIntakeCreate(draft);
-    } else {
-      final updated = editIntakeEntry(existing, draft: draft);
-      final staged = await _outbox.stageForBackend(
-        updated,
-        backend: _backend,
-        serverKnown: _intakeServerKnown(existing),
-      );
-      if (!staged) return false;
-      if (mounted) _deriveIntakeState(_intakeEntries);
-      unawaited(_outbox.flush(_backend));
-      ok = true;
-    }
-    if (ok) {
-      final presets = await _intakeSettings.rememberDraft(draft);
-      if (mounted) setState(() => _intakePresets = presets);
-    }
-    return ok;
-  }
-
-  /// Vera C2 — deletes [kind]'s remembered preset amounts: the
-  /// kind returns to the unconfigured state, so its quick-add
-  /// button opens the editor instead of logging. Persisted by
-  /// [IntakeSettings.forgetPreset] with the seed-label flag
-  /// preserved — a deleted seed is never re-seeded.
-  Future<void> _deleteIntakePreset(String kind) async {
-    final presets = await _intakeSettings.forgetPreset(kind);
-    if (!mounted) return;
-    setState(() => _intakePresets = presets);
-  }
-
-  /// Opens the intake editor: blank (optionally kind-first), or
-  /// prefilled from [entry] in edit mode with a delete action.
-  /// Create mode also carries the preset-delete action for the
-  /// selected kind (Vera C2).
-  Future<void> _openIntakeEditor({
-    String? initialKind,
-    QuickLogEntry? entry,
-  }) async {
-    await showIntakeEditorSheet(
-      context: context,
-      existing: entry,
-      initialKind: initialKind,
-      presets: _intakePresets,
-      onSave: _saveIntakeFromEditor,
-      onDelete: entry == null
-          ? null
-          : () async {
-              await _deleteIntakeEntry(entry);
-            },
-      onDeletePreset: entry == null
-          ? (kind) async {
-              await _deleteIntakePreset(kind);
-            }
-          : null,
-    );
-    if (!mounted) return;
-    _deriveIntakeState(_intakeEntries);
-  }
-
-  /// Deletes an intake entry with History's semantics: a pending
-  /// local-only upsert is cancelled (that IS the delete); a
-  /// server-known row gets the server DELETE, and a failed DELETE
-  /// restores the cancelled staged version. Used by the card's
-  /// Undo (for the most recent card-logged event) and the editor's
-  /// delete action.
-  Future<void> _deleteIntakeEntry(QuickLogEntry entry) async {
-    _outbox.markDeleting(entry.id);
-    try {
-      await _outbox.settleInFlightPush();
-      if (!mounted) return;
-      final pendingRecord = _outbox.recordFor(entry.id);
-      LogEntryOutboxRecord? cancelledRecord;
-      if (pendingRecord != null) {
-        cancelledRecord =
-            await _outbox.cancelForBackend(entry.id, backend: _backend);
-        if (cancelledRecord == null) return;
-        if (!pendingRecord.serverKnown) {
-          _applyIntakeRemoval(entry.id);
-          return;
-        }
-      }
-      final ok = await _backend.deleteLogEntry(entry.id);
-      if (!mounted) return;
-      if (ok) {
-        _applyIntakeRemoval(entry.id);
-      } else if (cancelledRecord != null) {
-        await _outbox.restoreForBackend(cancelledRecord, backend: _backend);
-        if (mounted) _deriveIntakeState(_intakeEntries);
-      }
-    } finally {
-      _outbox.unmarkDeleting(entry.id);
-    }
-  }
-
-  /// Removes [id] from the local view and re-derives; clears the
-  /// Undo target when it was the removed event.
-  void _applyIntakeRemoval(String id) {
-    _intakeEntries = _intakeEntries.where((e) => e.id != id).toList();
-    if (_intakeLastEntryId == id) {
-      setState(() => _intakeLastEntryId = null);
-    }
-    _deriveIntakeState(_intakeEntries);
-  }
-
-  /// The card's Undo (S8): removes exactly the most recent
-  /// card-logged event.
-  Future<void> _undoLastIntake() async {
-    final id = _intakeLastEntryId;
-    if (id == null) return;
-    final entry =
-        _intakeEntries.where((e) => e.id == id).firstOrNull ??
-        _outbox.recordFor(id)?.entry;
-    if (entry == null) {
-      setState(() => _intakeLastEntryId = null);
-      return;
-    }
-    await _deleteIntakeEntry(entry);
-  }
-
-  /// Opens the targets editor; saving appends a version effective
-  /// the current energy day (past days keep their verdicts).
-  Future<void> _openIntakeTargets() async {
-    await showIntakeTargetsSheet(
-      context: context,
-      current: _intakeTargetsToday,
-      onSave: ({int? fluidTargetMl, int? sodiumTargetMg}) async {
-        final versions = await _intakeSettings.appendTarget(
-          fluidTargetMl: fluidTargetMl,
-          sodiumTargetMg: sodiumTargetMg,
-        );
-        if (!mounted) return;
-        setState(() => _intakeTargetVersions = versions);
-        _deriveIntakeState(_intakeEntries);
-      },
-    );
   }
 
 
@@ -2150,41 +1894,6 @@ class _HomeScreenState extends State<HomeScreen>
       if (!mounted) return;
       setState(() => _counters = filtered);
     } catch (_) {}
-  }
-
-  /// Round 5 (workstream f) — the band's post-log content: the
-  /// active event counters in the slot the check-in strip
-  /// occupied while unscored. The presentation is the old Home's
-  /// own (EventCounterRotator: "Since/Until {name}" + days +
-  /// page dots, swipeable, tap opens the Event Counters page);
-  /// the band's auto-advance is the founder's ~3s, not the
-  /// native 10s. On the in-session log transition the counters
-  /// FADE in over 280ms — the reveal generation keys a fresh
-  /// TweenAnimationBuilder, so the fade runs exactly once per
-  /// transition; on a cold open the generation is 0 and the
-  /// counters render plainly, no fade.
-  Widget _bandCounters() {
-    final rotator = EventCounterRotator(
-      counters: _counters,
-      advanceInterval: kHomeBandCounterRotationInterval,
-      // Round 6 (founder defect, live VC 100124): the band's
-      // counters center as one group in the center slot — the
-      // rotator's legacy end alignment (kept for the streak
-      // row in vitals_strip.dart) pushed the group against the
-      // Daily Score. Only the band opts in.
-      centerContent: true,
-      onTap: () => unawaited(_openEventCounters()),
-    );
-    if (_bandRevealGen == 0) return rotator;
-    return TweenAnimationBuilder<double>(
-      key: ValueKey('home_band_counters_reveal_$_bandRevealGen'),
-      tween: Tween<double>(begin: 0, end: 1),
-      duration: const Duration(milliseconds: 280),
-      curve: Curves.easeOut,
-      builder: (context, opacity, child) =>
-          Opacity(opacity: opacity, child: child),
-      child: rotator,
-    );
   }
 
   /// Round 34 — the counter slot's tap: pushes Settings opened
@@ -2351,7 +2060,6 @@ class _HomeScreenState extends State<HomeScreen>
         // band counters' fade-in. A cold open that derives
         // scored on its first pass never passes through here with
         // _feelingVisible true, so those counters render plainly.
-        if (_feelingVisible && !visible) _bandRevealGen++;
         _checkInToday = checkIn;
         _flareToday = flare;
         _goodToday = good;
@@ -2797,20 +2505,6 @@ class _HomeScreenState extends State<HomeScreen>
         : SummaryFlareOrigin.lateAdded;
   }
 
-
-  /// Round 15c — resolves the once-per-day count-up gate from secure
-  /// storage. The gate persists today's date BEFORE reporting true, so
-  /// a rebuild mid-animation can never re-trigger it. Local read, so
-  /// it resolves long before the health data arrives.
-  Future<void> _resolveCountUpGate() async {
-    const storage = FlutterSecureStorage();
-    final animate = await CountUpGate.shouldAnimate(
-      read: (key) => storage.read(key: key),
-      write: (key, value) => storage.write(key: key, value: value),
-    );
-    if (!mounted) return;
-    setState(() => _countUpsAnimate = animate);
-  }
 
   /// Loads today's vitals + streaks once per mount. Everything is
   /// honest-empty on failure: the repository never throws, and any
@@ -3617,91 +3311,6 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
-  Future<void> _loadWeather() async {
-    final reading =
-        await (widget.weatherApi ?? WeatherApiClient())
-            .getCurrentWeatherCondition();
-    if (!mounted) return;
-    setState(() {
-      _temp = reading.temp;
-      _countryCode = reading.countryCode;
-      _weatherCode = reading.weatherCode;
-      _isDay = reading.isDay;
-      // Loaded only when we have a real reading — a null temp means
-      // "unavailable", and the header shows the icon alone.
-      _weatherLoaded = reading.temp != null;
-    });
-  }
-
-  /// MF-1 (Juno compliance, Oct 2026): the weather tap NEVER requests
-  /// location permission — it only *checks* the current status.
-  /// - Already granted → fetch the GPS position silently (no system
-  ///   dialog can appear) and share it with the sheet; the header temp
-  ///   upgrades in the background.
-  /// - Not granted → the sheet opens with the in-app rationale card, and
-  ///   only the card's "Share location" button may trigger the system
-  ///   dialog. A grant there upgrades the header temp via
-  ///   [showWeatherSheet]'s onLocationGranted.
-  /// Any denial, disabled services, timeout, or error falls back SILENTLY
-  /// to the IP-based fetch — the user never sees an error and the header
-  /// never shows a fake reading. (Play prominent-disclosure rule: the
-  /// in-app rationale must precede the system dialog.)
-  ///
-  /// Privacy: the position is used ONLY to build the Open-Meteo
-  /// request below. It is never logged, stored, or sent anywhere
-  /// except api.open-meteo.com (HTTPS).
-  Future<void> _onWeatherTap() async {
-    final location = widget.locationService ?? LocationService();
-    Future<Position?>? gpsFuture;
-    try {
-      final permission = await location.checkPermission();
-      if (permission == LocationPermission.whileInUse ||
-          permission == LocationPermission.always) {
-        gpsFuture = location.getPosition();
-        // Upgrade the header temp in the background; any failure keeps
-        // the IP-based reading silently.
-        gpsFuture.then((position) {
-          if (position != null && mounted) _upgradeHeaderCondition(position);
-        });
-      }
-    } catch (_) {
-      gpsFuture = null;
-    }
-    if (!mounted) return;
-    await showWeatherSheet(
-      context: context,
-      weatherApi: widget.weatherApi ?? WeatherApiClient(),
-      locationService: location,
-      gpsPositionFuture: gpsFuture,
-      onLocationGranted: (position) {
-        if (mounted) _upgradeHeaderCondition(position);
-      },
-    );
-  }
-
-  /// Fetches the current conditions at [position] and upgrades the
-  /// header (temp + living icon). Silent on any failure — the IP-based
-  /// reading stays.
-  Future<void> _upgradeHeaderCondition(Position position) async {
-    try {
-      final condition = await (widget.weatherApi ?? WeatherApiClient())
-          .getConditionAt(
-        latitude: position.latitude,
-        longitude: position.longitude,
-        countryCode: _countryCode,
-      );
-      if (!mounted) return;
-      setState(() {
-        _temp = condition.temp;
-        _weatherCode = condition.weatherCode;
-        _isDay = condition.isDay;
-        _weatherLoaded = condition.temp != null;
-      });
-    } catch (_) {
-      // Keep the IP-based reading.
-    }
-  }
-
   /// Seventh founder ruling (Nov 9, 2026) — the header weather
   /// ELEMENT, in its exact production construction, now built here
   /// and passed into TodaySummaryCard as its header trailing widget
@@ -3709,63 +3318,35 @@ class _HomeScreenState extends State<HomeScreen>
   /// production-identical). Home rebuilds when weather state lands,
   /// and the card face lives in this build tree, so the element
   /// refreshes with it.
-  Widget _buildWeatherElement() {
-    return SizedBox(
-      width: 64,
-      child: IconButton(
-        onPressed: _onWeatherTap,
-        // Audit 6d (Oct 27, 2026) — house label.
-        tooltip: 'Weather',
-        padding: EdgeInsets.zero,
-        // Weather Corner fix (Nov 23, 2026): shrinkWrap keeps the
-        // button at its visual 40dp height — the M3 default pads
-        // the tap target to 48dp and centers the visual button in
-        // it, which would add a hidden 4dp inset above the cluster
-        // and break the card-corner placement (see
-        // TodaySummaryCard). Tap target stays 64x40.
-        style: IconButton.styleFrom(
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
-        icon: SizedBox(
-          width: 64,
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            // Weather Corner fix (Nov 23, 2026): right-align the
-            // visible cluster (temp text + icon) inside the 64dp
-            // box. TodaySummaryCard overlays this element in the
-            // card's top-right corner with the box's right edge
-            // 10dp from the card's outer right edge, so
-            // right-aligned ink is what hugs the corner — at any
-            // temp width (a centered 3-digit temp would otherwise
-            // sit ~7dp further in). The fixed-width SizedBox makes
-            // the FittedBox actually fill the button; under loose
-            // constraints it would shrink to the cluster's size
-            // and the IconButton would center it instead.
-            alignment: Alignment.centerRight,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_weatherLoaded)
-                  Text(
-                    '${_temp!}°',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                      color: NotelColors.textPrimary.withValues(alpha: 0.8),
-                    ),
-                  ),
-                if (_weatherLoaded) const SizedBox(width: 4),
-                // Round 14 — the condition icon is alive: rotating sun
-                // rays, falling rain, drifting clouds, twinkling stars.
-                // Before any condition loads it renders a static cloud
-                // (the "no data yet" glyph).
-                AnimatedWeatherIcon(
-                  weatherCode: _weatherCode,
-                  isDay: _isDay,
-                  size: 20,
-                ),
-              ],
-            ),
+  /// Home mock redesign (Dec 18, 2026): the Daily Score ring in the
+  /// Today Summary card's top-right corner (it moved there from the
+  /// old corner band). Same tap (Daily Score screen) and the same
+  /// semantics sentences as the band's face.
+  Widget _buildDailyScoreCorner() {
+    final String label;
+    if (_todayScore != null) {
+      label = 'Daily Score $_todayScore, '
+          '${bandForScore(_todayScore!).label}';
+    } else if (_todayScorePending && _todayMissing.isNotEmpty) {
+      label = 'Daily Score, ${homeWaitingOnLine(_todayMissing)}';
+    } else if (_todayScorePending) {
+      label = 'Daily Score, waiting for today\'s health data';
+    } else {
+      label = 'Daily Score, building baseline';
+    }
+    return Semantics(
+      button: true,
+      label: _todayScoreProvisional ? '$label, $provisionalMarker' : label,
+      excludeSemantics: true,
+      child: InkWell(
+        key: const ValueKey('home_daily_score_corner'),
+        onTap: () => unawaited(_openDailyScore()),
+        customBorder: const CircleBorder(),
+        child: SizedBox(
+          width: 48,
+          height: 48,
+          child: Center(
+            child: DailyScoreFace(score: _todayScore, size: 42),
           ),
         ),
       ),
@@ -4141,6 +3722,67 @@ class _HomeScreenState extends State<HomeScreen>
                   ),
                 ),
               ),
+              // Home mock redesign (Dec 18, 2026): the streak and gem
+              // pills left Home's face; their screens stay one tap
+              // away here.
+              InkWell(
+                key: const ValueKey('home_drawer_streak'),
+                onTap: () {
+                  Navigator.of(context).pop(); // close the drawer first
+                  unawaited(_openStreakScreen());
+                },
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                  child: Row(
+                    children: [
+                      Icon(Icons.local_fire_department,
+                          color: NotelColors.textSecondary, size: 22),
+                      SizedBox(width: 16),
+                      Expanded(
+                        child: Text(
+                          'Streak',
+                          style: TextStyle(
+                            color: NotelColors.textPrimary,
+                            fontWeight: FontWeight.w500,
+                            fontSize: 16,
+                          ),
+                        ),
+                      ),
+                      Icon(Icons.chevron_right,
+                          size: 20, color: NotelColors.textSecondary),
+                    ],
+                  ),
+                ),
+              ),
+              InkWell(
+                key: const ValueKey('home_drawer_gems'),
+                onTap: () {
+                  Navigator.of(context).pop(); // close the drawer first
+                  unawaited(_openGemStore());
+                },
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                  child: Row(
+                    children: [
+                      Icon(Icons.diamond_outlined,
+                          color: NotelColors.textSecondary, size: 22),
+                      SizedBox(width: 16),
+                      Expanded(
+                        child: Text(
+                          'Gems',
+                          style: TextStyle(
+                            color: NotelColors.textPrimary,
+                            fontWeight: FontWeight.w500,
+                            fontSize: 16,
+                          ),
+                        ),
+                      ),
+                      Icon(Icons.chevron_right,
+                          size: 20, color: NotelColors.textSecondary),
+                    ],
+                  ),
+                ),
+              ),
               InkWell(
                 key: const ValueKey('home_drawer_medications'),
                 onTap: () => unawaited(_openMedicationsFromDrawer()),
@@ -4287,17 +3929,38 @@ class _HomeScreenState extends State<HomeScreen>
         // themselves are the redesign's exact widgets: 48dp hit
         // target / 62dp gear slot, 40dp bordered circles, same
         // keys, tooltips, semantics and behavior.
+        // Home mock redesign (Dec 18, 2026): a 64dp header (the
+        // Bandit bar / check-in strip needs the extra height) over
+        // a hairline, as in the mock.
+        toolbarHeight: 64,
+        shape: Border(
+          bottom: BorderSide(color: NotelColors.legacyDarkHairline),
+        ),
         flexibleSpace: SafeArea(
           bottom: false,
           child: SizedBox(
-            height: 56,
+            height: 64,
             child: Stack(
               children: [
-                Center(
-                  child: VitalsStrip(
-                    vitals: _vitals,
-                    animateCountUps: _countUpsAnimate,
-                    compact: true,
+                // Home mock redesign (Dec 18, 2026): the header's
+                // center is the "Talk with Bandit…" bar between the
+                // two 62dp corner slots. While the morning check-in
+                // is due, the 1–5 strip takes the bar's place until
+                // it is answered (founder ruling). The vitals moved
+                // to the rings in the body.
+                Padding(
+                  key: const ValueKey('home_header_center'),
+                  padding: const EdgeInsets.symmetric(horizontal: 62),
+                  child: Center(
+                    child: _feelingVisible
+                        ? FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: HomeCheckInStrip(
+                                onSelect: _onFeelingSelect),
+                          )
+                        : HomeBanditBar(
+                            onTap: () => unawaited(_openCoach()),
+                          ),
                   ),
                 ),
                 Row(
@@ -4434,229 +4097,28 @@ class _HomeScreenState extends State<HomeScreen>
           ),
         ),
       ),
+      // Home mock redesign (Dec 18, 2026, founder: "exactly the
+      // mock-up"): rings → Today Summary + LOGS / BATTERY →
+      // Weekly Snapshot, sized to fit one screen. The streak/gem
+      // pills, event counters, grace band, Bandit's reading slot,
+      // weather corner and the water surfaces leave Home (streak
+      // and gems stay reachable from the drawer; water lives in
+      // Tools → Water). The scroll view stays only as a fallback
+      // for short screens and the transient banners.
       body: SingleChildScrollView(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Corner band (stagger 0): streak stack left, event
-            // counters center, bare Daily Score face right.
-            // Header alignment package (Nov 10, 2026, founder
-            // ruling): the band's two end slots are 62dp wide and
-            // CENTER their columns, so the streak stack's pill axis
-            // sits at 31dp and the Daily Score face's center at
-            // width−31dp — the exact center axes of the AppBar
-            // corner buttons above them (62dp slots). The band
-            // therefore runs edge-to-edge (no 16dp side padding);
-            // the counters keep their own 12dp horizontal padding.
-            //
-            // Gem pill fit package (Nov 23, 2026, founder
-            // direction: "The gems don't really fit their box we
-            // need to make sure it has enough room to look good"):
-            // the 62dp slot SQUEEZED the pills — the gem pill's
-            // intrinsic width is 66.40dp at his 415 balance
-            // (RenderFlex overflow 4.4dp, the long-open VC 100146
-            // flag), 73.54dp at 1,000 and 80.67dp at 10,000, so
-            // the design's 8dp padding never landed. The band is
-            // now a Stack: the Row below keeps the center slot
-            // (62..width−62) and the Daily Score slot in their
-            // exact layout boxes with a 62dp placeholder carrying
-            // the left slot's height (34dp, or 34+8+34 with the
-            // gem pill — the stack's own height, so the band's
-            // height is unchanged in every state), and the streak
-            // stack overlays it at Positioned(left: 0, top: 0) in
-            // a ConstrainedBox(minWidth: 62). The pills therefore
-            // render at intrinsic width with their padding
-            // honored at any balance: the widest pill's left edge
-            // sits at the screen edge, where the squeezed 415
-            // pill already sat; pills that fit in 62dp keep the
-            // Nov 10 axis verbatim (the column is 62 wide and
-            // centers them on 31dp); wider pills share a center
-            // axis defined by the widest pill and grow rightward
-            // into the center slot's free space — the founder's
-            // room-to-look-good direction supersedes the shared
-            // drawer axis only past 62dp. An overlay at band
-            // level (not an OverflowBox inside the slot) keeps
-            // the widened pills fully tappable: every ancestor
-            // spans the full band width, so no ancestor's bounds
-            // prune their hit region.
+            const SizedBox(height: 18),
             StaggeredEntrance(
               index: 0,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(0, 12, 0, 0),
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // Left slot placeholder: width and height
-                        // only. The streak stack itself is the
-                        // Positioned overlay below.
-                        SizedBox(
-                          width: 62,
-                          height: _gemBalance == null ? 34 : 76,
-                        ),
-                        Expanded(
-                      // The center slot is the check-in BAND
-                      // (round 4 Part C, round 5 workstream f).
-                      // One tenant at a time, founder's state
-                      // machine (Nov 10, 2026):
-                      // - UNSCORED: the flat 1–5 check-in strip
-                      //   owns the band; the event counters are
-                      //   NOT in the tree at all.
-                      // - LOGGED: the strip leaves (round 4) and
-                      //   the active event counters take the same
-                      //   slot — fading in on the in-session log
-                      //   transition, simply present on a cold
-                      //   open (see _bandCounters). No active
-                      //   counters: the band is simply empty.
-                      // The strip is 230dp wide (5 × 46dp columns),
-                      // inside this slot's 236dp at 360dp wide, and
-                      // the end slots are untouched — the header
-                      // axes (31dp / width−31dp) hold exactly. The
-                      // band's height is anchored by the 76dp
-                      // streak stack, so Bandit below shifts only
-                      // by the strip's excess over that anchor
-                      // (~16dp), never by the strip's full height.
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          // Midnight Grace (Nov 21, 2026): while a
-                          // grace window is live, the grace element
-                          // takes this slot. Tenancy: with the
-                          // counters as tenant it REPLACES them
-                          // (the approved mock's state); with the
-                          // check-in strip as tenant it stacks
-                          // ABOVE the strip, so the check-in — the
-                          // control grace exists to save — stays
-                          // tappable for the whole window.
-                          if (_graceBandMounted && _grace != null)
-                            MidnightGraceBand(
-                              controller: _grace!,
-                              onFadeOutComplete: () {
-                                if (mounted) {
-                                  setState(() => _graceBandMounted = false);
-                                }
-                              },
-                            ),
-                          if (_feelingVisible)
-                            HomeCheckInStrip(onSelect: _onFeelingSelect)
-                          else if (!_graceBandMounted &&
-                              _counters.isNotEmpty)
-                            Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 12),
-                              child: _bandCounters(),
-                            ),
-                        ],
-                      ),
-                    ),
-                    SizedBox(
-                      width: 62,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Semantics(
-                            button: true,
-                            label: _todayScore == null
-                                ? (_todayScorePending &&
-                                        _todayMissing.isNotEmpty
-                                    ? 'Daily Score, '
-                                        '${homeWaitingOnLine(_todayMissing)}'
-                                    // F1 (Vera, Dec 10, 2026): a
-                                    // complete-but-unscored today is
-                                    // pending with an EMPTY missing
-                                    // list — never compose a Juno
-                                    // line from it. Fall back to the
-                                    // pre-fix generic pending label
-                                    // (pre-existing app copy, also
-                                    // DailyScoreCircle's pending
-                                    // label); the visible state
-                                    // shows no waiting line, so the
-                                    // surfaces agree. A non-pending
-                                    // null score keeps the building
-                                    // label.
-                                    : _todayScorePending
-                                        ? 'Daily Score, waiting for '
-                                            'today\'s health data'
-                                        : 'Daily Score, building baseline')
-                                : 'Daily Score $_todayScore, '
-                                    '${bandForScore(_todayScore!).label}',
-                            child: InkWell(
-                              onTap: () => unawaited(_openDailyScore()),
-                              borderRadius: BorderRadius.circular(12),
-                              child: ConstrainedBox(
-                                constraints: const BoxConstraints(
-                                    minWidth: 48, minHeight: 48),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 4),
-                                  child: DailyScoreFace(
-                                    score: _todayScore,
-                                    size: 54,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          if (_todayScorePending &&
-                              _todayMissing.isNotEmpty) ...[
-                            const SizedBox(height: 4),
-                            Text(
-                              homeWaitingOnLine(_todayMissing),
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w600,
-                                color: NotelColors.textSecondary,
-                              ),
-                            ),
-                          ],
-                          if (_todayScoreProvisional) ...[
-                            const SizedBox(height: 4),
-                            Text(
-                              provisionalMarker,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w600,
-                                color: NotelColors.textSecondary,
-                              ),
-                            ),
-                          ],
-                          if (_batteryToday != null)
-                            EnergyBatteryStack(
-                              state: _batteryToday!.stackState,
-                              onTap: () => unawaited(_openEnergyBattery()),
-                            ),
-                        ],
-                      ),
-                    ),
-                      ],
-                    ),
-                    // The streak stack overlay (gem pill fit
-                    // package, Nov 23, 2026 — see the band comment
-                    // above): intrinsic pill width, min 62dp so
-                    // fitting pills keep the Nov 10 center axis.
-                    Positioned(
-                      left: 0,
-                      top: 0,
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(minWidth: 62),
-                        child: HomeStreakStack(
-                          currentStreak: _currentStreak,
-                          animateCountUps: _countUpsAnimate,
-                          onStreakTap: () => unawaited(_openStreakScreen()),
-                          onGemTap: () => unawaited(_openGemStore()),
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          gemBalance: _gemBalance,
-                          chestCount: _chestCount,
-                          streakTodayComplete: _streakTodayComplete,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+              child: HomeVitalsRings(
+                metrics: _ringMetrics,
+                vitals: _vitals,
+                onMetricChanged: _onRingMetricChanged,
+                loadData: (metric) => _healthRepo.loadSnapshot(metric),
+                localData: (metric) =>
+                    _healthRepo.peekLocalSnapshot(metric),
               ),
             ),
             // Health Connect banner directly UNDER the band.
@@ -4755,137 +4217,103 @@ class _HomeScreenState extends State<HomeScreen>
                   ),
                 ),
               ),
-            // Home polish round 4 (Part B) — Bandit + Today Summary
-            // OVERLAP STACK: the card layer paints AFTER (over) the
-            // Bandit layer, and its column reserves
-            // slotHeight − kBanditSummaryOverlap before the card,
-            // so the card's box tucks up over the chair's bottom
-            // edge by that overlap while the stack's total height
-            // still ends at the card's bottom — Weekly Snapshot
-            // below moves only by the net geometry change
-            // (+slot growth 50.1dp, −overlap 32dp = +18.1dp vs the
-            // base 240dp slot stack; round 5 raised the overlap
-            // from 24 to 32 — see kBanditSummaryOverlap). Both
-            // layers keep their own
-            // stagger indices (1 and 2, as before).
-            Stack(
-              children: [
-                // Home finish (Dec 3, 2026): the ambient glow
-                // behind Bandit — the stack's bottom layer,
-                // riding Bandit's own stagger index (1) so it
-                // fades/rises with him. Geometry per the R8
-                // mock's .stage::before: inset 15dp at the
-                // sides, from the slot's top to 20dp below its
-                // bottom edge (the tail tucks behind the Today
-                // card). Pure paint: no layout participation —
-                // slotHeight and the overlap are unchanged, and
-                // BanditStageGlow is IgnorePointer + Light-
-                // suppressed (D-1) internally.
-                Positioned(
-                  left: 15,
-                  right: 15,
-                  top: 0,
-                  height: BanditReadingSlot.slotHeight + 20,
-                  child: StaggeredEntrance(
-                    index: 1,
-                    child: const BanditStageGlow(),
-                  ),
-                ),
-                StaggeredEntrance(
-                  index: 1,
-                  child: const BanditReadingSlot(),
-                ),
-                // The spacer sits OUTSIDE the card's stagger: the
-                // entrance slide is a fraction (0.12) of its child's
-                // height, and folding the 304dp spacer into that
-                // child would throw the card ~49dp off its layout
-                // position mid-entrance (and off its hit region —
-                // the weather-button tap tests caught exactly that).
-                // The card alone staggers, as it did at base.
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const SizedBox(
-                      height: BanditReadingSlot.slotHeight -
-                          kBanditSummaryOverlap,
-                    ),
-                    StaggeredEntrance(
-                      index: 2,
-                      child: TodaySummaryCard(
-                        account: (email: widget.email),
-                        // Celebration-delay fix (Nov 23, 2026):
-                        // the card shares Home's resolved backend
-                        // (one sync-pull session — the pull caches
-                        // are static/shared, so this is the same
-                        // data world the card's own default backend
-                        // would reach, now the SAME instance Home
-                        // evaluates against) and reports every
-                        // landed plan write, so a completion whose
-                        // last item is checked off in the summary
-                        // sheet queues its evaluation immediately
-                        // instead of waiting for an incidental
-                        // trigger.
-                        backend: _backend,
-                        onPlanActionLanded: _onTodayPlanActionLanded,
-                        notificationService: _checkInNotifs,
-                        migraineController: widget.migraineController,
-                        checkInBuilder: _buildCheckInSection,
-                        headerTrailing: _buildWeatherElement(),
-                        checkInScoredLine: _checkInScoredLine,
-                        // Round 5: the face line takes no tap —
-                        // display-only (founder ruling, Nov 10,
-                        // 2026; see today_summary_card.dart).
-                        checkInScoredSemantics: _checkInScoredSemantics,
-                        checkInAnnouncement: _checkInAnnouncement,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-            // Water / Liquid Intake (Dec 5, 2026, ACCEPTANCE D2):
-            // the slim water row directly under the Today Summary
-            // card. It hides itself when the feature is off and
-            // until a goal is set or a drink is logged (D7).
-            const WaterSummaryRow(),
-            // Salt & water card (stagger 3): rendered only once the
-            // Hydration category resolves BY NAME, as before, AND
-            // only while a water goal is in effect — the goal is
-            // the switch for every Home water surface (founder,
-            // Dec 6, 2026). The gate reads the same predicate the
-            // summary row uses, [WaterStore.featureEnabled], off
-            // the same listenable, so set/clear transitions land
-            // live on a mounted Home.
-            ListenableBuilder(
-              listenable: WaterStore.instance,
-              builder: (context, _) {
-                if (_intakeCategoryId == null ||
-                    _intakeTotals == null ||
-                    !WaterStore.instance.featureEnabled) {
-                  return const SizedBox.shrink();
-                }
-                return StaggeredEntrance(
-                  index: 3,
-                  child: IntakeCard(
-                    todayEntries: _intakeTodayEntries,
-                    totals: _intakeTotals!,
-                    targets: _intakeTargetsToday,
-                    presets: _intakePresets,
-                    showSeedLabel: _intakeSeedLabelVisible,
-                    lastLoggedEntryId: _intakeLastEntryId,
-                    onQuickAdd: (kind) =>
-                        unawaited(_onIntakeQuickAdd(kind)),
-                    onOpenEditor: () => unawaited(_openIntakeEditor()),
-                    onEditEntry: (entry) =>
-                        unawaited(_openIntakeEditor(entry: entry)),
-                    onUndo: () => unawaited(_undoLastIntake()),
-                    onOpenTargets: () => unawaited(_openIntakeTargets()),
-                  ),
-                );
-              },
-            ),
+            const SizedBox(height: 16),
             StaggeredEntrance(
-              index: 4,
+              index: 1,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: LayoutBuilder(
+                  builder: (context, c) {
+                    const gap = 12.0;
+                    final tilesWidth = (c.maxWidth - gap) * 0.45;
+                    // The card sets the row's height; the two tiles
+                    // split that height on the right.
+                    return Stack(
+                      children: [
+                        Padding(
+                          padding: EdgeInsets.only(right: tilesWidth + gap),
+                          // At least two tiles tall, so LOGS and
+                          // BATTERY always fit beside a short card.
+                          child: ConstrainedBox(
+                            constraints:
+                                const BoxConstraints(minHeight: 142),
+                            child: TodaySummaryCard(
+                            margin: EdgeInsets.zero,
+                            headerTrailingReserve: 44,
+                            headerTrailingTop: 38,
+                            account: (email: widget.email),
+                            backend: _backend,
+                            onPlanActionLanded: _onTodayPlanActionLanded,
+                            notificationService: _checkInNotifs,
+                            migraineController: widget.migraineController,
+                            checkInBuilder: _buildCheckInSection,
+                            headerTrailing: _buildDailyScoreCorner(),
+                            checkInScoredLine: _checkInScoredLine,
+                            checkInScoredSemantics: _checkInScoredSemantics,
+                            checkInAnnouncement: _checkInAnnouncement,
+                          ),
+                          ),
+                        ),
+                        Positioned(
+                          top: 0,
+                          bottom: 0,
+                          right: 0,
+                          width: tilesWidth,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Expanded(
+                                child: HomeMiniTile(
+                                  key: const ValueKey('home_logs_tile'),
+                                  icon: Icon(Icons.assignment_rounded,
+                                      size: 22,
+                                      color: NotelColors.primaryText),
+                                  tint: NotelColors.primary,
+                                  label: 'LOGS',
+                                  value: '${_vitals?.logCountToday ?? 0}',
+                                  detail: 'Entries today',
+                                  semanticsLabel:
+                                      'Logs, ${_vitals?.logCountToday ?? 0} '
+                                      'entries today. Open log history',
+                                  onTap: () => unawaited(_openLogHistory()),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              Expanded(
+                                child: HomeMiniTile(
+                                  key: const ValueKey('home_battery_tile'),
+                                  icon: HomeBatteryGlyph(
+                                      state: _batteryToday?.stackState),
+                                  tint: _batteryToday?.stackState.mode ==
+                                          BatteryStackMode.active
+                                      ? EnergyBatteryColors.bandColorFor(
+                                          _batteryToday!.stackState
+                                                  .remainingPercent ??
+                                              0)
+                                      : NotelColors.textSecondary,
+                                  label: 'BATTERY',
+                                  detail: homeBatteryDetail(
+                                      _batteryToday?.stackState),
+                                  semanticsLabel: 'Energy battery, '
+                                      '${homeBatteryDetail(_batteryToday?.stackState)}',
+                                  onTap: _batteryToday == null
+                                      ? null
+                                      : () =>
+                                          unawaited(_openEnergyBattery()),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            StaggeredEntrance(
+              index: 2,
               child: WeeklySnapshotCard(
                 loadData: (metric) => _healthRepo.loadSnapshot(metric),
                 // WSNAP: store-first paint (no HC wait on cold open).

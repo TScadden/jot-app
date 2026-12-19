@@ -8,7 +8,6 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/main.dart';
 import 'package:tabs_lab/src/data/auth_api.dart';
-import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/onboarding_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
@@ -992,44 +991,6 @@ void main() {
       tombstones = await fakeStore(storeMap)
           .getDeletedCounterIds(ownerEmail: _email);
       expect(tombstones, isEmpty);
-    });
-
-    testWidgets(
-        'Home counter load shares the tombstone filter: a pulled '
-        'list still carrying the deleted id does not show it on '
-        'Home either', (tester) async {
-      HomeDataCache.instance.debugReset();
-      addTearDown(HomeDataCache.instance.debugReset);
-      final server = FakeCounterServer(counters: _twelveCounters());
-      final store = _session();
-      final backend = server.backend(store);
-      final storeMap = <String, String>{};
-      // c1 was deleted earlier; its tombstone is on device and a
-      // stale pull body still carries c1.
-      await fakeStore(storeMap)
-          .setDeletedCounterIds({'c1'}, ownerEmail: _email);
-      await tester.pumpWidget(MaterialApp(
-        home: HomeScreen(
-          email: _email,
-          tabsBackend: backend,
-          settingsStore: fakeStore(storeMap),
-        ),
-      ));
-      // Fixed pumps, never pumpAndSettle: the counter rotator's
-      // auto-advance timer schedules frames forever (the r34
-      // pattern). The pumps below let the pull land, the tombstone
-      // post-pass run, and its filtered frame render.
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 350));
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.pump(const Duration(milliseconds: 100));
-      // The rotator's first counter is c2, not the tombstoned c1.
-      expect(find.text('Until Counter 1'), findsNothing);
-      expect(find.text('Until Counter 2'), findsOneWidget);
-      // Tombstone kept: the server list still carries c1.
-      final tombstones = await fakeStore(storeMap)
-          .getDeletedCounterIds(ownerEmail: _email);
-      expect(tombstones, {'c1'});
     });
 
     test('tombstones are account-bound: another account never '

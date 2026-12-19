@@ -22,10 +22,8 @@ import 'package:tabs_lab/src/data/tabs_day.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
-import 'package:tabs_lab/src/features/home/event_counter_rotator.dart';
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart';
 import 'package:tabs_lab/src/features/home/grace_band.dart';
-import 'package:tabs_lab/src/features/home/home_checkin_strip.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
 
 import 'test_helpers.dart';
@@ -1036,91 +1034,6 @@ void _registerBandWidgetTests() {
       );
     });
 
-    Future<MidnightGraceController> openGrace() async {
-      final fakeNow = DateTime(2026, 11, 6, 0, 0, 10);
-      final controller = MidnightGraceController(
-        clock: () => fakeNow,
-        scheduleOnce: _FakeScheduler().schedule,
-      );
-      await controller.handleCrossingTimerFired();
-      expect(controller.isActive, isTrue);
-      return controller;
-    }
-
-    Future<void> pumpHome(
-      WidgetTester tester, {
-      required bool closingDayCheckedIn,
-      required MidnightGraceController controller,
-    }) async {
-      final backend = TabsBackend(
-        client: _mockBandBackend(closingDayCheckedIn: closingDayCheckedIn),
-        sessionStore: FakeSessionStore()..token = 'tok',
-      );
-      final scoreStore = HealthHistoryStore.testInstance();
-      final disk = <String, String>{};
-      scoreStore.debugSetStore(
-        read: (k) async => disk[k],
-        write: (k, v) async {
-          disk[k] = v;
-        },
-        delete: (k) async {
-          disk.remove(k);
-        },
-      );
-      scoreStore.debugReset();
-      await tester.pumpWidget(
-        MaterialApp(
-          home: MediaQuery(
-            data: const MediaQueryData(disableAnimations: true),
-            child: HomeScreen(
-              weatherApi: WeatherApiClient(client: _mockWeather()),
-              tabsBackend: backend,
-              logEntryOutbox: LogEntryOutbox.instance,
-              healthConnectService: _FakeHc(),
-              healthRepository:
-                  HealthRepository(hc: _FakeHc(), backend: backend),
-              healthHistoryStore: scoreStore,
-              dailyScoreSnapshotCapture: ({bool force = false}) async => true,
-              graceController: controller,
-            ),
-          ),
-        ),
-      );
-      await _bridgeHome(tester);
-    }
-
-    testWidgets('counters tenant (mock state): the grace element '
-        'REPLACES the event counters', (tester) async {
-      final controller = await openGrace();
-      await pumpHome(
-        tester,
-        closingDayCheckedIn: true,
-        controller: controller,
-      );
-      expect(find.byType(MidnightGraceBand), findsOneWidget);
-      expect(find.text('Grace'), findsOneWidget);
-      expect(find.text('1:20'), findsOneWidget);
-      expect(find.byType(EventCounterRotator), findsNothing);
-      expect(find.byType(HomeCheckInStrip), findsNothing);
-    });
-
-    testWidgets('strip tenant: the grace element stacks ABOVE the '
-        'check-in strip, which stays in the tree (tappable)',
-        (tester) async {
-      final controller = await openGrace();
-      await pumpHome(
-        tester,
-        closingDayCheckedIn: false,
-        controller: controller,
-      );
-      expect(find.byType(MidnightGraceBand), findsOneWidget);
-      expect(find.byType(HomeCheckInStrip), findsOneWidget);
-      final bandY =
-          tester.getCenter(find.byType(MidnightGraceBand)).dy;
-      final stripY =
-          tester.getCenter(find.byType(HomeCheckInStrip)).dy;
-      expect(bandY, lessThan(stripY));
-    });
   });
 }
 

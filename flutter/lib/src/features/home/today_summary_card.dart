@@ -141,6 +141,23 @@ class TodaySummaryCard extends StatefulWidget {
   /// ~11dp from the card's outer top and right edges (see build()).
   final Widget? headerTrailing;
 
+  /// Outer margin of the card face. Home mock redesign (Dec 18,
+  /// 2026): Home places the card in a two-column row and passes
+  /// [EdgeInsets.zero]; other mounts keep the original 16/6 margin.
+  final EdgeInsetsGeometry margin;
+
+  /// Width kept clear on the right of the subtitle and the scored
+  /// line, so a [headerTrailing] placed beside them (Home's Daily
+  /// Score ring, see [headerTrailingTop]) never sits on the text.
+  /// 0 by default.
+  final double headerTrailingReserve;
+
+  /// Top offset of [headerTrailing] inside the card. 1 by default
+  /// (the weather corner); Home's narrow two-column card drops the
+  /// Daily Score ring beside the subtitle so the title keeps the
+  /// full width.
+  final double headerTrailingTop;
+
   /// Home polish round 4 (Part C) — the scored check-in line shown
   /// on the card FACE once today's ranking is logged (Home composes
   /// it via `homeCheckInScoredLine`, the single copy swap point in
@@ -192,6 +209,9 @@ class TodaySummaryCard extends StatefulWidget {
     this.migraineController,
     this.checkInBuilder,
     this.headerTrailing,
+    this.margin = const EdgeInsets.symmetric(horizontal: 16.0, vertical: 6.0),
+    this.headerTrailingReserve = 0,
+    this.headerTrailingTop = 1,
     this.checkInScoredLine,
     this.checkInScoredSemantics,
     this.checkInAnnouncement,
@@ -1074,7 +1094,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     // tapping it (or the chevron, a second tap target) opens the
     // summary sheet (see [_openSheet]).
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 6.0),
+      margin: widget.margin,
       // Home finish (Dec 3, 2026): the card face takes the
       // shared NotelGlass treatment in Dark; in Light it keeps
       // the flat surface construction below (D-1).
@@ -1113,7 +1133,9 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
               // inside its own bounds. The header chevron is
               // dropped: the whole card tap opens the sheet, so it
               // was a duplicate.
-              Row(
+              Padding(
+                padding: EdgeInsets.zero,
+                child: Row(
                 children: [
                   Expanded(
                     child: ClipRRect(
@@ -1169,13 +1191,17 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                                 ],
                               ),
                               const SizedBox(height: 4),
-                              Text(
+                              Padding(
+                                padding: EdgeInsets.only(
+                                    right: widget.headerTrailingReserve),
+                                child: Text(
                                 _subtitle,
                                 style: TextStyle(
                                   fontSize: 13,
                                   fontWeight: FontWeight.w500,
                                   color: NotelColors.textSecondary,
                                 ),
+                              ),
                               ),
                             ],
                           ),
@@ -1184,6 +1210,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                     ),
                   ),
                 ],
+              ),
               ),
               // Round 4 scored line (Part C): the day's recorded
               // check-in, flat on the card face under the header row.
@@ -1196,6 +1223,9 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                   label: widget.checkInScoredSemantics,
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(minHeight: 40),
+                    child: Padding(
+                    padding:
+                        EdgeInsets.only(right: widget.headerTrailingReserve),
                     child: Row(
                       key: const ValueKey('todaySummaryCheckInLine'),
                       children: [
@@ -1227,6 +1257,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                           ),
                       ],
                     ),
+                    ),
                   ),
                 ),
               ],
@@ -1256,7 +1287,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
           // laid out exactly as before.
           if (widget.headerTrailing != null)
             Positioned(
-              top: 1,
+              top: widget.headerTrailingTop,
               right: 9,
               child: widget.headerTrailing!,
             ),
