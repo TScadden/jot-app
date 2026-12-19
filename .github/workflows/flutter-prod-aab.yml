@@ -157,7 +157,7 @@ jobs:
       HAS_SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN != '' }}
     steps:
       - name: Check out code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate version inputs
         env:
