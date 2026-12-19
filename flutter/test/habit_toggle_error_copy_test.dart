@@ -54,6 +54,9 @@ class _ToggleServer {
   /// Transport failure (no response at all) on the log POST.
   bool logThrows = false;
 
+  /// Transport failure (no response at all) on the entries DELETE.
+  bool entryDeleteThrows = false;
+
   _ToggleServer(this.habits);
 
   http.Client get client => MockClient(_handle);
@@ -114,6 +117,7 @@ class _ToggleServer {
       return http.Response(status == 204 ? '' : '{"success":true}', status);
     }
     if (request.method == 'DELETE' && path.startsWith('/api/sync/entries/')) {
+      if (entryDeleteThrows) throw http.ClientException('socket closed');
       final status = entryDeleteStatus ?? 200;
       if (status != 200) {
         return http.Response('{"error":"refused"}', status);
@@ -246,6 +250,31 @@ void main() {
       expect(find.text('0/1 DONE'), findsOneWidget);
     });
 
+    for (final (label, configure) in <(String, void Function(_ToggleServer))>[
+      ('drops the connection', (s) => s.entryDeleteThrows = true),
+      ('answers 500', (s) => s.entryDeleteStatus = 500),
+      ('answers 404 (already gone)', (s) => s.entryDeleteStatus = 404),
+    ]) {
+      testWidgets(
+          'Dec 19 — un-checking on the Habits screen when the History '
+          'DELETE $label: the habit stays un-checked, never snaps back '
+          'to done', (tester) async {
+        final server =
+            await pumpScreen(tester, checkedToday: true, configure: configure);
+        expect(find.text('1/1 DONE'), findsOneWidget);
+        await tapHabit(tester);
+
+        expect(server.requestLog, contains('POST /api/habits/log'));
+        expect(server.requestLog,
+            contains('DELETE /api/sync/entries/seed-entry-1'));
+        expect(find.text('0/1 DONE'), findsOneWidget,
+            reason: 'the un-check landed on the habit log; a failed '
+                'History mirror must not revert it');
+        expect(find.text(_refused), findsNothing);
+        expect(find.text(_connection), findsNothing);
+      });
+    }
+
     test('deleteLogEntryDetailed treats 404 (already gone) as success',
         () async {
       final server = _ToggleServer([])..entryDeleteStatus = 404;
@@ -341,7 +370,8 @@ void main() {
 
     test(
         'Daily Summary bool contract unchanged: postHabitCompletionEntry '
-        'stays 200-only and setHabitCompleted reports false on a 400',
+        'stays 200-only, and a 400 on the mirror no longer fails a '
+        'landed setHabitCompleted (Dec 19)',
         () async {
       final ok = _ToggleServer([]);
       expect(await loaderFor(ok).loader.postHabitCompletionEntry('Walk'),
@@ -364,7 +394,9 @@ void main() {
       expect(item, hasLength(1));
       expect(
           await loaderFor(refused).loader.setHabitCompleted(item.first, true),
-          isFalse);
+          isTrue,
+          reason: 'the habit log landed; a refused History mirror must '
+              'not restore the row on the Daily Summary');
     });
 
     test('backend detailed habit writes classify by the ruling line',
