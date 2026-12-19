@@ -420,6 +420,14 @@ void main() {
     tester.view.devicePixelRatio = 3.0;
     addTearDown(tester.view.reset);
     await pumpHome(checked: true);
+    if (find.byType(BadgeUnlockDialog).evaluate().isNotEmpty) {
+      await tester.tap(find.descendant(
+        of: find.byType(BadgeUnlockDialog), matching: find.text('Done')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+    }
+    expect(find.byType(BadgeUnlockDialog), findsNothing);
     await capture('home_demo', 1170, 2532);
     // Drain the score chain so no bounded-read timer is left
     // pending at teardown.
