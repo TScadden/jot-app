@@ -61,7 +61,7 @@ void main() {
     expect(drafts.last, contains('inside Tabs'));
     expect(drafts.last, isNot(contains('Calendar')));
     await t.tap(find.text('How did my week compare?'));
-    expect(drafts.last, contains('previous 7 days'));
+    expect(drafts.last, contains('previous period'));
   });
 
   testWidgets('source card displays date and honest device-data bounds', (t) async {

@@ -3245,6 +3245,8 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
               401 => 'Your session expired. Sign back in to use Bandit.',
               403 => 'Bandit is not available for this account, or AI permission is off.',
               429 => 'Bandit is busy. Wait a moment and try again.',
+              504 => 'Bandit took too long to reply. Try again.',
+              503 => 'Bandit is temporarily unavailable. Try again in a moment.',
               _ => detailed?.transportFailure == AiTransportFailure.timeout
                   ? 'Bandit took too long to reply. Try again.'
                   : 'Bandit could not reply right now. Try again.',

@@ -64,7 +64,15 @@ class CoachEvidence {
   static List<CoachEvidence> parse(Object? raw) {
     if (raw is! List) return const [];
     final out = <CoachEvidence>[];
-    for (final row in raw.take(6)) {
+    final windows = [
+      for (final row in raw.take(6)) ...[
+        row,
+        if (row is Map && row['comparison'] is Map &&
+            (row['comparison'] as Map)['source'] == row['source'])
+          row['comparison'],
+      ],
+    ];
+    for (final row in windows.take(6)) {
       if (row is! Map) continue;
       final source = row['source'];
       final status = row['status'];
@@ -206,7 +214,8 @@ class BanditWelcome extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           _row(Icons.insights_outlined, 'How did my week compare?',
-              () => onDraft('Compare my last 7 days with the previous 7 days. '
+              () => onDraft('Compare my logs, sleep, Daily Scores, and heart-rate spikes '
+                  'from the last 7 days with the previous period. '
                   'Tell me which dates and Tabs data you used, and what is missing.')),
           _row(Icons.edit_note, 'What should I log?',
               () => onDraft('Based on my recent entries, suggest one useful '
