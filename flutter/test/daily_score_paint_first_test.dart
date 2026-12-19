@@ -47,14 +47,18 @@ HealthHistoryStore _fakeStore(_FakeStore fake) {
   return store;
 }
 
-/// 28 baseline days of resting HR 60 before 2026-10-16 plus the
-/// Oct 16 day itself at 54 (RHR-only, saturated 100 once scored).
+/// 28 baseline days of resting HR 60 / HRV 50 before 2026-10-16
+/// plus the Oct 16 day itself at RHR 54 / HRV 63 — both legs
+/// saturate, so the day scores 100. Two legs because the founder's
+/// Dec 13, 2026 ruling needs >= 2 of 3 legs for a Daily Score (the
+/// fixture originally seeded RHR only).
 Future<HealthHistoryStore> _seededStore({required bool scoreIt}) async {
   final store = _fakeStore(_FakeStore());
   await store.mergeRefresh([
     for (final d in _priorDates('2026-10-16', 28))
-      DailyBiometrics(date: d, restingHrBpm: 60),
-    const DailyBiometrics(date: '2026-10-16', restingHrBpm: 54),
+      DailyBiometrics(date: d, restingHrBpm: 60, hrvRmssdMs: 50),
+    const DailyBiometrics(
+                  date: '2026-10-16', restingHrBpm: 54, hrvRmssdMs: 63),
   ]);
   if (scoreIt) {
     await DailyScoreEngine(store: store).computeMissingScores();
@@ -129,7 +133,7 @@ void main() {
       final store = _fakeStore(_FakeStore());
       await store.mergeRefresh([
         for (final d in _priorDates('2026-10-16', 28))
-          DailyBiometrics(date: d, restingHrBpm: 60),
+          DailyBiometrics(date: d, restingHrBpm: 60, hrvRmssdMs: 50),
       ]);
       await DailyScoreEngine(store: store).computeMissingScores();
       expect((await store.readAll())['2026-10-16'], isNull);
@@ -144,7 +148,8 @@ void main() {
           snapshotCapture: ({bool force = false}) async {
             await gate.future;
             await store.mergeRefresh([
-              const DailyBiometrics(date: '2026-10-16', restingHrBpm: 54),
+              const DailyBiometrics(
+                  date: '2026-10-16', restingHrBpm: 54, hrvRmssdMs: 63),
             ]);
             return true;
           },
@@ -247,8 +252,8 @@ void main() {
       final todayStr = _ds(DateTime(today.year, today.month, today.day));
       await store.mergeRefresh([
         for (final d in _priorDates(todayStr, 28))
-          DailyBiometrics(date: d, restingHrBpm: 60),
-        DailyBiometrics(date: todayStr, restingHrBpm: 54),
+          DailyBiometrics(date: d, restingHrBpm: 60, hrvRmssdMs: 50),
+        DailyBiometrics(date: todayStr, restingHrBpm: 54, hrvRmssdMs: 63),
       ]);
       // Today's score already persisted (the post-capture run's
       // job in production; Home's own compute never scores today).
@@ -275,13 +280,19 @@ void main() {
           dailyScoreSnapshotCapture: ({bool force = false}) async {
             await gate.future;
             await store.replaceScore(todayStr,
-                dailyScore: 72, scoreRestingHr: 72);
+                dailyScore: 72, scoreHrv: 72, scoreRestingHr: 72);
             return true;
           },
         ),
       ));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+      // Home mock redesign (Dec 18, 2026): the score ring now sits in
+      // the second staggered row (the Today Summary card's corner),
+      // which stays out of the semantics tree until its fade-in
+      // ends. Let the entrance finish; the snapshot stays gated.
+      await tester.pump(const Duration(milliseconds: 600));
       await tester.pump();
       // Stored score painted while the snapshot is still stalled.
       expect(gate.isCompleted, isFalse);

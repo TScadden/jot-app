@@ -408,7 +408,8 @@ void main() {
       expect(after.where((i) => i.title == 'Morning walk'), hasLength(1));
     });
 
-    test('a failed entry post still reports failure (restore path intact)',
+    test('a failed entry post no longer fails a landed check-off '
+        '(no restore-then-vanish flicker on the Daily Summary)',
         () async {
       final server = DadServer([
         {
@@ -422,7 +423,10 @@ void main() {
       final h = loaderFor(server);
       final items = await openItems(h.loader);
       final item = items.singleWhere((i) => i.title == 'Morning walk');
-      expect(await h.loader.setHabitCompleted(item, true), isFalse);
+      expect(await h.loader.setHabitCompleted(item, true), isTrue);
+      final after = await openItems(h.loader);
+      expect(after.where((i) => i.title == 'Morning walk'), isEmpty,
+          reason: 'the habit log landed, so the plan reads it done');
     });
   });
 

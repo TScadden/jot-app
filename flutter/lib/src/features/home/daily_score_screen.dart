@@ -148,6 +148,21 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
   List<_ScoredDay> _days = const []; // newest first
   bool _loaded = false;
 
+  /// Today's status for the top card: provisional and the
+  /// components still missing (see [todayScoreStatus]).
+  bool _todayProvisional = false;
+  bool _todayPending = false;
+  List<DailyScoreComponent> _todayMissing = const [];
+
+  /// Absorbs a store read: the scored-day list plus today's status.
+  void _absorb(Map<String, DailyBiometrics> all) {
+    _days = _scoredDaysFrom(all);
+    final status = todayScoreStatus(all, historyDateStr(DateTime.now()));
+    _todayProvisional = status.provisional;
+    _todayPending = status.pending;
+    _todayMissing = status.missing;
+  }
+
   /// The resolved server sync: an injected one wins; the
   /// production default (no store injected — the screen is on the
   /// shared store) is [DailyScoreSync.instance]; a test that
@@ -189,7 +204,7 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
       final all = await _store.readAll();
       if (!mounted) return;
       setState(() {
-        _days = _scoredDaysFrom(all);
+        _absorb(all);
         _loaded = true;
       });
       // SERVER SYNC (Oct 28, 2026): opening the history is a
@@ -239,7 +254,7 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
       final all = await _store.readAll();
       if (!mounted) return;
       setState(() {
-        _days = _scoredDaysFrom(all);
+        _absorb(all);
         _loaded = true;
       });
     } catch (_) {
@@ -267,7 +282,7 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
       final all = await _store.readAll();
       if (!mounted) return;
       setState(() {
-        _days = _scoredDaysFrom(all);
+        _absorb(all);
         _loaded = true;
       });
     } catch (_) {
@@ -299,10 +314,51 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
     );
   }
 
+  /// Home mock redesign (Dec 18, 2026): Home's corner ring no longer
+  /// shows the "Waiting on…" / "Provisional" lines, so the screen the
+  /// ring opens shows them instead. An unscored pending today has no
+  /// row in the list, so it gets this card; a provisional today keeps
+  /// its row (Provisional chip) and shows the waiting line in it (see
+  /// [_dayRow]).
+  Widget _todayStatusCard() {
+    if (!_todayPending || _todayProvisional) return const SizedBox.shrink();
+    return Container(
+      key: const ValueKey('daily_score_today_status'),
+      margin: const EdgeInsets.only(bottom: 16),
+      decoration: BoxDecoration(
+        color: NotelColors.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: NotelColors.legacyDarkDivider),
+      ),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Today',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: NotelColors.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            _todayMissing.isNotEmpty
+                ? scoreScreenWaitingOnLine(_todayMissing)
+                : "Today's score has not been calculated yet.",
+            style: TextStyle(fontSize: 13, color: NotelColors.textSecondary),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildBuildingState() {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        _todayStatusCard(),
         const SizedBox(height: 24),
         const Center(child: DailyScoreCircle(score: null)),
         const SizedBox(height: 16),
@@ -337,6 +393,7 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        _todayStatusCard(),
         _howItWorksCard(),
         const SizedBox(height: 16),
         _patternsEntry(),
@@ -536,6 +593,17 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
                             color: NotelColors.textSecondary,
                           ),
                         ),
+                        if (isProvisional && _todayMissing.isNotEmpty)
+                          Text(
+                            homeWaitingOnLine(_todayMissing),
+                            key: const ValueKey(
+                                'daily_score_today_waiting_line'),
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: NotelColors.textSecondary,
+                            ),
+                          ),
                       ],
                     ),
                   ),

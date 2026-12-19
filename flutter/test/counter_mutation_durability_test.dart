@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/main.dart';
 import 'package:tabs_lab/src/data/auth_api.dart';
+import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/onboarding_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
@@ -1419,9 +1420,21 @@ void main() {
         }
         return null;
       });
+      // Health Connect answers "unavailable" at once. Unmocked, its
+      // reads never return, and the app-open capture leaves 30 s
+      // read-bound timers pending past the test. This test used to
+      // pass only because an earlier test in the file (removed with
+      // the old Home band) had already started that capture.
+      const hc = MethodChannel(HealthConnectService.channelName);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(hc, (call) async {
+        throw PlatformException(code: 'UNAVAILABLE');
+      });
       addTearDown(() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(channel, null);
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(hc, null);
         TabsBackend.onSessionExpired = null;
       });
 

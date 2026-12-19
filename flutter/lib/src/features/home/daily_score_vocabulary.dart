@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/daily_score.dart';
+import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 /// R70 Daily Score — ALL user-visible score vocabulary, centralized
@@ -153,3 +154,41 @@ const String provisionalMarker = 'Provisional';
 /// Score screen line set with the provisional marker
 /// (Juno string 16).
 const String provisionalChangeLine = 'This score can still change.';
+
+/// Today's score status from a store read: the score (null until two
+/// legs count), whether it is provisional (scored on the minimum
+/// legs), the components it is still waiting on, and whether today
+/// is pending at all. Same derivation as Home's score paint; the
+/// Daily Score screen uses it for its today status card, since Home's
+/// corner ring shows these only in its semantics label (founder
+/// ruling, Dec 18, 2026).
+({
+  int? score,
+  bool provisional,
+  List<DailyScoreComponent> missing,
+  bool pending,
+}) todayScoreStatus(Map<String, DailyBiometrics> all, String today) {
+  final row = all[today];
+  final score = row?.hasMinimumScore == true ? row!.dailyScore : null;
+  final provisional =
+      score != null && row!.scoreLegCount == dailyScoreMinimumLegs;
+  final missing = provisional
+      ? [
+          if (row.scoreSleep == null) DailyScoreComponent.sleep,
+          if (row.scoreHrv == null) DailyScoreComponent.hrv,
+          if (row.scoreRestingHr == null) DailyScoreComponent.restingHr,
+        ]
+      : score == null
+          ? missingScoreComponents(all, today)
+          : const <DailyScoreComponent>[];
+  final pending = provisional ||
+      (score == null &&
+          (missing.length < DailyScoreComponent.values.length ||
+              all.values.any((r) => r.hasMinimumScore)));
+  return (
+    score: score,
+    provisional: provisional,
+    missing: missing,
+    pending: pending,
+  );
+}

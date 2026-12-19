@@ -564,10 +564,12 @@ void main() {
       await tester.pump();
 
       // Painted from cache on the first frame — no network landed.
-      expect(find.text('72'), findsOneWidget);
+      // Home mock redesign (Dec 18, 2026): calories and sleep paint
+      // in the rings, the log count in the LOGS tile; heart rate and
+      // the streak are no longer on Home.
       expect(find.text('300'), findsOneWidget);
-      expect(find.text('7h0m'), findsOneWidget);
-      expect(find.text('12'), findsOneWidget);
+      expect(find.text('7h 00'), findsOneWidget);
+      expect(find.text('3'), findsOneWidget);
       // Trace: seeded-from-cache fired; fresh data has NOT.
       expect(LaunchTrace.instance.has(LaunchTrace.homeSeededFromCache),
           isTrue);
@@ -619,8 +621,11 @@ void main() {
       // ignore: avoid_print
       print('R60 landing: at 600ms fake time pulls=$pulls '
           '(base: 4 pulls, values at ~1150ms)');
-      expect(find.text('72'), findsOneWidget);
-      expect(find.text('12'), findsOneWidget);
+      // Vitals land in the rings; the streak (off Home since the
+      // mock redesign) lands in the Home cache from the same pull.
+      expect(find.text('300'), findsOneWidget);
+      expect(find.text('7h 00'), findsOneWidget);
+      expect(HomeDataCache.instance.snapshot.currentStreak, 12);
       expect(pulls, 1,
           reason: 'one Home mount = one sync pull on the wire');
       expect(LaunchTrace.instance.has(LaunchTrace.homeFreshData),

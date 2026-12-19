@@ -1544,23 +1544,39 @@ class TodaySummaryLoader {
   // summary anymore.
 
   /// Checks a habit in or out and mirrors the accepted write to History.
-  /// Returns false if either write fails.
+  /// Returns false only when the habit log itself fails. Once the
+  /// log lands, the check-in stands: a failed History mirror (a
+  /// flaky connection on `POST`/`DELETE /api/sync/entries`) no
+  /// longer reports the toggle as failed. Reporting it failed made
+  /// the Daily Summary restore a row the server already counted
+  /// done, and the drain reload then removed it again, so the row
+  /// flickered back in and out (Dec 19, 2026).
   Future<bool> setHabitCompleted(TodayPlanItem item, bool completed,
       {DateTime? now, VoidCallback? onHabitNotFound}) async {
     final at = now ?? DateTime.now();
+    final bool logged;
     try {
-      final logged = await backend.logHabit(
+      logged = await backend.logHabit(
         habitId: item.habitId,
         date: dateStrOf(at),
         completed: completed,
         onHabitNotFound: onHabitNotFound,
       );
-      if (!logged) return false;
+    } catch (_) {
+      return false;
+    }
+    if (!logged) return false;
+    try {
       // Mirror the accepted check-in to History before the notification
-      // projection, whose bridge can stall.
-      final entryOk = completed
+      // projection, whose bridge can stall. Its verdict no longer
+      // decides the toggle's: the habit log already landed.
+      completed
           ? await postHabitCompletionEntry(item.title, now: at)
           : await deleteHabitCompletionEntry(item.title, now: at);
+    } catch (_) {
+      // A throwing mirror is a failed mirror: the check-in stands.
+    }
+    try {
       // The habit-side write landed, so the habit daily aggregate
       // reminder re-projects (this path previously triggered no
       // notification sync at all): completing the last habit
@@ -1571,10 +1587,10 @@ class TodaySummaryLoader {
       // (or the card's chain behind it) hostage; the projection
       // self-heals at the next sync.
       await _resyncHabitDailyReminderBounded(at);
-      return entryOk;
     } catch (_) {
-      return false;
+      // Housekeeping never fails a landed habit write.
     }
+    return true;
   }
 
   /// [_resyncHabitDailyReminder] with a hard bound (Dad's field

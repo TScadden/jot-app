@@ -43,7 +43,14 @@ void main() {
     ),
   ];
   const founderHabits = [
-    HabitDto(id: 'h1', title: 'Physical therapy exercises', logs: []),
+    // Completion comes from the habit's server logs since the habit
+    // reconciliation change (1f23919, Dec 15, 2026); the History
+    // entry below is now only a mirror.
+    HabitDto(
+      id: 'h1',
+      title: 'Physical therapy exercises',
+      logs: ['2026-11-25'],
+    ),
   ];
 
   QuickLogEntry entry({
