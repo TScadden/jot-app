@@ -105,6 +105,41 @@ class _HeartReadDiagnosticsCardState
 
   DateTime get _now => widget.clock?.call() ?? DateTime.now();
 
+  List<Widget> _serverSendLines(CaptureDiagnostic? entry, TextStyle style) {
+    if (entry == null) {
+      return [Text('Server send: no record yet', style: style)];
+    }
+    return [
+      Text('Server send at: ${_time(entry.atMs)}', style: style),
+      const SizedBox(height: 4),
+      Text(
+        'Server send result: ${entry.errorCode ?? 'unknown'} '
+        '(${entry.sampleCount ?? 0} days)',
+        style: style,
+      ),
+      if (entry.partialCode != null) ...[
+        const SizedBox(height: 4),
+        Text('Server refused: ${entry.partialCode}', style: style),
+      ],
+    ];
+  }
+
+  List<Widget> _watchRefreshLines(CaptureDiagnostic? entry, TextStyle style) {
+    if (entry == null) {
+      return [Text('Watch refresh: no record yet', style: style)];
+    }
+    return [
+      Text('Watch refresh at: ${_time(entry.atMs)}', style: style),
+      const SizedBox(height: 4),
+      Text(
+        'Watch refresh: ${entry.errorCode ?? 'unknown'} '
+        'capture=${entry.captureCode ?? 'none'} '
+        'post=${entry.postCode ?? 'none'}',
+        style: style,
+      ),
+    ];
+  }
+
   /// The Juno-ruled plain phrase for a recorded watch-push
   /// outcome code (HOTFIX-JUNO-RULING, Dec 10, 2026; the
   /// `none-regression` phrase from HOTFIX2-JUNO-RULING,
@@ -351,6 +386,21 @@ class _HeartReadDiagnosticsCardState
             style: style,
           ),
         ],
+        const SizedBox(height: 8),
+        // Watch freeze diagnosis (Dec 19, 2026): the watch's spikes
+        // and Daily Score come from the server's copy of today, so
+        // the last biometrics send (and the server's reason when it
+        // refused one) and the last watch-asked refresh are what
+        // explain a frozen "Data as of" line.
+        ..._serverSendLines(
+          history.lastCaptureDiagnostics[biometricsPostDiagnosticsKey],
+          style,
+        ),
+        const SizedBox(height: 8),
+        ..._watchRefreshLines(
+          history.lastCaptureDiagnostics[watchRefreshDiagnosticsKey],
+          style,
+        ),
         const SizedBox(height: 8),
         Row(
           children: [

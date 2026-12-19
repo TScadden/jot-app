@@ -463,6 +463,13 @@ const String watchRefreshPostSent = 'sent';
 const String watchRefreshPostFailed = 'failed';
 const String watchRefreshPostNotRun = 'not-run';
 
+/// Watch freeze diagnosis (Dec 19, 2026): the last daily-biometrics
+/// POST's outcome — [TabsBackend.postDailyBiometricsRowsWithOutcome]'s
+/// code in the code slot, the server-named field and date of a
+/// refusal in the partial-code slot, the rows sent in the samples
+/// slot. Codes and counts only, like every other entry.
+const String biometricsPostDiagnosticsKey = 'biometricsPost';
+
 /// The completed pass, its intended local day, and the POST for that pass.
 typedef HealthCaptureCompletion = ({
   int completedAtMs,
@@ -2380,6 +2387,36 @@ class HealthHistoryStore {
     }
   }
 
+  /// Watch freeze diagnosis (Dec 19, 2026): records the last
+  /// daily-biometrics POST outcome under
+  /// [biometricsPostDiagnosticsKey]. Adopts the on-disk entry
+  /// first and keeps the later one, like the watch-refresh record.
+  /// Persists only when the entry changed. Never throws.
+  Future<void> recordBiometricsPostOutcome({
+    required String code,
+    String? reason,
+    required int rows,
+    required int atMs,
+  }) async {
+    try {
+      await _ensureWarmed();
+      await _adoptWatchRefreshDiskState();
+      final next = CaptureDiagnostic(
+        errorCode: code,
+        partialCode: reason,
+        sampleCount: rows,
+        atMs: atMs,
+      );
+      final held = _captureDiagnostics[biometricsPostDiagnosticsKey];
+      if (held != null && held.atMs > atMs) return;
+      if (held == next) return;
+      _captureDiagnostics[biometricsPostDiagnosticsKey] = next;
+      await persist();
+    } catch (_) {
+      // A diagnostics write must never fail the send it records.
+    }
+  }
+
   /// Persists the receipt for the exact capture whose tail issued the POST.
   Future<void> recordCapturePost({
     required HealthHistoryStoreStamp stamp,
@@ -2431,6 +2468,7 @@ class HealthHistoryStore {
       for (final key in const [
         watchRefreshDiagnosticsKey,
         watchRefreshPostDiagnosticsKey,
+        biometricsPostDiagnosticsKey,
       ]) {
         final entry = CaptureDiagnostic.fromJson(diag[key]);
         if (entry == null) continue;
@@ -2456,6 +2494,9 @@ class HealthHistoryStore {
     try {
       await _ensureWarmed();
       await _adoptWearPushDiskState();
+      // The watch-refresh and biometrics-post entries are written
+      // by the background isolate too; the card shows them.
+      await _adoptWatchRefreshDiskState();
     } catch (_) {
       // A diagnostics read must never fail the surface it feeds.
     }

@@ -3358,15 +3358,79 @@ class TabsBackend {
   /// clean input (`spike_input.dart`; the key is omitted, never
   /// `[]`, on days without one). Same verified-count rule.
   Future<bool> postDailyBiometricsRows(
-      List<Map<String, dynamic>> rows) async {
-    if (rows.isEmpty) return true;
-    final res = await _postJsonMap('/api/sync/daily-biometrics', {
-      'days': rows,
-    });
-    if (res == null) return false;
-    final synced = _asInt(res['synced']);
-    if (synced != null) return synced == rows.length;
-    return true;
+          List<Map<String, dynamic>> rows) async =>
+      (await postDailyBiometricsRowsWithOutcome(rows)).ok;
+
+  /// Watch freeze diagnosis (Dec 19, 2026): the same POST as
+  /// [postDailyBiometricsRows], but it also says WHY a send did
+  /// not land, so the Heart read diagnostics card can show it.
+  /// The watch summary reads only the server's copy of today's
+  /// row, so a send the server keeps refusing freezes the watch
+  /// at its last stamp — twice now (Dec 17, Dec 18) with no way
+  /// to see the cause from the phone.
+  ///
+  /// [code]: `sent`, `http_<status>`, `timeout`, `no_response`,
+  /// `no_session`, `bad_body` or `count_mismatch`. [reason]: for a
+  /// refused batch, the field and date the server named
+  /// (`hrvRmssdMs 2026-12-18`), never a health value; null
+  /// otherwise.
+  Future<({bool ok, String code, String? reason})>
+      postDailyBiometricsRowsWithOutcome(
+          List<Map<String, dynamic>> rows) async {
+    if (rows.isEmpty) return (ok: true, code: 'sent', reason: null);
+    final sent = await _sendAuthedDetailed((token) => _client.post(
+          Uri.parse('$_baseUrl/api/sync/daily-biometrics'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({'days': rows}),
+        ));
+    final response = sent.response;
+    if (response == null) {
+      final code = switch (sent.failure) {
+        AiTransportFailure.timeout => 'timeout',
+        AiTransportFailure.noSession => 'no_session',
+        _ => 'no_response',
+      };
+      return (ok: false, code: code, reason: null);
+    }
+    Object? decoded;
+    try {
+      decoded = jsonDecode(response.body);
+    } catch (_) {
+      decoded = null;
+    }
+    if (response.statusCode != 200) {
+      final error = decoded is Map ? decoded['error'] : null;
+      return (
+        ok: false,
+        code: 'http_${response.statusCode}',
+        reason: error is String ? biometricsRefusalReason(error) : null,
+      );
+    }
+    if (decoded is! Map) return (ok: false, code: 'bad_body', reason: null);
+    final synced = _asInt(decoded['synced']);
+    if (synced != null && synced != rows.length) {
+      return (ok: false, code: 'count_mismatch', reason: null);
+    }
+    return (ok: true, code: 'sent', reason: null);
+  }
+
+  /// The field and date out of a daily-biometrics refusal
+  /// (`"hrvRmssdMs for 2026-12-18 is out of range (max 500)"` →
+  /// `hrvRmssdMs 2026-12-18`). The server's messages carry limits,
+  /// never the refused value, but only the field and date are
+  /// kept. An unrecognised message maps to `other`.
+  @visibleForTesting
+  static String biometricsRefusalReason(String error) {
+    final named = RegExp(r'^(\w+) for (\d{4}-\d{2}-\d{2})\b')
+        .firstMatch(error);
+    if (named != null) return '${named.group(1)} ${named.group(2)}';
+    if (error.startsWith('each day needs a valid date')) return 'date';
+    if (error.startsWith('days batch too large')) return 'batch_size';
+    if (error.startsWith('days must be an array')) return 'days';
+    return 'other';
   }
 
   /// Daily biometrics sync (MCP spike-data package, Nov 23, 2026)
