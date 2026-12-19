@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -12,6 +13,7 @@ import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
+import 'package:tabs_lab/src/features/home/daily_summary_groups.dart';
 import 'package:tabs_lab/src/features/home/migraine_block.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
 import 'package:tabs_lab/src/features/tools/habit_strings.dart';
@@ -573,48 +575,34 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     _sheetOpen = true;
     _habitWriteRefused = false;
     // Reconcile against writes made OUTSIDE this card (Dec 10,
-    // 2026 founder report): the plan is otherwise computed only
-    // at mount and after this card's own plan-row actions, so an
-    // archive on the Medications screen (or a Habits-screen edit)
-    // never reached the sheet — the founder archived a medication
-    // and it stayed in Today's Plan, count included, until a
-    // restart. Fire the same reconciling reload the action-chain
-    // drain uses; when it lands, the sheet rebuilds off the
-    // card's setState via [_sheetTick]. Cheap when nothing
-    // changed: the reload's pull is served from the epoch+TTL
-    // cache, and only an actual profile push (which moves the
-    // epoch) costs a refetch.
+    // 2026 founder report): an archive on the Medications screen
+    // (or a Habits-screen edit) must reach the summary. Fire the
+    // same reconciling reload the action-chain drain uses; when it
+    // lands, the page rebuilds off the card's setState via
+    // [_sheetTick]. Cheap when nothing changed (epoch+TTL cache).
     unawaited(_load(includeTrends: false));
-    // Analytics (Nov 28, 2026): the Daily Summary sheet opens —
-    // this is the sheet's ONLY open path (card tap and the
-    // notification-tap signal both delegate here).
+    // Analytics (Nov 28, 2026): the Daily Summary opens — this is
+    // its ONLY open path (card tap and the notification-tap signal
+    // both delegate here).
     Analytics.capture(AnalyticsEvent.dailySummaryViewed);
     Analytics.capture(AnalyticsEvent.screenViewed, properties: {
       'screen': AnalyticsScreen.summary.wireName,
     });
     try {
-      await showModalBottomSheet<void>(
-        context: context,
-        backgroundColor: NotelColors.surface,
-        isScrollControlled: true,
-        showDragHandle: true,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        builder: (sheetContext) {
-          // Max height ~80% of the screen, read from the SHEET
-          // route's own context (the overlay's MediaQuery always
-          // carries the real size; the card's context may sit under
-          // a partial MediaQuery override in tests).
-          final maxHeight = MediaQuery.of(sheetContext).size.height * 0.8;
-          return AnimatedBuilder(
+      // Full-screen Daily Summary (Dec 19, 2026, Tyson): the tap
+      // opens a full page of everything left to do, replacing the
+      // 80% bottom sheet. Pushed on the ROOT navigator so it covers
+      // the nav dock. The page is still hosted BY this state (same
+      // loader, action chain and optimistic exits) and rebuilds off
+      // [_sheetTick] exactly as the sheet did.
+      await Navigator.of(context, rootNavigator: true).push<void>(
+        SlidePageRoute<void>(
+          reducedMotion: animationsDisabled(context),
+          builder: (pageContext) => AnimatedBuilder(
             animation: _sheetTick,
-            builder: (context, _) => ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: maxHeight),
-              child: _sheetContent(context),
-            ),
-          );
-        },
+            builder: (context, _) => _sheetContent(context),
+          ),
+        ),
       );
     } finally {
       _sheetOpen = false;
@@ -626,175 +614,221 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
           '${formatElapsedDuration(_migraine.elapsedMinutes())}'
       : (_data?.plan.summaryText ?? '');
 
-  /// The sheet's content (rebuilt whenever [_sheetTick] bumps, which
+  void _openHistory() {
+    Navigator.of(context, rootNavigator: true).push(
+      SlidePageRoute(
+        reducedMotion: animationsDisabled(context),
+        builder: (_) => HistoryScreen(backend: widget.backend),
+      ),
+    );
+  }
+
+  /// The full-screen page (rebuilt whenever [_sheetTick] bumps, which
   /// the [setState] override schedules after every card setState
-  /// while the sheet is open — so plan actions and the check-in swap
+  /// while the page is open — so plan actions and the check-in swap
   /// are reflected here and the card behind stays current too).
   Widget _sheetContent(BuildContext context) {
     final data = _data;
+    final now = DateTime.now();
     final visibleItems = (data?.plan.items ?? const <TodayPlanItem>[])
         .where((i) => !_goneItemIds.contains(i.id))
         .toList();
     final exiting = _exitingItem;
-    final planRows = <Widget>[];
-    if (data != null) {
-      Widget slideSlot() => _SlideAwayRowSlot(
-            key: _exitSlotKey,
-            onGone: () => _onExitGone(_exitingItemId!),
-            child: _PlanItemRow(
-              item: exiting!,
-              busy: true,
-              onToggle: () {},
-              onMedAction: (_) {},
-            ),
-          );
-      for (var idx = 0; idx < visibleItems.length; idx++) {
-        if (exiting != null && idx == _exitingIndex) {
-          planRows.add(slideSlot());
-        }
-        final item = visibleItems[idx];
-        planRows.add(_PlanItemRow(
-          item: item,
-          busy: false,
-          onToggle: () => _onToggleItem(item),
-          onMedAction: (s) => _onMedAction(item, s),
-        ));
+
+    // The rendered order with the exiting row's slide slot inserted
+    // at its captured index (Round 41: the reload already excludes
+    // it), THEN grouped by time of day, so the slot slides out of
+    // the group it was tapped in.
+    final ordered = <(TodayPlanItem, bool)>[];
+    for (var idx = 0; idx < visibleItems.length; idx++) {
+      if (exiting != null && idx == _exitingIndex) {
+        ordered.add((exiting, true));
       }
-      if (exiting != null && _exitingIndex >= visibleItems.length) {
-        planRows.add(slideSlot());
-      }
+      ordered.add((visibleItems[idx], false));
     }
-    return SafeArea(
-      child: SingleChildScrollView(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
+    if (exiting != null && _exitingIndex >= visibleItems.length) {
+      ordered.add((exiting, true));
+    }
+    final groups = <DailySummaryGroup, List<Widget>>{};
+    for (final (item, isExit) in ordered) {
+      final g = dailySummaryGroupOf(item, now);
+      groups.putIfAbsent(g, () => []).add(
+            isExit
+                ? _SlideAwayRowSlot(
+                    key: _exitSlotKey,
+                    onGone: () => _onExitGone(_exitingItemId!),
+                    child: _PlanItemRow(
+                      item: item,
+                      busy: true,
+                      onToggle: () {},
+                      onMedAction: (_) {},
+                    ),
+                  )
+                : _PlanItemRow(
+                    item: item,
+                    busy: false,
+                    onToggle: () => _onToggleItem(item),
+                    onMedAction: (s) => _onMedAction(item, s),
+                  ),
+          );
+    }
+
+    // Done = resolved items plus anything checked off optimistically
+    // whose reconciling reload hasn't landed yet.
+    final resolved = data?.plan.resolvedItems ?? const <TodayPlanItem>[];
+    final done = <TodayPlanItem>[
+      ...resolved,
+      for (final i in data?.plan.items ?? const <TodayPlanItem>[])
+        if (_goneItemIds.contains(i.id) &&
+            !resolved.any((r) => r.id == i.id))
+          i,
+    ];
+    final open = visibleItems;
+    final overdueRows = open.where((i) => i.isOverdue(now)).length;
+    final nextUp = dailySummaryNextUp(open, now);
+
+    return Scaffold(
+      backgroundColor: NotelColors.background,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            _DailySummaryTopBar(
+              dateLabel: dailySummaryDateLabel(now),
+              onBack: () => Navigator.of(context).maybePop(),
+              onHistory: _openHistory,
+            ),
+            Divider(height: 1, color: NotelColors.divider),
+            Expanded(
+              child: ListView(
+                key: const ValueKey('dailySummaryFullList'),
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 40),
                 children: [
-                  Icon(Icons.today, size: 20, color: NotelColors.primary),
-                  SizedBox(width: 8),
-                  Text(
-                    'Today Summary',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: NotelColors.textPrimary,
+                  _DailySummaryHero(
+                    planned: data?.plan.plannedCount ?? 0,
+                    open: open,
+                    done: done,
+                    overdueRows: overdueRows,
+                    nextUp: nextUp,
+                    subtitleOverride: _migraine.isActive ? _subtitle : null,
+                  ),
+                  // Check-in section — hosted through Home's builder;
+                  // StatefulBuilder so the section re-reads the builder
+                  // when this page rebuilds after a commit.
+                  if (widget.checkInBuilder != null) ...[
+                    const SizedBox(height: 14),
+                    StatefulBuilder(
+                      builder: (context, setSheetState) =>
+                          widget.checkInBuilder!(context),
+                    ),
+                  ],
+                  const SizedBox(height: 22),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Text(
+                      "Today's Plan",
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: NotelColors.textPrimary,
+                      ),
                     ),
                   ),
+                  if (_habitWriteRefused)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          HabitStrings.toggleRefusedMessage,
+                          style: TextStyle(color: NotelColors.textSecondary),
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 12),
+                  if (data == null || groups.isEmpty)
+                    _DailySummaryEmptyPlan(
+                      allDone: data != null && data.plan.plannedCount > 0,
+                    )
+                  else
+                    for (final g in DailySummaryGroup.values)
+                      if (groups[g] != null) ...[
+                        _DailySummaryGroupHeader(
+                          group: g,
+                          count: groups[g]!.length,
+                        ),
+                        const SizedBox(height: 8),
+                        ...groups[g]!,
+                        const SizedBox(height: 14),
+                      ],
+                  if (done.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    _DailySummaryDoneStrip(done: done),
+                  ],
+                  const SizedBox(height: 22),
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                    decoration: _dailySummaryCardDecoration(),
+                    child: MigraineBlock(
+                      controller: _migraine,
+                      onOpenLoggedEntry: _openLoggedEntry,
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: Row(
+                      children: [
+                        Icon(Icons.trending_up,
+                            size: 18, color: NotelColors.textSecondary),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Trends',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color: NotelColors.textPrimary,
+                          ),
+                        ),
+                        const Spacer(),
+                        IconButton(
+                          onPressed: _trendsRefreshing
+                              ? null
+                              : () => unawaited(_refreshTrends()),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 48,
+                            minHeight: 48,
+                          ),
+                          tooltip: 'Refresh Trends',
+                          icon: Icon(
+                            Icons.refresh,
+                            size: 18,
+                            color: NotelColors.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  if (data == null || data.trends.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 4),
+                      child: Text(
+                        'Not enough data yet',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: NotelColors.textSecondary,
+                        ),
+                      ),
+                    )
+                  else
+                    for (final trend in data.trends) _TrendRow(trend: trend),
                 ],
               ),
-              const SizedBox(height: 4),
-              Text(
-                _subtitle,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  color: NotelColors.textSecondary,
-                ),
-              ),
-              // Check-in section — hosted through Home's builder;
-              // StatefulBuilder so the section re-reads the builder
-              // when this sheet content rebuilds after a commit.
-              if (widget.checkInBuilder != null) ...[
-                const SizedBox(height: 12),
-                StatefulBuilder(
-                  builder: (context, setSheetState) =>
-                      widget.checkInBuilder!(context),
-                ),
-              ],
-              const SizedBox(height: 12),
-              Divider(color: NotelColors.divider, height: 1),
-              const SizedBox(height: 12),
-              MigraineBlock(
-                controller: _migraine,
-                onOpenLoggedEntry: _openLoggedEntry,
-              ),
-              const SizedBox(height: 14),
-              Divider(color: NotelColors.divider, height: 1),
-              const SizedBox(height: 12),
-              Text(
-                "Today's Plan",
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.bold,
-                  color: NotelColors.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 6),
-              if (_habitWriteRefused)
-                Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    HabitStrings.toggleRefusedMessage,
-                    style: TextStyle(color: NotelColors.textSecondary),
-                  ),
-                ),
-              if (data == null || planRows.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8.0),
-                  child: Text(
-                    data != null && data.plan.plannedCount > 0
-                        ? 'Everything planned for today is complete'
-                        : 'No plans recorded today',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: NotelColors.textSecondary,
-                    ),
-                  ),
-                )
-              else
-                ...planRows,
-              const SizedBox(height: 14),
-              Divider(color: NotelColors.divider, height: 1),
-              const SizedBox(height: 12),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    'Trends',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                      color: NotelColors.textPrimary,
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: _trendsRefreshing
-                        ? null
-                        : () => unawaited(_refreshTrends()),
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 48,
-                      minHeight: 48,
-                    ),
-                    tooltip: 'Refresh Trends',
-                    icon: Icon(
-                      Icons.refresh,
-                      size: 16,
-                      color: NotelColors.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              if (data == null || data.trends.isEmpty)
-                Padding(
-                  padding: EdgeInsets.symmetric(vertical: 4.0),
-                  child: Text(
-                    'Not enough data yet',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: NotelColors.textSecondary,
-                    ),
-                  ),
-                )
-              else
-                for (final trend in data.trends) _TrendRow(trend: trend),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -1317,40 +1351,134 @@ class _PlanItemRow extends StatelessWidget {
     required this.onMedAction,
   });
 
+  IconData get _icon {
+    if (item.kind == PlanItemKind.medication) {
+      return item.status == DoseStatus.snoozed
+          ? Icons.access_time
+          : Icons.medication;
+    }
+    return Icons.check_circle_outline;
+  }
+
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
     final overdue = item.isOverdue(now);
     final isMed = item.kind == PlanItemKind.medication;
+    final snoozed = isMed && item.status == DoseStatus.snoozed;
     return Container(
-      margin: const EdgeInsets.symmetric(vertical: 4.0),
+      margin: const EdgeInsets.only(bottom: 8),
       decoration: BoxDecoration(
-        color: NotelColors.surfaceHigh,
-        borderRadius: BorderRadius.circular(10),
-        border: overdue
-            ? Border.all(
-                color: NotelColors.error.withValues(alpha: 0.5), width: 1)
-            : null,
+        color: NotelColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: overdue
+              ? NotelColors.error.withValues(alpha: 0.55)
+              : NotelColors.cardBorder,
+        ),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(10.0),
+        padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            if (isMed) ...[
-              Icon(
-                item.status == DoseStatus.snoozed
-                    ? Icons.access_time
-                    : Icons.radio_button_unchecked,
-                size: 18,
-                color: item.status == DoseStatus.snoozed
-                    ? const Color(0xFFFFA500)
-                    : overdue
-                        ? NotelColors.error
-                        : NotelColors.textSecondary,
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: (snoozed ? const Color(0xFFFFA500) : NotelColors.primary)
+                    .withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(12),
               ),
-              const SizedBox(width: 10),
-            ] else ...[
+              child: Icon(
+                _icon,
+                size: 22,
+                color: snoozed ? const Color(0xFFFFA500) : NotelColors.primary,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.title,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: NotelColors.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    overdue
+                        ? 'Overdue · ${dailySummaryRowDetail(item)}'
+                        : dailySummaryRowDetail(item),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: overdue
+                          ? NotelColors.error
+                          : NotelColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (isMed) ...[
+              Tooltip(
+                message: 'Skip Medication',
+                excludeFromSemantics: true,
+                child: TextButton(
+                  onPressed:
+                      busy ? null : () => onMedAction(DoseStatus.skipped),
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    foregroundColor: NotelColors.textSecondary,
+                  ),
+                  child: Semantics(
+                    label: 'Skip Medication',
+                    excludeSemantics: true,
+                    child: const Text(
+                      'Skip',
+                      style:
+                          TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
+              ),
+              Tooltip(
+                message: 'Take Medication',
+                excludeFromSemantics: true,
+                child: SizedBox(
+                  height: 48,
+                  child: Center(
+                    child: FilledButton(
+                      onPressed:
+                          busy ? null : () => onMedAction(DoseStatus.taken),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: NotelColors.primary,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(64, 36),
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        shape: const StadiumBorder(),
+                        tapTargetSize: MaterialTapTargetSize.padded,
+                      ),
+                      child: Semantics(
+                        label: 'Take Medication',
+                        excludeSemantics: true,
+                        child: const Text(
+                          'Take',
+                          style: TextStyle(
+                              fontSize: 13, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+            ] else
               IconButton(
                 onPressed: busy ? null : onToggle,
                 padding: EdgeInsets.zero,
@@ -1361,121 +1489,420 @@ class _PlanItemRow extends StatelessWidget {
                 tooltip: 'Mark complete',
                 icon: Icon(
                   Icons.radio_button_unchecked,
-                  size: 18,
-                  color: NotelColors.textSecondary,
+                  size: 30,
+                  color: NotelColors.checkboxBorderIdle,
                 ),
               ),
-              const SizedBox(width: 6),
-            ],
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          item.title,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
-                            color: NotelColors.textPrimary,
-                          ),
-                        ),
-                      ),
-                      if (overdue)
-                        Padding(
-                          padding: EdgeInsets.only(right: 8.0),
-                          child: Text(
-                            'Overdue',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                              color: NotelColors.error,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                  Text(
-                    isMed
-                        ? '${item.dose} · ${item.timeDisplay}'
-                        : item.timeDisplay,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: NotelColors.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (isMed) ...[
-              const SizedBox(width: 8),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // Round 49 (audit H3): the hit area is 48dp, but the
-                  // tinted disc stays the original 32dp visual — so the
-                  // disc is painted behind a transparent IconButton
-                  // instead of as the button's own background (which
-                  // would have grown to 48dp with the button).
-                  SizedBox(
-                    width: 48,
-                    height: 48,
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        Container(
-                          width: 32,
-                          height: 32,
-                          decoration: BoxDecoration(
-                            color:
-                                NotelColors.primary.withValues(alpha: 0.15),
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        IconButton(
-                          onPressed: busy
-                              ? null
-                              : () => onMedAction(DoseStatus.taken),
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(
-                            minWidth: 48,
-                            minHeight: 48,
-                          ),
-                          tooltip: 'Take Medication',
-                          style: IconButton.styleFrom(
-                            foregroundColor: NotelColors.primary,
-                          ),
-                          icon: const Icon(Icons.check, size: 16),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  IconButton(
-                    onPressed:
-                        busy ? null : () => onMedAction(DoseStatus.skipped),
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 48,
-                      minHeight: 48,
-                    ),
-                    tooltip: 'Skip Medication',
-                    icon: Icon(
-                      Icons.block,
-                      size: 16,
-                      color: NotelColors.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
-            ],
           ],
         ),
       ),
     );
   }
+}
+
+BoxDecoration _dailySummaryCardDecoration() => BoxDecoration(
+      color: NotelColors.surface,
+      borderRadius: BorderRadius.circular(20),
+      border: Border.all(color: NotelColors.cardBorder),
+    );
+
+/// Full-screen Daily Summary top bar: back, title + date, History
+/// (History is where a check-off is undone — Round 41).
+class _DailySummaryTopBar extends StatelessWidget {
+  final String dateLabel;
+  final VoidCallback onBack;
+  final VoidCallback onHistory;
+
+  const _DailySummaryTopBar({
+    required this.dateLabel,
+    required this.onBack,
+    required this.onHistory,
+  });
+
+  Widget _circle(IconData icon, String tooltip, VoidCallback onTap) =>
+      Material(
+        color: NotelColors.surface,
+        shape: CircleBorder(side: BorderSide(color: NotelColors.cardBorder)),
+        clipBehavior: Clip.antiAlias,
+        child: IconButton(
+          onPressed: onTap,
+          tooltip: tooltip,
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          icon: Icon(icon, size: 22, color: NotelColors.textPrimary),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+        child: Row(
+          children: [
+            _circle(Icons.arrow_back, 'Back', onBack),
+            Expanded(
+              child: Column(
+                children: [
+                  Semantics(
+                    header: true,
+                    child: Text(
+                      'Today Summary',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: NotelColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    dateLabel,
+                    style: TextStyle(
+                        fontSize: 13, color: NotelColors.textSecondary),
+                  ),
+                ],
+              ),
+            ),
+            _circle(Icons.history, 'History', onHistory),
+          ],
+        ),
+      );
+}
+
+/// Progress ring + "N things left" + Meds/Habits pills.
+class _DailySummaryHero extends StatelessWidget {
+  final int planned;
+  final List<TodayPlanItem> open;
+  final List<TodayPlanItem> done;
+  final int overdueRows;
+  final ({String title, String time})? nextUp;
+
+  /// The migraine elapsed line replaces the detail while an attack
+  /// runs (same rule as the card face subtitle).
+  final String? subtitleOverride;
+
+  const _DailySummaryHero({
+    required this.planned,
+    required this.open,
+    required this.done,
+    required this.overdueRows,
+    required this.nextUp,
+    required this.subtitleOverride,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final total = open.length + done.length;
+    final left = open.length;
+    final String headline;
+    final String detail;
+    if (planned == 0 && total == 0) {
+      headline = 'Nothing planned';
+      detail = 'No plans recorded today';
+    } else if (left == 0) {
+      headline = 'All done';
+      detail = 'Everything planned for today is complete';
+    } else {
+      headline = '$left thing${left == 1 ? '' : 's'} left';
+      detail = [
+        if (overdueRows > 0) '$overdueRows overdue',
+        if (nextUp != null) 'next: ${nextUp!.title} at ${nextUp!.time}',
+      ].join(' · ');
+    }
+    int count(Iterable<TodayPlanItem> items, PlanItemKind kind) =>
+        items.where((i) => i.kind == kind).length;
+    final medsDone = count(done, PlanItemKind.medication);
+    final medsTotal = medsDone + count(open, PlanItemKind.medication);
+    final habitsDone = count(done, PlanItemKind.habit);
+    final habitsTotal = habitsDone + count(open, PlanItemKind.habit);
+    final progress = total == 0 ? 0.0 : done.length / total;
+    final disabled = animationsDisabled(context);
+    final shownDetail = subtitleOverride ?? detail;
+
+    return Container(
+      key: const ValueKey('dailySummaryHero'),
+      padding: const EdgeInsets.all(18),
+      decoration: _dailySummaryCardDecoration(),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 92,
+            height: 92,
+            child: TweenAnimationBuilder<double>(
+              tween: Tween<double>(end: progress),
+              duration:
+                  disabled ? Duration.zero : const Duration(milliseconds: 220),
+              curve: Curves.easeInOut,
+              builder: (context, t, child) => CustomPaint(
+                painter: _DailySummaryRingPainter(
+                  progress: t,
+                  track: NotelColors.primary.withValues(alpha: 0.18),
+                  color: NotelColors.primary,
+                ),
+                child: child,
+              ),
+              child: Center(
+                child: Semantics(
+                  label: '${done.length} of $total done',
+                  excludeSemantics: true,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '${done.length}/$total',
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w800,
+                          color: NotelColors.textPrimary,
+                        ),
+                      ),
+                      Text(
+                        'done',
+                        style: TextStyle(
+                            fontSize: 12, color: NotelColors.textSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 18),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  headline,
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                    color: NotelColors.textPrimary,
+                  ),
+                ),
+                if (shownDetail.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    shownDetail,
+                    style: TextStyle(
+                        fontSize: 13, color: NotelColors.textSecondary),
+                  ),
+                ],
+                if (medsTotal > 0 || habitsTotal > 0) ...[
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      if (medsTotal > 0)
+                        _DailySummaryCountPill(
+                            Icons.medication, 'Meds $medsDone/$medsTotal'),
+                      if (habitsTotal > 0)
+                        _DailySummaryCountPill(Icons.check_circle_outline,
+                            'Habits $habitsDone/$habitsTotal'),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DailySummaryCountPill extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  const _DailySummaryCountPill(this.icon, this.label);
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: NotelColors.surfaceHigh,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 15, color: NotelColors.primary),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: NotelColors.textPrimary,
+              ),
+            ),
+          ],
+        ),
+      );
+}
+
+class _DailySummaryRingPainter extends CustomPainter {
+  final double progress;
+  final Color track;
+  final Color color;
+
+  _DailySummaryRingPainter({
+    required this.progress,
+    required this.track,
+    required this.color,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const stroke = 10.0;
+    final r = (Offset.zero & size).deflate(stroke / 2);
+    canvas.drawArc(
+      r,
+      0,
+      math.pi * 2,
+      false,
+      Paint()
+        ..color = track
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke,
+    );
+    if (progress <= 0) return;
+    canvas.drawArc(
+      r,
+      -math.pi / 2,
+      math.pi * 2 * progress.clamp(0.0, 1.0),
+      false,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeWidth = stroke,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_DailySummaryRingPainter old) =>
+      old.progress != progress || old.track != track || old.color != color;
+}
+
+class _DailySummaryGroupHeader extends StatelessWidget {
+  final DailySummaryGroup group;
+  final int count;
+
+  const _DailySummaryGroupHeader({required this.group, required this.count});
+
+  IconData get _icon => switch (group) {
+        DailySummaryGroup.overdue => Icons.error_outline,
+        DailySummaryGroup.morning => Icons.wb_twilight,
+        DailySummaryGroup.afternoon => Icons.wb_sunny_outlined,
+        DailySummaryGroup.evening => Icons.nights_stay_outlined,
+        DailySummaryGroup.anytime => Icons.all_inclusive,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final overdue = group == DailySummaryGroup.overdue;
+    final hint = group.hint.isEmpty
+        ? '$count item${count == 1 ? '' : 's'}'
+        : group.hint;
+    return Semantics(
+      header: true,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        child: Row(
+          children: [
+            Icon(_icon,
+                size: 16,
+                color:
+                    overdue ? NotelColors.error : NotelColors.textSecondary),
+            const SizedBox(width: 6),
+            Text(
+              group.label.toUpperCase(),
+              style: TextStyle(
+                fontSize: 12,
+                letterSpacing: 1.1,
+                fontWeight: FontWeight.w800,
+                color: overdue ? NotelColors.error : NotelColors.textPrimary,
+              ),
+            ),
+            const Spacer(),
+            Text(
+              hint,
+              style:
+                  TextStyle(fontSize: 12, color: NotelColors.textSecondary),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DailySummaryEmptyPlan extends StatelessWidget {
+  final bool allDone;
+  const _DailySummaryEmptyPlan({required this.allDone});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.all(16),
+        decoration: _dailySummaryCardDecoration(),
+        child: Row(
+          children: [
+            Icon(
+              allDone ? Icons.celebration_outlined : Icons.event_note,
+              color: allDone ? NotelColors.success : NotelColors.textSecondary,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                allDone
+                    ? 'Nothing left. Nice work today.'
+                    : 'Add habits or medications to plan your day.',
+                style: TextStyle(
+                  fontSize: 14,
+                  color: NotelColors.textPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+}
+
+/// "3 done today: Morning walk, Journal, Lisinopril" (Tyson approved
+/// the named strip in the Dec 19 mock). The finished items are listed
+/// by name only here, never as plan rows.
+class _DailySummaryDoneStrip extends StatelessWidget {
+  final List<TodayPlanItem> done;
+  const _DailySummaryDoneStrip({required this.done});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        key: const ValueKey('dailySummaryDoneStrip'),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: NotelColors.success.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.check_circle, size: 20, color: NotelColors.success),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                '${done.length} done today: '
+                '${done.map((i) => i.title).join(', ')}',
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  color: NotelColors.textPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
 }
 
 /// The checked-off row's exit slot: holds the row's position in
@@ -1572,50 +1999,47 @@ class _TrendRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      margin: const EdgeInsets.symmetric(vertical: 4.0),
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       decoration: BoxDecoration(
-        color: NotelColors.surfaceHigh,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: NotelColors.legacyDarkDivider, width: 1),
+        color: NotelColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: NotelColors.cardBorder),
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(10.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Text(
-                    trend.metricName,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold,
-                      color: NotelColors.textPrimary,
-                    ),
-                  ),
-                ),
-                Text(
-                  trend.dataSource,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  trend.metricName,
                   style: TextStyle(
-                    fontSize: 10,
-                    color: NotelColors.textSecondary,
+                    fontSize: 14,
+                    fontWeight: FontWeight.bold,
+                    color: NotelColors.textPrimary,
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 3),
-            Text(
-              trend.differenceText,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: NotelColors.primaryText,
               ),
+              Text(
+                trend.dataSource,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: NotelColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            trend.differenceText,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: NotelColors.primaryText,
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

@@ -68,7 +68,7 @@ void main() {
       expect(find.text('Not enough data yet'), findsOneWidget);
     });
 
-    testWidgets('the sheet dismisses via the scrim', (tester) async {
+    testWidgets('the full-screen summary closes via Back', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(home: Scaffold(body: TodaySummaryCard())),
       );
@@ -78,7 +78,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text("Today's Plan"), findsOneWidget);
 
-      await tester.tapAt(const Offset(400, 10));
+      await tester.tap(find.byTooltip('Back'));
       await tester.pumpAndSettle();
       expect(find.text("Today's Plan"), findsNothing);
     });

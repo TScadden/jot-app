@@ -411,12 +411,20 @@ class TodayPlanData {
   final int overdueCount;
   final String summaryText;
 
+  /// The resolved (taken, skipped or completed) items, in plan
+  /// order. Full-screen Daily Summary (Dec 19, 2026, Tyson): the
+  /// "done today" strip names them and the Meds/Habits pills count
+  /// them. They are NEVER rendered as plan rows (Round 41 still
+  /// holds for the plan list). Empty for pre-Dec-19 cache blobs.
+  final List<TodayPlanItem> resolvedItems;
+
   const TodayPlanData({
     required this.items,
     required this.remainingCount,
     required this.overdueCount,
     required this.summaryText,
     this.plannedCount = 0,
+    this.resolvedItems = const [],
   });
 
   static const empty = TodayPlanData(
@@ -432,6 +440,7 @@ class TodayPlanData {
         'remainingCount': remainingCount,
         'overdueCount': overdueCount,
         'summaryText': summaryText,
+        'resolvedItems': resolvedItems.map((i) => i.toJson()).toList(),
       };
 
   static TodayPlanData? fromJson(Map<String, dynamic> j) {
@@ -445,7 +454,18 @@ class TodayPlanData {
           if (item != null) items.add(item);
         }
       }
+      final resolved = <TodayPlanItem>[];
+      final rawResolved = j['resolvedItems'];
+      if (rawResolved is List) {
+        for (final r in rawResolved) {
+          if (r is Map<String, dynamic>) {
+            final item = TodayPlanItem.fromJson(r);
+            if (item != null) resolved.add(item);
+          }
+        }
+      }
       return TodayPlanData(
+        resolvedItems: resolved,
         items: items,
         // Pre-R41 cache blobs carry no plannedCount; their items
         // still included completed rows, so the item count is the
@@ -645,6 +665,7 @@ TodayPlanData buildTodayPlan({
   // ([todayPlanItemResolved]) — one definition, by construction.
   return TodayPlanData(
     items: plan.where((i) => !todayPlanItemResolved(i)).toList(),
+    resolvedItems: plan.where(todayPlanItemResolved).toList(),
     plannedCount: plan.length,
     remainingCount: remainingCount,
     overdueCount: overdueCount,
@@ -875,6 +896,10 @@ class TodaySummaryCache {
     return TodayPlanData(
       items: [
         for (final i in plan.items)
+          if (i.kind != PlanItemKind.reminder) i,
+      ],
+      resolvedItems: [
+        for (final i in plan.resolvedItems)
           if (i.kind != PlanItemKind.reminder) i,
       ],
       plannedCount: plan.plannedCount,

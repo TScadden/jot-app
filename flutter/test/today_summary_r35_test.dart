@@ -1740,8 +1740,8 @@ void main() {
         expect(find.text('Ivabradine'), findsOneWidget);
         expect(find.text('Salt pills'), findsNothing);
         expect(find.text('Stretch'), findsNothing);
-        // Dismiss via the scrim above the sheet.
-        await tester.tapAt(const Offset(400, 10));
+        // Full-screen Daily Summary (Dec 19, 2026): close via Back.
+        await tester.tap(find.byTooltip('Back'));
         await tester.pumpAndSettle();
         expect(find.text("Today's Plan"), findsNothing);
       }
@@ -2106,16 +2106,25 @@ void main() {
       await pumpCard(tester, client: client);
       await tester.tap(find.text('Today Summary'));
       await tester.pumpAndSettle();
-      // Card subtitle, sheet subtitle AND plan-area body all carry
-      // the completed message (home redesign: the sheet carries its
-      // own subtitle copy); no completed item renders anywhere.
+      // Full-screen Daily Summary (Dec 19, 2026): the page covers
+      // the card, and its header carries the completed message once;
+      // no completed item renders as a plan row — the finished items
+      // appear only by name in the done strip.
       expect(find.text('Everything planned for today is complete'),
-          findsNWidgets(3));
+          findsOneWidget);
+      expect(find.text('All done'), findsOneWidget);
+      expect(find.textContaining('2 done today'), findsOneWidget);
       expect(find.text('Ivabradine'), findsNothing);
       expect(find.text('Salt pills'), findsNothing);
       expect(find.text('Stretch'), findsNothing);
       expect(find.text('No plans recorded today'), findsNothing);
-      // Trends is not part of the plan — it renders normally.
+      // Trends is not part of the plan — it renders normally (below
+      // the fold on the full-screen page).
+      await tester.dragUntilVisible(
+        find.text('Symptom Logs'),
+        find.byKey(const ValueKey('dailySummaryFullList')),
+        const Offset(0, -200),
+      );
       expect(find.text('Trends'), findsOneWidget);
       expect(find.text('Symptom Logs'), findsOneWidget);
     });
@@ -2407,7 +2416,7 @@ void main() {
       // card: pumpWidget updates the same MaterialApp, so the modal
       // route would otherwise survive into the second tree and the
       // 'Today Summary' tap would match both headers.
-      await tester.tapAt(const Offset(400, 10));
+      await tester.tap(find.byTooltip('Back'));
       await tester.pumpAndSettle();
       expect(find.text("Today's Plan"), findsNothing);
 
