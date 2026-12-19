@@ -258,6 +258,46 @@ void main() {
     });
   });
 
+  group('stalled flight (watch freeze fix, Dec 19, 2026)', () {
+    test(
+        'a flight that never settles is abandoned past the stall limit '
+        'when the next call arrives, and that call starts a fresh capture', () async {
+      final saved = HealthHistorySync.captureStallLimit;
+      HealthHistorySync.captureStallLimit = const Duration(milliseconds: 100);
+      addTearDown(() => HealthHistorySync.captureStallLimit = saved);
+      final store = _fakeStore(_FakeStore());
+      final hc = _GatedHc();
+      final sync = HealthHistorySync.withDeps(
+        hc: hc,
+        store: store,
+        readTimeoutOverride: const Duration(hours: 1),
+      );
+
+      final stalled = sync.capture();
+      await _flush();
+      expect(hc.restingHrCalls, 1);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+
+      // The flight state is shared across instances: before the fix a
+      // second sync would join the stalled flight and never read.
+      final hc2 = _GatedHc();
+      final fresh = HealthHistorySync.withDeps(
+        hc: hc2,
+        store: store,
+        readTimeoutOverride: const Duration(hours: 1),
+      ).capture();
+      expect(await stalled, isFalse); // settled by the join check
+      await _flush();
+      expect(hc2.restingHrCalls, 1); // a new run, not the stalled one
+      hc2.gates.single.complete(const []);
+      expect(await fresh, isTrue);
+
+      // The stalled run's late result is dropped without an error.
+      hc.gates[0].complete(const []);
+      await _flush();
+    });
+  });
+
   group('bounded reads', () {
     test(
         'a never-completing read times out, records READ_TIMEOUT '

@@ -116,8 +116,20 @@ class DailyBiometricsSync {
   /// release-bundle verification marker.
   static const String watchSyncPostMarker = 'watch_sync_post_v2';
 
-  Future<bool> _postRows(List<Map<String, dynamic>> rows) =>
-      _rowPoster?.call(rows) ?? _backend!.postDailyBiometricsRows(rows);
+  Future<bool> _postRows(List<Map<String, dynamic>> rows) async {
+    final poster = _rowPoster;
+    if (poster != null) return poster(rows);
+    final outcome = await _backend!.postDailyBiometricsRowsWithOutcome(rows);
+    // Watch freeze diagnosis (Dec 19, 2026): every production send
+    // leaves its outcome on the Heart read diagnostics card.
+    await store.recordBiometricsPostOutcome(
+      code: outcome.code,
+      reason: outcome.reason,
+      rows: rows.length,
+      atMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    return outcome.ok;
+  }
 
   /// Whether this instance's POST carries Spikes inputs: always in
   /// production (the backend row POST) and with a [rowPoster];

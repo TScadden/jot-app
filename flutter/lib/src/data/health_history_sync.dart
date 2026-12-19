@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 
 import 'package:tabs_lab/src/data/crash_reporting.dart';
 import 'package:tabs_lab/src/data/daily_score.dart';
@@ -532,6 +532,8 @@ class HealthHistorySync {
   /// never calls this — a live run's own identity cleanup in
   /// [_startCapture] clears the milestones when the flight ends.
   static void debugResetFlight() {
+    _inFlightStartedAt = null;
+    _abandonInFlight = null;
     _inFlightCapture = null;
     _inFlightCapturePost = null;
     _inFlightScalarLegs = null;
@@ -716,7 +718,7 @@ class HealthHistorySync {
   /// The WS2-facing entry point: fire-and-forget safe, never throws.
   /// Returns true when a capture actually ran.
   Future<bool> capture({bool force = false}) {
-    final inFlight = _inFlightCapture;
+    final inFlight = _liveInFlight();
     if (inFlight != null) {
       if (!force || _inFlightForced) return inFlight;
       // Forced call arriving mid-flight of a non-forced run:
@@ -764,7 +766,7 @@ class HealthHistorySync {
   /// wakes here for the active Home session. Scheduled background
   /// work uses [captureInBackground].
   Future<bool> captureOnAppOpen() {
-    final inFlight = _inFlightCapture;
+    final inFlight = _liveInFlight();
     if (inFlight != null) return inFlight;
     return _startCapture(force: false, bypassThrottle: true);
   }
@@ -795,7 +797,7 @@ class HealthHistorySync {
   /// The caller holds the shared background claim. Keep both futures from
   /// the same flight even after its tail POST or capture has settled.
   ({Future<bool> capture, Future<bool> post}) captureInBackgroundWithPost() {
-    final inFlight = _inFlightCapture;
+    final inFlight = _liveInFlight();
     final capture = inFlight ?? _startCapture(force: false, backgroundDoor: true);
     return (capture: capture, post: _inFlightCapturePost!);
   }
@@ -827,7 +829,7 @@ class HealthHistorySync {
     if (biometrics == null) return false;
     try {
       final startedAtMs = _now().millisecondsSinceEpoch;
-      final waitFor = after ?? _inFlightCapture;
+      final waitFor = after ?? _liveInFlight();
       if (waitFor != null) {
         try {
           await waitFor;
@@ -883,11 +885,15 @@ class HealthHistorySync {
         bypassThrottle: bypassThrottle,
         backgroundDoor: backgroundDoor,
         coordinated: coordinate,
-        onScalarLegsComplete: () => scalarLegs.complete(true),
-        onPost: post.complete,
+        onScalarLegsComplete: () {
+          if (!scalarLegs.isCompleted) scalarLegs.complete(true);
+        },
+        onPost: (sent) {
+          if (!post.isCompleted) post.complete(sent);
+        },
       );
       if (!post.isCompleted) post.complete(false);
-      capture.complete(ran);
+      if (!capture.isCompleted) capture.complete(ran);
       if (coordinate) await post.future;
     }
 
@@ -914,6 +920,8 @@ class HealthHistorySync {
     void finish() {
       if (!scalarLegs.isCompleted) scalarLegs.complete(false);
       if (identical(_inFlightCapture, run)) {
+        _inFlightStartedAt = null;
+        _abandonInFlight = null;
         _inFlightCapture = null;
         _inFlightCapturePost = null;
         _inFlightScalarLegs = null;
@@ -921,9 +929,48 @@ class HealthHistorySync {
       }
     }
 
+    // Watch freeze fix (Dec 19, 2026): see [_liveInFlight].
+    _inFlightStartedAt = DateTime.now();
+    _abandonInFlight = () {
+      if (!post.isCompleted) post.complete(false);
+      if (!capture.isCompleted) capture.complete(false);
+    };
     unawaited(run.then<void>((_) => finish()));
     unawaited(execute());
     return run;
+  }
+
+  /// How long one capture flight may stay unsettled before it is
+  /// abandoned. Longer than any honest capture (a single Health
+  /// Connect request times out at 4m30s); shorter than the native
+  /// claim's 12-minute expiry, so a stalled foreground flight
+  /// clears first.
+  @visibleForTesting
+  static Duration captureStallLimit = const Duration(minutes: 10);
+
+  static DateTime? _inFlightStartedAt;
+  static void Function()? _abandonInFlight;
+
+  /// The in-flight capture to join, unless it has stalled.
+  ///
+  /// Watch freeze fix (Dec 19, 2026): a capture that stalls (a Health
+  /// Connect read that never returns, or a claim that never arrives)
+  /// used to stay in flight for the life of the isolate. Every app open
+  /// joined it, so nothing was read or posted again until the app was
+  /// killed. A flight older than [captureStallLimit] is settled as
+  /// not-run and dropped here, so the caller starts a fresh one; the
+  /// stalled work's late results are discarded. Checked on join rather
+  /// than with a timer, so no timer outlives a capture.
+  static Future<bool>? _liveInFlight() {
+    final inFlight = _inFlightCapture;
+    final startedAt = _inFlightStartedAt;
+    if (inFlight == null || startedAt == null) return inFlight;
+    if (DateTime.now().difference(startedAt) < captureStallLimit) {
+      return inFlight;
+    }
+    _abandonInFlight?.call();
+    debugResetFlight();
+    return null;
   }
 
   /// Reads the Health Connect windows and merge-refreshes them into
