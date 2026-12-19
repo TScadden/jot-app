@@ -29,7 +29,7 @@ Future<void> driveOpenFlowToReveal(WidgetTester tester) async {
   for (var i = 0; i < 5; i++) {
     await tester.pump(const Duration(milliseconds: 400));
   }
-  expect(find.text('Tap to open!'), findsOneWidget);
+  expect(find.text('Tap to open'), findsOneWidget);
   // Open tap -> squash/gold sequence -> reward card.
   await tester.tap(find.byKey(const Key('chestOpenStage')));
   for (var i = 0; i < 12; i++) {
@@ -263,7 +263,7 @@ void main() {
       await tester.tap(find.byKey(const Key('chestSimPlayButton')));
       await driveOpenFlowToReveal(tester);
       // Daily, no upgrades scripted: +10, counter lands on 110.
-      expect(find.text('+10 gems'), findsOneWidget);
+      expect(find.text('+10'), findsOneWidget);
       expect(
         (tester.widget<Text>(find.byKey(const Key('chestRewardBalance'))))
             .data,
@@ -307,7 +307,7 @@ void main() {
       for (var i = 0; i < 12; i++) {
         await tester.pump(const Duration(milliseconds: 500));
       }
-      expect(find.text('+25 gems'), findsOneWidget);
+      expect(find.text('+25'), findsOneWidget);
       await tester.tap(find.byKey(const Key('chestContinue')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
@@ -364,7 +364,7 @@ void main() {
       expect(openerCalls, 1);
       expect(openedIds, ['seam-test-id']);
       expect(sink, [9999]);
-      expect(find.text('+100 gems'), findsOneWidget);
+      expect(find.text('+100'), findsOneWidget);
       expect(
         (tester.widget<Text>(find.byKey(const Key('chestRewardBalance'))))
             .data,
@@ -437,7 +437,7 @@ void main() {
       await pumpPanel(tester, balance: 500);
       await tester.tap(find.byKey(const Key('chestSimPlayButton')));
       await driveOpenFlowToReveal(tester);
-      expect(find.text('+10 gems'), findsOneWidget);
+      expect(find.text('+10'), findsOneWidget);
       expect(
         (tester.widget<Text>(find.byKey(const Key('chestRewardBalance'))))
             .data,

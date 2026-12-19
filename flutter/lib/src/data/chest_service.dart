@@ -48,10 +48,14 @@ abstract final class ChestCopy {
   static const String openLater = 'Later';
 
   // ── Open flow (founder-approved on screen in mock v5) ───────
-  static const String tapTap = 'Tap! Tap!';
-  static const String oneChanceLeft = '1 chance left!';
-  static const String tapToOpen = 'Tap to open!';
-  static String plusGems(int n) => '+$n gems';
+  // Reel redesign (Dec 19, 2026): spins, not chances; the reward
+  // number and its "gems" label are set on separate lines.
+  static const String tapTap = 'Tap to spin';
+  static const String oneChanceLeft = '1 spin left';
+  static const String tapToOpen = 'Tap to open';
+  static String plusGems(int n) => '+$n';
+  static const String gemsLabel = 'gems';
+  static String worth(int gems) => 'Worth $gems gems';
   static const String rewardCaption =
       'You earned a reward for finishing your day!';
   static const String continueLabel = 'CONTINUE';
