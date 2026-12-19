@@ -1,0 +1,39 @@
+name: Verify tracker source evidence (no upload)
+on:
+  push:
+    branches: [rusty/health-source-evidence]
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - name: Analyze, test and compile the Android bridge
+        working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test test/recent_tracker_evidence_test.dart test/healthkit_payload_contract_test.dart test/hc_status_surfaces_phase2_test.dart
+          flutter build apk --debug --flavor lab
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - name: Compile iOS runner and HealthKit bridge without signing
+        working-directory: flutter
+        run: |
+          flutter pub get
+          flutter build ios --simulator --no-codesign
