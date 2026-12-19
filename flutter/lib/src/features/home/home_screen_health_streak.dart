@@ -4,7 +4,9 @@ part of 'home_screen.dart';
 ///
 /// Split out of [_HomeScreenState] verbatim (Dec 19, 2026); state
 /// fields stay on the State class, and `setState` goes through
-/// [_HomeScreenState._update].
+/// [_HomeScreenState._update]. Methods used as tear-offs (listeners,
+/// callbacks) stay on the State class: extension tear-offs are not
+/// equal to each other, so removeListener would miss them.
 extension _HomeHealthStreak on _HomeScreenState {
   /// Loads today's vitals + streaks once per mount. Everything is
   /// honest-empty on failure: the repository never throws, and any

@@ -5,7 +5,9 @@ part of 'home_screen.dart';
 ///
 /// Split out of [_HomeScreenState] verbatim (Dec 19, 2026); state
 /// fields stay on the State class, and `setState` goes through
-/// [_HomeScreenState._update].
+/// [_HomeScreenState._update]. Methods used as tear-offs (listeners,
+/// callbacks) stay on the State class: extension tear-offs are not
+/// equal to each other, so removeListener would miss them.
 extension _HomeNavigation on _HomeScreenState {
   /// The header's Bandit bar — opens the coach (Bandit), replacing
   /// the old Tools-only entry point. Membership gating stays inside

@@ -4,7 +4,9 @@ part of 'home_screen.dart';
 ///
 /// Split out of [_HomeScreenState] verbatim (Dec 19, 2026); state
 /// fields stay on the State class, and `setState` goes through
-/// [_HomeScreenState._update].
+/// [_HomeScreenState._update]. Methods used as tear-offs (listeners,
+/// callbacks) stay on the State class: extension tear-offs are not
+/// equal to each other, so removeListener would miss them.
 extension _HomeRewards on _HomeScreenState {
   /// The cosmetics service this Home refreshes (the injected one
   /// in tests, the app singleton otherwise).
@@ -128,28 +130,6 @@ extension _HomeRewards on _HomeScreenState {
         stackTrace: st,
         staticMessage: 'badges app-open sync failed',
       );
-    }
-  }
-
-  /// Badges screen refresh (its onRefresh): a forced evaluation
-  /// against the store's current settled state. Grants made here
-  /// render on the screen itself — no dialog from this path.
-  Future<void> _refreshBadges() async {
-    try {
-      final loaded = await loadBadgeInputs(
-        backend: _backend,
-        hc: _healthRepo.hc,
-        streakState: StreakStore.instance.state,
-      );
-      await BadgeService.instance.evaluate(
-        inputs: loaded.inputs,
-        blockedMetrics: loaded.blockedMetrics,
-        now: DateTime.now(),
-        force: true,
-      );
-    } catch (e) {
-      // Recorded, never silent (Nov 20, 2026 grants fix).
-      BadgeService.instance.recordSyncError(e);
     }
   }
 

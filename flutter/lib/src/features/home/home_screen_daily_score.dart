@@ -4,20 +4,14 @@ part of 'home_screen.dart';
 ///
 /// Split out of [_HomeScreenState] verbatim (Dec 19, 2026); state
 /// fields stay on the State class, and `setState` goes through
-/// [_HomeScreenState._update].
+/// [_HomeScreenState._update]. Methods used as tear-offs (listeners,
+/// callbacks) stay on the State class: extension tear-offs are not
+/// equal to each other, so removeListener would miss them.
 extension _HomeDailyScore on _HomeScreenState {
   Future<void> _loadRingMetrics() async {
     final keys = await _settingsStore.getHomeRingMetricKeys();
     if (!mounted || keys == null) return;
     _update(() => _ringMetrics = parseHomeRingMetrics(keys));
-  }
-
-  void _onRingMetricChanged(int index, SnapshotMetric metric) {
-    final next = List<SnapshotMetric>.of(_ringMetrics);
-    next[index] = metric;
-    _update(() => _ringMetrics = next);
-    unawaited(_settingsStore
-        .setHomeRingMetricKeys(next.map((m) => m.stableKey).toList()));
   }
 
   Future<void> _refreshEnergyBattery({

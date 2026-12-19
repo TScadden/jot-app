@@ -5,20 +5,10 @@ part of 'home_screen.dart';
 ///
 /// Split out of [_HomeScreenState] verbatim (Dec 19, 2026); state
 /// fields stay on the State class, and `setState` goes through
-/// [_HomeScreenState._update].
+/// [_HomeScreenState._update]. Methods used as tear-offs (listeners,
+/// callbacks) stay on the State class: extension tear-offs are not
+/// equal to each other, so removeListener would miss them.
 extension _HomeCompletion on _HomeScreenState {
-  void _onChestInventoryChanged() {
-    final next = ChestService.instance.totalCount;
-    if (!mounted || next == _chestCount) return;
-    _update(() => _chestCount = next);
-  }
-
-  void _onGemBalanceChanged() {
-    final next = GemService.instance.balance;
-    if (!mounted || next == null || next == _gemBalance) return;
-    _update(() => _gemBalance = next);
-  }
-
   SummaryCompletionWatcher get _watcher => _completionWatcher ??=
       SummaryCompletionWatcher(
         onCompletion: (result, state) {
@@ -278,31 +268,6 @@ extension _HomeCompletion on _HomeScreenState {
         _completionEvalChain.then((_) => _evaluateSummaryCompletion());
   }
 
-  /// Celebration-delay fix (Nov 23, 2026) — the Today Summary
-  /// surface's direct completion trigger. The card reports every
-  /// landed plan write (habit toggle, reminder toggle, med
-  /// action); this handler chains a REFRESH + evaluation onto the
-  /// same serialized chain as every other trigger, so the fire
-  /// guards (chain serialization + the watcher's fired-day
-  /// marker) govern it identically and it cannot double-fire.
-  ///
-  /// The refresh is load-bearing, not decorative: an evaluation
-  /// resolves its plan evidence from [_mergedEntries], which a
-  /// card write does NOT update (the card posts through its
-  /// loader's direct backend writes, bypassing Home's outbox).
-  /// The loader invalidated the sync pull around its post, so
-  /// re-reading the entries here sees the landed write; deriving
-  /// from them first is what lets the evaluation that follows
-  /// actually observe the completion. The existing triggers
-  /// (outbox commits, Home load settle, app resume) remain as
-  /// backstops.
-  void _onTodayPlanActionLanded() {
-    _completionEvalChain = _completionEvalChain.then((_) async {
-      await _refreshMergedEntriesForEvaluation();
-      await _evaluateSummaryCompletion();
-    });
-  }
-
   /// Re-reads the pulled entries and re-derives Home's merged
   /// view (the [_loadCheckInState] derivation) so a completion
   /// evaluation reads post-write evidence. Fail-safe: on any
@@ -521,67 +486,6 @@ extension _HomeCompletion on _HomeScreenState {
     } catch (_) {
       // A failed evaluation fires nothing; the next trigger
       // (commit / load / resume) re-evaluates.
-    }
-  }
-
-  /// The Midnight Grace evaluator the controller consults at the
-  /// crossing (and Home re-consults when it mounts into a
-  /// provisional window): is the closing day's Daily Summary
-  /// INCOMPLETE? Only a POSITIVELY complete day answers false —
-  /// an unattested/unresolvable plan cannot prove the day
-  /// complete, so grace opens (it fabricates nothing: settlement
-  /// stays gated by the store's own anti-fabrication rules, and
-  /// an uncompletable window simply expires into the normal
-  /// rollover).
-  Future<bool> _evaluateClosingDayIncomplete(
-    DateTime closingDayStart,
-    DateTime deadline,
-  ) async {
-    try {
-      final inputs = await _resolveCompletionInputs(
-        dayStart: closingDayStart,
-        evidenceWindowEnd: deadline,
-      );
-      final attested = inputs.context.attestedPlan;
-      if (attested == null || !attested.resolved) return true;
-      return !isSummaryComplete(
-        feelingDayStart: closingDayStart,
-        attestedPlan: attested,
-        entries: inputs.context.entries,
-        moodCategoryId: inputs.context.moodCategoryId,
-        evidenceWindowEnd: deadline,
-      );
-    } catch (_) {
-      return true;
-    }
-  }
-
-  void _onGraceChanged() {
-    if (!mounted) return;
-    final active = _grace?.activeWindow;
-    if (identical(active, _graceSeenWindow)) return;
-    _graceSeenWindow = active;
-    // The operative day flipped (window opened or closed): the
-    // check-in derivation reads the closing day during grace and
-    // the wall-clock day otherwise, so re-derive and repaint.
-    _deriveFromMerged();
-    if (mounted) _update(() {});
-  }
-
-  /// The controller reports a window end (after it has cleared):
-  /// Home runs the normal post-window paths. Expiry / background /
-  /// already-complete → the ordinary app-open settlement (the gate
-  /// has lifted, so recordOpen settles the closing day exactly
-  /// like a no-grace rollover) plus a check-in reload so the band
-  /// and summary roll to the new day. Completion → the watcher
-  /// already counted the day and celebrated; only the day display
-  /// rolls.
-  void _onGraceEnded(GraceEndReason reason, GraceWindow window) {
-    if (!mounted) return;
-    unawaited(_loadCheckInState());
-    if (reason != GraceEndReason.completed) {
-      _streakSettle = _settleStreakWithEngine();
-      unawaited(_streakSettle!);
     }
   }
 }

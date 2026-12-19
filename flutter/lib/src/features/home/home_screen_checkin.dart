@@ -5,14 +5,10 @@ part of 'home_screen.dart';
 ///
 /// Split out of [_HomeScreenState] verbatim (Dec 19, 2026); state
 /// fields stay on the State class, and `setState` goes through
-/// [_HomeScreenState._update].
+/// [_HomeScreenState._update]. Methods used as tear-offs (listeners,
+/// callbacks) stay on the State class: extension tear-offs are not
+/// equal to each other, so removeListener would miss them.
 extension _HomeCheckIn on _HomeScreenState {
-  void _onMigraineChanged() {
-    if (!mounted) return;
-    WidgetsBinding.instance
-        .addPostFrameCallback((_) => _maybeShowMigraineDetails());
-  }
-
   /// Presents the details form for a tap-ended attack, consuming
   /// the one-shot signal so it can never be presented twice. The
   /// signal is in-memory only: process death discards it, and the
@@ -155,15 +151,6 @@ extension _HomeCheckIn on _HomeScreenState {
       _goodToday = good;
       _feelingVisible = visible;
     }
-  }
-
-  /// The outbox changed: re-derive from the local merged view.
-  void _onCheckInOutboxChanged() {
-    if (!mounted) return;
-    _deriveCheckInState(_mergedEntries);
-    // Any log-entry commit is a D11 completion trigger (the
-    // check-in commit rides this same listener).
-    _queueSummaryCompletionEvaluation();
   }
 
   /// Fresh-pull context for a commit: invalidates the pull,
@@ -334,36 +321,6 @@ extension _HomeCheckIn on _HomeScreenState {
     return (entry: entry, created: true);
   }
 
-  /// The number tap: the single entry point of the merged flow.
-  /// The ranking stages first; only after ITS local stage succeeds
-  /// do the number's follow-ups run (1–2 flare, 4–5 good sheet, 3
-  /// nothing further).
-  Future<void> _onFeelingSelect(int level) async {
-    if (level < 1 || level > 5 || _feelingTapInFlight) return;
-    _feelingTapInFlight = true;
-    try {
-      final result = await _commitRanking(level);
-      if (result == null || !mounted) return;
-      // A pre-existing check-in (double-tap / logged elsewhere)
-      // opens no follow-ups — its own flow already ran.
-      if (!result.created) return;
-      if (level <= 2) {
-        await _runLowFollowUp(level);
-      } else if (level >= 4) {
-        await showCheckInGoodSheet(
-          context: context,
-          onCommit: _commitGood,
-        );
-        if (mounted) _deriveCheckInState(_mergedEntries);
-      }
-    } catch (_) {
-      // The card/summary keep their derived state; a failed stage
-      // changed no logged state.
-    } finally {
-      _feelingTapInFlight = false;
-    }
-  }
-
   /// The 1–2 follow-up: stage the severity-only flare record
   /// IMMEDIATELY (only when no flare record exists for the day — an
   /// existing one is left untouched), then open the kind sheet.
@@ -527,51 +484,6 @@ extension _HomeCheckIn on _HomeScreenState {
 
   // ── Good-day commit (outbox upsert) ─────────────────────────────
 
-  /// One good-day record per energy day, amended in place, in the
-  /// check-in's Mood & Energy category. Returns true only when the
-  /// LOCAL stage succeeded (Juno Item 11).
-  Future<bool> _commitGood(List<String> options) async {
-    if (_goodCommitInFlight) return false;
-    if (options.isEmpty) return false;
-    final categoryId = _feelingCategoryId;
-    if (categoryId == null) return false;
-    _goodCommitInFlight = true;
-    try {
-      final ctx = await _freshCommitContext();
-      final resolvedId = _feelingCategoryId ?? categoryId;
-      final existing =
-          findGoodRecord(ctx.merged, moodCategoryId: resolvedId);
-      final ordered = goodOptionsInSheetOrder(options);
-      final QuickLogEntry entry;
-      final bool serverKnown;
-      if (existing != null) {
-        entry = amendGoodEntry(existing, options: ordered);
-        serverKnown = _serverKnownFor(existing, ctx);
-      } else {
-        final id = await _allocateId();
-        entry = buildGoodEntry(
-          id: id,
-          categoryId: resolvedId,
-          options: ordered,
-        );
-        serverKnown = false;
-      }
-      final ok = await _stageAndApply(entry,
-          serverKnown: serverKnown, fresh: ctx.fresh);
-      if (ok && mounted) {
-        _update(() => _checkInAnnouncement = goodBody(ordered));
-      }
-      return ok;
-    } catch (_) {
-      return false;
-    } finally {
-      _goodCommitInFlight = false;
-    }
-  }
-
-
-  // ── Summary ─────────────────────────────────────────────
-
   int? get _todayRanking =>
       _checkInToday == null ? null : feelingRankingOf(_checkInToday!);
 
@@ -585,102 +497,6 @@ extension _HomeCheckIn on _HomeScreenState {
     return ranking <= 2
         ? SummaryFlareOrigin.numberOrigin
         : SummaryFlareOrigin.lateAdded;
-  }
-
-  /// Home redesign — the check-in section the Today Summary sheet
-  /// hosts. ALL state and commits stay here in _HomeScreenState; the
-  /// builder re-reads them on every outbox change (the commit path's
-  /// notify), so the sheet section reflects a ranking the moment it
-  /// lands.
-  ///
-  /// Home polish round 4 (Part C) — the sheet no longer hosts the
-  /// 1–5 INPUT (it lives in the Home top strip now, see
-  /// [HomeCheckInStrip]). This section is DISPLAY-ONLY: the summary
-  /// card once a ranking exists, or — while unscored — a flat
-  /// prompt-only row carrying no input at all. There is exactly
-  /// one 1–5 input in the app: the top strip.
-  ///
-  /// Round 5 (founder ruling, Nov 10, 2026): the summary card's
-  /// former tap (the amend sheet) is removed — once the ranking
-  /// is logged, the score is just shown on both scored surfaces.
-  Widget _buildCheckInSection(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _outbox,
-      builder: (context, _) {
-        if (_checkInToday != null && _todayRanking != null) {
-          return CheckInSummaryCard(
-            label: homeCheckInScoredLine(
-              ranking: _todayRanking!,
-              flareSeverity: _flareToday == null
-                  ? null
-                  : flareSeverityOf(_flareToday!),
-              flareKind: _flareToday == null
-                  ? null
-                  : flareTypesOf(_flareToday!).firstOrNull,
-              flareOrigin: _summaryFlareOrigin,
-              goodOptions:
-                  _goodToday == null ? const [] : goodOptionsOf(_goodToday!),
-            ),
-            semanticsLabel: checkInSummarySemantics(
-              ranking: _todayRanking!,
-              flareSeverity: _flareToday == null
-                  ? null
-                  : flareSeverityOf(_flareToday!),
-              flareKind: _flareToday == null
-                  ? null
-                  : flareTypesOf(_flareToday!).firstOrNull,
-              flareOrigin: _summaryFlareOrigin,
-              goodOptions:
-                  _goodToday == null ? const [] : goodOptionsOf(_goodToday!),
-            ),
-            announcement: _checkInAnnouncement,
-            // Round 5: no onTap — the summary card is display-only
-            // (founder ruling, Nov 10, 2026; see
-            // checkin_summary_card.dart).
-          );
-        }
-        if (_feelingVisible) {
-          // Display-only unscored state (Juno Nov 10, 2026, §5 —
-          // verbatim): label + supporting text saying where the
-          // one input lives. No numerals, no checkbox, no tap
-          // target — the input is the top strip on Home behind
-          // this sheet.
-          return Padding(
-            key: const ValueKey('todaySheetCheckInDisplayOnly'),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Semantics(
-              label: kSheetCheckInUnscoredSemantics,
-              child: ExcludeSemantics(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      kSheetCheckInLabel,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: NotelColors.textPrimary,
-                      ),
-                    ),
-                    SizedBox(height: 2),
-                    Text(
-                      kSheetCheckInUnscoredText,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                        color: NotelColors.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        }
-        return const SizedBox.shrink();
-      },
-    );
   }
 
   /// Round 4 (Part C) — the scored line for the Today Summary CARD

@@ -4,7 +4,9 @@ part of 'home_screen.dart';
 ///
 /// Split out of [_HomeScreenState] verbatim (Dec 19, 2026); state
 /// fields stay on the State class, and `setState` goes through
-/// [_HomeScreenState._update].
+/// [_HomeScreenState._update]. Methods used as tear-offs (listeners,
+/// callbacks) stay on the State class: extension tear-offs are not
+/// equal to each other, so removeListener would miss them.
 extension _HomeIntake on _HomeScreenState {
   /// Derives the card state from [base] overlaid with the outbox's
   /// pending local entries. The merged result becomes the new local
@@ -47,13 +49,6 @@ extension _HomeIntake on _HomeScreenState {
     _intakeTotals = totals;
     _intakeTargetsToday = targets;
     if (changed) _update(() {});
-  }
-
-  /// The outbox changed (disk load landed, an entry was staged, a
-  /// push settled): re-derive from the local merged view.
-  void _onIntakeOutboxChanged() {
-    if (!mounted || _intakeCategoryId == null) return;
-    _deriveIntakeState(_intakeEntries);
   }
 
   /// Resolves the Hydration category + today's intake state from
