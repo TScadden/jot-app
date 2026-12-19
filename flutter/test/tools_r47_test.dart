@@ -101,8 +101,10 @@ class _FlakyRefreshBackend extends TabsBackend {
           sessionStore: FakeSessionStore()..token = 'tok',
         );
 
+  // The screen's full load and refresh both read the nullable
+  // fetch (Dec 19, 2026: fetchHabits() hid failures as []).
   @override
-  Future<List<HabitDto>> fetchHabits() async {
+  Future<List<HabitDto>?> fetchHabitsOrNull() async {
     fetches++;
     if (fetches > 1) throw StateError('refetch failed');
     return const [
