@@ -1,0 +1,36 @@
+name: Render synthetic listing previews
+on:
+  push:
+    branches: [rusty/listing-demo-captures-v2]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - name: Render Home and Tools test fixtures
+        working-directory: flutter
+        run: |
+          set -euo pipefail
+          FLBIN="$(dirname "$(readlink -f "$(command -v flutter)")")"
+          export MATERIAL_ICONS_OTF="$FLBIN/cache/artifacts/material_fonts/MaterialIcons-Regular.otf"
+          export HOME_REDESIGN_CAPTURE_OUT="$RUNNER_TEMP/home"
+          export TOOLS_CAPTURE_OUT="$RUNNER_TEMP/tools"
+          flutter pub get
+          flutter test test/listing_home_demo_capture_test.dart test/listing_tools_demo_capture_test.dart --concurrency=2
+          mkdir -p "$GITHUB_WORKSPACE/listing-previews"
+          cp "$RUNNER_TEMP/home/home_demo.png" "$GITHUB_WORKSPACE/listing-previews/"
+          cp "$RUNNER_TEMP/tools/tools_bento_dark.png" "$GITHUB_WORKSPACE/listing-previews/"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tabs-demo-listing-captures
+          path: listing-previews/*.png
+          if-no-files-found: error
