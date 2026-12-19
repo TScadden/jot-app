@@ -94,12 +94,21 @@ const List<SnapshotMetric> kDefaultHomeRingMetrics = [
   SnapshotMetric.restingHeartRate,
 ];
 
+/// The metrics a ring can show: every snapshot metric except Blood
+/// Pressure (founder, Dec 18 2026: a two-number reading doesn't fit
+/// a ring; it stays in the Weekly Snapshot).
+final List<SnapshotMetric> kHomeRingChoices = [
+  for (final m in SnapshotMetric.values)
+    if (m != SnapshotMetric.bloodPressure) m,
+];
+
 /// Parses stored metric keys back into exactly three metrics, falling
-/// back to the default for any missing or unknown slot.
+/// back to the default for any missing, unknown or no-longer-offered
+/// slot (a ring saved as Blood Pressure returns to its default).
 List<SnapshotMetric> parseHomeRingMetrics(List<String>? keys) {
   return List<SnapshotMetric>.generate(3, (i) {
     final key = (keys != null && i < keys.length) ? keys[i] : null;
-    for (final m in SnapshotMetric.values) {
+    for (final m in kHomeRingChoices) {
       if (m.stableKey == key) return m;
     }
     return kDefaultHomeRingMetrics[i];
@@ -325,7 +334,7 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
                   ),
                 ),
               ),
-              for (final m in SnapshotMetric.values)
+              for (final m in kHomeRingChoices)
                 ListTile(
                   key: ValueKey('home_ring_option_${m.stableKey}'),
                   leading: Icon(Icons.circle, size: 12, color: homeRingColor(m)),

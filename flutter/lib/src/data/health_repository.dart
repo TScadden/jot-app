@@ -7,7 +7,10 @@ import 'package:tabs_lab/src/data/hc_coverage.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
+import 'package:tabs_lab/src/data/heart_data.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
+import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
+import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
@@ -86,12 +89,18 @@ class HealthRepository {
     HealthHistorySync? historySync,
     HealthHistoryQueries? historyQueries,
     HcCoverageStore? coverage,
+    HeartDayDetailStore? heartDetailStore,
+    HeartDaySeriesStore? heartSeriesStore,
+    String? Function()? spikeOwner,
   }) : this._internal(
           hc ?? HealthConnectService(),
           backend ?? TabsBackend(),
           historySync ?? HealthHistorySync.instance,
           historyQueries,
           coverage ?? HcCoverageStore.instance,
+          heartDetailStore ?? HeartDayDetailStore.instance,
+          heartSeriesStore ?? HeartDaySeriesStore.instance,
+          spikeOwner ?? (() => HealthHistoryStore.instance.ownerEmail),
         );
 
   HealthRepository._internal(
@@ -100,7 +109,66 @@ class HealthRepository {
     this.historySync,
     HealthHistoryQueries? queries,
     this.coverage,
+    this._heartDetailStore,
+    this._heartSeriesStore,
+    this._spikeOwner,
   ) : historyQueries = queries ?? HealthHistoryQueries(hc: hc);
+
+  /// The Heart screen's own stores, read so a spike count shown on
+  /// Home (rings, Weekly Snapshot) is the count Heart shows.
+  final HeartDayDetailStore _heartDetailStore;
+  final HeartDaySeriesStore _heartSeriesStore;
+
+  /// The session account the spike overlay may read for (the
+  /// history store's owner). Null means no overlay.
+  final String? Function() _spikeOwner;
+
+  /// Heart's spike count per date, for the dates Heart has examined
+  /// on this phone, using the same precedence as the watch payload
+  /// (wear_companion_sync): a detail bundle's card, else the count
+  /// derived from the persisted day series with Heart's own rule
+  /// ([HeartDayData.fromSamples]). Both stores are read only while
+  /// bound to the session account. Any failure yields no entry, so
+  /// the capture walk's stored count stands.
+  Future<Map<String, int>> _heartSpikeCounts(List<String> dateStrs) async {
+    final out = <String, int>{};
+    final owner = _spikeOwner()?.trim().toLowerCase();
+    if (owner == null || owner.isEmpty) return out;
+    try {
+      await _heartDetailStore
+          .warmFromDisk(currentEmail: owner)
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {}
+    try {
+      await _heartSeriesStore
+          .warmFromDisk(currentEmail: owner)
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {}
+    for (final d in dateStrs) {
+      try {
+        final detail = await _heartDetailStore
+            .readDay(d, forOwner: owner)
+            .timeout(const Duration(seconds: 2));
+        if (detail != null && detail.isDetail) {
+          out[d] = detail.spikesCard.spikeCount;
+          continue;
+        }
+        if (_heartSeriesStore.ownerEmail != owner ||
+            !_heartSeriesStore.hasDay(d)) {
+          continue;
+        }
+        final series = await _heartSeriesStore
+            .readDay(d)
+            .timeout(const Duration(seconds: 2));
+        if (series != null && series.samples.isNotEmpty) {
+          out[d] = HeartDayData.fromSamples(series.samples)
+              .spikesCard
+              .spikeCount;
+        }
+      } catch (_) {}
+    }
+    return out;
+  }
 
   /// Fire-and-forget history capture after a successful connected
   /// load. Behind the sync's 6h throttle, unawaited, and never
@@ -429,7 +497,14 @@ class HealthRepository {
           // with no spikes.
           final union =
               await _snapshotUnion(HistoryMetric.spikes, dateStrs);
-          return buildSpikesMetric(dateStrs, labels, union.spikes);
+          // Founder, Dec 18 2026: Home's spikes must be the spikes
+          // the Heart screen shows. Heart's examined count wins over
+          // the capture walk's for every day Heart has one.
+          final spikes = <String, int>{
+            ...union.spikes,
+            ...await _heartSpikeCounts(dateStrs),
+          };
+          return buildSpikesMetric(dateStrs, labels, spikes);
         case SnapshotMetric.calories:
           final union =
               await _snapshotUnion(HistoryMetric.calories, dateStrs);

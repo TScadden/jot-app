@@ -369,4 +369,38 @@ void main() {
       expect(find.text('Loading your week...'), findsNothing);
     });
   });
+
+  testWidgets('Logs shows loading, never a week of zeros, until its load '
+      'lands (founder, Dec 18 2026)', (tester) async {
+    final logs = Completer<WeeklySnapshotMetricData>();
+    await tester.pumpWidget(wrap((m) => m == SnapshotMetric.logs
+        ? logs.future
+        : Future.value(dataWithValues(m))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(SnapshotMetric.sleepHours.displayName));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(SnapshotMetric.logs.displayName).last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('Loading your week...'), findsOneWidget);
+    expect(find.textContaining('0 logs'), findsNothing);
+
+    final now = DateTime.now();
+    logs.complete(WeeklySnapshotMetricData(
+      metric: SnapshotMetric.logs,
+      points: List.generate(7, (i) {
+        final d = now.subtract(Duration(days: 6 - i));
+        return DailySnapshotPoint(
+          dateStr: d.toIso8601String().substring(0, 10),
+          dayLabel: 'D$i',
+          value: i == 6 ? 1 : 0,
+        );
+      }),
+      averageOrTotalText: '7-Day Total: 1 logs',
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Loading your week...'), findsNothing);
+    expect(find.text('Weekly Total: 1 logs'), findsOneWidget);
+  });
 }
