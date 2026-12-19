@@ -125,6 +125,7 @@ class TodaySummaryCard extends StatefulWidget {
   /// instance so the card, the collapsed header, and the
   /// notification tap handler share ONE state.
   final MigraineController? migraineController;
+  final bool showIdleMigraineControl;
 
   /// Home redesign — optional builder for the check-in section hosted
   /// inside this card's summary SHEET. Home passes a builder returning
@@ -209,6 +210,7 @@ class TodaySummaryCard extends StatefulWidget {
     this.account,
     this.notificationService,
     this.migraineController,
+    this.showIdleMigraineControl = true,
     this.checkInBuilder,
     this.headerTrailing,
     this.margin = const EdgeInsets.symmetric(horizontal: 16.0, vertical: 6.0),
@@ -765,15 +767,19 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                     const SizedBox(height: 4),
                     _DailySummaryDoneStrip(done: done),
                   ],
-                  const SizedBox(height: 22),
-                  Container(
-                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                    decoration: _dailySummaryCardDecoration(),
-                    child: MigraineBlock(
-                      controller: _migraine,
-                      onOpenLoggedEntry: _openLoggedEntry,
+                  if (widget.showIdleMigraineControl || _migraine.isActive ||
+                      _migraine.lastLoggedAttack != null) ...[
+                    const SizedBox(height: 22),
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                      decoration: _dailySummaryCardDecoration(),
+                      child: MigraineBlock(
+                        controller: _migraine,
+                        onOpenLoggedEntry: _openLoggedEntry,
+                        showIdleStart: widget.showIdleMigraineControl,
+                      ),
                     ),
-                  ),
+                  ],
                   const SizedBox(height: 22),
                   Padding(
                     padding: const EdgeInsets.only(left: 4),

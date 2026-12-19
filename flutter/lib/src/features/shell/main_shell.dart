@@ -477,6 +477,7 @@ class _MainShellState extends State<MainShell>
       DockTab.tools => ToolsScreen(
           key: const ValueKey('tools_screen'),
           billingService: widget.billingService,
+          migraineController: widget.migraineController,
           revenueCatService: widget.revenueCatService),
       DockTab.quickLog => QuickLogScreen(
           key: const ValueKey('quicklog_screen'),

@@ -1,0 +1,21 @@
+name: Verify Migraine in More Tools
+on:
+  push:
+    branches: [rusty/migraine-more-tools]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test --reporter expanded test/migraine_timer_test.dart test/tools_screen_test.dart test/migraine_log_trio_test.dart test/daily_summary_full_screen_test.dart

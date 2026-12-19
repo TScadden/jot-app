@@ -20,6 +20,8 @@ import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/features/home/migraine_block.dart';
 import 'package:tabs_lab/src/features/home/today_summary_card.dart';
 
+import 'package:tabs_lab/src/features/tools/tools_screen.dart';
+
 import 'test_helpers.dart';
 
 /// Migraine attack timer — production port (Juno ruling 2026-10-26).
@@ -125,6 +127,48 @@ MigraineAttack attackFixture({
     );
 
 void main() {
+  testWidgets('More Tools opens the existing migraine timer and keeps it active',
+      (tester) async {
+    final h = Harness();
+    await h.controller.initialize();
+    final store = ToolOrderStore()..debugSetIO(
+        read: (_) async => null, write: (_, _) async {});
+    await tester.pumpWidget(MaterialApp(home: ToolsScreen(
+        orderStore: store, liveLoader: () async => {}, migraineController: h.controller)));
+    await tester.pumpAndSettle();
+    final more = find.byKey(const ValueKey('tools_more_grid'));
+    final tile = find.byKey(const ValueKey('tools_migraine_attack'));
+    final scroll = find.descendant(
+        of: find.byKey(const ValueKey('tools_scroll')), matching: find.byType(Scrollable)).first;
+    await tester.scrollUntilVisible(tile, 260, scrollable: scroll);
+    expect(find.descendant(of: more, matching: tile), findsOneWidget);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Start attack'));
+    await tester.pumpAndSettle();
+    expect(h.controller.isActive, isTrue);
+    expect(find.text('End attack'), findsOneWidget);
+    Navigator.of(tester.element(find.byType(MigraineBlock))).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(find.text('End attack'), findsOneWidget);
+    expect(h.controller.isActive, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    h.controller.dispose();
+  });
+
+  testWidgets('a hosted summary block can hide the idle starter', (tester) async {
+    final h = Harness();
+    await h.controller.initialize();
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+        body: MigraineBlock(controller: h.controller, showIdleStart: false))));
+    expect(find.text('Start attack'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    h.controller.dispose();
+  });
+
   // Oct 26, 2026 perf package: the sync-pull cache is STATIC and
   // session-keyed, and the gateway cases below reuse the token 'tok'
   // — reset between cases so each starts from a clean shared cache.

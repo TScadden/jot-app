@@ -5,6 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
+import 'package:tabs_lab/src/data/migraine_controller.dart';
+import 'package:tabs_lab/src/features/home/migraine_block.dart';
+import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
 import 'package:tabs_lab/src/data/water_strings.dart';
 import 'package:tabs_lab/src/features/tools/blood_pressure_tool_screen.dart';
@@ -253,7 +256,13 @@ class ToolOrderStore {
 // ordinary log entries filed under Symptoms). See
 // team/memory/decisions/2026-11-09-lean-test-guided-flow-pulled.md.
 
+const _migraineAttackTile = ToolTile(
+  'migraine_attack', 'Migraine Attack', Icons.bolt_outlined,
+  'Track an attack and its duration',
+);
+
 class ToolsScreen extends StatefulWidget {
+  final MigraineController? migraineController;
   /// Injectable for tests.
   final ToolOrderStore? orderStore;
 
@@ -273,6 +282,7 @@ class ToolsScreen extends StatefulWidget {
   const ToolsScreen({
     super.key,
     this.orderStore,
+    this.migraineController,
     this.billingService,
     this.revenueCatService,
     this.liveLoader,
@@ -411,7 +421,10 @@ class _ToolsScreenState extends State<ToolsScreen>
   /// Unknown ids fall back to the placeholder (should never happen).
   void _onTileTap(ToolTile tile) {
     if (_editMode) return;
+    final migraine = widget.migraineController;
+    if (tile.id == _migraineAttackTile.id && migraine == null) return;
     final Widget screen = switch (tile.id) {
+      'migraine_attack' => _MigraineAttackToolPage(controller: migraine!),
       'habits' => const HabitsScreen(),
       'reminders' => const RemindersScreen(),
       'lists' => const ListsScreen(),
@@ -469,7 +482,7 @@ class _ToolsScreenState extends State<ToolsScreen>
   List<ToolTile> get _searchResults {
     final q = _query.trim().toLowerCase();
     return [
-      for (final t in _tiles)
+      for (final t in [..._tiles, if (widget.migraineController != null) _migraineAttackTile])
         if (t.title.toLowerCase().contains(q) ||
             t.description.toLowerCase().contains(q))
           t,
@@ -693,7 +706,7 @@ class _ToolsScreenState extends State<ToolsScreen>
           feat(4, _CardSize.regular, rowH),
         ],
       ),
-      if (more.isNotEmpty) ...[
+      if (more.isNotEmpty || widget.migraineController != null) ...[
         Padding(
           padding: const EdgeInsets.fromLTRB(4, 22, 4, 10),
           child: Text(
@@ -728,6 +741,15 @@ class _ToolsScreenState extends State<ToolsScreen>
                   highlighted: highlighted,
                   onTap: () => _onTileTap(tile),
                 ),
+              ),
+            if (widget.migraineController != null)
+              _MoreTile(
+                key: const ValueKey('tools_migraine_attack'),
+                tile: _migraineAttackTile,
+                editMode: _editMode,
+                dragging: false,
+                highlighted: false,
+                onTap: () => _onTileTap(_migraineAttackTile),
               ),
           ],
         ),
@@ -776,6 +798,64 @@ class _ToolsScreenState extends State<ToolsScreen>
       ),
     );
   }
+}
+
+class _MigraineAttackToolPage extends StatefulWidget {
+  const _MigraineAttackToolPage({required this.controller});
+  final MigraineController controller;
+
+  @override
+  State<_MigraineAttackToolPage> createState() => _MigraineAttackToolPageState();
+}
+
+class _MigraineAttackToolPageState extends State<_MigraineAttackToolPage> {
+  Timer? _elapsed;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_syncTick);
+    _syncTick();
+  }
+
+  void _syncTick() {
+    if (widget.controller.isActive) {
+      _elapsed ??= Timer.periodic(const Duration(seconds: 30), (_) {
+        if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? false)) return;
+        setState(() {});
+        unawaited(widget.controller.refreshNotification());
+      });
+    } else {
+      _elapsed?.cancel();
+      _elapsed = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_syncTick);
+    _elapsed?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Migraine Attack')),
+    body: SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [MigraineBlock(
+          controller: widget.controller,
+          onOpenLoggedEntry: (id) => Navigator.of(context).push<void>(
+            SlidePageRoute<void>(
+              reducedMotion: animationsDisabled(context),
+              builder: (_) => HistoryScreen(focusEntryId: id),
+            ),
+          ),
+        )],
+      ),
+    ),
+  );
 }
 
 enum _CardSize { tall, regular }
@@ -1293,6 +1373,7 @@ class _MoreTile extends StatelessWidget {
   final VoidCallback onTap;
 
   const _MoreTile({
+    super.key,
     required this.tile,
     required this.editMode,
     required this.dragging,
