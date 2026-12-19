@@ -54,6 +54,7 @@
 /// `spikeHighMs` is omitted on days without qualifying readings.
 library;
 
+import 'device_diagnostics_upload.dart';
 import 'dart:async';
 import 'dart:developer' as developer;
 
@@ -128,6 +129,7 @@ class DailyBiometricsSync {
       rows: rows.length,
       atMs: DateTime.now().millisecondsSinceEpoch,
     );
+    unawaited(DeviceDiagnosticsUpload.instance.send('biometrics-${outcome.code}'));
     return outcome.ok;
   }
 

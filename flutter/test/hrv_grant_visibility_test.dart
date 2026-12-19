@@ -315,7 +315,10 @@ void main() {
       // MCP HR-spike fix (Nov 23, 2026): the spike summary leg
       // records its own `spikeSummary` entry on every capture, so
       // the key set is the HRV entry plus that one.
-      expect(diag.keys, unorderedEquals(['hrv', 'spikeSummary']));
+      // Device diagnostics (Dec 19, 2026): every capture run also
+      // records its own `captureRun` entry.
+      expect(diag.keys,
+          unorderedEquals(['hrv', 'spikeSummary', captureRunDiagnosticsKey]));
       expect(diag['hrv']!.errorCode, 'HRV_SAMPLES_READ_FAILED');
       expect(diag['hrv']!.partialCode, isNull);
       expect(diag['hrv']!.sampleCount, 0);
@@ -342,6 +345,9 @@ void main() {
           'days': 0,
           'atMs': now.millisecondsSinceEpoch,
         },
+        // Device diagnostics (Dec 19, 2026): the run's own record,
+        // stamped by the wall clock.
+        captureRunDiagnosticsKey: containsPair('code', 'completed'),
       });
       final cold = diagStore(disk);
       await cold.warmFromDisk();
@@ -401,7 +407,7 @@ void main() {
       // Plus the summary leg's own `spikeSummary` entry (Nov 23,
       // 2026 fix — see the sibling assertion above).
       expect(store.lastCaptureDiagnostics.keys,
-          unorderedEquals(['hrv', 'spikeSummary']));
+          unorderedEquals(['hrv', 'spikeSummary', captureRunDiagnosticsKey]));
       final diag = store.lastCaptureDiagnostics['hrv']!;
       expect(diag.errorCode, isNull);
       expect(diag.sampleCount, 1);

@@ -78,6 +78,7 @@
 // is not a schedule guarantee and no run is promised every
 // 30 minutes. No exact alarms, no wake locks.
 
+import 'package:tabs_lab/src/data/device_diagnostics_upload.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:workmanager/workmanager.dart';
@@ -288,6 +289,7 @@ class DailyScoreBackgroundScheduler {
 @pragma('vm:entry-point')
 void dailyScoreBackgroundDispatcher() {
   Workmanager().executeTask((task, inputData) async {
+    DeviceDiagnosticsUpload.instance.enabled = true;
     if (task == DailyScoreBackgroundScheduler.taskName) {
       // Boundary migration (Vera condition 1): this background
       // isolate starts with a FRESH TabsDayBoundary singleton —

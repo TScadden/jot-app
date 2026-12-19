@@ -470,6 +470,12 @@ const String watchRefreshPostNotRun = 'not-run';
 /// slot. Codes and counts only, like every other entry.
 const String biometricsPostDiagnosticsKey = 'biometricsPost';
 
+/// Device diagnostics (Dec 19, 2026): the last capture run — its outcome
+/// (`completed`, `stopped`, `error:<Type>`) in the code slot, the last
+/// step it reached in the partial-code slot, its door in the capture
+/// slot, its start in captureAtMs and its length in elapsedMs.
+const String captureRunDiagnosticsKey = 'captureRun';
+
 /// The completed pass, its intended local day, and the POST for that pass.
 typedef HealthCaptureCompletion = ({
   int completedAtMs,
@@ -2417,6 +2423,35 @@ class HealthHistoryStore {
     }
   }
 
+  /// Device diagnostics (Dec 19, 2026): records the last capture run
+  /// under [captureRunDiagnosticsKey]. Same adopt-then-keep-later rule
+  /// as [recordBiometricsPostOutcome]. Never throws.
+  Future<void> recordCaptureRun({
+    required String outcome,
+    required String stage,
+    required String door,
+    required int startedAtMs,
+    required int atMs,
+  }) async {
+    try {
+      await _ensureWarmed();
+      await _adoptWatchRefreshDiskState();
+      final held = _captureDiagnostics[captureRunDiagnosticsKey];
+      if (held != null && held.atMs > atMs) return;
+      _captureDiagnostics[captureRunDiagnosticsKey] = CaptureDiagnostic(
+        errorCode: outcome,
+        partialCode: stage,
+        captureCode: door,
+        captureAtMs: startedAtMs,
+        elapsedMs: atMs - startedAtMs,
+        atMs: atMs,
+      );
+      await persist();
+    } catch (_) {
+      // A diagnostics write must never fail the capture it records.
+    }
+  }
+
   /// Persists the receipt for the exact capture whose tail issued the POST.
   Future<void> recordCapturePost({
     required HealthHistoryStoreStamp stamp,
@@ -2469,6 +2504,7 @@ class HealthHistoryStore {
         watchRefreshDiagnosticsKey,
         watchRefreshPostDiagnosticsKey,
         biometricsPostDiagnosticsKey,
+        captureRunDiagnosticsKey,
       ]) {
         final entry = CaptureDiagnostic.fromJson(diag[key]);
         if (entry == null) continue;

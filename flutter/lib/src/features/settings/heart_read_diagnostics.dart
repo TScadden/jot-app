@@ -105,6 +105,22 @@ class _HeartReadDiagnosticsCardState
 
   DateTime get _now => widget.clock?.call() ?? DateTime.now();
 
+  List<Widget> _captureRunLines(CaptureDiagnostic? entry, TextStyle style) {
+    if (entry == null) {
+      return [Text('Last capture: no record yet', style: style)];
+    }
+    return [
+      Text('Last capture at: ${_time(entry.atMs)}', style: style),
+      const SizedBox(height: 4),
+      Text(
+        'Last capture: ${entry.errorCode ?? 'unknown'} '
+        'at ${entry.partialCode ?? 'unknown'} '
+        '(${entry.captureCode ?? '?'}, ${((entry.elapsedMs ?? 0) / 1000).round()}s)',
+        style: style,
+      ),
+    ];
+  }
+
   List<Widget> _serverSendLines(CaptureDiagnostic? entry, TextStyle style) {
     if (entry == null) {
       return [Text('Server send: no record yet', style: style)];
@@ -392,6 +408,11 @@ class _HeartReadDiagnosticsCardState
         // the last biometrics send (and the server's reason when it
         // refused one) and the last watch-asked refresh are what
         // explain a frozen "Data as of" line.
+        ..._captureRunLines(
+          history.lastCaptureDiagnostics[captureRunDiagnosticsKey],
+          style,
+        ),
+        const SizedBox(height: 8),
         ..._serverSendLines(
           history.lastCaptureDiagnostics[biometricsPostDiagnosticsKey],
           style,
