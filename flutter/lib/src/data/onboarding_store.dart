@@ -151,6 +151,18 @@ class OnboardingStore {
     }
   }
 
+  /// Keep signed-out setup for the same account through verification escape.
+  /// Login still owner-claims before any of these fields can be shown.
+  Future<bool> hasOwnedStepMarkerAtOrAfter(int stepIndex) async {
+    try {
+      final owner = _normalizeEmail(await _read(ownerEmailKey));
+      final marker = await getStepMarker();
+      return owner != null && marker != null && marker >= stepIndex;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> setStepMarker(int stepIndex) =>
       _write(stepMarkerKey, '$stepIndex');
 

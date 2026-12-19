@@ -1169,7 +1169,12 @@ class _AppFlowState extends State<AppFlow>
             // any onboarding screen can render, so a later Get
             // started can never mint the flag over it or carry
             // it into a new account. The app stays at Welcome.
-            await _onboardingStore.clearPreAccountState();
+            // Signed-out resumable steps were stamped for an account.
+            // Keep them private until the next login's owner check.
+            final keepOwnedStep = widget.universalOnboarding &&
+                await _onboardingStore.hasOwnedStepMarkerAtOrAfter(
+                  OnboardingStep.trackingProfile.index);
+            if (!keepOwnedStep) await _onboardingStore.clearPreAccountState();
           }
         } catch (_) {}
         return;

@@ -297,6 +297,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
         widget.onboardingSyncOutbox ?? OnboardingSyncOutbox.instance;
     try {
       final context = await _store.getUserContext();
+      if (!mounted) return;
       final staged = await outbox.stageProfile(backend, {
         if (context.trim().isNotEmpty) 'userContext': context,
         'onboardingComplete': true,

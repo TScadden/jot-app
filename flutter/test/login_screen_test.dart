@@ -399,6 +399,13 @@ void main() {
     await tester.tap(checkbox);
     await tester.pumpAndSettle();
     await tester.ensureVisible(continueButton);
+    expect(tester.widget<FilledButton>(continueButton).onPressed, isNull);
+    final dataConsent =
+        find.byKey(const ValueKey('registration_manual_data_consent'));
+    await tester.ensureVisible(dataConsent);
+    await tester.tap(dataConsent);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(continueButton);
     await tester.tap(continueButton);
     await tester.pump(const Duration(milliseconds: 500));
     expect(api.registerCalls, 1);

@@ -22,7 +22,7 @@ jobs:
         run: |
           flutter pub get
           flutter analyze
-          flutter test --dart-define=TABS_UNIVERSAL_ONBOARDING=true test/login_screen_test.dart test/tracker_setup_button_test.dart test/recent_tracker_evidence_test.dart
+          flutter test --dart-define=TABS_UNIVERSAL_ONBOARDING=true test/login_screen_test.dart test/universal_onboarding_flow_test.dart test/tracker_setup_button_test.dart test/recent_tracker_evidence_test.dart
           flutter test
           flutter build apk --debug --flavor lab --dart-define=TABS_UNIVERSAL_ONBOARDING=true
   ios:

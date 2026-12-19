@@ -1325,6 +1325,7 @@ class _RegistrationTermsScreen extends StatefulWidget {
 
 class _RegistrationTermsScreenState extends State<_RegistrationTermsScreen> {
   bool _accepted = false;
+  bool _dataConsent = false;
 
   @override
   Widget build(BuildContext context) {
@@ -1351,9 +1352,10 @@ class _RegistrationTermsScreenState extends State<_RegistrationTermsScreen> {
               onTap: widget.openPrivacy,
             ),
             const ListTile(
-              title: Text('Health data is optional'),
-              subtitle: Text('You decide whether to connect health data. '
-                  'Bandit asks separately before using AI.'),
+              title: Text('Health data and AI controls'),
+              subtitle: Text('Tabs only receives wearable data if you connect '
+                  'a source and grant access. Bandit asks separately before '
+                  'using AI.'),
             ),
             const SizedBox(height: 24),
             CheckboxListTile(
@@ -1363,10 +1365,22 @@ class _RegistrationTermsScreenState extends State<_RegistrationTermsScreen> {
               title: const Text('I accept the Terms and Privacy Policy.'),
               controlAffinity: ListTileControlAffinity.leading,
             ),
+            CheckboxListTile(
+              key: const ValueKey('registration_manual_data_consent'),
+              value: _dataConsent,
+              onChanged: (value) => setState(() => _dataConsent = value ?? false),
+              title: const Text(
+                'I agree that Tabs may store and process the health details '
+                'I choose to enter for tracking and sync.',
+              ),
+              controlAffinity: ListTileControlAffinity.leading,
+            ),
             const SizedBox(height: 24),
             FilledButton(
               key: const ValueKey('registration_terms_continue'),
-              onPressed: _accepted ? () => Navigator.pop(context, true) : null,
+              onPressed: _accepted && _dataConsent
+                  ? () => Navigator.pop(context, true)
+                  : null,
               child: const Text('Agree and continue'),
             ),
             TextButton(
