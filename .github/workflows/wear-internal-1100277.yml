@@ -2,7 +2,7 @@ name: Wear OS Internal 1100277
 
 on:
   push:
-    branches: [rusty/wear-internal-1100277-retry]
+    branches: [rusty/wear-internal-1100277-final]
 
 permissions:
   contents: read
@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   wear:
-    if: github.ref == 'refs/heads/rusty/wear-internal-1100277-retry'
+    if: github.ref == 'refs/heads/rusty/wear-internal-1100277-final'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:

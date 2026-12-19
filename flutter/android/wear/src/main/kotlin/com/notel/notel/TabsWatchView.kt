@@ -26,7 +26,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -118,7 +117,7 @@ internal fun TabsWatchView(
     animated: Boolean = false,
 ) {
     val format = if (DateFormat.is24HourFormat(LocalContext.current)) Clock24Hour else Clock12Hour
-    BoxWithConstraints(
+    Box(
         modifier = Modifier.fillMaxSize().background(TabsNight).pointerInput(onDictate) {
             detectTapGestures(onDoubleTap = { onDictate() })
         },

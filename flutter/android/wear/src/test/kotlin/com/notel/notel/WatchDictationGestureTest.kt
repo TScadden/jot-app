@@ -6,7 +6,6 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import java.time.ZonedDateTime
 import org.junit.Assert.assertEquals
@@ -21,7 +20,7 @@ import org.robolectric.annotation.Config
 class WatchDictationGestureTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun singleTapDoesNothingAndDoubleTapStartsDictationOnce() {
+    @Test fun singleTapOnScoreSurfaceDoesNothingAndDoubleTapStartsDictationOnce() {
         var launches = 0
         compose.setContent {
             TabsWatchView(
@@ -33,10 +32,10 @@ class WatchDictationGestureTest {
             )
         }
 
-        compose.onRoot().performTouchInput { click() }
+        compose.onNodeWithText("TODAY").performTouchInput { click() }
         compose.mainClock.advanceTimeBy(500)
         compose.runOnIdle { assertEquals(0, launches) }
-        compose.onRoot().performTouchInput { doubleClick() }
+        compose.onNodeWithText("TODAY").performTouchInput { doubleClick() }
         compose.runOnIdle { assertEquals(1, launches) }
     }
 
