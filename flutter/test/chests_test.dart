@@ -152,7 +152,6 @@ void main() {
         isNull,
       );
     });
-
   });
 
   group('ChestService state', () {
@@ -212,15 +211,17 @@ void main() {
       expect(await fake.service.syncAfterSettlement(), isEmpty);
     });
 
-    test('settlement sync failure reports no drops, inventory stands',
-        () async {
-      final fake = FakeChests()
-        ..inventoryResult = [chest('a', ChestTier.daily)];
-      await fake.service.syncInventory();
-      fake.inventoryResult = null;
-      expect(await fake.service.syncAfterSettlement(), isEmpty);
-      expect(fake.service.totalCount, 1);
-    });
+    test(
+      'settlement sync failure reports no drops, inventory stands',
+      () async {
+        final fake = FakeChests()
+          ..inventoryResult = [chest('a', ChestTier.daily)];
+        await fake.service.syncInventory();
+        fake.inventoryResult = null;
+        expect(await fake.service.syncAfterSettlement(), isEmpty);
+        expect(fake.service.totalCount, 1);
+      },
+    );
 
     test('open removes the chest and returns the script', () async {
       final fake = FakeChests()
@@ -390,8 +391,7 @@ void main() {
       expect(c.tapsUsed, 0);
     });
 
-    test('engagement fires exactly one call and spends chance #1',
-        () async {
+    test('engagement fires exactly one call and spends chance #1', () async {
       var calls = 0;
       String? openedId;
       final c = ChestOpenController(
@@ -408,8 +408,11 @@ void main() {
       expect(openedId, 'x');
       expect(c.phase, ChestOpenPhase.chances);
       expect(c.tapsUsed, 1, reason: 'the engagement tap spends chance #1');
-      expect(c.displayTier, ChestTier.streak,
-          reason: 'scripted upgrade on tap 1 applies at engagement');
+      expect(
+        c.displayTier,
+        ChestTier.streak,
+        reason: 'scripted upgrade on tap 1 applies at engagement',
+      );
       // A second engage is not a thing: phase has moved on.
       expect(await c.engage(), isFalse);
       expect(calls, 1);
@@ -420,8 +423,7 @@ void main() {
       expect(c.displayTier, c.result!.finalTier);
     });
 
-    test('engagement failure -> loadFailed, no spend; retry engages',
-        () async {
+    test('engagement failure -> loadFailed, no spend; retry engages', () async {
       var attempts = 0;
       final c = ChestOpenController(
         chest: chest('x', ChestTier.daily),
@@ -462,10 +464,11 @@ void main() {
       expect(ChestCopy.openError, "Couldn't open that chest.");
       expect(ChestCopy.openRetry, 'Try again');
       expect(ChestCopy.openLater, 'Later');
-      expect(ChestCopy.tapTap, 'Tap! Tap!');
-      expect(ChestCopy.oneChanceLeft, '1 chance left!');
-      expect(ChestCopy.tapToOpen, 'Tap to open!');
-      expect(ChestCopy.plusGems(25), '+25 gems');
+      expect(ChestCopy.tapTap, 'Tap to spin');
+      expect(ChestCopy.oneChanceLeft, '1 spin left');
+      expect(ChestCopy.tapToOpen, 'Tap to open');
+      expect(ChestCopy.plusGems(25), '+25');
+      expect(ChestCopy.gemsLabel, 'gems');
       expect(
         ChestCopy.rewardCaption,
         'You earned a reward for finishing your day!',
@@ -581,7 +584,7 @@ void main() {
         (tester.widget<Text>(find.byKey(const Key('chestTierLabel')))).data,
         'DAILY',
       );
-      expect(find.text('Tap! Tap!'), findsOneWidget);
+      expect(find.text('Tap to spin'), findsOneWidget);
 
       // Tap 1 upgrades (scripted): label becomes STREAK at orbit start.
       await tester.tap(find.byKey(const Key('chestOpenStage')));
@@ -591,7 +594,7 @@ void main() {
         'STREAK',
       );
       expect(
-        find.text('Tap! Tap!'),
+        find.text('Tap to spin'),
         findsOneWidget,
         reason: '2 chances remain',
       );
@@ -600,7 +603,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       await tester.tap(find.byKey(const Key('chestOpenStage')));
       await tester.pump();
-      expect(find.text('1 chance left!'), findsOneWidget);
+      expect(find.text('1 spin left'), findsOneWidget);
 
       // Tap 3 spends the last chance; after orbit + fade + beat,
       // "Tap to open!" shows. (Stepped pumps: a ticker that starts
@@ -610,20 +613,68 @@ void main() {
       for (var i = 0; i < 5; i++) {
         await tester.pump(const Duration(milliseconds: 400));
       }
-      expect(find.text('Tap to open!'), findsOneWidget);
+      expect(find.text('Tap to open'), findsOneWidget);
 
       // Open tap -> sequence -> reward card.
       await tester.tap(find.byKey(const Key('chestOpenStage')));
       for (var i = 0; i < 12; i++) {
         await tester.pump(const Duration(milliseconds: 500));
       }
-      expect(find.text('+25 gems'), findsOneWidget);
+      expect(find.text('+25'), findsOneWidget);
       expect(
         find.text('You earned a reward for finishing your day!'),
         findsOneWidget,
       );
       expect(find.text('CONTINUE'), findsOneWidget);
       expect(find.text('445'), findsOneWidget);
+    });
+
+    testWidgets('reel: the chest follows the reel (Worth changes on '
+        'landing), quick taps are never swallowed, and no stale prompt '
+        'shows after the last spin', (tester) async {
+      final fake = FakeChests()
+        ..inventoryResult = [chest('a', ChestTier.daily)]
+        ..openResult = script(
+          [true, false, false],
+          ChestTier.streak,
+          gems: 25,
+          balance: 445,
+        );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ChestOpenScreen(
+            chest: chest('a', ChestTier.daily),
+            service: fake.service,
+          ),
+        ),
+      );
+      await tester.pump();
+      String worth() =>
+          tester.widget<Text>(find.byKey(const Key('chestWorth'))).data!;
+      expect(worth(), 'Worth 10 gems');
+      // Tap 1 upgrades: the reel is headed for STREAK at once, but
+      // the chest and its worth change when the spin lands.
+      await tester.tap(find.byKey(const Key('chestOpenStage')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(worth(), 'Worth 10 gems', reason: 'still spinning');
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(worth(), 'Worth 25 gems');
+      // Taps 2 and 3 land mid-spin: both count.
+      await tester.tap(find.byKey(const Key('chestOpenStage')));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.byKey(const Key('chestOpenStage')));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Tap to spin'), findsNothing);
+      expect(find.text('1 spin left'), findsNothing);
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+      expect(find.text('Tap to open'), findsOneWidget);
+      expect(
+        (tester.widget<Text>(find.byKey(const Key('chestTierLabel')))).data,
+        'STREAK',
+      );
     });
 
     /// Push a deferred (auto-present) flow over a host page via
@@ -654,8 +705,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
     }
 
-    testWidgets(
-        'deferred flow: entry makes NO open call; closing unengaged '
+    testWidgets('deferred flow: entry makes NO open call; closing unengaged '
         'keeps it that way (never auto-consumed)', (tester) async {
       var calls = 0;
       await pushDeferred(
@@ -677,7 +727,7 @@ void main() {
         (tester.widget<Text>(find.byKey(const Key('chestTierLabel')))).data,
         'DAILY',
       );
-      expect(find.text('Tap! Tap!'), findsOneWidget);
+      expect(find.text('Tap to spin'), findsOneWidget);
       // Back out unengaged: still no call, flow gone.
       await tester.tap(find.byKey(const Key('chestOpenClose')));
       await tester.pump();
@@ -686,8 +736,7 @@ void main() {
       expect(calls, 0);
     });
 
-    testWidgets(
-        'deferred flow: engagement failure -> loadFailed -> retry '
+    testWidgets('deferred flow: engagement failure -> loadFailed -> retry '
         'replays the call and spends chance #1', (tester) async {
       var calls = 0;
       await pushDeferred(
@@ -714,7 +763,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       expect(calls, 2);
       expect(find.byKey(const Key('chestOpenFailed')), findsNothing);
-      expect(find.text('Tap! Tap!'), findsOneWidget);
+      expect(find.text('Tap to spin'), findsOneWidget);
     });
   });
 }
