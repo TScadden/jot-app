@@ -22,12 +22,19 @@ import androidx.wear.tiles.RequestBuilders.ResourcesRequest
 import androidx.wear.tiles.RequestBuilders.TileRequest
 import androidx.wear.tiles.TileBuilders.Tile
 import androidx.wear.tiles.TileService
-import com.google.common.util.concurrent.Futures
+import androidx.concurrent.futures.CallbackToFutureAdapter
+import com.google.common.util.concurrent.ListenableFuture
 import java.time.ZonedDateTime
+
+private fun <T> completedTileFuture(value: T): ListenableFuture<T> =
+    CallbackToFutureAdapter.getFuture { completer ->
+        completer.set(value)
+        "Tabs Today tile"
+    }
 
 /** Lightweight glance surface, with no network or sensor activity. */
 class TabsTodayTileService : TileService() {
-    override fun onTileRequest(requestParams: TileRequest) = Futures.immediateFuture(
+    override fun onTileRequest(requestParams: TileRequest) = completedTileFuture(
         Tile.Builder()
             .setResourcesVersion(RESOURCES_VERSION)
             .setTileTimeline(todayTimeline(ZonedDateTime.now()))
@@ -35,7 +42,7 @@ class TabsTodayTileService : TileService() {
     )
 
     override fun onTileResourcesRequest(requestParams: ResourcesRequest) =
-        Futures.immediateFuture(Resources.Builder().setVersion(RESOURCES_VERSION).build())
+        completedTileFuture(Resources.Builder().setVersion(RESOURCES_VERSION).build())
 
     private fun todayTimeline(now: ZonedDateTime): Timeline {
         val summary = if (EncryptedWatchTokenStore(this).read() != null) {
