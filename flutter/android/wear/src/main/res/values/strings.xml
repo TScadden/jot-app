@@ -24,4 +24,23 @@
     <string name="load_failed_title">Could not load your data.</string>
     <string name="load_failed_body">Check your connection, then try again.</string>
     <string name="try_again">Try again</string>
+    <string name="watch_today">TODAY</string>
+    <string name="watch_daily_score">Daily Score</string>
+    <string name="watch_live_bpm">%1$s bpm live</string>
+    <string name="watch_bpm_permission">Allow heart rate in Settings</string>
+    <string name="watch_no_live_bpm">No live heart rate</string>
+    <string name="watch_spikes_today">Spikes %1$s</string>
+    <string name="watch_quick_log">Quick Log</string>
+    <string name="watch_refresh">Refresh</string>
+    <string name="watch_refreshing">Refreshing…</string>
+    <string name="watch_listening">Listening…</string>
+    <string name="watch_saving">Saving on watch…</string>
+    <string name="watch_saved">Saved on watch</string>
+    <string name="watch_waiting_to_sync">Waiting to sync</string>
+    <string name="watch_delivered">Sent</string>
+    <string name="watch_no_text">No speech heard</string>
+    <string name="watch_not_saved">Note not saved</string>
+    <string name="watch_speech_unavailable">Dictation unavailable</string>
+    <string name="watch_done">Done</string>
+    <string name="watch_tile">Tabs Today</string>
 </resources>

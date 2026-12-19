@@ -314,6 +314,16 @@ class WatchSignedInTest {
         assertEquals(ScoreArcMode.SWEEP, state.scoreArcMode)
     }
 
+    @Test fun `yesterday summary is not shown as todays data`() {
+        val state = WatchViewState.fromSummary(summary(serverAsOfMs = asOfMs),
+            nowDenver.plusDays(1), lastFetchFailed = false)
+        assertEquals(PayloadStatus.WRONG_DAY, state.status)
+        assertEquals(EMPTY_METRIC, state.scoreText)
+        assertEquals(EMPTY_METRIC, state.spikesText)
+        assertEquals(listOf(WatchCaption.NOT_SYNCED_TODAY),
+            faceCaptions(state, HeartRateState.from(null, false), 0, true))
+    }
+
     @Test fun `summary provisional today renders its score`() {
         // PKG-1 mapping: a proven today score carries dayState finalData
         // with score.state provisional; the face shows it (PLAN SS4).

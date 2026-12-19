@@ -3,6 +3,7 @@ package com.notel.notel
 import android.content.ComponentName
 import android.content.Context
 import androidx.wear.watchface.complications.datasource.ComplicationDataSourceUpdateRequester
+import androidx.wear.tiles.TileService
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -14,6 +15,7 @@ import java.util.concurrent.TimeUnit
 /** Fetch completions and DataItem arrivals poke both score complication
  *  providers (PLAN §4): neither complication ever polls. */
 internal fun pokeScoreComplication(context: Context) {
+    TileService.getUpdater(context).requestUpdate(TabsTodayTileService::class.java)
     ComplicationDataSourceUpdateRequester.create(
         context,
         ComponentName(context, ScoreComplicationService::class.java),

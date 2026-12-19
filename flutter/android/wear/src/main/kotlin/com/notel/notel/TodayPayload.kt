@@ -156,6 +156,8 @@ internal data class WatchViewState(
          * as-of line names when the data is from, in every state.
          */
         fun fromSummary(summary: WatchSummary, now: ZonedDateTime, lastFetchFailed: Boolean): WatchViewState {
+            val today = now.toLocalDate()
+            if (summary.date != today) return WatchViewState(PayloadStatus.WRONG_DAY)
             val visibleScore = summary.scoreValue.takeIf { summary.dayState == DayState.FINAL_DATA }
             return WatchViewState(
                 status = PayloadStatus.LIVE,

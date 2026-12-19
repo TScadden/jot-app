@@ -1,5 +1,6 @@
 package com.notel.notel
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -10,9 +11,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
@@ -21,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.health.services.client.HealthServices
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.wear.ambient.AmbientLifecycleObserver
 import androidx.health.services.client.MeasureCallback
 import androidx.health.services.client.data.Availability
 import androidx.health.services.client.data.DataPointContainer
@@ -37,13 +41,24 @@ import java.time.temporal.ChronoUnit
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 
-class WatchActivity : ComponentActivity() {
+open class WatchActivity : ComponentActivity() {
+    protected open val allowTileLog = false
     private val noteStore by lazy { StoredWatchNotes(this) }
     private var noteQueued by mutableStateOf(false)
     private var noteCount by mutableStateOf(0)
+    private var logStage by mutableStateOf(WatchLogStage.IDLE)
+    private var receiptId by mutableStateOf<String?>(null)
+    private var receiptPending by mutableStateOf(false)
+    private var refreshing by mutableStateOf(false)
+    private var foreground by mutableStateOf(false)
+    private var hasFocus by mutableStateOf(false)
+    private var ambient by mutableStateOf(false)
+    private var motionEnabled by mutableStateOf(false)
+    private val noteIo = Executors.newSingleThreadExecutor()
     private val noteListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         noteCount = noteStore.preferences.all.size
         noteQueued = noteCount > 0
+        receiptPending = receiptId?.let(noteStore.preferences::contains) == true
     }
 
     // PKG-4 (signed-in watch): the server session. All network work
@@ -70,28 +85,54 @@ class WatchActivity : ComponentActivity() {
     private var pairingPoll: Runnable? = null
     private val dictate = { openDictation() }
     private val dictationResult = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (it.resultCode == Activity.RESULT_OK) {
-            val text = it.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()?.trim()
-            if (!text.isNullOrEmpty()) {
-                if (WatchNoteQueue(noteStore).confirm(text, System.currentTimeMillis())) {
-                    WatchNoteWorker.schedule(this)
-                } else {
-                    android.util.Log.e("TabsWatch", "Could not persist watch note")
+        val text = if (it.resultCode == Activity.RESULT_OK) {
+            it.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()?.trim()?.takeIf(String::isNotEmpty)
+        } else null
+        if (text == null) {
+            logStage = if (it.resultCode == Activity.RESULT_OK) WatchLogStage.NO_TEXT else WatchLogStage.IDLE
+        } else {
+            logStage = WatchLogStage.SAVING
+            val capturedAt = System.currentTimeMillis()
+            noteIo.execute {
+                val id = WatchNoteQueue(noteStore).confirmId(text, capturedAt)
+                runOnMain {
+                    if (!isDestroyed) {
+                        receiptId = id
+                        receiptPending = id?.let(noteStore.preferences::contains) == true
+                        logStage = if (id != null) WatchLogStage.SAVED else WatchLogStage.NOT_SAVED
+                    }
+                    if (id != null) WatchNoteWorker.schedule(applicationContext)
                 }
             }
         }
     }
 
     private fun openDictation() {
+        if (logStage == WatchLogStage.LISTENING || logStage == WatchLogStage.SAVING) return
+        logStage = WatchLogStage.LISTENING
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(
             RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
         )
         try {
             dictationResult.launch(intent)
         } catch (_: ActivityNotFoundException) {
-            android.util.Log.w("TabsWatch", "Wear speech input unavailable")
+            logStage = WatchLogStage.UNAVAILABLE
         }
+    }
+
+    private fun openTileAction(intent: Intent?) {
+        if (!allowTileLog || intent?.action != QUICK_LOG_ACTION) return
+        intent.action = Intent.ACTION_MAIN // consume once, including across recreation
+        clockHandler.post { if (foreground && !isDestroyed) openDictation() else tileLogPending = true }
+    }
+
+    private var tileLogPending = false
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openTileAction(intent)
     }
 
     private val dataClient by lazy { Wearable.getDataClient(this) }
@@ -181,6 +222,15 @@ class WatchActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lifecycle.addObserver(AmbientLifecycleObserver(this,
+            object : AmbientLifecycleObserver.AmbientLifecycleCallback {
+                override fun onEnterAmbient(ambientDetails: AmbientLifecycleObserver.AmbientDetails) {
+                    ambient = true
+                }
+                override fun onExitAmbient() { ambient = false }
+            },
+        ))
+        openTileAction(intent)
         // ComponentActivity reaches RESUMED only after onResume() returns (post-resume dispatch), so the
         // prompt decided in onResume launches from this ON_RESUME event, still inside the resume call.
         lifecycle.addObserver(LifecycleEventObserver { _, event ->
@@ -194,23 +244,33 @@ class WatchActivity : ComponentActivity() {
         serverSummary = persisted.summary
         summaryFailed = persisted.lastFetchFailed
         setContent {
-            if (!signedIn) {
+            BackHandler(logStage != WatchLogStage.IDLE) {
+                if (logStage != WatchLogStage.SAVING) logStage = WatchLogStage.IDLE
+            }
+            if (logStage != WatchLogStage.IDLE) {
+                WatchLogView(logStage, receiptPending, dictate,
+                    onDone = { logStage = WatchLogStage.IDLE })
+            } else if (!signedIn) {
                 // The signed-out surface is the pairing screen, in full
                 // (Juno §3.1). The fallback DataItem payload keeps
                 // rendering on the complication while signed out.
                 PairingView(state = pairingUi, onNewCode = { beginPairing() }, onDictate = dictate)
-            } else if (shouldShowLoadFailed(true, serverSummary, summaryFailed)) {
-                LoadFailedView(onRetry = { refreshSummary() })
             } else {
                 TabsWatchView(
                     now = now,
                     state = serverSummary?.let { WatchViewState.fromSummary(it, now, summaryFailed) }
-                        ?: WatchViewState.from(payload, now),
+                        ?: if (summaryFailed) {
+                            WatchViewState(PayloadStatus.NO_PAYLOAD,
+                                refreshFailedLine = getString(R.string.load_failed_title))
+                        } else WatchViewState.from(payload, now),
                     heartRate = HeartRateState.from(heartRate, permissionDenied),
                     noteQueued = noteQueued,
                     onDictate = dictate,
                     noteCount = noteCount,
                     signedIn = true,
+                    onRefresh = ::manualRefresh,
+                    refreshInProgress = refreshing,
+                    animated = foreground && hasFocus && !ambient && motionEnabled,
                 )
             }
         }
@@ -221,6 +281,7 @@ class WatchActivity : ComponentActivity() {
         noteStore.preferences.registerOnSharedPreferenceChangeListener(noteListener)
         noteCount = noteStore.preferences.all.size
         noteQueued = noteCount > 0
+        receiptPending = receiptId?.let(noteStore.preferences::contains) == true
         WatchNoteWorker.schedule(this)
         WatchRefreshDelivery.schedulePeriodic(this)
         summaryPreferences.registerOnSharedPreferenceChangeListener(summaryListener)
@@ -246,6 +307,12 @@ class WatchActivity : ComponentActivity() {
         }
         expireStalePermissionRequest()
         super.onResume()
+        foreground = true
+        updateMotionEnabled()
+        if (tileLogPending) {
+            tileLogPending = false
+            clockHandler.post { if (foreground && !isDestroyed) openDictation() }
+        }
         val listener = object : DataClient.OnDataChangedListener {
             override fun onDataChanged(events: DataEventBuffer) {
                 if (dataListener === this) readToday()
@@ -272,7 +339,19 @@ class WatchActivity : ComponentActivity() {
         clockHandler.post(refreshAsk)
     }
 
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        hasFocus = hasWindowFocus
+        if (hasWindowFocus) updateMotionEnabled()
+    }
+
+    private fun updateMotionEnabled() {
+        motionEnabled = ValueAnimator.areAnimatorsEnabled() &&
+            getSystemService(PowerManager::class.java)?.isPowerSaveMode != true
+    }
+
     override fun onPause() {
+        foreground = false
         clockHandler.removeCallbacks(refreshAsk)
         stopPairingPoll()
         val listener = dataListener
@@ -397,11 +476,20 @@ class WatchActivity : ComponentActivity() {
     /** One summary refresh; the outcome lands back in the persisted
      *  store state. A 401 drops to the pairing surface (Juno §3.2:
      *  byte-identical to any other signed-out render). */
+    private fun manualRefresh() {
+        if (refreshing) return
+        refreshSummary()
+        ioExecutor.execute { WatchRefreshDelivery.sendAsk(applicationContext) }
+    }
+
     private fun refreshSummary() {
-        if (!pairingController.isSignedIn()) return
+        if (refreshing || !pairingController.isSignedIn()) return
+        refreshing = true
         ioExecutor.execute {
             val outcome = summaryFetcher.refresh(LocalDate.now())
             runOnMain {
+                refreshing = false
+                if (isDestroyed) return@runOnMain
                 if (outcome == FetchOutcome.TOKEN_INVALID) {
                     signedIn = false
                     pairingActive = false
@@ -572,7 +660,13 @@ class WatchActivity : ComponentActivity() {
         measureClient.registerMeasureCallback(DataType.HEART_RATE_BPM, mainExecutor, callback)
     }
 
-    private companion object {
+    override fun onDestroy() {
+        noteIo.shutdown()
+        super.onDestroy()
+    }
+
+    internal companion object {
+        const val QUICK_LOG_ACTION = "com.notel.notel.QUICK_LOG"
         val TODAY_URI: Uri = Uri.parse("wear://*/tabs/today")
         const val PAIRING_START_RETRY_MS = 15_000L
     }

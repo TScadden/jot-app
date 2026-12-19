@@ -12,7 +12,12 @@ internal interface WatchNoteStore {
 
 internal class WatchNoteQueue(private val store: WatchNoteStore) {
     fun confirm(text: String, spokenAtMs: Long): Boolean =
-        store.save(WatchNote(UUID.randomUUID().toString(), text, spokenAtMs))
+        confirmId(text, spokenAtMs) != null
+
+    fun confirmId(text: String, spokenAtMs: Long): String? {
+        val note = WatchNote(UUID.randomUUID().toString(), text, spokenAtMs)
+        return note.id.takeIf { store.save(note) }
+    }
 
     fun sendPending(phone: String?, send: (String, WatchNote) -> Boolean) {
         if (phone == null) return

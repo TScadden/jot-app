@@ -1,5 +1,20 @@
 package com.notel.notel
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PathMeasure
@@ -17,7 +32,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import android.os.SystemClock
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,90 +113,136 @@ internal fun TabsWatchView(
     onDictate: () -> Unit,
     noteCount: Int = if (noteQueued) 1 else 0,
     signedIn: Boolean = false,
+    onRefresh: () -> Unit = {},
+    refreshInProgress: Boolean = false,
+    animated: Boolean = false,
 ) {
-    val clockFormat = if (DateFormat.is24HourFormat(LocalContext.current)) Clock24Hour else Clock12Hour
+    val format = if (DateFormat.is24HourFormat(LocalContext.current)) Clock24Hour else Clock12Hour
     BoxWithConstraints(
-        modifier = Modifier.fillMaxSize().background(Navy).pointerInput(onDictate) {
+        modifier = Modifier.fillMaxSize().background(TabsNight).pointerInput(onDictate) {
             detectTapGestures(onDoubleTap = { onDictate() })
         },
     ) {
-        // Shrink the stack when the long captions need extra lines, so
-        // the captions stay inside the gauge's bowl.
-        val captions = faceCaptions(state, heartRate, noteCount, signedIn)
-        val captionLines = captions.sumOf { caption ->
-            when (caption) {
-                WatchCaption.AS_OF, WatchCaption.NOT_SYNCED_TODAY,
-                WatchCaption.SERVER_AS_OF, WatchCaption.NOTE_QUEUED_COUNT -> 1
-                WatchCaption.PERMISSION_DENIED, WatchCaption.NOTE_SAVED,
-                WatchCaption.REFRESH_FAILED -> 2
-            }
-        }
-        val captionFit = when {
-            captionLines >= 5 -> 0.75f
-            captionLines >= 3 -> 0.85f
-            else -> 1f
-        }
-        val scale = minOf(maxWidth, maxHeight).value / 192f * captionFit
-        ScoreGauge(
-            sweep = ringSweepDegrees(state.score),
-            settled = state.scoreArcMode == ScoreArcMode.SETTLED_TRACK,
-            label = state.scoreLabel,
-            labelTextSizePx = with(LocalDensity.current) { (11.5.sp * scale).toPx() },
-            modifier = Modifier.fillMaxSize(),
-        )
+        WatchLavaGlow(animated, Modifier.fillMaxSize())
         Column(
-            modifier = Modifier.fillMaxWidth(0.84f).align(Alignment.TopCenter)
-                .padding(top = maxHeight * 0.049f),
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp * scale),
         ) {
-            Text(now.format(clockFormat), color = ClockWhite, fontSize = 12.sp * scale)
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp * scale),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    heartRate.text,
-                    color = Color.White,
-                    fontSize = 49.sp * scale,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                )
-                Text("♥︎", color = Color.White, fontSize = 16.sp * scale)
+            Text(now.format(format), color = ClockWhite, fontSize = 11.sp)
+            Text(stringResource(R.string.watch_today), color = TabsLilac, fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold, letterSpacing = 1.5.sp)
+            Box(Modifier.size(54.dp), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.fillMaxSize().padding(3.dp)) {
+                    drawArc(GlowViolet, 141f, 258f, false,
+                        style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
+                    state.score?.let {
+                        drawArc(Brush.sweepGradient(GAUGE_GRADIENT_STOPS.map { stop -> stop.second }),
+                            141f, 258f * it.coerceIn(0, 100) / 100f, false,
+                            style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
+                    }
+                }
+                Text(state.scoreText, color = Color.White, fontSize = 31.sp,
+                    fontWeight = FontWeight.Bold)
             }
-            Text("Spikes ${state.spikesText}", color = Color.White, fontSize = 15.sp * scale)
-
-            Column(
-                // The captions ride high in the bowl: a two-line caption
-                // kept lower would cross the accent segments where they
-                // rise toward the gauge ends.
-                modifier = Modifier.padding(top = 2.dp * scale),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                for (caption in captions) {
-                    when (caption) {
-                        WatchCaption.AS_OF -> state.staleClock(now)?.let {
-                            Caption(stringResource(R.string.stale_today, it), scale)
-                        }
-                        WatchCaption.NOT_SYNCED_TODAY ->
-                            Caption(stringResource(R.string.wrong_day), scale)
-                        WatchCaption.PERMISSION_DENIED ->
-                            Caption(stringResource(R.string.heart_rate_permission_denied), scale)
-                        WatchCaption.NOTE_SAVED ->
-                            Caption(stringResource(R.string.note_queued), scale)
-                        WatchCaption.SERVER_AS_OF -> state.asOfLine?.let {
-                            Caption(it, scale)
-                        }
-                        WatchCaption.REFRESH_FAILED -> state.refreshFailedLine?.let {
-                            Caption(it, scale)
-                        }
-                        WatchCaption.NOTE_QUEUED_COUNT -> queuedNotesLine(noteCount)?.let {
-                            Caption(it, scale)
-                        }
+            Text(stringResource(R.string.watch_daily_score), color = TabsLilac, fontSize = 11.sp)
+            Text(
+                if (heartRate.text != EMPTY_METRIC) stringResource(R.string.watch_live_bpm, heartRate.text)
+                else if (heartRate.permissionDenied) stringResource(R.string.watch_bpm_permission)
+                else stringResource(R.string.watch_no_live_bpm),
+                color = Color.White, fontSize = 12.sp, textAlign = TextAlign.Center,
+            )
+            Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                WatchAction(stringResource(R.string.watch_quick_log), onDictate)
+                val refreshLabel = stringResource(
+                    if (refreshInProgress) R.string.watch_refreshing else R.string.watch_refresh,
+                )
+                Box(Modifier.size(48.dp).clip(RoundedCornerShape(50))
+                    .background(Color(0xFF281E43))
+                    .clickable(enabled = !refreshInProgress, role = Role.Button, onClick = onRefresh)
+                    .semantics { contentDescription = refreshLabel },
+                    contentAlignment = Alignment.Center) {
+                    Canvas(Modifier.size(18.dp)) {
+                        val w = size.width
+                        drawArc(TabsLilac, 20f, 290f, false,
+                            style = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round))
+                        drawLine(TabsLilac, Offset(w * .91f, w * .23f), Offset(w * .86f, w * .02f),
+                            strokeWidth = 1.8.dp.toPx(), cap = StrokeCap.Round)
+                        drawLine(TabsLilac, Offset(w * .91f, w * .23f), Offset(w * .69f, w * .22f),
+                            strokeWidth = 1.8.dp.toPx(), cap = StrokeCap.Round)
                     }
                 }
             }
+            val captions = faceCaptions(state, heartRate, noteCount, signedIn)
+            for (caption in captions) {
+                val line = when (caption) {
+                    WatchCaption.AS_OF -> state.staleClock(now)?.let { stringResource(R.string.stale_today, it) }
+                    WatchCaption.NOT_SYNCED_TODAY -> stringResource(R.string.wrong_day)
+                    WatchCaption.PERMISSION_DENIED -> null // Described alongside live heart rate.
+                    WatchCaption.NOTE_SAVED -> stringResource(R.string.note_queued)
+                    WatchCaption.SERVER_AS_OF -> state.asOfLine
+                    WatchCaption.REFRESH_FAILED -> state.refreshFailedLine
+                    WatchCaption.NOTE_QUEUED_COUNT -> queuedNotesLine(noteCount)
+                }
+                if (line != null) Text(line, color = TabsLilac, fontSize = 10.sp,
+                    textAlign = TextAlign.Center)
+            }
+            if (refreshInProgress) Text(stringResource(R.string.watch_refreshing),
+                color = TabsLilac, fontSize = 10.sp, textAlign = TextAlign.Center)
+            if (state.status != PayloadStatus.WRONG_DAY && state.spikes != null) {
+                Text(stringResource(R.string.watch_spikes_today, state.spikesText),
+                    color = TabsLilac, fontSize = 10.sp)
+            }
         }
+    }
+}
+
+@Composable
+internal fun WatchAction(label: String, action: () -> Unit, modifier: Modifier = Modifier,
+    secondary: Boolean = false, enabled: Boolean = true) {
+    Box(
+        modifier.heightIn(min = 48.dp).widthIn(min = 100.dp, max = 156.dp)
+            .clip(RoundedCornerShape(50))
+            .background(if (secondary) Color(0xFF241A3C) else Color(0xFFB6A2FF))
+            .clickable(enabled = enabled, role = Role.Button, onClick = action)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, fontSize = 13.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+            color = if (secondary) TabsLilac else Color(0xFF18102B))
+    }
+}
+
+internal val TabsNight = Color(0xFF110D1C)
+internal val TabsLilac = Color(0xFFE1D7FA)
+
+@Composable
+private fun WatchLavaGlow(animated: Boolean, modifier: Modifier = Modifier) {
+    // ~20 Hz is enough for an 18-second drift. Stop emitting any frames
+    // in ambient, outside the resumed window or when motion is disabled.
+    val phase = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(animated) {
+        if (!animated) return@LaunchedEffect
+        val start = SystemClock.uptimeMillis()
+        val startPhase = phase.floatValue
+        val circle = (2 * PI).toFloat()
+        while (isActive) {
+            val elapsed = (SystemClock.uptimeMillis() - start) % 18_000
+            phase.floatValue = (startPhase + circle * elapsed / 18_000f) % circle
+            delay(50)
+        }
+    }
+    Canvas(modifier) {
+        val p = phase.floatValue
+        val a = Offset(size.width * (.34f + .20f * sin(p)),
+            size.height * (.31f + .12f * cos(p)))
+        val b = Offset(size.width * (.65f + .18f * cos(p)),
+            size.height * (.64f + .13f * sin(p)))
+        drawRect(Brush.radialGradient(listOf(Color(0xFF523097), Color.Transparent),
+            center = a, radius = size.minDimension * .57f))
+        drawRect(Brush.radialGradient(listOf(Color(0xB84B2A87), Color.Transparent),
+            center = b, radius = size.minDimension * .50f))
     }
 }
 

@@ -3,6 +3,9 @@ package com.notel.notel
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import java.time.ZonedDateTime
@@ -35,6 +38,28 @@ class WatchDictationGestureTest {
         compose.runOnIdle { assertEquals(0, launches) }
         compose.onRoot().performTouchInput { doubleClick() }
         compose.runOnIdle { assertEquals(1, launches) }
+    }
+
+    @Test fun quickLogHasAnAccessibleSingleTapEntryPoint() {
+        var launches = 0
+        compose.setContent {
+            TabsWatchView(
+                now = ZonedDateTime.parse("2026-12-08T18:00:00Z"),
+                state = WatchViewState(PayloadStatus.NO_PAYLOAD),
+                heartRate = HeartRateState.from(null, false),
+                noteQueued = false,
+                onDictate = { launches++ },
+            )
+        }
+        compose.onNodeWithText("Quick Log").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(1, launches) }
+    }
+
+    @Test fun offlineReceiptNeverSaysSynced() {
+        compose.setContent { WatchLogView(WatchLogStage.SAVED, pending = true, {}, {}) }
+        compose.onNodeWithText("Saved on watch").assertIsDisplayed()
+        compose.onNodeWithText("Waiting to sync").assertIsDisplayed()
+        compose.onNodeWithText("Synced").assertDoesNotExist()
     }
 
     @Test fun staleCaptionUsesPhoneLocalTime() {
