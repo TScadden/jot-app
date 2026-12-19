@@ -51,9 +51,9 @@ Future<void> _pumpTools(WidgetTester tester, ToolOrderStore store) async {
 /// whole grid.
 Future<void> _visitWholeGrid(WidgetTester tester) async {
   final scrollable = find.descendant(
-    of: find.byType(GridView),
+    of: find.byKey(const ValueKey('tools_scroll')),
     matching: find.byType(Scrollable),
-  );
+  ).first;
   for (final tile in defaultToolTiles) {
     await tester.scrollUntilVisible(
       find.text(tile.title),
@@ -74,7 +74,7 @@ Future<Set<String>> _collectAllTileIds(WidgetTester tester) async {
         find.byType(LongPressDraggable<ToolTile>))) {
       if (d.data != null) ids.add(d.data!.id);
     }
-    await tester.drag(find.byType(GridView), const Offset(0, -400));
+    await tester.drag(find.byKey(const ValueKey('tools_scroll')), const Offset(0, -400));
     await tester.pumpAndSettle();
   }
   return ids;
@@ -143,7 +143,7 @@ void main() {
       await _pumpTools(tester, store);
       // The surviving saved order is still honored (checked before
       // any scrolling moves the lazy grid's built window).
-      final grid = find.byType(GridView);
+      final grid = find.byKey(const ValueKey('tools_scroll'));
       final firstCell = tester
           .widgetList<DragTarget<ToolTile>>(find.descendant(
               of: grid, matching: find.byType(DragTarget<ToolTile>)))

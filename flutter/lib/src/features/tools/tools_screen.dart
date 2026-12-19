@@ -23,15 +23,28 @@ import 'package:tabs_lab/src/features/tools/research_screen.dart';
 import 'package:tabs_lab/src/features/tools/runs_tool_screen.dart';
 import 'package:tabs_lab/src/features/tools/tips_tricks_screen.dart';
 import 'package:tabs_lab/src/features/tools/tool_placeholder_screen.dart';
+import 'package:tabs_lab/src/features/tools/tools_live.dart';
 import 'package:tabs_lab/src/features/tools/trends_screen.dart';
 import 'package:tabs_lab/src/features/tools/water_screen.dart';
-import 'package:tabs_lab/src/features/wrapped/wrapped_entry_screen.dart';
 import 'package:tabs_lab/src/features/shell/tablet_content_shell.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/theme/notel_glass.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
+import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
-/// Round 17 — the Tools screen (native `InfoScreen.kt`), UI only.
+/// Tools bento redesign (founder pick "C", Dec 18, 2026): the
+/// first [kFeaturedToolSlots] tools in the saved order fill the
+/// bento's featured cards (one tall, four regular) with a live
+/// glance ([ToolLive]); the rest sit in the "More tools" grid, each
+/// small box carrying the tool's name. Long-press a tool and drop it
+/// on another to SWAP them ([swapTiles]), so a tool dragged out of a
+/// featured card into More tools trades places with the tool it
+/// lands on, and each adapts to its new space. A wide "Wrapped"
+/// card sits between the two featured rows; it says "coming soon"
+/// for now (founder, Dec 18, 2026). A search field filters tools.
+///
+/// History — Round 17 — the Tools screen (native `InfoScreen.kt`):
 ///
 /// Faithful port of the native tool grid:
 /// - AppBar: "Tools" title + reorder action (SwapVert icon normally,
@@ -69,8 +82,24 @@ class ToolTile {
 /// can still carry the 'community', 'sleep' or 'medications' id;
 /// [applyTileOrder] drops unknown ids, so it can never resurrect
 /// any of those tiles here.
+// Bento order (Dec 18, 2026): the first five fill the featured
+// cards, so the tools with a live glance lead — Habits (tall),
+// Water, Blood Pressure, Runs, Reminders — then the rest in the
+// native order. Users' saved orders still win ([applyTileOrder]).
 const List<ToolTile> defaultToolTiles = [
   ToolTile('habits', 'Habits', Icons.check_circle, 'Daily routine tracking'),
+  // Water / Liquid Intake (Dec 5, 2026) — all users, no gate; copy
+  // lives in water_strings.dart for the Juno pass (inventory 1–2).
+  ToolTile('water', WaterStrings.tileTitle, Icons.water_drop,
+      WaterStrings.tileDescription),
+  ToolTile(
+    'blood_pressure',
+    'Blood Pressure',
+    Icons.favorite,
+    'Systolic & Diastolic',
+  ),
+  // Runs tool (Nov 29, 2026) — Juno §E tile copy, verbatim.
+  ToolTile('runs', 'Runs', Icons.directions_run, 'Imported runs & heart rate'),
   ToolTile('reminders', 'Reminders', Icons.notifications, 'Scheduled alerts'),
   ToolTile('lists', 'Lists', Icons.list, 'Checklists & Tasks'),
   ToolTile('notes', 'Notes', Icons.edit, 'Quick notes & thoughts'),
@@ -100,20 +129,8 @@ const List<ToolTile> defaultToolTiles = [
   ),
   ToolTile('key_metrics', 'Key Metrics', Icons.bar_chart, 'Your Body Data'),
   ToolTile('trends', 'Trends', Icons.trending_up, 'Patterns over time'),
-  ToolTile(
-    'blood_pressure',
-    'Blood Pressure',
-    Icons.favorite,
-    'Systolic & Diastolic',
-  ),
   ToolTile('food', 'Food', Icons.restaurant, 'Sensitivity Checker'),
   ToolTile('research', 'Research', Icons.menu_book, 'Health research library'),
-  // Runs tool (Nov 29, 2026) — Juno §E tile copy, verbatim.
-  ToolTile('runs', 'Runs', Icons.directions_run, 'Imported runs & heart rate'),
-  // Water / Liquid Intake (Dec 5, 2026) — all users, no gate; copy
-  // lives in water_strings.dart for the Juno pass (inventory 1–2).
-  ToolTile('water', WaterStrings.tileTitle, Icons.water_drop,
-      WaterStrings.tileDescription),
 ];
 
 /// Labs (DRAFT, Dec 2026) — the Labs tile (ACCEPTANCE C1: same tile
@@ -157,6 +174,21 @@ List<ToolTile> moveTile(
   next.insert(to, item);
   return next;
 }
+
+/// Pure swap helper: [aId] and [bId] trade places. Returns the
+/// original list (same instance) when the swap is a no-op.
+List<ToolTile> swapTiles(List<ToolTile> tiles, String aId, String bId) {
+  final a = tiles.indexWhere((t) => t.id == aId);
+  final b = tiles.indexWhere((t) => t.id == bId);
+  if (a < 0 || b < 0 || a == b) return tiles;
+  final next = List<ToolTile>.of(tiles);
+  next[a] = tiles[b];
+  next[b] = tiles[a];
+  return next;
+}
+
+/// How many tools the bento features (one tall + four regular).
+const int kFeaturedToolSlots = 5;
 
 /// Pure order application (mirrors native's `LaunchedEffect(savedOrderJson)`):
 /// saved ids first (unknown ids dropped), then any missing tiles appended
@@ -234,11 +266,16 @@ class ToolsScreen extends StatefulWidget {
   /// Settings screen.
   final RevenueCatService? revenueCatService;
 
+  /// Injectable for tests: the featured cards' live glances.
+  /// Null uses [loadToolsLive].
+  final ToolsLiveLoader? liveLoader;
+
   const ToolsScreen({
     super.key,
     this.orderStore,
     this.billingService,
     this.revenueCatService,
+    this.liveLoader,
   });
 
   @override
@@ -258,6 +295,13 @@ class _ToolsScreenState extends State<ToolsScreen>
   late final AnimationController _enter;
   bool _enterScheduled = false;
 
+  /// Live glances for the featured cards, keyed by tool id.
+  Map<String, ToolLive> _live = const {};
+  int _liveGen = 0;
+
+  final TextEditingController _search = TextEditingController();
+  String _query = '';
+
   @override
   void initState() {
     super.initState();
@@ -268,6 +312,20 @@ class _ToolsScreenState extends State<ToolsScreen>
     );
     _loadOrder();
     _loadLabsGate();
+    _loadLive();
+  }
+
+  Future<void> _loadLive() async {
+    final gen = ++_liveGen;
+    Map<String, ToolLive> live;
+    try {
+      live = await (widget.liveLoader ??
+          () => loadToolsLive(includeLabs: _labsEnabled))();
+    } catch (_) {
+      return;
+    }
+    if (!mounted || gen != _liveGen) return;
+    setState(() => _live = live);
   }
 
   /// Labs (DRAFT): the tile list for this session — defaults, the saved
@@ -288,6 +346,7 @@ class _ToolsScreenState extends State<ToolsScreen>
           ? _savedOrder
           : _tiles.map((t) => t.id).toList());
     });
+    if (enabled && widget.liveLoader == null) _loadLive();
   }
 
   Future<void> _loadLabsGate() async {
@@ -329,6 +388,7 @@ class _ToolsScreenState extends State<ToolsScreen>
   @override
   void dispose() {
     _enter.dispose();
+    _search.dispose();
     super.dispose();
   }
 
@@ -382,7 +442,7 @@ class _ToolsScreenState extends State<ToolsScreen>
   }
 
   void _reorder(String draggedId, String targetId) {
-    final next = moveTile(_tiles, draggedId, targetId);
+    final next = swapTiles(_tiles, draggedId, targetId);
     if (identical(next, _tiles)) return;
     setState(() => _tiles = next);
     unawaited(_saveOrder());
@@ -393,173 +453,63 @@ class _ToolsScreenState extends State<ToolsScreen>
     unawaited(_saveOrder());
   }
 
+
+  void _onWrappedTap() {
+    // Founder (Dec 18, 2026): Wrapped is not ready yet — the card
+    // stays on the page but only says it is coming soon.
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(const SnackBar(
+      key: ValueKey('tools_wrapped_coming_soon'),
+      duration: kAppSnackBarDuration,
+      content: Text('Wrapped, your year in review, is coming soon.'),
+    ));
+  }
+
+  List<ToolTile> get _searchResults {
+    final q = _query.trim().toLowerCase();
+    return [
+      for (final t in _tiles)
+        if (t.title.toLowerCase().contains(q) ||
+            t.description.toLowerCase().contains(q))
+          t,
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
+    final searching = _query.trim().isNotEmpty && !_editMode;
     final content = Scaffold(
       backgroundColor: NotelColors.palette.background,
-      appBar: AppBar(
-        backgroundColor: NotelColors.palette.background,
-        elevation: 0,
-        automaticallyImplyLeading: false,
-        title: Text(
-          'Tools',
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.bold,
-            color: NotelColors.textPrimary,
-          ),
-        ),
-        actions: [
-          if (_editMode)
-            Padding(
-              padding: const EdgeInsets.only(right: 16),
-              child: Center(
-                // Audit 6a (Oct 27, 2026) — the visible pill is ~28dp
-                // high; expand ONLY the hit area to the 48dp floor
-                // with the in-app ConstrainedBox(minHeight: 48)
-                // pattern (today_summary_card / medications_screen).
-                // The pill's on-screen size is unchanged: the inner
-                // Container keeps its own padding/radius and is
-                // centered inside the taller hit box.
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 48),
-                  child: GestureDetector(
-                    onTap: _exitEditMode,
-                    behavior: HitTestBehavior.opaque,
-                    child: Center(
-                      widthFactor: 1,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: NotelColors.primary,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.check, size: 16, color: Colors.white),
-                            SizedBox(width: 6),
-                            Text(
-                              'Done',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.white,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            )
-          else
-            IconButton(
-              onPressed: () => setState(() => _editMode = true),
-              icon: Icon(
-                Icons.swap_vert,
-                semanticLabel: 'Reorder tiles',
-                color: NotelColors.textSecondary,
-              ),
-            ),
-        ],
-      ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-            child: _InfoBanner(editMode: _editMode),
-          ),
-          // Tabs Wrapped (Dec 2026) — the quiet permanent Tools
-          // entry (DESIGN §2): a plain row above the tile grid,
-          // deliberately NOT a tile (the tile list is the native
-          // DEFAULT_INFO_TILES contract). The entry screen fetches
-          // the year's payload and opens the viewer, or shows its
-          // not-ready state.
-          if (!_editMode)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: Material(
-                color: NotelColors.surface,
-                borderRadius: BorderRadius.circular(16),
-                child: InkWell(
-                  key: const ValueKey('tools_wrapped_entry'),
-                  borderRadius: BorderRadius.circular(16),
-                  onTap: () => Navigator.of(context).push(
-                    SlidePageRoute(
-                      reducedMotion: animationsDisabled(context),
-                      builder: (_) => const WrappedEntryScreen(),
-                    ),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 14),
-                    child: Row(
-                      children: [
-                        Icon(Icons.celebration,
-                            color: NotelColors.primary, size: 22),
-                        SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            'Wrapped — your year in review',
-                            style: TextStyle(
-                              color: NotelColors.textPrimary,
-                              fontWeight: FontWeight.w600,
-                              fontSize: 15,
-                            ),
-                          ),
-                        ),
-                        Icon(Icons.chevron_right,
-                            size: 20, color: NotelColors.textSecondary),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          Expanded(
-            // MERGE (tablet + GAP-13): column count follows the
-            // EFFECTIVE content width (LayoutBuilder constraints, so
-            // split panes behave like phones) — 2 below
-            // TabletContentShell.wideBreakpoint, 4 at/above it —
-            // while the row extent grows with the effective text
-            // scale (GAP-13: a fixed square overflows its Column at
-            // 2.0x/3.0x; +100dp per scale step above 1.0, capped at
-            // 3.0, measured for the tile's title/description block).
-            // The grid scrolls, so taller rows stay usable.
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final crossAxisCount =
-                    constraints.maxWidth >= TabletContentShell.wideBreakpoint
-                        ? 4
-                        : 2;
-                final cellWidth = (constraints.maxWidth -
-                        32 -
-                        (crossAxisCount - 1) * 14) /
-                    crossAxisCount;
-                final scale = MediaQuery.textScalerOf(context).scale(15) / 15;
-                final extra = (scale - 1).clamp(0.0, 2.0) * 100;
-                return GridView(
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: crossAxisCount,
-                    mainAxisSpacing: 14,
-                    crossAxisSpacing: 14,
-                    mainAxisExtent: cellWidth + extra,
-                  ),
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 110),
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            _header(),
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, constraints) => ListView(
+                  key: const ValueKey('tools_scroll'),
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 120),
                   children: [
-                    for (final tile in _tiles) _reorderableCell(tile)
+                    if (_editMode)
+                      const _EditHint()
+                    else
+                      _SearchField(
+                        controller: _search,
+                        onChanged: (v) => setState(() => _query = v),
+                      ),
+                    const SizedBox(height: 14),
+                    if (searching)
+                      ..._buildResults()
+                    else
+                      ..._buildBento(constraints.maxWidth - 32),
                   ],
-                );
-              },
+                ),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
 
@@ -573,33 +523,250 @@ class _ToolsScreenState extends State<ToolsScreen>
     );
   }
 
-  Widget _reorderableCell(ToolTile tile) {
-    final card = _ToolCard(
-      tile: tile,
-      editMode: _editMode,
-      onTap: () => _onTileTap(tile),
+  Widget _header() {
+    final Widget action = _editMode
+        ? ConstrainedBox(
+            // Audit 6a (Oct 27, 2026) — the visible pill is ~28dp
+            // high; only the hit area grows to the 48dp floor.
+            constraints: const BoxConstraints(minHeight: 48),
+            child: GestureDetector(
+              onTap: _exitEditMode,
+              behavior: HitTestBehavior.opaque,
+              child: Center(
+                widthFactor: 1,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: NotelColors.primary,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.check, size: 16, color: Colors.white),
+                      SizedBox(width: 6),
+                      Text(
+                        'Done',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          )
+        : _RoundButton(
+            icon: Icons.swap_vert,
+            semanticLabel: 'Reorder tiles',
+            onTap: () => setState(() {
+              _editMode = true;
+              _search.clear();
+              _query = '';
+            }),
+          );
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(color: NotelColors.legacyDarkHairline),
+        ),
+      ),
+      // Title centered on the screen; the action sits at the right
+      // edge and may take whatever width it needs (Done pill).
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 100),
+            child: Text(
+              'Tools',
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 26,
+                fontWeight: FontWeight.w900,
+                letterSpacing: -0.3,
+                color: NotelColors.textPrimary,
+              ),
+            ),
+          ),
+          Align(alignment: Alignment.centerRight, child: action),
+          const SizedBox(height: 48),
+        ],
+      ),
     );
-    // The feedback tile takes its width from the grid cell's own
-    // LayoutBuilder constraints — the effective (post-cap) cell
-    // width by construction, so the dragged tile always matches the
-    // cell it came from at every window size and column count. No
-    // raw screen/MediaQuery width is consulted (Juno C4).
+  }
+
+  List<Widget> _buildResults() {
+    final results = _searchResults;
+    if (results.isEmpty) {
+      return [
+        Padding(
+          padding: const EdgeInsets.only(top: 32),
+          child: Text(
+            'No tools match "${_query.trim()}".',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 14),
+          ),
+        ),
+      ];
+    }
+    return [
+      for (final t in results)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: _ResultRow(
+            tile: t,
+            live: _live[t.id],
+            onTap: () => _onTileTap(t),
+          ),
+        ),
+    ];
+  }
+
+  /// The bento: featured row A (one tall + two stacked), the wide
+  /// Wrapped card, featured row B (two), then More tools.
+  List<Widget> _buildBento(double width) {
+    const gap = 10.0;
+    // GAP-13: rows grow with the text scale so nothing overflows
+    // at 2.0x/3.0x (the list scrolls, so taller rows stay usable).
+    final scale = MediaQuery.textScalerOf(context).scale(15) / 15;
+    final extra = (scale - 1).clamp(0.0, 2.0);
+    final rowH = 118.0 + extra * 70;
+    final featured = _tiles.take(kFeaturedToolSlots).toList();
+    final more = _tiles.skip(kFeaturedToolSlots).toList();
+    final half = (width - gap) / 2;
+
+    Widget feat(int i, _CardSize size, double h) {
+      if (i >= featured.length) return SizedBox(width: half, height: h);
+      final tile = featured[i];
+      return SizedBox(
+        width: half,
+        height: h,
+        child: _slot(
+          tile,
+          (dragging, highlighted) => _FeaturedCard(
+            tile: tile,
+            live: _live[tile.id],
+            size: size,
+            editMode: _editMode,
+            dragging: dragging,
+            highlighted: highlighted,
+            onTap: () => _onTileTap(tile),
+          ),
+        ),
+      );
+    }
+
+    final wide = width >= TabletContentShell.wideBreakpoint - 32;
+    final cols = wide ? 6 : 4;
+    final moreH = 88.0 + extra * 50;
+
+    return [
+      Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          feat(0, _CardSize.tall, rowH * 2 + gap),
+          const SizedBox(width: gap),
+          Column(
+            children: [
+              feat(1, _CardSize.regular, rowH),
+              const SizedBox(height: gap),
+              feat(2, _CardSize.regular, rowH),
+            ],
+          ),
+        ],
+      ),
+      const SizedBox(height: gap),
+      _WrappedCard(onTap: _editMode ? null : _onWrappedTap),
+      const SizedBox(height: gap),
+      Row(
+        children: [
+          feat(3, _CardSize.regular, rowH),
+          const SizedBox(width: gap),
+          feat(4, _CardSize.regular, rowH),
+        ],
+      ),
+      if (more.isNotEmpty) ...[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 22, 4, 10),
+          child: Text(
+            'MORE TOOLS',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1.6,
+              color: NotelColors.textSecondary,
+            ),
+          ),
+        ),
+        GridView(
+          key: const ValueKey('tools_more_grid'),
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          padding: EdgeInsets.zero,
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: cols,
+            mainAxisSpacing: gap,
+            crossAxisSpacing: gap,
+            mainAxisExtent: moreH,
+          ),
+          children: [
+            for (final tile in more)
+              _slot(
+                tile,
+                (dragging, highlighted) => _MoreTile(
+                  tile: tile,
+                  editMode: _editMode,
+                  dragging: dragging,
+                  highlighted: highlighted,
+                  onTap: () => _onTileTap(tile),
+                ),
+              ),
+          ],
+        ),
+      ],
+    ];
+  }
+
+  /// A drag source + drop target around one tool. Dropping tool A
+  /// on tool B swaps them; each then renders in its new space.
+  Widget _slot(
+    ToolTile tile,
+    Widget Function(bool dragging, bool highlighted) build,
+  ) {
+    // The feedback takes the cell's own (tight) size, so the lifted
+    // tool always matches the space it came from (Juno C4).
     return LayoutBuilder(
-      builder: (context, cellConstraints) => DragTarget<ToolTile>(
+      builder: (context, cell) => DragTarget<ToolTile>(
         onWillAcceptWithDetails: (details) => details.data.id != tile.id,
         onAcceptWithDetails: (details) => _reorder(details.data.id, tile.id),
         builder: (context, candidate, rejected) {
+          final card = build(false, candidate.isNotEmpty);
           return LongPressDraggable<ToolTile>(
             data: tile,
             delay: const Duration(milliseconds: 350),
             onDragStarted: () {
-              if (!_editMode) setState(() => _editMode = true);
+              if (!_editMode) {
+                setState(() {
+                  _editMode = true;
+                  _search.clear();
+                  _query = '';
+                });
+              }
             },
             feedback: Material(
               color: Colors.transparent,
               child: SizedBox(
-                width: cellConstraints.maxWidth,
-                child: _ToolCard(tile: tile, editMode: true, dragging: true),
+                width: cell.maxWidth,
+                height: cell.maxHeight.isFinite ? cell.maxHeight : null,
+                child: build(true, false),
               ),
             ),
             childWhenDragging: Opacity(opacity: 0.25, child: card),
@@ -611,43 +778,144 @@ class _ToolsScreenState extends State<ToolsScreen>
   }
 }
 
-class _InfoBanner extends StatelessWidget {
-  final bool editMode;
+enum _CardSize { tall, regular }
 
-  const _InfoBanner({required this.editMode});
+BoxDecoration _cardDecoration(double radius, {Color? border}) {
+  final base = NotelGlass.decoration(
+    radius: radius,
+    lightFallback: BoxDecoration(
+      color: NotelColors.surface,
+      borderRadius: BorderRadius.circular(radius),
+      border: Border.all(color: NotelColors.cardBorder),
+    ),
+  );
+  if (border == null) return base;
+  return base.copyWith(border: Border.all(color: border, width: 2));
+}
+
+class _RoundButton extends StatelessWidget {
+  final IconData icon;
+  final String semanticLabel;
+  final VoidCallback onTap;
+
+  const _RoundButton({
+    required this.icon,
+    required this.semanticLabel,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: semanticLabel,
+      excludeSemantics: true,
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: SizedBox(
+          width: 48,
+          height: 48,
+          child: Center(
+            child: Container(
+              width: 44,
+              height: 44,
+              decoration: NotelGlass.circleDecoration(
+                lightFallback: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: NotelColors.surface,
+                  border: Border.all(color: NotelColors.cardBorder),
+                ),
+              ),
+              child: CustomPaint(
+                foregroundPainter: NotelGlass.rimPainter(22),
+                child: Icon(icon,
+                    size: 22,
+                    color: NotelColors.textPrimary,
+                    semanticLabel: semanticLabel),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SearchField extends StatelessWidget {
+  final TextEditingController controller;
+  final ValueChanged<String> onChanged;
+
+  const _SearchField({required this.controller, required this.onChanged});
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      height: 50,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      decoration: _cardDecoration(25),
+      child: Row(
+        children: [
+          Icon(Icons.search, size: 22, color: NotelColors.textSecondary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: TextField(
+              key: const ValueKey('tools_search'),
+              controller: controller,
+              onChanged: onChanged,
+              textInputAction: TextInputAction.search,
+              style: TextStyle(fontSize: 15, color: NotelColors.textPrimary),
+              cursorColor: NotelColors.primary,
+              decoration: InputDecoration(
+                isCollapsed: true,
+                border: InputBorder.none,
+                hintText: 'Search tools',
+                hintStyle:
+                    TextStyle(fontSize: 15, color: NotelColors.textSecondary),
+              ),
+            ),
+          ),
+          if (controller.text.isNotEmpty)
+            GestureDetector(
+              onTap: () {
+                controller.clear();
+                onChanged('');
+              },
+              child: Icon(Icons.close,
+                  size: 20,
+                  color: NotelColors.textSecondary,
+                  semanticLabel: 'Clear search'),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EditHint extends StatelessWidget {
+  const _EditHint();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 50,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
       decoration: BoxDecoration(
-        color: editMode
-            ? NotelColors.primary.withValues(alpha: 0.12)
-            : NotelColors.surfaceHigh.withValues(alpha: 0.4),
-        borderRadius: BorderRadius.circular(12),
+        color: NotelColors.primary.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(25),
       ),
       child: Row(
         children: [
-          Icon(
-            editMode ? Icons.open_with : Icons.touch_app,
-            size: 16,
-            color: editMode
-                ? NotelColors.primaryText
-                : NotelColors.textSecondary,
-          ),
-          const SizedBox(width: 8),
+          Icon(Icons.open_with, size: 18, color: NotelColors.primaryText),
+          const SizedBox(width: 10),
           Expanded(
             child: Text(
-              editMode
-                  ? "Drag tiles to reorder. Tap 'Done' to save."
-                  : 'Explore your health resources. Long-press to reorder.',
+              'Drag a tool onto another to swap them. Tap Done to save.',
+              maxLines: 2,
               style: TextStyle(
-                fontSize: 12,
-                fontWeight: editMode ? FontWeight.bold : FontWeight.w500,
-                color: editMode
-                    ? NotelColors.primaryText
-                    : NotelColors.textSecondary,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: NotelColors.primaryText,
               ),
             ),
           ),
@@ -657,107 +925,517 @@ class _InfoBanner extends StatelessWidget {
   }
 }
 
-class _ToolCard extends StatelessWidget {
-  final ToolTile tile;
-  final bool editMode;
-  final bool dragging;
+class _WrappedCard extends StatelessWidget {
   final VoidCallback? onTap;
 
-  const _ToolCard({
-    required this.tile,
-    this.editMode = false,
-    this.dragging = false,
-    this.onTap,
-  });
+  const _WrappedCard({this.onTap});
 
   @override
   Widget build(BuildContext context) {
-    final borderColor = dragging
-        ? NotelColors.primary
-        : editMode
-        ? NotelColors.primary.withValues(alpha: 0.45)
-        : NotelColors.cardBorder;
-    final card = Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: NotelColors.surface,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: borderColor, width: dragging ? 2 : 1),
-        boxShadow: dragging
-            ? [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.4),
-                  blurRadius: 16,
-                  offset: const Offset(0, 8),
+    return Semantics(
+      button: onTap != null,
+      label: 'Wrapped 2026, year in review. Coming soon.',
+      excludeSemantics: true,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: const ValueKey('tools_wrapped_entry'),
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(20),
+          child: Ink(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: NotelColors.cardBorder),
+              gradient: LinearGradient(
+                // Dark: purple melting into the card surface, as on
+                // the mock. Light: an all-purple band so the white
+                // text keeps its contrast end to end.
+                colors: NotelGlass.isActive
+                    ? [const Color(0xFF3A2B8A), NotelColors.surface]
+                    : const [Color(0xFF4B3BB8), Color(0xFF7C6EFF)],
+                stops: const [0.0, 0.85],
+              ),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
+            child: Row(
+              children: [
+                const Icon(Icons.celebration, size: 40, color: Colors.white),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'YEAR IN REVIEW',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.6,
+                          color: Color(0xFFC8C0FF),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Wrapped 2026',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ]
-            : null,
+                const Icon(Icons.chevron_right, color: Colors.white, size: 24),
+              ],
+            ),
+          ),
+        ),
       ),
-      child: Stack(
-        children: [
-          Column(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: NotelColors.primary.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(
-                  tile.icon,
-                  size: 22,
-                  color: NotelColors.primary,
-                  semanticLabel: tile.title,
+    );
+  }
+}
+
+/// Small purple icon badge, as on Home's tiles.
+class _Badge extends StatelessWidget {
+  final IconData icon;
+  final double size;
+  const _Badge(this.icon, {this.size = 34});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: NotelColors.primary.withValues(alpha: 0.18),
+        borderRadius: BorderRadius.circular(size * 0.3),
+      ),
+      child: Icon(icon, size: size * 0.55, color: NotelColors.primaryText),
+    );
+  }
+}
+
+class _FeaturedCard extends StatelessWidget {
+  final ToolTile tile;
+  final ToolLive? live;
+  final _CardSize size;
+  final bool editMode;
+  final bool dragging;
+  final bool highlighted;
+  final VoidCallback onTap;
+
+  const _FeaturedCard({
+    required this.tile,
+    required this.live,
+    required this.size,
+    required this.editMode,
+    required this.dragging,
+    required this.highlighted,
+    required this.onTap,
+  });
+
+  String get _semantics {
+    final l = live;
+    if (l == null || l.value == null) return '${tile.title}, ${tile.description}';
+    return [
+      tile.title,
+      '${l.value}${l.unit ?? ''}',
+      if (l.caption != null) l.caption!,
+    ].join(', ');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = live;
+    final tall = size == _CardSize.tall;
+    final hasValue = l?.value != null;
+    final border = dragging
+        ? NotelColors.primary
+        : highlighted
+            ? NotelColors.primary
+            : editMode
+                ? NotelColors.primary.withValues(alpha: 0.45)
+                : null;
+
+    final header = Row(
+      children: [
+        if (tall) ...[
+          _Badge(tile.icon),
+          const SizedBox(width: 10),
+        ],
+        Expanded(
+          child: Text(
+            tile.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: NotelColors.textPrimary,
+            ),
+          ),
+        ),
+        if (editMode && !dragging)
+          Icon(Icons.drag_indicator,
+              size: 20,
+              color: NotelColors.primary.withValues(alpha: 0.7),
+              semanticLabel: 'Drag handle')
+        else if (!tall)
+          Icon(tile.icon, size: 22, color: NotelColors.primaryText),
+      ],
+    );
+
+    final valueText = hasValue
+        ? Text.rich(
+            TextSpan(children: [
+              TextSpan(
+                text: l!.value,
+                style: TextStyle(
+                  fontSize: tall ? 40 : 26,
+                  fontWeight: FontWeight.w900,
+                  height: 1.1,
+                  color: NotelColors.textPrimary,
                 ),
               ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    tile.title,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.bold,
-                      height: 1.27,
-                      color: NotelColors.textPrimary,
-                    ),
+              if (l.unit != null)
+                TextSpan(
+                  text: l.unit,
+                  style: TextStyle(
+                    fontSize: l.unit!.startsWith('/') ? (tall ? 40 : 26) : 13,
+                    fontWeight: l.unit!.startsWith('/')
+                        ? FontWeight.w900
+                        : FontWeight.w500,
+                    color: NotelColors.textSecondary.withValues(
+                        alpha: l.unit!.startsWith('/') ? 0.6 : 1),
                   ),
-                  const SizedBox(height: 3),
-                  Text(
-                    tile.description,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11,
-                      height: 1.27,
-                      color: NotelColors.textSecondary,
+                ),
+            ]),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          )
+        : null;
+
+    final caption = Text(
+      hasValue ? (l!.caption ?? '') : tile.description,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(fontSize: 13, color: NotelColors.textSecondary),
+    );
+
+    final showSpark = !tall && (l?.spark.length ?? 0) >= 3;
+
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        header,
+        if (showSpark) ...[
+          const SizedBox(height: 8),
+          Expanded(
+            child: CustomPaint(
+              size: Size.infinite,
+              painter: _SparkPainter(l!.spark, NotelColors.heartRateRed),
+            ),
+          ),
+          const SizedBox(height: 4),
+          caption,
+        ] else if (valueText != null) ...[
+          SizedBox(height: tall ? 14 : 10),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: valueText,
+          ),
+          caption,
+        ] else ...[
+          const Spacer(),
+          if (tall) ...[
+            Text(
+              tile.description,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style:
+                  TextStyle(fontSize: 15, color: NotelColors.textSecondary),
+            ),
+          ] else
+            caption,
+        ],
+        if (tall && (l?.items.isNotEmpty ?? false)) ...[
+          const Spacer(),
+          for (final item in l!.items)
+            Padding(
+              padding: const EdgeInsets.only(top: 7),
+              child: Row(
+                children: [
+                  Icon(
+                    item.done
+                        ? Icons.check_circle
+                        : Icons.radio_button_unchecked,
+                    size: 18,
+                    color: item.done
+                        ? NotelColors.primary
+                        : NotelColors.textSecondary.withValues(alpha: 0.5),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      item.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: item.done
+                            ? NotelColors.textPrimary
+                            : NotelColors.textSecondary,
+                      ),
                     ),
                   ),
                 ],
               ),
-            ],
-          ),
-          if (editMode && !dragging)
-            Positioned(
-              top: 0,
-              right: 0,
-              child: Icon(
-                Icons.drag_handle,
-                size: 20,
-                color: NotelColors.primary.withValues(alpha: 0.6),
-                semanticLabel: 'Drag handle',
-              ),
             ),
+        ] else if (tall && valueText != null && (l?.spark.length ?? 0) >= 3) ...[
+          const SizedBox(height: 12),
+          Expanded(
+            child: CustomPaint(
+              size: Size.infinite,
+              painter: _SparkPainter(l!.spark, NotelColors.heartRateRed),
+            ),
+          ),
+        ] else if (tall && valueText != null) ...[
+          const Spacer(),
+          Text(
+            tile.description,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 13, color: NotelColors.textSecondary),
+          ),
         ],
-      ),
+      ],
     );
 
-    final scaled = dragging ? Transform.scale(scale: 1.05, child: card) : card;
-
-    if (onTap == null || editMode) return scaled;
-    return GestureDetector(onTap: onTap, child: scaled);
+    final fill = l?.fill;
+    Widget card = Container(
+      decoration: _cardDecoration(20, border: border),
+      clipBehavior: Clip.antiAlias,
+      child: CustomPaint(
+        foregroundPainter: NotelGlass.rimPainter(20),
+        child: Stack(
+          children: [
+            if (fill != null && fill > 0)
+              Positioned.fill(
+                child: FractionallySizedBox(
+                  alignment: Alignment.bottomCenter,
+                  heightFactor: fill,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          NotelColors.info.withValues(alpha: 0.38),
+                          NotelColors.info.withValues(alpha: 0.14),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            Padding(
+              padding: EdgeInsets.all(tall ? 16 : 14),
+              child: body,
+            ),
+          ],
+        ),
+      ),
+    );
+    if (dragging) {
+      card = Transform.scale(
+        scale: 1.04,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.5),
+                blurRadius: 18,
+                offset: const Offset(0, 8),
+              ),
+            ],
+          ),
+          child: card,
+        ),
+      );
+    }
+    return Semantics(
+      button: !editMode,
+      label: _semantics,
+      excludeSemantics: true,
+      child: GestureDetector(
+        onTap: editMode || dragging ? null : onTap,
+        behavior: HitTestBehavior.opaque,
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 220),
+          child: KeyedSubtree(key: ValueKey('${tile.id}-$size'), child: card),
+        ),
+      ),
+    );
   }
+}
+
+/// A "More tools" box: the icon with the tool's name inside the box
+/// (founder, Dec 18, 2026: people should know what each tool is
+/// before they tap it).
+class _MoreTile extends StatelessWidget {
+  final ToolTile tile;
+  final bool editMode;
+  final bool dragging;
+  final bool highlighted;
+  final VoidCallback onTap;
+
+  const _MoreTile({
+    required this.tile,
+    required this.editMode,
+    required this.dragging,
+    required this.highlighted,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final border = dragging || highlighted
+        ? NotelColors.primary
+        : editMode
+            ? NotelColors.primary.withValues(alpha: 0.45)
+            : null;
+    Widget box = Container(
+      decoration: _cardDecoration(18, border: border),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+      child: CustomPaint(
+        foregroundPainter: NotelGlass.rimPainter(18),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(tile.icon, size: 26, color: NotelColors.primaryText),
+            const SizedBox(height: 6),
+            Text(
+              tile.title,
+              maxLines: 2,
+              textAlign: TextAlign.center,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                height: 1.15,
+                fontWeight: FontWeight.w600,
+                color: NotelColors.textPrimary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (dragging) box = Transform.scale(scale: 1.08, child: box);
+    return Semantics(
+      button: !editMode,
+      label: '${tile.title}, ${tile.description}',
+      excludeSemantics: true,
+      child: GestureDetector(
+        onTap: editMode || dragging ? null : onTap,
+        behavior: HitTestBehavior.opaque,
+        child: box,
+      ),
+    );
+  }
+}
+
+class _ResultRow extends StatelessWidget {
+  final ToolTile tile;
+  final ToolLive? live;
+  final VoidCallback onTap;
+
+  const _ResultRow({required this.tile, required this.live, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final l = live;
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: _cardDecoration(18),
+        child: Row(
+          children: [
+            _Badge(tile.icon, size: 40),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(tile.title,
+                      style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: NotelColors.textPrimary)),
+                  Text(tile.description,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 13, color: NotelColors.textSecondary)),
+                ],
+              ),
+            ),
+            if (l?.value != null)
+              Text('${l!.value}${l.unit ?? ''}',
+                  style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: NotelColors.textPrimary)),
+            Icon(Icons.chevron_right,
+                size: 20, color: NotelColors.textSecondary),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SparkPainter extends CustomPainter {
+  final List<double> values;
+  final Color color;
+
+  _SparkPainter(this.values, this.color);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (values.length < 2 || size.isEmpty) return;
+    var lo = values.first, hi = values.first;
+    for (final v in values) {
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    final span = (hi - lo) == 0 ? 1.0 : hi - lo;
+    final path = Path();
+    for (var i = 0; i < values.length; i++) {
+      final x = size.width * i / (values.length - 1);
+      final y = size.height - 2 - (size.height - 4) * (values[i] - lo) / span;
+      if (i == 0) {
+        path.moveTo(x, y);
+      } else {
+        path.lineTo(x, y);
+      }
+    }
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.5
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_SparkPainter old) =>
+      old.values != values || old.color != color;
 }

@@ -326,7 +326,7 @@ void main() {
     }
 
     Future<void> scrollToolsToEnd(WidgetTester tester) async {
-      final grid = find.byType(GridView);
+      final grid = find.byKey(const ValueKey('tools_scroll'));
       for (var i = 0; i < 6; i++) {
         await tester.drag(grid, const Offset(0, -600));
         await tester.pump(const Duration(milliseconds: 100));
