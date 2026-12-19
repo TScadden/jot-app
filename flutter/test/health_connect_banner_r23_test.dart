@@ -398,7 +398,10 @@ void main() {
       await _pumpHome(tester, _service(granted: granted, withData: true));
       expect(find.text(_notConnectedCopy), findsNothing);
       expect(find.text(_partialCopy), findsNothing);
-      expect(find.text('72'), findsOneWidget);
+      // Home mock redesign (Dec 18, 2026): calories and sleep render
+      // in the rings; heart rate is no longer on Home.
+      expect(find.text('300'), findsOneWidget);
+      expect(find.text('7h 00'), findsOneWidget);
     });
 
     testWidgets('unavailable device + empty → banner', (tester) async {

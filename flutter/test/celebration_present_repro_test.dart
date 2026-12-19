@@ -61,7 +61,6 @@ import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/home/streak_celebration_presenter.dart';
 import 'package:tabs_lab/src/features/home/streak_celebration_screen.dart';
 import 'package:tabs_lab/src/features/home/today_summary_card.dart';
-import 'package:tabs_lab/src/features/home/vitals_strip.dart';
 
 import 'test_helpers.dart';
 
@@ -362,21 +361,18 @@ void main() {
               'the claim chain was parked at the gated push');
     }
 
-    Finder flamesFinder() =>
-        find.byType(StreakPillFlame, skipOffstage: false);
-
+    // Home mock redesign (Dec 18, 2026): the streak pill left Home
+    // for a drawer row, so the "pill lit" outcome (d) no longer has
+    // a surface on Home. The remaining outcomes — celebration
+    // presented, claim queued, streak counted — are unchanged.
     void recordOutcome(String surface) {
       final s = StreakStore.instance.state;
-      final flames = flamesFinder();
-      final lit = flames.evaluate().isEmpty
-          ? null
-          : (flames.evaluate().first.widget as StreakPillFlame).lit;
       // ignore: avoid_print
       print('REPRO[$surface] celebration='
           '${find.byType(StreakCelebrationScreen).evaluate().isNotEmpty} '
           'storeCounted=${s?.countedDays.contains(todayStr)} '
           'gemPending=${GemService.instance.debugPending} '
-          'gemBalance=${GemService.instance.balance} pillLit=$lit');
+          'gemBalance=${GemService.instance.balance}');
     }
 
     void expectDesired(String surface) {
@@ -395,12 +391,6 @@ void main() {
         isTrue,
         reason: '[$surface] +5 daily claim invoked (pending: $pending)',
       );
-      final flames = flamesFinder();
-      expect(flames, findsWidgets,
-          reason: '[$surface] streak pill present');
-      expect((flames.evaluate().first.widget as StreakPillFlame).lit,
-          isTrue,
-          reason: '[$surface] pill flame lit immediately');
     }
 
     testWidgets('(b) control: plain Home, nothing over it',
@@ -443,11 +433,6 @@ void main() {
       expect(StreakStore.instance.state!.countedDays,
           contains(todayStr),
           reason: '[today-sheet] the streak counted today');
-      final flame = tester.widgetList<StreakPillFlame>(flamesFinder());
-      expect(flame, isNotEmpty,
-          reason: '[today-sheet] streak pill flame present');
-      expect(flame.first.lit, isTrue,
-          reason: '[today-sheet] the pill is lit immediately');
     });
 
     testWidgets('(c) another route pushed on top of Home',
@@ -521,7 +506,7 @@ void main() {
     });
 
     testWidgets('(g) after an unmounted completion, a fresh Home '
-        'mount settles the pill lit from the store', (tester) async {
+        'mount reads the counted day from the store', (tester) async {
       await pumpHomeParked(tester);
       // Celebration-delay timing: the celebration presented in
       // the first mount, before the unmount — presentation no
@@ -535,8 +520,9 @@ void main() {
       await _pumpReal(tester, rounds: 3);
       repo.openGate();
       await _pumpReal(tester);
-      // Return to Home (fresh mount): the pill settles lit from
-      // the store state (this test's original intent), and the
+      // Return to Home (fresh mount): the day stays counted in the
+      // store (the pill this used to check left Home in the mock
+      // redesign, Dec 18, 2026), and the
       // celebration does NOT present a second time — the day
       // already counted and celebrated (exactly once per day).
       await pumpHomeParked(tester, key: const ValueKey('repro-home-2'));
@@ -546,12 +532,9 @@ void main() {
       repo.openGate();
       await _pumpReal(tester);
       recordOutcome('remounted');
-      final flames = flamesFinder();
-      expect(flames.evaluate(), isNotEmpty);
-      expect((flames.evaluate().first.widget as StreakPillFlame).lit,
-          isTrue,
-          reason: '[remounted] settle lights the pill from the '
-              'settled store state');
+      expect(StreakStore.instance.state!.countedDays, contains(todayStr),
+          reason: '[remounted] the settled store state still counts '
+              'today');
     });
 
     testWidgets('(f) Home unmounted mid-completion (tab switch '

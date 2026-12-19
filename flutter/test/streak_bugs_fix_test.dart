@@ -1054,9 +1054,9 @@ void main() {
       );
     });
 
-    testWidgets('after a settlement that breaks the run, Home '
-        'pills, the Home cache, and the streak-screen source state '
-        'all read the settled 0 — never the pulled 27',
+    testWidgets('after a settlement that breaks the run, the Home '
+        'cache and the streak-screen source state both read the '
+        'settled 0 — never the pulled 27',
         (tester) async {
       // Relative to the REAL Tabs today so Home's own DateTime.now()
       // settlement runs the founder scenario: a 5-day run ending
@@ -1116,8 +1116,9 @@ void main() {
       expect(snap.streakLoaded, isTrue);
       expect(snap.currentStreak, 0);
       expect(snap.bestStreak, 68);
-      // And the rendered pills show the settled values.
-      expect(find.text('0'), findsOneWidget);
+      // Home mock redesign (Dec 18, 2026): the streak pills left
+      // Home for a drawer row, so nothing renders a streak number on
+      // Home — and the raw pulled 27 never reaches the screen.
       expect(find.text('27'), findsNothing);
 
       await tester.pump(const Duration(seconds: 1));

@@ -212,8 +212,8 @@ void main() {
           );
     });
 
-    testWidgets('previously cached streak survives in memory, on disk, and '
-        'on screen', (tester) async {
+    testWidgets('previously cached streak survives in memory and on disk',
+        (tester) async {
       final cache = HomeDataCache.instance;
       cache.applyVitals(
         const TodayVitals(
@@ -245,13 +245,13 @@ void main() {
       await tester.pump();
       await tester.pump();
 
-      // The fresh vitals landed…
-      expect(find.text('75'), findsOneWidget);
-      // …but the failed streak pull did not blank the pill.
-      expect(find.text('12'), findsOneWidget);
-      // Scope #5 (Nov 20, 2026): the best streak (30) no longer
-      // renders on Home — the trophy pill is gone. It survives in
-      // memory and on disk (asserted below), not on screen.
+      // The fresh vitals landed (the Calories ring)…
+      expect(find.text('460'), findsOneWidget);
+      // …and the failed streak pull did not blank the cached streak
+      // (asserted in memory and on disk below). Home mock redesign
+      // (Dec 18, 2026): the streak pill left Home for a drawer row,
+      // so neither streak number renders on Home.
+      expect(find.text('12'), findsNothing);
       expect(find.text('30'), findsNothing);
 
       final s = cache.snapshot;
