@@ -348,6 +348,7 @@ void main() {
     }) async {
       await tester.pumpWidget(MaterialApp(
         home: GemStoreScreen(
+          showLegacyListingsForTest: true,
           gemService: gemService,
           cosmeticsService: cosmeticsService,
           chestService: chests(),

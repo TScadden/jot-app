@@ -23,4 +23,4 @@ jobs:
           flutter analyze lib/src/features/home/gem_store_screen.dart test/gem_store_test.dart
       - name: Check storefront, ownership and gem regressions
         working-directory: flutter
-        run: flutter test test/gem_store_test.dart test/gems_ui_test.dart test/gem_buy_rule_change_test.dart test/cosmetics_owner_isolation_test.dart
+        run: flutter test test/gem_store_test.dart test/gems_ui_test.dart test/gem_buy_rule_change_test.dart test/cosmetics_owner_isolation_test.dart test/wave_d_haptics_test.dart
