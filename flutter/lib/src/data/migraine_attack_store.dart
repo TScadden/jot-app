@@ -36,6 +36,13 @@ class MigraineAttack {
   /// 0 = unset (Juno §E renders unset as "Relief not rated.").
   final int reliefRating;
 
+  final int? guidedInitialPain;
+  final int? guidedEndTimestamp;
+  final int? guidedReliefScore;
+  final bool guidedAutoTimer;
+  final bool guidedMedsReported;
+  bool get isGuided => guidedInitialPain != null;
+
   /// 0.0 = not captured (never a real reading).
   final double pressureAtStartHpa;
   final int updatedAt;
@@ -62,6 +69,11 @@ class MigraineAttack {
     this.medsTaken = '',
     this.painPeak = 0,
     this.reliefRating = 0,
+    this.guidedInitialPain,
+    this.guidedEndTimestamp,
+    this.guidedReliefScore,
+    this.guidedAutoTimer = true,
+    this.guidedMedsReported = false,
     this.pressureAtStartHpa = 0.0,
     required this.updatedAt,
     this.trendsEntryId,
@@ -73,13 +85,17 @@ class MigraineAttack {
   /// Elapsed whole minutes at [nowMs] (or at the end, when ended).
   /// Always derived from timestamps — never accumulated ticks.
   int elapsedMinutes(int nowMs) {
-    final end = endTimestamp ?? nowMs;
+    final end = endTimestamp ?? guidedEndTimestamp ?? nowMs;
     final mins = (end - startTimestamp) ~/ 60000;
     return mins < 0 ? 0 : mins;
   }
 
   MigraineAttack copyWith({
+    int? startTimestamp,
     int? endTimestamp,
+    int? guidedEndTimestamp,
+    int? guidedReliefScore,
+    bool? guidedMedsReported,
     bool clearEndTimestamp = false,
     String? auraPhase,
     String? medsTaken,
@@ -92,13 +108,18 @@ class MigraineAttack {
   }) {
     return MigraineAttack(
       id: id,
-      startTimestamp: startTimestamp,
+      startTimestamp: startTimestamp ?? this.startTimestamp,
       endTimestamp:
           clearEndTimestamp ? null : (endTimestamp ?? this.endTimestamp),
       auraPhase: auraPhase ?? this.auraPhase,
       medsTaken: medsTaken ?? this.medsTaken,
       painPeak: painPeak ?? this.painPeak,
       reliefRating: reliefRating ?? this.reliefRating,
+      guidedInitialPain: guidedInitialPain,
+      guidedAutoTimer: guidedAutoTimer,
+      guidedMedsReported: guidedMedsReported ?? this.guidedMedsReported,
+      guidedEndTimestamp: guidedEndTimestamp ?? this.guidedEndTimestamp,
+      guidedReliefScore: guidedReliefScore ?? this.guidedReliefScore,
       pressureAtStartHpa: pressureAtStartHpa ?? this.pressureAtStartHpa,
       updatedAt: updatedAt ?? this.updatedAt,
       trendsEntryId: trendsEntryId ?? this.trendsEntryId,
@@ -114,6 +135,13 @@ class MigraineAttack {
         'medsTaken': medsTaken,
         'painPeak': painPeak,
         'reliefRating': reliefRating,
+        if (isGuided) ...{
+          'guidedInitialPain': guidedInitialPain,
+          'guidedAutoTimer': guidedAutoTimer,
+          'guidedMedsReported': guidedMedsReported,
+          'guidedEndTimestamp': guidedEndTimestamp,
+          'guidedReliefScore': guidedReliefScore,
+        },
         'pressureAtStartHpa': pressureAtStartHpa,
         'updatedAt': updatedAt,
         'trendsEntryId': trendsEntryId,
@@ -141,6 +169,11 @@ class MigraineAttack {
         medsTaken: '${j['medsTaken'] ?? ''}',
         painPeak: asInt(j['painPeak']),
         reliefRating: asInt(j['reliefRating']),
+        guidedInitialPain: asIntOrNull(j['guidedInitialPain']),
+        guidedAutoTimer: j['guidedAutoTimer'] != false,
+        guidedMedsReported: j['guidedMedsReported'] == true,
+        guidedEndTimestamp: asIntOrNull(j['guidedEndTimestamp']),
+        guidedReliefScore: asIntOrNull(j['guidedReliefScore']),
         pressureAtStartHpa: (j['pressureAtStartHpa'] as num?)?.toDouble() ??
             double.tryParse('${j['pressureAtStartHpa'] ?? ''}') ??
             0.0,
@@ -519,8 +552,14 @@ class MigraineAttackStore {
   /// a falsely-empty list and overwriting the whole local-only
   /// history. C-10: the whole load→write runs inside the
   /// serialization queue, atomically with respect to other saves.
-  Future<void> save(MigraineAttack attack) => _serialized(() async {
+  int _ownerRevision = 0;
+  int get ownerRevision => _ownerRevision;
+
+  Future<void> save(MigraineAttack attack, {int? ownerRevision}) => _serialized(() async {
         try {
+          if (ownerRevision != null && ownerRevision != _ownerRevision) {
+            throw StateError('Migraine owner changed');
+          }
           final blob = await _loadBlobStrict();
           final attacks = blob.attacks.toList();
           final idx = attacks.indexWhere((a) => a.id == attack.id);
@@ -535,6 +574,9 @@ class MigraineAttackStore {
           } else if (activeId == attack.id) {
             activeId = null;
           }
+          if (ownerRevision != null && ownerRevision != _ownerRevision) {
+            throw StateError('Migraine owner changed');
+          }
           await _writeBlob(attacks, activeId);
         } on StateError {
           rethrow;
@@ -548,7 +590,10 @@ class MigraineAttackStore {
   /// logout / account deletion (via `AccountActions`) and on
   /// session expiry (via `main.dart`), exactly like the other
   /// account-bound stores. Never throws.
-  Future<void> clear() => _serialized(_clearInternal);
+  Future<void> clear() {
+    _ownerRevision++;
+    return _serialized(_clearInternal);
+  }
 
   Future<void> _clearInternal() async {
     _boundOwner = null;
@@ -568,6 +613,7 @@ class MigraineAttackStore {
   Future<bool> clearIfOwnerMismatch(String? email) {
     final expected = _normalizeEmail(email);
     if (expected == null) return Future.value(false);
+    if (_boundOwner != expected) _ownerRevision++;
     // Serialized with saves (C-10): a login-time wipe must not
     // interleave with an in-flight save's load→write. The internal
     // clear runs directly — it must not re-enter the queue.

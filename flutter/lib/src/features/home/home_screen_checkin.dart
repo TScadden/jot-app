@@ -20,8 +20,16 @@ extension _HomeCheckIn on _HomeScreenState {
     final attack = controller.consumePendingDetails();
     if (attack == null) return;
     _migraineFormShowing = true;
-    showMigraineDetailsForm(context, controller: controller, attack: attack)
-        .whenComplete(() => _migraineFormShowing = false);
+    final presentation = attack.isGuided
+        ? openGuidedMigraineFlow(context, controller: controller,
+            onOpenLoggedEntry: (id) {
+              if (!mounted) return;
+              Navigator.of(context).push<void>(SlidePageRoute<void>(
+                  reducedMotion: animationsDisabled(context),
+                  builder: (_) => HistoryScreen(focusEntryId: id, backend: _backend)));
+            })
+        : showMigraineDetailsForm(context, controller: controller, attack: attack);
+    presentation.whenComplete(() => _migraineFormShowing = false);
   }
 
   /// Merged check-in — resolves ALL of today's check-in state

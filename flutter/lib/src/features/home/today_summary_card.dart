@@ -15,6 +15,7 @@ import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/features/home/daily_summary_groups.dart';
 import 'package:tabs_lab/src/features/home/migraine_block.dart';
+import 'package:tabs_lab/src/features/home/guided_migraine_flow.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
 import 'package:tabs_lab/src/features/tools/habit_strings.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
@@ -125,6 +126,7 @@ class TodaySummaryCard extends StatefulWidget {
   /// instance so the card, the collapsed header, and the
   /// notification tap handler share ONE state.
   final MigraineController? migraineController;
+  final bool showIdleMigraineControl;
 
   /// Home redesign — optional builder for the check-in section hosted
   /// inside this card's summary SHEET. Home passes a builder returning
@@ -209,6 +211,7 @@ class TodaySummaryCard extends StatefulWidget {
     this.account,
     this.notificationService,
     this.migraineController,
+    this.showIdleMigraineControl = true,
     this.checkInBuilder,
     this.headerTrailing,
     this.margin = const EdgeInsets.symmetric(horizontal: 16.0, vertical: 6.0),
@@ -609,10 +612,13 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     }
   }
 
-  String get _subtitle => _migraine.isActive
-      ? 'Migraine attack · '
-          '${formatElapsedDuration(_migraine.elapsedMinutes())}'
-      : (_data?.plan.summaryText ?? '');
+  String get _subtitle {
+    final attack = _migraine.activeAttack;
+    if (attack == null) return _data?.plan.summaryText ?? '';
+    if (attack.guidedEndTimestamp != null) return 'Finish migraine log';
+    if (attack.isGuided && !attack.guidedAutoTimer) return 'Migraine attack · timer off';
+    return 'Migraine attack · ${formatElapsedDuration(_migraine.elapsedMinutes())}';
+  }
 
   void _openHistory() {
     Navigator.of(context, rootNavigator: true).push(
@@ -765,15 +771,26 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                     const SizedBox(height: 4),
                     _DailySummaryDoneStrip(done: done),
                   ],
-                  const SizedBox(height: 22),
-                  Container(
-                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                    decoration: _dailySummaryCardDecoration(),
-                    child: MigraineBlock(
-                      controller: _migraine,
-                      onOpenLoggedEntry: _openLoggedEntry,
+                  if (widget.showIdleMigraineControl || _migraine.isActive ||
+                      _migraine.lastLoggedAttack != null) ...[
+                    const SizedBox(height: 22),
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                      decoration: _dailySummaryCardDecoration(),
+                      child: _migraine.activeAttack?.isGuided == true
+                          ? TextButton(
+                              onPressed: () => openGuidedMigraineFlow(context,
+                                  controller: _migraine, onOpenLoggedEntry: _openLoggedEntry),
+                              child: Text(_migraine.activeAttack?.guidedEndTimestamp != null
+                                  ? 'Finish migraine log' : 'Resume migraine attack'),
+                            )
+                          : MigraineBlock(
+                              controller: _migraine,
+                              onOpenLoggedEntry: _openLoggedEntry,
+                              showIdleStart: widget.showIdleMigraineControl,
+                            ),
                     ),
-                  ),
+                  ],
                   const SizedBox(height: 22),
                   Padding(
                     padding: const EdgeInsets.only(left: 4),

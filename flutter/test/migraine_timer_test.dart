@@ -18,7 +18,10 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/features/home/migraine_block.dart';
+import 'package:tabs_lab/src/features/home/guided_migraine_flow.dart';
 import 'package:tabs_lab/src/features/home/today_summary_card.dart';
+
+import 'package:tabs_lab/src/features/tools/tools_screen.dart';
 
 import 'test_helpers.dart';
 
@@ -125,6 +128,119 @@ MigraineAttack attackFixture({
     );
 
 void main() {
+  test('guided flow freezes elapsed time and writes one complete entry', () async {
+    final h = Harness();
+    await h.controller.initialize();
+    expect(await h.controller.startGuidedAttack(pain: 7, autoTimer: true), isTrue);
+    expect(h.notifier.showCalls, isNotEmpty);
+    h.now = h.now.add(const Duration(minutes: 84));
+    expect(await h.controller.finishGuidedTimer(), isTrue);
+    expect(h.gateway.posted, isEmpty);
+    h.now = h.now.add(const Duration(minutes: 20));
+    expect(h.controller.elapsedMinutes(), 84);
+    final completed = await Future.wait([
+      h.controller.completeGuidedAttack(reliefScore: 0, medsTaken: ['Ibuprofen']),
+      h.controller.completeGuidedAttack(reliefScore: 6, medsTaken: ['Other']),
+    ]);
+    expect(completed, [true, false]);
+    await Future<void>.delayed(Duration.zero);
+    expect(h.gateway.posted, hasLength(1));
+    expect(h.gateway.posted.single.body, allOf(
+        contains('1h 24m'), contains('Starting pain 7/10'), contains('Ibuprofen'),
+        contains('Relief 0/10')));
+    final saved = (await h.store.loadAll()).single;
+    expect(saved.guidedReliefScore, 0);
+    expect(saved.trendsEntryId, h.gateway.posted.single.id);
+  });
+
+  test('manual draft survives reopen, never posts a timer, and retries one id',
+      () async {
+    final h = Harness();
+    await h.controller.initialize();
+    final start = h.now;
+    expect(await h.controller.startGuidedAttack(pain: 0, autoTimer: false), isTrue);
+    h.now = h.now.add(const Duration(minutes: 30));
+    expect(await h.controller.finishGuidedTimer(), isFalse);
+    expect(await h.controller.finishGuidedTimer(
+        startedAt: start.subtract(const Duration(minutes: 10)),
+        endedAt: h.now), isTrue);
+    expect(h.gateway.posted, isEmpty);
+    expect(h.notifier.showCalls, isEmpty);
+    h.gateway.postResult = false;
+    final restored = MigraineController(store: h.store, notifier: h.notifier,
+        gateway: h.gateway, clock: () => h.now);
+    await restored.initialize();
+    expect(restored.elapsedMinutes(), 40);
+    expect(await restored.completeGuidedAttack(reliefScore: null, medsTaken: []), isTrue);
+    await Future<void>.delayed(Duration.zero);
+    expect(h.gateway.posted, hasLength(1));
+    final first = h.gateway.posted.single;
+    expect(first.body, allOf(contains('Starting pain 0/10'),
+        contains('Meds: none taken.'), contains('Relief not rated.')));
+    h.gateway.postResult = true;
+    await restored.retryPendingTrends();
+    expect(h.gateway.posted, hasLength(2));
+    expect(h.gateway.posted.last.id, first.id);
+    expect((await h.store.loadAll()).single.trendsEntryPending, isFalse);
+    expect(h.notifier.showCalls, isEmpty);
+    restored.dispose();
+  });
+
+  test('guided notification tap freezes and signals an end form, without writing',
+      () async {
+    final h = Harness();
+    await h.controller.initialize();
+    expect(await h.controller.startGuidedAttack(pain: 7, autoTimer: true), isTrue);
+    h.now = h.now.add(const Duration(minutes: 33));
+    final tapped = await h.controller.endFromNotificationTap();
+    expect(tapped?.guidedEndTimestamp, h.now.millisecondsSinceEpoch);
+    expect(h.controller.consumePendingDetails()?.id, tapped?.id);
+    expect(h.controller.consumePendingDetails(), isNull);
+    expect(h.gateway.posted, isEmpty);
+  });
+
+  testWidgets('More Tools opens the existing migraine timer and keeps it active',
+      (tester) async {
+    final h = Harness();
+    await h.controller.initialize();
+    final store = ToolOrderStore()..debugSetIO(
+        read: (_) async => null, write: (_, _) async {});
+    await tester.pumpWidget(MaterialApp(home: ToolsScreen(
+        orderStore: store, liveLoader: () async => {}, migraineController: h.controller)));
+    await tester.pumpAndSettle();
+    final more = find.byKey(const ValueKey('tools_more_grid'));
+    final tile = find.byKey(const ValueKey('tools_migraine_attack'));
+    final scroll = find.descendant(
+        of: find.byKey(const ValueKey('tools_scroll')), matching: find.byType(Scrollable)).first;
+    await tester.scrollUntilVisible(tile, 260, scrollable: scroll);
+    expect(find.descendant(of: more, matching: tile), findsOneWidget);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Lock in & start'));
+    await tester.pumpAndSettle();
+    expect(h.controller.isActive, isTrue);
+    expect(find.text('End attack'), findsOneWidget);
+    Navigator.of(tester.element(find.byType(GuidedMigraineFlow))).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(find.text('End attack'), findsOneWidget);
+    expect(h.controller.isActive, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    h.controller.dispose();
+  });
+
+  testWidgets('a hosted summary block can hide the idle starter', (tester) async {
+    final h = Harness();
+    await h.controller.initialize();
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+        body: MigraineBlock(controller: h.controller, showIdleStart: false))));
+    expect(find.text('Start attack'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    h.controller.dispose();
+  });
+
   // Oct 26, 2026 perf package: the sync-pull cache is STATIC and
   // session-keyed, and the gateway cases below reuse the token 'tok'
   // — reset between cases so each starts from a clean shared cache.

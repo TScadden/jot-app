@@ -349,6 +349,7 @@ extension _HomeLayout on _HomeScreenState {
                           onPlanActionLanded: _onTodayPlanActionLanded,
                           notificationService: _checkInNotifs,
                           migraineController: widget.migraineController,
+                          showIdleMigraineControl: widget.migraineController == null,
                           checkInBuilder: _buildCheckInSection,
                           headerTrailing: _buildDailyScoreCorner(),
                           checkInScoredLine: _checkInScoredLine,
