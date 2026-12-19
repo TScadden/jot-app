@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'surface_hrv.dart';
+
 import 'package:tabs_lab/src/data/correlation_copy.dart';
 import 'package:tabs_lab/src/data/correlation_engine.dart';
 import 'package:tabs_lab/src/data/correlation_insight_store.dart';
@@ -465,6 +467,7 @@ class ReportSnapshot {
   final List<(String, int)> deepSleepSeries;
   final List<(String, int)> caloriesSeries;
   final List<(String, double)> hrvSeries;
+  final String hrvMethod;
 
   /// Per-day HR spike counts (a 0 count is a real sampled day and
   /// is kept here; charts/sums apply native's own filters).
@@ -524,6 +527,7 @@ class ReportSnapshot {
     this.deepSleepSeries = const [],
     this.caloriesSeries = const [],
     this.hrvSeries = const [],
+    this.hrvMethod = 'RMSSD',
     this.heartRateSpikes = const [],
     this.bloodPressureSeries = const [],
     this.sectionMetadata = const {},
@@ -593,6 +597,7 @@ class ReportSnapshot {
       deepSleepSeries: deepSleepSeries,
       caloriesSeries: caloriesSeries,
       hrvSeries: hrvSeries,
+      hrvMethod: hrvMethod,
       heartRateSpikes: heartRateSpikes,
       bloodPressureSeries: bloodPressureSeries,
       sectionMetadata: updatedMetadata,
@@ -630,6 +635,7 @@ class ReportSnapshot {
       deepSleepSeries: deepSleepSeries,
       caloriesSeries: caloriesSeries,
       hrvSeries: hrvSeries,
+      hrvMethod: hrvMethod,
       heartRateSpikes: heartRateSpikes,
       bloodPressureSeries: bloodPressureSeries,
       sectionMetadata: sectionMetadata,
@@ -749,11 +755,11 @@ String buildHealthSummary(ReportSnapshot s) {
   }
   if (s.hrvSeries.isNotEmpty) {
     b.write(
-        'Avg HRV (RMSSD): ${_avgD(s.hrvSeries).toStringAsFixed(1)} ms across ${s.hrvSeries.length} days. ');
+        'Avg HRV (${s.hrvMethod}): ${_avgD(s.hrvSeries).toStringAsFixed(1)} ms across ${s.hrvSeries.length} days. ');
     final perDate = s.hrvSeries
         .map((e) => '${e.$1}: ${e.$2.toStringAsFixed(1)} ms')
         .join('; ');
-    b.write('HRV (RMSSD) by date (sensor data): $perDate. ');
+    b.write('HRV (${s.hrvMethod}) by date (sensor data): $perDate. ');
   }
   if (s.deepSleepSeries.isNotEmpty) {
     final avgHrs =
@@ -1832,11 +1838,25 @@ class ReportDataCollector {
     // cost one 30 s read bound in parallel instead of returning
     // by the 90 s budget; the budget remains as the launch gate +
     // completion cap behind them.
+    final hrvMetrics = HistoryMetric.values.toSet();
+    Future<SurfaceSdnn>? sdnnFuture;
+    if (hc.isIOS) {
+      hrvMetrics.remove(HistoryMetric.hrv);
+      final first = weekStart ?? _calendarDayPlus(n, 1 - daysToFetch);
+      final last = weekEndDate ?? n;
+      sdnnFuture = loadSurfaceSdnn(
+        hc: hc,
+        store: historyQueries.store,
+        first: DateTime(first.year, first.month, first.day),
+        last: DateTime(last.year, last.month, last.day),
+        now: n,
+      );
+    }
     final union = weekly
         ? await historyQueries.loadRange(
             startDate: dateStrOf(weekStart),
             endDate: dateStrOf(weekEndDate!),
-            metrics: HistoryMetric.values.toSet(),
+            metrics: hrvMetrics,
             readTimeout: HealthConnectService.readTimeout,
             unionBudget: const Duration(seconds: 90),
             maxFetchDays: 42,
@@ -1844,7 +1864,7 @@ class ReportDataCollector {
         : await historyQueries.loadDays(
             daysToFetch,
             end: n,
-            metrics: HistoryMetric.values.toSet(),
+            metrics: hrvMetrics,
             readTimeout: HealthConnectService.readTimeout,
             unionBudget: const Duration(seconds: 90),
             maxFetchDays: 42,
@@ -1959,10 +1979,20 @@ class ReportDataCollector {
     meta('heartRate', await hcStatus(HistoryMetric.restingHr, hr.isEmpty),
         hr.length);
 
+    final sdnn = await sdnnFuture;
     hrv = [
-      for (final e in union.hrv.entries) (e.key, e.value),
+      for (final e in (sdnn?.values ?? union.hrv).entries) (e.key, e.value),
     ]..sort((a, b) => a.$1.compareTo(b.$1));
-    meta('hrv', await hcStatus(HistoryMetric.hrv, hrv.isEmpty), hrv.length);
+    final hrvStatus = sdnn == null
+        ? await hcStatus(HistoryMetric.hrv, hrv.isEmpty)
+        : deriveMetricStatus(
+            grant: HcMetricGrantState.unknown,
+            partialRead: sdnn.partial,
+            readFailed: sdnn.failed,
+            readSecurityException: false,
+            unionHasData: hrv.isNotEmpty,
+          );
+    meta('hrv', hrvStatus, hrv.length);
 
     calories = [
       for (final e in union.calories.entries) (e.key, e.value),
@@ -2011,6 +2041,7 @@ class ReportDataCollector {
       deepSleepSeries: deep,
       caloriesSeries: calories,
       hrvSeries: hrv,
+      hrvMethod: hc.isIOS ? 'SDNN' : 'RMSSD',
       heartRateSpikes: spikes,
       bloodPressureSeries: bp,
       sectionMetadata: ordered,
