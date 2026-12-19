@@ -62,9 +62,12 @@
 #      step is skipped and the run is archive-only, exactly as before.
 #
 # Play upload policy (same founder rules as play-internal-release.yml):
-#   - Track is hardcoded to `internal` and status to `draft`. There is
-#     no input, variable, or secret that can redirect an upload to
-#     production, beta/alpha, or any other track.
+#   - Tracks: by default every build goes to BOTH the internal track
+#     and the closed testing ("tester") track, `alpha` (founder
+#     decision, Dec 18, 2026: updates go to both unless he says
+#     otherwise). The `tracks` dispatch input can narrow it to internal
+#     only. It is a fixed choice list: production (or any other track)
+#     cannot be selected. Status is hardcoded to `draft`.
 #   - Nothing reaches testers until a human rolls out the draft in Play
 #     Console; production is always promoted by hand there.
 #   - Only runs on a manual dispatch (this workflow has no other
@@ -99,6 +102,14 @@ on:
         description: "versionName for the production AAB (e.g. 2.4)"
         required: true
         type: string
+      tracks:
+        description: "Play tracks to upload to (never production)"
+        required: false
+        type: choice
+        default: "internal,alpha"
+        options:
+          - "internal,alpha"
+          - "internal"
 
 permissions:
   contents: read
@@ -491,7 +502,7 @@ jobs:
           path: ${{ env.AAB_PATH }}
           if-no-files-found: error
 
-      - name: Upload to Play (internal track, draft)
+      - name: Upload to Play (internal + tester tracks, draft)
         # Armed only by the PLAY_UPLOADS_LIVE repository variable. Track
         # and status are hardcoded: see "Play upload policy" above.
         if: vars.PLAY_UPLOADS_LIVE == 'true'
@@ -500,7 +511,7 @@ jobs:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: ${{ env.PACKAGE_NAME }}
           releaseFiles: ${{ env.AAB_PATH }}
-          tracks: internal
+          tracks: ${{ inputs.tracks || 'internal,alpha' }}
           status: draft
           releaseName: "Tabs ${{ inputs.version_name }} (versionCode ${{ inputs.version_code }})"
 
