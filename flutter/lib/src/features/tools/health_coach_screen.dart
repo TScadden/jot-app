@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
+import 'package:tabs_lab/src/features/tools/coach_chat_design.dart';
 import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/calendar_service.dart';
 import 'package:tabs_lab/src/data/coach_memory_store.dart';
@@ -1600,6 +1601,8 @@ class HealthCoachScreen extends StatefulWidget {
   /// based state). Null in production.
   final SettingsStore? settingsStore;
 
+  final bool openInChat;
+
   const HealthCoachScreen(
       {super.key,
       this.backend,
@@ -1608,7 +1611,8 @@ class HealthCoachScreen extends StatefulWidget {
       this.knowledgeStore,
       this.accountEmail,
       this.calendarService,
-      this.settingsStore});
+      this.settingsStore,
+      this.openInChat = false});
 
   @override
   State<HealthCoachScreen> createState() => _HealthCoachScreenState();
@@ -1634,6 +1638,7 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
   bool _loading = true;
   String? _error;
   String? _actionError;
+  late bool _showDirectChat = widget.openInChat;
 
   @override
   void initState() {
@@ -1727,13 +1732,14 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
     }
   }
 
-  Future<void> _openChat({CoachSessionSummary? session}) async {
-    // Round 22 — shared slide route (was MaterialPageRoute, whose
-    // Material 3 fade transition ghosted; see slide_page_route.dart).
-    await Navigator.of(context).push(
-      SlidePageRoute<void>(
-        reducedMotion: animationsDisabled(context),
-        builder: (_) => CoachChatScreen(
+  CoachChatScreen _chat({CoachSessionSummary? session, bool direct = false}) =>
+      CoachChatScreen(
+          banditDesign: widget.openInChat,
+          onHistory: direct ? () {
+            setState(() => _showDirectChat = false);
+            _backend.invalidateSyncPull();
+            unawaited(_load());
+          } : null,
           backend: _backend,
           notificationService: widget.notificationService,
           coachMemoryStore: widget.coachMemoryStore,
@@ -1762,7 +1768,13 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
           pullEntries: _pullEntries(),
           pullCategories: _pullCategories(),
           pullDocuments: KnowledgeDocumentMeta.listFromPull(_pull),
-        ),
+      );
+
+  Future<void> _openChat({CoachSessionSummary? session}) async {
+    await Navigator.of(context).push(
+      SlidePageRoute<void>(
+        reducedMotion: animationsDisabled(context),
+        builder: (_) => _chat(session: session),
       ),
     );
     // A chat may have created or deleted a session; re-pull fresh.
@@ -1898,6 +1910,7 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_showDirectChat && _unlocked == true) return _chat(direct: true);
     return Scaffold(
       backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
@@ -1909,7 +1922,7 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
           onPressed: () => Navigator.of(context).pop(),
         ),
         title: Text(
-          'Tabs Coach History',
+          _showDirectChat ? 'Talk with $kCoachName' : 'Tabs Coach History',
           style: TextStyle(
               fontSize: 22,
               fontWeight: FontWeight.bold,
@@ -2409,6 +2422,9 @@ class CoachChatScreen extends StatefulWidget {
   final List<Map<String, dynamic>> pullEntries;
   final List<Map<String, dynamic>> pullCategories;
 
+  final bool banditDesign;
+  final VoidCallback? onHistory;
+
   const CoachChatScreen({
     super.key,
     this.backend,
@@ -2424,6 +2440,8 @@ class CoachChatScreen extends StatefulWidget {
     this.calendarConnected = false,
     this.calendarEmail = '',
     this.sessionId,
+    this.banditDesign = false,
+    this.onHistory,
     this.sessionTitle = 'New Chat',
     this.sessionCreatedAt = 0,
     this.initialMessages = const [],
@@ -2449,6 +2467,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
   late bool _sessionPersisted;
   late List<CoachChatMessage> _messages;
   CoachChatMessage? _welcomeMessage;
+  final Map<String, List<CoachEvidence>> _evidenceByMessage = {};
   final TextEditingController _input = TextEditingController();
   final ScrollController _scroll = ScrollController();
 
@@ -2850,6 +2869,45 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     }
   }
 
+  void _draft(String prompt) {
+    _input.value = TextEditingValue(
+      text: prompt,
+      selection: TextSelection.collapsed(offset: prompt.length),
+    );
+  }
+
+  Future<void> _visitPrep() async {
+    final prompt = await showBanditVisitPrep(context);
+    if (mounted && prompt != null) _draft(prompt);
+  }
+
+  Future<void> _showCalendarSetup() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Connect Google Calendar',
+                  style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: 10),
+              const Text('In Tabs, open Settings → Connected Apps → Google '
+                  'Calendar. Once connected, I can draft calendar changes '
+                  'here. You’ll approve each change before it happens.'),
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Done'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _send() async {
     final text = _input.text.trim();
     if (text.isEmpty || _sending || _actionBusy) return;
@@ -2949,18 +3007,25 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     // successful read that genuinely returned zero events).
     var calendarEventsContext = coachCalendarNotConnectedContext;
     if (widget.calendarConnected) {
-      calendarEventsContext = await _calendar.upcomingEventsContext();
+      calendarEventsContext = !widget.banditDesign || banditExplicitCalendarRequest(text)
+          ? await _calendar.upcomingEventsContext()
+          : 'Calendar was not queried for this request.';
     }
+    final contextText = coachEnrichedUserContext(
+      widget.profile?['userContext']?.toString(),
+      now: DateTime.now(),
+      healthContext: _cachedHealthContext ?? '',
+      memoryContext: _cachedMemoryContext,
+      calendarConnected: widget.calendarConnected,
+      calendarEventsContext: calendarEventsContext,
+    );
     final body = {
       'messages': history,
-      'userContext': coachEnrichedUserContext(
-        widget.profile?['userContext']?.toString(),
-        now: DateTime.now(),
-        healthContext: _cachedHealthContext ?? '',
-        memoryContext: _cachedMemoryContext,
-        calendarConnected: widget.calendarConnected,
-        calendarEventsContext: calendarEventsContext,
-      ),
+      if (widget.banditDesign &&
+          const bool.fromEnvironment('TABS_COACH_MCP_INTERNAL'))
+        'coachEvidence': true,
+      'userContext': widget.banditDesign
+          ? '$contextText\n\n$banditTabsFirstPolicy' : contextText,
       'knowledgeBase': kb.isEmpty ? null : kb,
       'bodyLoadHistory': _cachedBodyLoadHistory ?? '',
       'recentEntries': [
@@ -3011,6 +3076,10 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       setState(() {
         _sending = false;
         _messages = [...withoutLoading, coachMsg];
+        if (widget.banditDesign) {
+          final evidence = CoachEvidence.parse(res?['evidence']);
+          if (evidence.isNotEmpty) _evidenceByMessage[coachMsg.id] = evidence;
+        }
       });
       final bumped = await _persistSession(coachMsg.timestamp);
       final msgsOk = await _persistMessages([coachMsg]);
@@ -3875,6 +3944,8 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     // the greeting on screen.
     final realMessages =
         _messages.where((m) => m.role != 'error').length;
+    final showWelcome = widget.banditDesign && !_sessionPersisted &&
+        !_sending && _messages.length == 1 && _messages.first == _welcomeMessage;
     return Scaffold(
       backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
@@ -3891,7 +3962,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
             const SizedBox(width: 12),
             Expanded(
               child: Text(
-                _title,
+                widget.banditDesign ? kCoachName : _title,
                 style: TextStyle(
                     fontSize: 22,
                     fontWeight: FontWeight.bold,
@@ -3903,6 +3974,12 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
           ],
         ),
         actions: [
+          if (widget.onHistory != null)
+            IconButton(
+              tooltip: 'Chat history',
+              onPressed: widget.onHistory,
+              icon: const Icon(Icons.history),
+            ),
           if (_sessionPersisted && realMessages > 1)
             IconButton(
               icon: Icon(Icons.delete_outline,
@@ -3922,9 +3999,17 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
               itemCount: _messages.length,
               separatorBuilder: (context, _) =>
                   const SizedBox(height: 14),
-              itemBuilder: (context, i) => _ChatBubble(
+              itemBuilder: (context, i) => showWelcome
+                  ? BanditWelcome(
+                      onDraft: _draft,
+                      onVisitPrep: _visitPrep,
+                    )
+                  : _ChatBubble(
                 labelKey: i == 0 ? _firstLabelKey : null,
                 message: _messages[i],
+                sources: _evidenceByMessage[_messages[i].id] ?? const [],
+                simpleApprovalLabels: widget.banditDesign,
+                onCalendarConnect: _showCalendarSetup,
                 sessionMessages: _messages,
                 actionBusy: _actionBusy,
                 calendarConnected: widget.calendarConnected,
@@ -4113,6 +4198,9 @@ class _CrisisResourceRow extends StatelessWidget {
 
 class _ChatBubble extends StatelessWidget {
   final CoachChatMessage message;
+  final List<CoachEvidence> sources;
+  final bool simpleApprovalLabels;
+  final VoidCallback? onCalendarConnect;
 
   /// Every message in this session (Round 55 fix pass, Mira N9:
   /// the File proposal card checks it for its upload source, the
@@ -4134,6 +4222,9 @@ class _ChatBubble extends StatelessWidget {
   const _ChatBubble({
     this.labelKey,
     required this.message,
+    this.sources = const [],
+    this.simpleApprovalLabels = false,
+    this.onCalendarConnect,
     this.sessionMessages = const [],
     required this.actionBusy,
     this.calendarConnected = false,
@@ -4162,7 +4253,8 @@ class _ChatBubble extends StatelessWidget {
         ? NotelColors.primary.withValues(alpha: 0.15)
         : isError
             ? NotelColors.error.withValues(alpha: 0.12)
-            : NotelColors.surfaceHigh.withValues(alpha: 0.5);
+            : simpleApprovalLabels ? Colors.transparent
+                : NotelColors.surfaceHigh.withValues(alpha: 0.5);
     final radius = isUser
         ? const BorderRadius.only(
             topLeft: Radius.circular(20),
@@ -4180,7 +4272,9 @@ class _ChatBubble extends StatelessWidget {
     return Align(
       alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 300),
+        constraints: BoxConstraints(maxWidth: simpleApprovalLabels
+            ? min(620.0, MediaQuery.sizeOf(context).width * (isUser ? .86 : .96))
+            : 300),
         child: Column(
           crossAxisAlignment:
               isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
@@ -4189,14 +4283,14 @@ class _ChatBubble extends StatelessWidget {
               Padding(
                 key: labelKey,
                 padding: const EdgeInsets.only(left: 4, bottom: 4),
-                child: const Row(
+                child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    CoachMascotAvatar(size: 20),
-                    SizedBox(width: 6),
-                    Text('$kCoachName · Tabs Coach',
+                    CoachMascotAvatar(size: simpleApprovalLabels ? 28 : 20),
+                    const SizedBox(width: 6),
+                    Text(simpleApprovalLabels ? kCoachName : '$kCoachName · Tabs Coach',
                         style: TextStyle(
-                            fontSize: 12,
+                            fontSize: simpleApprovalLabels ? 15 : 12,
                             fontWeight: FontWeight.w600,
                             color: NotelColors.primary)),
                   ],
@@ -4204,8 +4298,10 @@ class _ChatBubble extends StatelessWidget {
               ),
             if (displayText.isNotEmpty || isLoading)
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                padding: EdgeInsets.symmetric(
+                  horizontal: simpleApprovalLabels && !isUser && !isError ? 4 : 16,
+                  vertical: simpleApprovalLabels && !isUser && !isError ? 7 : 12,
+                ),
                 decoration: BoxDecoration(color: color, borderRadius: radius),
                 child: isLoading
                     ? const SizedBox(
@@ -4216,7 +4312,7 @@ class _ChatBubble extends StatelessWidget {
                     : Text(
                         displayText,
                         style: TextStyle(
-                          fontSize: 15,
+                          fontSize: simpleApprovalLabels ? 18 : 15,
                           height: 1.45,
                           // Audit 6b closure (founder pick, Oct 27, 2026):
                           // user-bubble ink is textPrimary — 14.44:1 on
@@ -4230,7 +4326,10 @@ class _ChatBubble extends StatelessWidget {
                         ),
                       ),
               ),
-            if (!isUser && !isError) ..._proposalWidgets(parsed),
+            if (!isUser && !isError) ...[
+              for (final evidence in sources) BanditSourceCard(evidence: evidence),
+              ..._proposalWidgets(parsed),
+            ],
           ],
         ),
       ),
@@ -4253,7 +4352,7 @@ class _ChatBubble extends StatelessWidget {
             emoji: '📝',
             title: 'Suggested Note Log',
             approveLabel: 'Approve',
-            denyLabel: 'Dismiss',
+            denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
             busy: actionBusy,
             onApprove: () => onProposal('note', true),
             onDeny: () => onProposal('note', false),
@@ -4286,7 +4385,7 @@ class _ChatBubble extends StatelessWidget {
             emoji: '📁',
             title: 'Save Document to Tabs DB?',
             approveLabel: 'Approve',
-            denyLabel: 'Dismiss',
+            denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
             // Round 55 fix pass (Mira N9): when this session has
             // no uploaded-file source message, the limitation is
             // stated on the card face and approve is disabled
@@ -4328,7 +4427,7 @@ class _ChatBubble extends StatelessWidget {
             emoji: '📋',
             title: 'Create List?',
             approveLabel: 'Approve',
-            denyLabel: 'Dismiss',
+            denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
             busy: actionBusy,
             onApprove: () => onProposal('list', true),
             onDeny: () => onProposal('list', false),
@@ -4367,9 +4466,9 @@ class _ChatBubble extends StatelessWidget {
         case CoachProposalStatus.pending:
           addCard(_ProposalCard(
             emoji: '🔔',
-            title: 'Set Reminder?',
-            approveLabel: 'Set It',
-            denyLabel: 'Dismiss',
+            title: simpleApprovalLabels ? 'Add a reminder in Tabs?' : 'Set Reminder?',
+            approveLabel: simpleApprovalLabels ? 'Approve' : 'Set It',
+            denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
             busy: actionBusy,
             onApprove: () => onProposal('reminder', true),
             onDeny: () => onProposal('reminder', false),
@@ -4413,14 +4512,21 @@ class _ChatBubble extends StatelessWidget {
             emoji: '📅',
             title: 'Proposed Calendar Event',
             approveLabel:
-                calendarConnected ? 'Approve & Add' : 'Native App Required',
+                calendarConnected
+                    ? (simpleApprovalLabels ? 'Approve' : 'Approve & Add')
+                    : (simpleApprovalLabels ? 'Connect first' : 'Native App Required'),
             approveEnabled: calendarConnected,
             notice: calendarConnected ? null : coachCalendarCardLimitation,
-            denyLabel: 'Dismiss',
+            denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
             busy: actionBusy,
             onApprove: () => onProposal('calendar', true),
             onDeny: () => onProposal('calendar', false),
             children: [
+              if (simpleApprovalLabels && !calendarConnected)
+                TextButton(
+                  onPressed: onCalendarConnect,
+                  child: const Text('Connect Google Calendar'),
+                ),
               Text(parsed.calendarTitle!,
                   style: TextStyle(
                       fontSize: 14,
@@ -4478,17 +4584,22 @@ class _ChatBubble extends StatelessWidget {
             title: 'Proposed Calendar Deletion',
             titleColor: NotelColors.error,
             approveLabel: calendarConnected
-                ? 'Approve & Delete'
-                : 'Native App Required',
+                ? (simpleApprovalLabels ? 'Approve' : 'Approve & Delete')
+                : (simpleApprovalLabels ? 'Connect first' : 'Native App Required'),
             approveEnabled: calendarConnected,
             notice: calendarConnected
                 ? coachCalendarDeleteScopeNotice
                 : coachCalendarCardLimitation,
-            denyLabel: 'Dismiss',
+            denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
             busy: actionBusy,
             onApprove: () => onProposal('calendarDelete', true),
             onDeny: () => onProposal('calendarDelete', false),
             children: [
+              if (simpleApprovalLabels && !calendarConnected)
+                TextButton(
+                  onPressed: onCalendarConnect,
+                  child: const Text('Connect Google Calendar'),
+                ),
               Text(parsed.calendarDeleteTitle!,
                   style: TextStyle(
                       fontSize: 14,
@@ -4525,7 +4636,7 @@ class _ChatBubble extends StatelessWidget {
             emoji: '📓',
             title: 'Proposed Log Entry',
             approveLabel: 'Approve',
-            denyLabel: 'Dismiss',
+            denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
             busy: actionBusy,
             onApprove: () => onProposal('logEntry', true),
             onDeny: () => onProposal('logEntry', false),
@@ -4581,7 +4692,7 @@ class _ChatBubble extends StatelessWidget {
             emoji: '⏳',
             title: 'Proposed Event Counter',
             approveLabel: 'Approve',
-            denyLabel: 'Dismiss',
+            denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
             busy: actionBusy,
             onApprove: () => onProposal('counter', true),
             onDeny: () => onProposal('counter', false),
@@ -4624,8 +4735,8 @@ class _ChatBubble extends StatelessWidget {
             title: parsed.medications.length > 1
                 ? 'Proposed Medications'
                 : 'Proposed Medication',
-            approveLabel: 'Approve & Add',
-            denyLabel: 'Dismiss',
+            approveLabel: simpleApprovalLabels ? 'Approve' : 'Approve & Add',
+            denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
             busy: actionBusy,
             onApprove: () => onProposal('medication', true),
             onDeny: () => onProposal('medication', false),
