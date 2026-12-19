@@ -1,0 +1,48 @@
+# Play rollout — push an already-uploaded build out to testers.
+#
+# Sets the release with the given versionCode to `completed` (full
+# rollout) on the internal and/or tester (`alpha`) tracks, so nobody
+# has to open Play Console (founder decision, Dec 18, 2026). The
+# tracks input is a fixed choice list: production cannot be selected,
+# and .github/scripts/play_rollout.py refuses any other track too.
+name: Play rollout
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: "versionCode already uploaded to Play (e.g. 100278)"
+        required: true
+        type: number
+      tracks:
+        description: "Tracks to roll out on (never production)"
+        required: false
+        type: choice
+        default: "internal,alpha"
+        options:
+          - "internal,alpha"
+          - "internal"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: play-rollout
+  cancel-in-progress: false
+
+jobs:
+  rollout:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet google-auth==2.40.3 requests==2.32.4
+      - name: Roll out
+        env:
+          PACKAGE_NAME: com.notel.notel
+          VERSION_CODE: ${{ inputs.version_code }}
+          TRACKS: ${{ inputs.tracks || 'internal,alpha' }}
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: python .github/scripts/play_rollout.py

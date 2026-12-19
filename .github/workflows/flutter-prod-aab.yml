@@ -67,9 +67,10 @@
 #     decision, Dec 18, 2026: updates go to both unless he says
 #     otherwise). The `tracks` dispatch input can narrow it to internal
 #     only. It is a fixed choice list: production (or any other track)
-#     cannot be selected. Status is hardcoded to `draft`.
-#   - Nothing reaches testers until a human rolls out the draft in Play
-#     Console; production is always promoted by hand there.
+#     cannot be selected. Status is hardcoded to `completed`: the
+#     release goes straight out to testers on those tracks (founder
+#     decision, Dec 18, 2026: no Play Console step on his side).
+#   - Production is never touched by this workflow.
 #   - Only runs on a manual dispatch (this workflow has no other
 #     trigger). Dispatch it on the branch whose commit was tested: the
 #     AAB contains exactly that branch's code.
@@ -502,7 +503,7 @@ jobs:
           path: ${{ env.AAB_PATH }}
           if-no-files-found: error
 
-      - name: Upload to Play (internal + tester tracks, draft)
+      - name: Upload to Play (internal + tester tracks, rolled out)
         # Armed only by the PLAY_UPLOADS_LIVE repository variable. Track
         # and status are hardcoded: see "Play upload policy" above.
         if: vars.PLAY_UPLOADS_LIVE == 'true'
@@ -512,7 +513,7 @@ jobs:
           packageName: ${{ env.PACKAGE_NAME }}
           releaseFiles: ${{ env.AAB_PATH }}
           tracks: ${{ inputs.tracks || 'internal,alpha' }}
-          status: draft
+          status: completed
           releaseName: "Tabs ${{ inputs.version_name }} (versionCode ${{ inputs.version_code }})"
 
       - name: Note when the Play upload was skipped
