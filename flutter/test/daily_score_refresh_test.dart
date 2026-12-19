@@ -718,8 +718,13 @@ void main() {
       ));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      // MF-2 pin: the how-it-works card carries the final Juno
+      // MF-2 pin: the how-it-works sheet carries the final Juno
       // string verbatim.
+      // The card stays short (founder, Dec 18 2026); Juno's ruled
+      // explainer lives verbatim behind "Learn more".
+      await tester.tap(
+          find.byKey(const ValueKey('daily_score_how_it_works_more')));
+      await tester.pumpAndSettle();
       expect(
           find.text('Each day is compared with your own recent '
               'baseline: the most recent 28 days with data before '
@@ -733,6 +738,9 @@ void main() {
               'resting heart rate are arriving. After that it stays put '
               'unless you refresh it.'),
           findsOneWidget);
+      Navigator.of(tester.element(find.text('How this score works').last))
+          .pop();
+      await tester.pumpAndSettle();
       // The C3-lengthened how-it-works paragraph pushes the
       // target row below the ListView's initial build window;
       // scroll it into view before asserting on / tapping it.

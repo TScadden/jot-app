@@ -727,12 +727,20 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       // The concept's 14-day chart card (Juno C5 heading).
       expect(find.text('Last 14 scored days'), findsOneWidget);
-      // The "How this score works" body includes Juno's ruled sentence.
+      // The "How this score works" sheet includes Juno's ruled sentence.
+      // The card stays short (founder, Dec 18 2026); Juno's ruled
+      // explainer lives verbatim behind "Learn more".
+      await tester.tap(
+          find.byKey(const ValueKey('daily_score_how_it_works_more')));
+      await tester.pumpAndSettle();
       expect(
         find.text(
             "Each day is compared with your own recent baseline: the most recent 28 days with data before it. Sleep counts 40%, HRV 35%, and resting heart rate 25%, counting only the parts with at least 7 baseline days. HRV is measured as RMSSD on Android and as SDNN on iPhone, two of the most-studied signals in physiology; the two are never mixed, and each day is compared only with earlier days measured the same way. A day's score can still change while its sleep, HRV, and resting heart rate are arriving. After that it stays put unless you refresh it."),
         findsOneWidget,
       );
+      Navigator.of(tester.element(find.text('How this score works').last))
+          .pop();
+      await tester.pumpAndSettle();
       // The C3-lengthened how-it-works paragraph pushes the
       // first history row below the ListView's initial build
       // window; scroll it into view before asserting on it.

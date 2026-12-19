@@ -776,9 +776,13 @@ class _MetricSelectorState extends State<_MetricSelector> {
         behavior: HitTestBehavior.opaque,
         // Home mock redesign (Dec 18, 2026): a compact pill at the
         // header's right (48dp tap height kept).
+        // Shrink-wrapped and right-aligned so the pill sits flush with
+        // the card's right edge, as in the mock (founder, Dec 18).
         child: SizedBox(
           height: 48,
-          child: Center(
+          child: Align(
+            alignment: Alignment.centerRight,
+            widthFactor: 1,
             child: Container(
               height: 40,
               decoration: BoxDecoration(

@@ -454,31 +454,153 @@ class _DailyScoreScreenState extends State<DailyScoreScreen> {
     );
   }
 
+  /// Juno's ruled explainer, verbatim. Shown in full in the
+  /// "Learn more" sheet; the card itself stays short (founder, Dec 18
+  /// 2026: "way too much text", make it look more professional).
+  String get _howItWorksFullText =>
+      'Each day is compared with your own recent baseline: the most recent 28 days with data before it. Sleep counts 40%, HRV 35%, and resting heart rate 25%, counting only the parts with at least 7 baseline days. HRV is measured as RMSSD on Android and as SDNN on iPhone, two of the most-studied signals in physiology; the two are never mixed, and each day is compared only with earlier days measured the same way. $_scoreChangeExplanation';
+
+  static const _weights = [
+    ('Sleep', 40, Color(0xFF8B5CF6)),
+    ('HRV', 35, Color(0xFF6E5BFF)),
+    ('Resting HR', 25, Color(0xFFB9A6FF)),
+  ];
+
   Widget _howItWorksCard() {
     return Container(
+      key: const ValueKey('daily_score_how_it_works'),
       decoration: BoxDecoration(
         color: NotelColors.surface,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: NotelColors.legacyDarkDivider),
       ),
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 14, 8, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'How this score works',
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              color: NotelColors.textPrimary,
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'How this score works',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: NotelColors.textPrimary,
+                  ),
+                ),
+              ),
+              TextButton(
+                key: const ValueKey('daily_score_how_it_works_more'),
+                onPressed: _showHowItWorks,
+                child: const Text('Learn more'),
+              ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Compared with your own last 28 days.',
+                  style:
+                      TextStyle(fontSize: 13, color: NotelColors.textSecondary),
+                ),
+                const SizedBox(height: 14),
+                // One stacked bar: each part's share of the score.
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: SizedBox(
+                    height: 8,
+                    child: Row(
+                      children: [
+                        for (final (i, w) in _weights.indexed) ...[
+                          if (i > 0) const SizedBox(width: 2),
+                          Expanded(
+                            flex: w.$2,
+                            child: ColoredBox(
+                              color: w.$3,
+                              child: const SizedBox.expand(),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    for (final w in _weights)
+                      Expanded(
+                        flex: w.$2,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${w.$2}%',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                                color: NotelColors.textPrimary,
+                              ),
+                            ),
+                            Text(
+                              w.$1,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: NotelColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ],
             ),
           ),
-          SizedBox(height: 4),
-          Text(
-            'Each day is compared with your own recent baseline: the most recent 28 days with data before it. Sleep counts 40%, HRV 35%, and resting heart rate 25%, counting only the parts with at least 7 baseline days. HRV is measured as RMSSD on Android and as SDNN on iPhone, two of the most-studied signals in physiology; the two are never mixed, and each day is compared only with earlier days measured the same way. $_scoreChangeExplanation',
-            style: TextStyle(fontSize: 13, color: NotelColors.textSecondary),
-          ),
         ],
+      ),
+    );
+  }
+
+  Future<void> _showHowItWorks() {
+    return showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: NotelColors.surface,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'How this score works',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: NotelColors.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                _howItWorksFullText,
+                style: TextStyle(
+                  fontSize: 14,
+                  height: 1.45,
+                  color: NotelColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
