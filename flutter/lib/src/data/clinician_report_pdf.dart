@@ -249,7 +249,12 @@ List<ClinicianLine> clinicianPageLines(ClinicianReportData data) {
   ));
 
   // Z10 — HRV.
-  lines.add((zone: 'Z10', text: clinicianHeadingHrv));
+  lines.add((
+    zone: 'Z10',
+    text: s.hrvMethod == 'SDNN'
+        ? '$clinicianHeadingHrv (SDNN)'
+        : clinicianHeadingHrv,
+  ));
   lines.add((
     zone: 'Z10',
     text: resolveMetricLine(
