@@ -107,4 +107,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(loaded, [SnapshotMetric.calories]);
   });
+
+  test('Blood Pressure is not offered for a ring (founder, Dec 18 2026)',
+      () {
+    expect(kHomeRingChoices, isNot(contains(SnapshotMetric.bloodPressure)));
+    // A ring saved as Blood Pressure falls back to its default.
+    final parsed = parseHomeRingMetrics([
+      SnapshotMetric.calories.stableKey,
+      SnapshotMetric.bloodPressure.stableKey,
+      SnapshotMetric.hrSpikes.stableKey,
+    ]);
+    expect(parsed, [
+      SnapshotMetric.calories,
+      kDefaultHomeRingMetrics[1],
+      SnapshotMetric.hrSpikes,
+    ]);
+  });
 }

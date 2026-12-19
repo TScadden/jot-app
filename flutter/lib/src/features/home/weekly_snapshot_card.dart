@@ -339,6 +339,12 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     // unless the load already finished empty, ran past the 30 s delay,
     // or no loader is wired (round-8 tests).
     final data = _loaded ?? emptyMetricData(_selected);
+    // Logs' placeholder is a real-looking week of zeros, so with no
+    // load landed yet it must not paint as data while the first load
+    // is in flight (founder, Dec 18 2026: "it said 0 logs, then my
+    // logs loaded"). Show the loading state instead.
+    final showContent =
+        !data.isEmpty && (_loaded != null || !_loadInFlight || _loadTimedOut);
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 6.0),
       // Home finish (Dec 3, 2026): the SAME shared NotelGlass
@@ -363,7 +369,7 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
           children: [
             _header(),
             const SizedBox(height: 8),
-            if (!data.isEmpty) ...[
+            if (showContent) ...[
               _headline(data),
               const SizedBox(height: 16),
               _tooltip(data),

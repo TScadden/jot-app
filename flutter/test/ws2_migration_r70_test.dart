@@ -9,6 +9,9 @@ import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_repository.dart';
+import 'package:tabs_lab/src/data/heart_data.dart';
+import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
+import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/progress_report.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
@@ -204,6 +207,67 @@ void main() {
       expect(data.points, hasLength(7));
       expect(data.points.every((p) => p.value == 60.0), isTrue);
       expect(data.averageOrTotalText, '7-Day Avg: 60 bpm');
+    });
+
+    // Founder, Dec 18 2026: a Home ring or snapshot showing HR spikes
+    // must show the spikes the Heart screen shows.
+    Future<HeartDayDetailStore> detailStoreWith(
+        String owner, String date, int count) async {
+      final files = <String, String>{};
+      String? index;
+      final detail = HeartDayDetailStore.testInstance()
+        ..debugSetIO(
+          readDay: (d) async => files[d],
+          writeDay: (d, j) async => files[d] = j,
+          deleteDay: (d) async => files.remove(d),
+          readIndex: () async => index,
+          writeIndex: (j) async => index = j,
+        );
+      await detail.warmFromDisk(currentEmail: owner);
+      await detail.writeDetail(
+        HeartDayDetail(
+          dateStr: date,
+          verdict: HeartDayVerdict.detail,
+          spikesCard: HeartSpikesCardSummary(
+              maxBpm: 150, spikeCount: count, maxDelta: 60, baselineP10: 60),
+        ),
+        ownerEmail: owner,
+      );
+      await detail.pendingWrites;
+      return detail;
+    }
+
+    Future<WeeklySnapshotMetricData> spikesWith(
+        {required String? sessionOwner}) async {
+      final store = _freshStore(_Mem());
+      await store.mergeRefresh([
+        for (var i = 6; i >= 0; i--)
+          DailyBiometrics(date: _ago(i), spikeCount: 1),
+      ]);
+      final hc = _FakeHc();
+      final repo = HealthRepository(
+        hc: hc,
+        backend: _backend(),
+        historyQueries: HealthHistoryQueries(hc: hc, store: store),
+        heartDetailStore: await detailStoreWith('me@x.com', _ago(0), 5),
+        heartSeriesStore: HeartDaySeriesStore.testInstance(),
+        spikeOwner: () => sessionOwner,
+      );
+      return repo.loadSnapshot(SnapshotMetric.hrSpikes);
+    }
+
+    test('spikes use the Heart screen count for days Heart examined',
+        () async {
+      final data = await spikesWith(sessionOwner: 'me@x.com');
+      expect(data.points.last.value, 5.0);
+      expect(data.points.first.value, 1.0);
+      expect(data.averageOrTotalText, '7-Day Total: 11 spikes');
+    });
+
+    test("another account's Heart data is never used", () async {
+      final data = await spikesWith(sessionOwner: 'other@x.com');
+      expect(data.points.last.value, 1.0);
+      expect(data.averageOrTotalText, '7-Day Total: 7 spikes');
     });
 
     test('snapshot builders unchanged for identical inputs (golden)',
