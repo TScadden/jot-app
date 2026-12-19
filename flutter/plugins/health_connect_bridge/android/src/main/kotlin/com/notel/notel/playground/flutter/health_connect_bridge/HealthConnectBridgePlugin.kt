@@ -959,7 +959,14 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         val client = hcClientOrError(result) ?: return
         engineScope.launch {
             try {
-                val (start, end) = dayRange(dateStr)
+                // End at "now" for today: ENERGY_TOTAL pads the rest of
+                // the day with BMR otherwise (see LiveDayWindow).
+                val (dayStart, dayEnd) = dayRange(dateStr)
+                val (start, end) = LiveDayWindow.capAtNow(dayStart, dayEnd, Instant.now())
+                if (!end.isAfter(start)) {
+                    result.success(null)
+                    return@launch
+                }
                 val response = client.aggregate(
                     AggregateRequest(
                         metrics = setOf(
@@ -1176,7 +1183,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         metrics: Set<AggregateMetric<*>>,
         today: LocalDate,
         days: Int,
-        zone: ZoneId
+        zone: ZoneId,
+        capTodayAt: Instant? = null
     ): List<Pair<LocalDate, AggregationResult>> {
         val out = mutableListOf<Pair<LocalDate, AggregationResult>>()
         for (segment in HistoryDaySegments.segments(zone, today, days)) {
@@ -1199,6 +1207,24 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 buckets.forEach { bucket ->
                     segment.dateForBucketStart(bucket.startTime)?.let { out += it to bucket.result }
                 }
+            }
+        }
+        if (capTodayAt != null) {
+            // Re-read [today]'s bucket over [midnight, now) so the
+            // unfinished part of the day isn't padded (LiveDayWindow).
+            val (todayStart, todayEnd) = LiveDayWindow.capAtNow(
+                today.atStartOfDay(zone).toInstant(),
+                today.plusDays(1).atStartOfDay(zone).toInstant(),
+                capTodayAt
+            )
+            out.removeAll { it.first == today }
+            if (todayEnd.isAfter(todayStart)) {
+                out += today to client.aggregate(
+                    AggregateRequest(
+                        metrics = metrics,
+                        timeRangeFilter = TimeRangeFilter.between(todayStart, todayEnd)
+                    )
+                )
             }
         }
         return out.sortedBy { it.first }.distinctBy { it.first }
@@ -1294,7 +1320,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
                         TotalCaloriesBurnedRecord.ENERGY_TOTAL
                     ),
-                    LocalDate.now(zone), n, zone
+                    LocalDate.now(zone), n, zone,
+                    capTodayAt = Instant.now()
                 )
                 result.success(
                     agg.map { (localDate, aggResult) ->
@@ -1350,7 +1377,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             try {
                 val zone = ZoneId.systemDefault()
                 val agg = aggregateByLocalDay(
-                    client, setOf(TotalCaloriesBurnedRecord.ENERGY_TOTAL), LocalDate.now(zone), n, zone
+                    client, setOf(TotalCaloriesBurnedRecord.ENERGY_TOTAL), LocalDate.now(zone), n, zone,
+                    capTodayAt = Instant.now()
                 )
                 result.success(
                     agg.map { (localDate, aggResult) ->
