@@ -23,6 +23,7 @@ import 'package:tabs_lab/src/features/tools/reminders_screen.dart'
 import 'package:tabs_lab/src/data/knowledge_documents.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/patterns_cache_session.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/heart_data_cache.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
@@ -1262,6 +1263,9 @@ class _AppFlowState extends State<AppFlow>
       unawaited(HealthHistoryStore.instance.clearIfOwnerMismatch(email));
       unawaited(
           KnowledgeExtractionStore.instance.clearIfOwnerMismatch(email));
+      // Patterns surface (Dec 2026): the outcome-tab snapshot holds
+      // named health aggregates — account-bound like its siblings.
+      unawaited(PatternsCacheSession.claim(email));
       // VC 100134 — verification gate, AFTER the owner claims and
       // BEFORE the onboarding gate is consulted for routing: an
       // explicitly-unverified stored session restores INTO the
@@ -1487,6 +1491,9 @@ class _AppFlowState extends State<AppFlow>
     unawaited(LocalMigraineNotifier.cancelPostedAttack());
     // Round 65: cached extracted document text is account-bound too.
     unawaited(KnowledgeExtractionStore.instance.clear());
+    // SessionStore.clear invalidates the epoch and wipes both blobs before
+    // the expiry callback. Drop the shell's cached view of the session too.
+    PatternsCacheSession.forget();
     // Correction round (Juno C2): the SettingsStore counter-delete
     // TOMBSTONES are account-bound too, and this path previously
     // never touched SettingsStore — a forced expiry left the
@@ -1547,6 +1554,7 @@ class _AppFlowState extends State<AppFlow>
     unawaited(_bindRevenueCatToStoredAccount());
     unawaited(QuickLogCache.instance.clearIfOwnerMismatch(email));
     unawaited(HomeDataCache.instance.clearIfOwnerMismatch(email));
+    unawaited(PatternsCacheSession.claim(email));
     // Lab (streak screen package, Nov 4, 2026): same enforcement
     // for the local streak record.
     unawaited(StreakStore.instance.clearIfOwnerMismatch(email));
@@ -2190,6 +2198,7 @@ class _AppFlowState extends State<AppFlow>
     unawaited(_bindRevenueCatToStoredAccount());
     unawaited(QuickLogCache.instance.clearIfOwnerMismatch(email));
     unawaited(HomeDataCache.instance.clearIfOwnerMismatch(email));
+    unawaited(PatternsCacheSession.claim(email));
     // Lab (streak screen package, Nov 4, 2026): same enforcement
     // for the local streak record.
     unawaited(StreakStore.instance.clearIfOwnerMismatch(email));

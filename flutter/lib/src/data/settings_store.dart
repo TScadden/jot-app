@@ -893,8 +893,8 @@ class SettingsStore extends ChangeNotifier {
     }
   }
 
-  /// Wipes every settings key. Called on logout / account deletion so a
-  /// next account never inherits this account's on-device choices.
+  /// Wipes settings on logout or account deletion. The session teardown
+  /// owns the separately fenced intake-target history.
   Future<void> clear() async {
     for (final k in const [
       showNavLabelsKey,
@@ -921,7 +921,6 @@ class SettingsStore extends ChangeNotifier {
       weeklyBgAskDismissedAtKey,
       deletedCounterIdsKey,
       deletedCounterOwnerKey,
-      intakeTargetsKey,
       intakePresetsKey,
       identityOwnerEmailKey,
       homeRingMetricsKey,

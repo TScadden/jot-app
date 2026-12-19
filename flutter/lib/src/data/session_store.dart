@@ -3,6 +3,8 @@ import 'package:tabs_lab/src/data/sleep_prior_source.dart';
 
 import 'package:tabs_lab/src/data/labs_gate_verdict_store.dart';
 
+import 'patterns_cache_session.dart';
+
 /// Round 5 — secure session persistence.
 ///
 /// The native app encrypts the access/refresh tokens with `NotelCrypto`
@@ -37,32 +39,33 @@ class SessionStore {
   SessionStore({FlutterSecureStorage? storage})
       : _storage = storage ?? const FlutterSecureStorage();
 
+  Future<void> saveAuthenticatedSession({
+    required String token,
+    required String refreshToken,
+    required String email,
+    bool? emailVerified,
+    String? userId,
+  }) => saveSession(
+    token: token,
+    refreshToken: refreshToken,
+    email: email,
+    emailVerified: emailVerified,
+    userId: userId,
+  );
+
+  /// Read credentials under the primary session lock. A null generation
+  /// marks an inactive session. Rotation rechecks the marker before writing.
+  Future<T> withCredentials<T>(Future<T> Function(int?) action) =>
+      PatternsCacheSession.withAuthGeneration(action);
+
   Future<void> saveSession({
     required String token,
     required String refreshToken,
     required String email,
     bool? emailVerified,
     String? userId,
-  }) async {
-    // WRITE ORDER IS LOAD-BEARING (Round 31 fix pass, Vera
-    // SHOULD-FIX 1): the refresh token is written BEFORE the
-    // access token. Secure storage offers no multi-key atomicity,
-    // so a crash between the two token writes leaves a mixed pair:
-    // - refresh-first (this order): OLD access + NEW refresh. The
-    //   stale access token simply 401s at next use and the 401 →
-    //   refresh path exchanges the new refresh token for a fresh
-    //   pair — the session self-heals.
-    // - access-first (the old order): NEW access + OLD refresh.
-    //   The old refresh token was already rotated out (revoked)
-    //   by the refresh that produced this pair, so the next
-    //   refresh fails definitively — a guaranteed logout.
-    // Residual risk: the pair is still not atomic. A crash in the
-    // window leaves the mixed pair above (self-healing, per the
-    // first bullet) until the next refresh completes, and the
-    // email — written last, display-only — can lag one save
-    // behind. Neither can strand the session.
-    await _storage.write(key: _refreshTokenKey, value: refreshToken);
-    await _storage.write(key: _tokenKey, value: token);
+  }) => PatternsCacheSession.signIn(email, () async {
+    await _writeTokens(token: token, refreshToken: refreshToken);
     await _storage.write(key: _emailKey, value: email);
     // VC 100134 — the verified flag is written LAST, after the
     // email, and only when the caller carries one: it is a
@@ -85,15 +88,21 @@ class SessionStore {
     if (userId != null && userId.isNotEmpty) {
       await _storage.write(key: _userIdKey, value: userId);
     }
-  }
+  });
 
   /// VC 100134 — persist ONLY the verified flag (post-verify
   /// success). Touches nothing else in the session.
   Future<void> saveEmailVerified(bool verified) async {
-    await _storage.write(
-      key: _emailVerifiedKey,
-      value: verified ? 'true' : 'false',
-    );
+    await withCredentials((generation) async {
+      if (generation == null) return;
+      await PatternsCacheSession.persistAuthIfCurrent(
+        generation,
+        () => _storage.write(
+          key: _emailVerifiedKey,
+          value: verified ? 'true' : 'false',
+        ),
+      );
+    });
   }
 
   /// VC 100134 — the stored verified flag, or null when absent or
@@ -105,20 +114,19 @@ class SessionStore {
     return null;
   }
 
-  /// H1-02 — persist ONLY a rotated token pair, leaving the
-  /// stored email untouched.
-  ///
-  /// Used by the refresh path after the server has already
-  /// rotated the refresh token: the rotated pair must be
-  /// persisted even when the account email cannot be re-read
-  /// (a transient keystore failure, or a null/empty read), and
-  /// the previously stored `user_email` must never be
-  /// overwritten with '' in that situation — email-scoped
-  /// local stores normalize '' to null and would silently
-  /// unbind. Same load-bearing write order as [saveSession]:
-  /// refresh token first, then access token, so a crash
-  /// between the two leaves the self-healing mixed pair.
-  Future<void> saveRotatedTokens({
+  /// Call under the session lock after checking the presented token.
+  Future<bool> saveRotatedTokensIfCurrent({
+    required int generation,
+    required String token,
+    required String refreshToken,
+  }) => PatternsCacheSession.persistAuthIfCurrent(
+    generation,
+    () => _writeTokens(token: token, refreshToken: refreshToken),
+  );
+
+  /// Write the refresh token first so a failed access-token write can recover
+  /// on the next 401 with the new refresh token.
+  Future<void> _writeTokens({
     required String token,
     required String refreshToken,
   }) async {
@@ -138,45 +146,59 @@ class SessionStore {
   /// install that predates this key, until its next sign-in).
   Future<String?> readUserId() => _storage.read(key: _userIdKey);
 
-  Future<void> clear() async {
-    // Score-prior reconciliation (Dec 7, 2026): the in-memory
-    // profile age behind the Daily Score's sleep prior is
-    // account-bound — every sign-out path runs this method, so it
-    // is forgotten here before anything else can fail.
-    clearSleepPriorProfileAge();
-    // Each delete isolated (R29b): one failing storage delete must
-    // not leave the other session values behind, and must not throw
-    // into the logout/delete wipe and skip the cache clears that
-    // follow it.
-    try {
-      await _storage.delete(key: _tokenKey);
-    } catch (_) {}
-    // Sign-out race (Dec 8, 2026): a sync pull that started after
-    // the clear above captured the NEW generation but could still
-    // read the old token until this delete landed, recording the
-    // previous account's age. Clear again now that the token is
-    // gone; the first clear stays so nothing below can skip it.
+  Future<int> teardownGeneration() => PatternsCacheSession.teardownGeneration();
+
+  /// Ends the session through [PatternsCacheSession.end] (strict auth
+  /// deletes plus the Patterns cache wipe, fenced by generation).
+  ///
+  /// Score-prior reconciliation (Dec 7, 2026): the in-memory profile
+  /// age behind the Daily Score's sleep prior is account-bound, so it
+  /// is forgotten before anything else can fail, and again after the
+  /// token is gone (sign-out race, Dec 8, 2026). Labs tile
+  /// instant-paint (Dec 7, 2026): the persisted Labs DISPLAY verdict
+  /// is account-bound too; deleting it can never lock anyone out.
+  Future<bool> clear({int? expectedGeneration}) async {
     clearSleepPriorProfileAge();
     try {
-      await _storage.delete(key: _refreshTokenKey);
-    } catch (_) {}
-    try {
-      await _storage.delete(key: _emailKey);
-    } catch (_) {}
-    try {
-      await _storage.delete(key: _emailVerifiedKey);
-    } catch (_) {}
-    try {
-      await _storage.delete(key: _userIdKey);
-    } catch (_) {}
-    // Labs tile instant-paint (Dec 7, 2026): the persisted Labs
-    // DISPLAY verdict is account-bound, so it dies with the
-    // session on every destruction path that reaches this clear
-    // (logout, definitive session expiry, the pre-home escapes).
-    // Display cache only — deleting it can never lock anyone out;
-    // the gate simply re-derives from the next pull.
+      return await PatternsCacheSession.end(
+        _authDeletes,
+        expectedGeneration: expectedGeneration,
+      );
+    } finally {
+      await _clearAccountDisplayState();
+    }
+  }
+
+  Future<bool> clearIfRejected(int generation, String refreshToken) async {
+    final cleared = await PatternsCacheSession.end(
+      _authDeletes,
+      expectedGeneration: generation,
+      isRejectedPair: () async => await readRefreshToken() == refreshToken,
+    );
+    if (cleared) await _clearAccountDisplayState();
+    return cleared;
+  }
+
+  Future<void> _clearAccountDisplayState() async {
+    clearSleepPriorProfileAge();
     try {
       await _storage.delete(key: LabsGateVerdictStore.storageKey);
     } catch (_) {}
   }
+
+  Iterable<Future<void> Function()> get _authDeletes => [
+    for (final key in const [
+      _tokenKey,
+      _refreshTokenKey,
+      _emailKey,
+      _emailVerifiedKey,
+      _userIdKey,
+    ])
+      () async {
+        await _storage.delete(key: key);
+        if (await _storage.containsKey(key: key)) {
+          throw StateError('Credential remains after session cleanup');
+        }
+      },
+  ];
 }

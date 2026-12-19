@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'correlation_engine.dart';
+import 'patterns_cache_session.dart';
 
 /// Phase 1, item 5 — the on-device insight-record cache (spec §6).
 ///
@@ -26,8 +27,11 @@ class CorrelationInsightStore {
   static const int blobVersion = 1;
 
   static final CorrelationInsightStore instance =
-      CorrelationInsightStore._internal();
-  CorrelationInsightStore._internal();
+      CorrelationInsightStore._internal(foreground: true);
+  CorrelationInsightStore._internal({this._foreground = false});
+
+  /// Refresh-local memory. The refresher holds the session fence for disk access.
+  factory CorrelationInsightStore.forRefresh() => CorrelationInsightStore._internal();
 
   /// A fresh, non-singleton instance for tests, so seeded records
   /// never leak across cases through the singleton's memory.
@@ -54,7 +58,18 @@ class CorrelationInsightStore {
   }
 
   @visibleForTesting
-  void debugReset() => _resetMemory();
+  void debugReset() => forgetSession();
+
+  void forgetSession() {
+    _epoch = null;
+    _resetMemory();
+  }
+
+  /// Called with the shared session lock held.
+  Future<void> deleteForSession() async {
+    forgetSession();
+    await _delete(storageKey);
+  }
 
   void _resetMemory() {
     _records.clear();
@@ -64,6 +79,8 @@ class CorrelationInsightStore {
   }
 
   final Map<String, InsightRecord> _records = {};
+  final bool _foreground;
+  PatternsCacheEpoch? _epoch;
   bool _warmed = false;
 
   /// True when the last disk warm hit a genuine read/decode
@@ -220,7 +237,18 @@ class CorrelationInsightStore {
 
   /// All stored records, keyed familyId+splitId.
   Future<Map<String, InsightRecord>> readAll() async {
+    if (_foreground) {
+      try {
+        return await _readForSession(throwOnFailure: false);
+      } catch (_) {
+        return {};
+      }
+    }
     await _ensureWarmed();
+    return _sortedRecords();
+  }
+
+  Map<String, InsightRecord> _sortedRecords() {
     final keys = _records.keys.toList()..sort();
     return {for (final k in keys) k: _records[k]!};
   }
@@ -232,14 +260,30 @@ class CorrelationInsightStore {
   /// from loaded-empty. A successful warm — including a missing
   /// or empty blob — returns the records exactly as [readAll].
   Future<Map<String, InsightRecord>> readAllOrThrow() async {
+    if (_foreground) return _readForSession(throwOnFailure: true);
     await _ensureWarmed();
-    if (_loadFailed) {
+    return _checkedRecords(throwOnFailure: true);
+  }
+
+  Future<Map<String, InsightRecord>> _readForSession({
+    required bool throwOnFailure,
+  }) async {
+    return await PatternsCacheSession.read((epoch) async {
+      if (_epoch != epoch) forgetSession();
+      _epoch = epoch;
+      if (!_warmed) await warmFromDisk(currentEmail: epoch.owner);
+      return _checkedRecords(throwOnFailure: throwOnFailure);
+    }) ?? {};
+  }
+
+  Map<String, InsightRecord> _checkedRecords({required bool throwOnFailure}) {
+    if (throwOnFailure && _loadFailed) {
       throw StateError(
         'CorrelationInsightStore: stored insights could not be '
         'read or decoded.',
       );
     }
-    return readAll();
+    return _sortedRecords();
   }
 
   /// Replaces the whole stored set with [records] (keyed

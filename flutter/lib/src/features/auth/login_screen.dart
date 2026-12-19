@@ -290,7 +290,7 @@ class _LoginScreenState extends State<LoginScreen> {
       switch (result) {
         case LoginSuccess(:final token, :final refreshToken):
           final store = widget.sessionStore ?? SessionStore();
-          await store.saveSession(
+          await store.saveAuthenticatedSession(
             token: token,
             refreshToken: refreshToken,
             email: result.email,
@@ -417,7 +417,7 @@ class _LoginScreenState extends State<LoginScreen> {
       switch (result) {
         case LoginSuccess success:
           final store = widget.sessionStore ?? SessionStore();
-          await store.saveSession(
+          await store.saveAuthenticatedSession(
             token: success.token,
             refreshToken: success.refreshToken,
             email: success.email,
@@ -503,7 +503,7 @@ class _LoginScreenState extends State<LoginScreen> {
       switch (result) {
         case LoginSuccess(:final token, :final refreshToken):
           final store = widget.sessionStore ?? SessionStore();
-          await store.saveSession(
+          await store.saveAuthenticatedSession(
             token: token,
             refreshToken: refreshToken,
             email: result.email,
@@ -619,7 +619,7 @@ class _LoginScreenState extends State<LoginScreen> {
       switch (result) {
         case LoginSuccess(:final token, :final refreshToken):
           final store = widget.sessionStore ?? SessionStore();
-          await store.saveSession(
+          await store.saveAuthenticatedSession(
             token: token,
             refreshToken: refreshToken,
             email: result.email,

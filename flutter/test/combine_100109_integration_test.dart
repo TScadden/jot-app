@@ -17,8 +17,10 @@
 library;
 
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -29,7 +31,9 @@ import 'package:tabs_lab/src/data/correlation_refresh.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/medication_change_events.dart';
 import 'package:tabs_lab/src/data/medication_timeline.dart';
+import 'package:tabs_lab/src/data/patterns_cache_session.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/home/intake_logging.dart';
@@ -81,7 +85,25 @@ MedChangeEventInput _input(MedicationChangeEvent e) =>
     medChangeEventInputFromEvent(e);
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   group('1. F2 reads item 4\'s real target store', () {
+    setUp(() async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final directory = await Directory.systemTemp.createTemp('intake-combine-');
+      PatternsCacheSession.debugLockFile = File('${directory.path}/cache.lock');
+      PatternsCacheSession.debugCommitLockFile = File('${directory.path}/commit.lock');
+      addTearDown(() async {
+        PatternsCacheSession.debugLockFile = null;
+        PatternsCacheSession.debugCommitLockFile = null;
+        await directory.delete(recursive: true);
+      });
+      await SessionStore().saveSession(
+        token: 'token',
+        refreshToken: 'refresh',
+        email: 'intake@example.com',
+      );
+    });
+
     test('stored targets drive the engine\'s hit/missed split',
         () async {
       final mem = <String, String>{};
@@ -363,7 +385,7 @@ void main() {
         inputFingerprint: 'test',
       );
       await tester.pumpWidget(MaterialApp(
-        home: PatternsScreen(records: [record], isUnlimited: true),
+        home: PatternsScreen(records: [record], isUnlimited: true, initialTab: PatternsScreenTab.dailyScore),
       ));
       await tester.pump();
       expect(
