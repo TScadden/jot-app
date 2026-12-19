@@ -514,6 +514,8 @@ jobs:
           releaseFiles: ${{ env.AAB_PATH }}
           tracks: ${{ inputs.tracks || 'internal,alpha' }}
           status: completed
+          # Play "What's new" text: update this file for every build.
+          whatsNewDirectory: .github/play/whatsnew
           releaseName: "Tabs ${{ inputs.version_name }} (versionCode ${{ inputs.version_code }})"
 
       - name: Note when the Play upload was skipped

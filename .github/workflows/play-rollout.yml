@@ -3,8 +3,7 @@
 # Sets the release with the given versionCode to `completed` (full
 # rollout) on the internal and/or tester (`alpha`) tracks, so nobody
 # has to open Play Console (founder decision, Dec 18, 2026). The
-# tracks input is a fixed choice list: production cannot be selected,
-# and .github/scripts/play_rollout.py refuses any other track too.
+# script refuses the production track whatever is typed.
 name: Play rollout
 
 on:
@@ -15,13 +14,10 @@ on:
         required: true
         type: number
       tracks:
-        description: "Tracks to roll out on (never production)"
+        description: "Comma-separated testing tracks (never production)"
         required: false
-        type: choice
+        type: string
         default: "internal,alpha"
-        options:
-          - "internal,alpha"
-          - "internal"
 
 permissions:
   contents: read
@@ -45,4 +41,5 @@ jobs:
           VERSION_CODE: ${{ inputs.version_code }}
           TRACKS: ${{ inputs.tracks || 'internal,alpha' }}
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          RELEASE_NOTES_FILE: .github/play/whatsnew/whatsnew-en-US
         run: python .github/scripts/play_rollout.py

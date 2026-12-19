@@ -2,7 +2,8 @@
 
 Sets the release holding VERSION_CODE on each track in TRACKS to
 status `completed` (full rollout) in one Play edit, then commits it.
-Production is refused by construction. The service-account JSON comes
+Any testing track (internal, alpha, or a custom closed track) is
+allowed; production is refused. The service-account JSON comes
 from PLAY_SERVICE_ACCOUNT_JSON and is never printed.
 """
 import json
@@ -12,7 +13,7 @@ import sys
 import google.auth.transport.requests
 from google.oauth2 import service_account
 
-ALLOWED_TRACKS = {"internal", "alpha"}
+FORBIDDEN_TRACKS = {"production"}
 API = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications"
 
 
@@ -23,9 +24,9 @@ def main() -> int:
     if not version_code.isdigit():
         print(f"::error::version_code {version_code!r} is not an integer")
         return 1
-    bad = [t for t in tracks if t not in ALLOWED_TRACKS]
+    bad = [t for t in tracks if t.lower() in FORBIDDEN_TRACKS]
     if bad or not tracks:
-        print(f"::error::refusing tracks {bad or tracks}: only {sorted(ALLOWED_TRACKS)}")
+        print(f"::error::refusing tracks {bad or tracks}: production is never rolled out here")
         return 1
 
     creds = service_account.Credentials.from_service_account_info(
@@ -55,6 +56,10 @@ def main() -> int:
             target = {"versionCodes": [version_code]}
         target = {k: v for k, v in target.items() if k not in ("userFraction",)}
         target["status"] = "completed"
+        notes_file = os.environ.get("RELEASE_NOTES_FILE", "")
+        if notes_file and os.path.exists(notes_file):
+            text = open(notes_file, encoding="utf-8").read().strip()[:500]
+            target["releaseNotes"] = [{"language": "en-US", "text": text}]
         call("PUT", f"{base}/edits/{edit}/tracks/{track}",
              json={"track": track, "releases": [target]})
         print(f"{track}: versionCode {version_code} set to completed")

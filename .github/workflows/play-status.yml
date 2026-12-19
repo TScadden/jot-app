@@ -1,0 +1,19 @@
+# Play status — read-only listing of every track's releases.
+name: Play status
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet google-auth==2.40.3 requests==2.32.4
+      - env:
+          PACKAGE_NAME: com.notel.notel
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: python .github/scripts/play_status.py
