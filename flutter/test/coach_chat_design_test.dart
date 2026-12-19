@@ -27,30 +27,27 @@ void main() {
     expect(CoachEvidence.parse(null), isEmpty);
   });
 
-  testWidgets('Bandit keeps draft actions separate from Calendar setup', (t) async {
+  test('daily check-ins never imply Calendar', () {
+    expect(banditExplicitCalendarRequest('Set up a daily check-in'), isFalse);
+    expect(banditExplicitCalendarRequest('Add it to my Google Calendar'), isTrue);
+    expect(banditTabsFirstPolicy, contains('PROPOSE_REMINDER'));
+  });
+
+  testWidgets('Bandit suggests an in-Tabs check-in reminder', (t) async {
     final drafts = <String>[];
-    var opened = 0;
-    Widget welcome(bool connected) => MaterialApp(
+    await t.pumpWidget(MaterialApp(
       home: Scaffold(
         body: SingleChildScrollView(
-          child: BanditWelcome(
-            calendarConnected: connected, onDraft: drafts.add,
-            onVisitPrep: () {}, onCalendarConnect: () => opened++,
-          ),
+          child: BanditWelcome(onDraft: drafts.add, onVisitPrep: () {}),
         ),
       ),
-    );
-    await t.pumpWidget(welcome(false));
+    ));
     expect(find.byType(CoachMascotFigure), findsOneWidget);
     await t.tap(find.text('What should I log?'));
     expect(drafts.single, contains('save anything yet'));
-    await t.tap(find.text('Connect Google Calendar'));
-    expect(opened, 1);
-    expect(drafts, hasLength(1));
-    await t.pumpWidget(welcome(true));
-    expect(find.text('Connect Google Calendar'), findsNothing);
-    await t.tap(find.text('Plan something on my calendar'));
-    expect(drafts.last, contains('before doing anything'));
+    await t.tap(find.text('Set a daily check-in reminder'));
+    expect(drafts.last, contains('inside Tabs'));
+    expect(drafts.last, isNot(contains('Calendar')));
   });
 
   testWidgets('source card displays date and honest device-data bounds', (t) async {

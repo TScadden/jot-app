@@ -3007,19 +3007,23 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     // successful read that genuinely returned zero events).
     var calendarEventsContext = coachCalendarNotConnectedContext;
     if (widget.calendarConnected) {
-      calendarEventsContext = await _calendar.upcomingEventsContext();
+      calendarEventsContext = !widget.banditDesign || banditExplicitCalendarRequest(text)
+          ? await _calendar.upcomingEventsContext()
+          : 'Calendar was not queried for this request.';
     }
+    final contextText = coachEnrichedUserContext(
+      widget.profile?['userContext']?.toString(),
+      now: DateTime.now(),
+      healthContext: _cachedHealthContext ?? '',
+      memoryContext: _cachedMemoryContext,
+      calendarConnected: widget.calendarConnected,
+      calendarEventsContext: calendarEventsContext,
+    );
     final body = {
       'messages': history,
       if (widget.banditDesign) 'coachEvidence': true,
-      'userContext': coachEnrichedUserContext(
-        widget.profile?['userContext']?.toString(),
-        now: DateTime.now(),
-        healthContext: _cachedHealthContext ?? '',
-        memoryContext: _cachedMemoryContext,
-        calendarConnected: widget.calendarConnected,
-        calendarEventsContext: calendarEventsContext,
-      ),
+      'userContext': widget.banditDesign
+          ? '$contextText\n\n$banditTabsFirstPolicy' : contextText,
       'knowledgeBase': kb.isEmpty ? null : kb,
       'bodyLoadHistory': _cachedBodyLoadHistory ?? '',
       'recentEntries': [
@@ -3995,10 +3999,8 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
                   const SizedBox(height: 14),
               itemBuilder: (context, i) => showWelcome
                   ? BanditWelcome(
-                      calendarConnected: widget.calendarConnected,
                       onDraft: _draft,
                       onVisitPrep: _visitPrep,
-                      onCalendarConnect: _showCalendarSetup,
                     )
                   : _ChatBubble(
                 labelKey: i == 0 ? _firstLabelKey : null,
@@ -4249,7 +4251,8 @@ class _ChatBubble extends StatelessWidget {
         ? NotelColors.primary.withValues(alpha: 0.15)
         : isError
             ? NotelColors.error.withValues(alpha: 0.12)
-            : NotelColors.surfaceHigh.withValues(alpha: 0.5);
+            : simpleApprovalLabels ? Colors.transparent
+                : NotelColors.surfaceHigh.withValues(alpha: 0.5);
     final radius = isUser
         ? const BorderRadius.only(
             topLeft: Radius.circular(20),
@@ -4267,7 +4270,9 @@ class _ChatBubble extends StatelessWidget {
     return Align(
       alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 300),
+        constraints: BoxConstraints(maxWidth: simpleApprovalLabels
+            ? min(620.0, MediaQuery.sizeOf(context).width * (isUser ? .86 : .96))
+            : 300),
         child: Column(
           crossAxisAlignment:
               isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
@@ -4276,14 +4281,14 @@ class _ChatBubble extends StatelessWidget {
               Padding(
                 key: labelKey,
                 padding: const EdgeInsets.only(left: 4, bottom: 4),
-                child: const Row(
+                child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    CoachMascotAvatar(size: 20),
-                    SizedBox(width: 6),
-                    Text('$kCoachName · Tabs Coach',
+                    CoachMascotAvatar(size: simpleApprovalLabels ? 28 : 20),
+                    const SizedBox(width: 6),
+                    Text(simpleApprovalLabels ? kCoachName : '$kCoachName · Tabs Coach',
                         style: TextStyle(
-                            fontSize: 12,
+                            fontSize: simpleApprovalLabels ? 15 : 12,
                             fontWeight: FontWeight.w600,
                             color: NotelColors.primary)),
                   ],
@@ -4291,8 +4296,10 @@ class _ChatBubble extends StatelessWidget {
               ),
             if (displayText.isNotEmpty || isLoading)
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                padding: EdgeInsets.symmetric(
+                  horizontal: simpleApprovalLabels && !isUser && !isError ? 4 : 16,
+                  vertical: simpleApprovalLabels && !isUser && !isError ? 7 : 12,
+                ),
                 decoration: BoxDecoration(color: color, borderRadius: radius),
                 child: isLoading
                     ? const SizedBox(
@@ -4303,7 +4310,7 @@ class _ChatBubble extends StatelessWidget {
                     : Text(
                         displayText,
                         style: TextStyle(
-                          fontSize: 15,
+                          fontSize: simpleApprovalLabels ? 18 : 15,
                           height: 1.45,
                           // Audit 6b closure (founder pick, Oct 27, 2026):
                           // user-bubble ink is textPrimary — 14.44:1 on
@@ -4457,7 +4464,7 @@ class _ChatBubble extends StatelessWidget {
         case CoachProposalStatus.pending:
           addCard(_ProposalCard(
             emoji: '🔔',
-            title: 'Set Reminder?',
+            title: simpleApprovalLabels ? 'Add a reminder in Tabs?' : 'Set Reminder?',
             approveLabel: simpleApprovalLabels ? 'Approve' : 'Set It',
             denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
             busy: actionBusy,

@@ -2,6 +2,22 @@ import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
+/// Prefer a Tabs action when the app can handle it itself.
+const String banditTabsFirstPolicy = '''
+For this conversation, prefer Tabs itself over external apps.
+For daily check-ins or a prompt to track something, suggest logging in Tabs or
+a Tabs reminder. If a reminder time is missing, ask for it before drafting.
+For a Tabs reminder, use the existing PROPOSE_REMINDER format. For a suggested
+log, show a draft first. Never say an action happened before an approval result.
+Only suggest Google Calendar for requests explicitly about the user’s
+calendar. If they ask for Google Calendar and it is not connected, explain how
+to connect it from Tabs Settings. Do not redirect daily check-ins to Calendar.
+''';
+
+bool banditExplicitCalendarRequest(String text) => RegExp(
+  r'\b(calendar|calendar invite|on my schedule)\b', caseSensitive: false,
+).hasMatch(text);
+
 /// Display metadata only. A model-written claim is never treated as a source.
 class CoachEvidence {
   const CoachEvidence(this.source, this.status, this.startDate, this.endDate,
@@ -115,16 +131,12 @@ class BanditSourceCard extends StatelessWidget {
 class BanditWelcome extends StatelessWidget {
   const BanditWelcome({
     super.key,
-    required this.calendarConnected,
     required this.onDraft,
     required this.onVisitPrep,
-    required this.onCalendarConnect,
   });
 
-  final bool calendarConnected;
   final ValueChanged<String> onDraft;
   final VoidCallback onVisitPrep;
-  final VoidCallback onCalendarConnect;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -152,8 +164,9 @@ class BanditWelcome extends StatelessWidget {
                             style: Theme.of(context).textTheme.titleLarge
                                 ?.copyWith(fontWeight: FontWeight.w800)),
                         const SizedBox(height: 6),
-                        const Text('What are you curious about? Ask me about '
-                            'your logs, routines, or trends.'),
+                        Text('What’s on your mind? Ask me about your logs, '
+                        'routines, or trends.',
+                        style: Theme.of(context).textTheme.bodyLarge),
                       ],
                     ),
                   ),
@@ -169,14 +182,9 @@ class BanditWelcome extends StatelessWidget {
               () => onDraft('Based on my recent entries, suggest one useful '
                   'thing I could log. Don’t save anything yet.')),
           _row(Icons.assignment_outlined, 'Help me prepare for a visit', onVisitPrep),
-          _row(
-            Icons.event_outlined,
-            calendarConnected ? 'Plan something on my calendar' : 'Connect Google Calendar',
-            calendarConnected
-                ? () => onDraft('Help me plan a calendar change. Ask me what '
-                    'to change and show me the details before doing anything.')
-                : onCalendarConnect,
-          ),
+          _row(Icons.notifications_none, 'Set a daily check-in reminder',
+              () => onDraft('Help me set up a daily check-in reminder inside '
+                  'Tabs. Ask what time works for me first.')),
         ],
       );
 
@@ -191,7 +199,7 @@ class BanditWelcome extends StatelessWidget {
           clipBehavior: Clip.antiAlias,
           child: ListTile(
             leading: Icon(glyph, color: NotelColors.primary),
-            title: Text(title),
+            title: Text(title, style: Theme.of(context).textTheme.titleMedium),
             trailing: const Icon(Icons.chevron_right),
             onTap: tap,
           ),
