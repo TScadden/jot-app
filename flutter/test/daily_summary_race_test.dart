@@ -85,6 +85,7 @@ class FakeSummaryHc extends HealthConnectService {
 /// parked — the bytes are already generated, just slow).
 class RaceServer {
   final List<Map<String, dynamic>> serverEntries = [];
+  final habitLogs = <String, Set<String>>{};
   int pullRequests = 0;
   Completer<void>? _pullGate;
 
@@ -234,7 +235,7 @@ class RaceServer {
                 'title': title,
                 'target_time': '07:15',
                 'created_at': '2026-01-01',
-                'logs': <String>[],
+                'logs': habitLogs[id]?.toList() ?? <String>[],
               },
           ],
         }),
@@ -242,6 +243,14 @@ class RaceServer {
       );
     }
     if (request.url.path == '/api/habits/log') {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      final dates = habitLogs.putIfAbsent(body['habit_id'] as String, () => {});
+      final date = body['completed_date'] as String;
+      if (body['is_completed'] == true) {
+        dates.add(date);
+      } else {
+        dates.remove(date);
+      }
       return http.Response('{"success":true}', 200);
     }
     return http.Response('{}', 404);

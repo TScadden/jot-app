@@ -54,6 +54,9 @@ class _ToggleServer {
   /// Transport failure (no response at all) on the log POST.
   bool logThrows = false;
 
+  /// Transport failure (no response at all) on the entries DELETE.
+  bool entryDeleteThrows = false;
+
   _ToggleServer(this.habits);
 
   http.Client get client => MockClient(_handle);
@@ -114,6 +117,7 @@ class _ToggleServer {
       return http.Response(status == 204 ? '' : '{"success":true}', status);
     }
     if (request.method == 'DELETE' && path.startsWith('/api/sync/entries/')) {
+      if (entryDeleteThrows) throw http.ClientException('socket closed');
       final status = entryDeleteStatus ?? 200;
       if (status != 200) {
         return http.Response('{"error":"refused"}', status);
@@ -178,30 +182,30 @@ void main() {
 
   group('Package B — habit check-in failure copy split', () {
     testWidgets(
-        'T1: log succeeds, entries POST answers 400 → refusal string, '
-        'NOT the connection string', (tester) async {
+        'T1: log succeeds, entries POST answers 400 → the landed '
+        'check-in stands, no toggle failure shown', (tester) async {
       final server =
           await pumpScreen(tester, configure: (s) => s.entryPostStatus = 400);
       await tapHabit(tester);
 
       expect(server.requestLog, contains('POST /api/habits/log'));
       expect(server.requestLog, contains('POST /api/sync/entries'));
-      expect(find.text(_connection), findsNothing,
-          reason: 'a completed 400 is not a connection failure');
-      expect(find.text(_refused), findsOneWidget);
-      expect(find.text('0/1 DONE'), findsOneWidget,
-          reason: 'a failed mirror still reverts the optimistic state');
+      expect(find.text(_connection), findsNothing);
+      expect(find.text(_refused), findsNothing);
+      expect(find.text('1/1 DONE'), findsOneWidget,
+          reason: 'the habit log landed; a failed mirror never reverts it');
     });
 
     testWidgets(
-        'T2: entries POST fails with no response (transport) → '
-        'connection string, not the refusal string', (tester) async {
+        'T2: entries POST fails with no response (flaky network) → '
+        'the landed check-in stands, no toggle failure shown',
+        (tester) async {
       await pumpScreen(tester, configure: (s) => s.entryPostThrows = true);
       await tapHabit(tester);
 
-      expect(find.text(_connection), findsOneWidget);
+      expect(find.text(_connection), findsNothing);
       expect(find.text(_refused), findsNothing);
-      expect(find.text('0/1 DONE'), findsOneWidget);
+      expect(find.text('1/1 DONE'), findsOneWidget);
     });
 
     testWidgets('T3: the LOG write itself answered 400 → refusal string',
@@ -234,16 +238,51 @@ void main() {
     }
 
     testWidgets(
-        'un-check direction: the mirror DELETE answered 403 → '
-        'refusal string', (tester) async {
+        'un-check direction: the mirror DELETE answered 403 → the '
+        'landed un-check stands, no toggle failure shown', (tester) async {
       await pumpScreen(tester,
           checkedToday: true, configure: (s) => s.entryDeleteStatus = 403);
       expect(find.text('1/1 DONE'), findsOneWidget);
       await tapHabit(tester);
 
-      expect(find.text(_refused), findsOneWidget);
+      expect(find.text(_refused), findsNothing);
       expect(find.text(_connection), findsNothing);
-      expect(find.text('1/1 DONE'), findsOneWidget);
+      expect(find.text('0/1 DONE'), findsOneWidget);
+    });
+
+    for (final (label, configure) in <(String, void Function(_ToggleServer))>[
+      ('drops the connection', (s) => s.entryDeleteThrows = true),
+      ('answers 500', (s) => s.entryDeleteStatus = 500),
+      ('answers 404 (already gone)', (s) => s.entryDeleteStatus = 404),
+    ]) {
+      testWidgets(
+          'Dec 19 — un-checking on the Habits screen when the History '
+          'DELETE $label: the habit stays un-checked, never snaps back '
+          'to done', (tester) async {
+        final server =
+            await pumpScreen(tester, checkedToday: true, configure: configure);
+        expect(find.text('1/1 DONE'), findsOneWidget);
+        await tapHabit(tester);
+
+        expect(server.requestLog, contains('POST /api/habits/log'));
+        expect(server.requestLog,
+            contains('DELETE /api/sync/entries/seed-entry-1'));
+        expect(find.text('0/1 DONE'), findsOneWidget,
+            reason: 'the un-check landed on the habit log; a failed '
+                'History mirror must not revert it');
+        expect(find.text(_refused), findsNothing);
+        expect(find.text(_connection), findsNothing);
+      });
+    }
+
+    test('deleteLogEntryDetailed treats 404 (already gone) as success',
+        () async {
+      final server = _ToggleServer([])..entryDeleteStatus = 404;
+      final backend = TabsBackend(
+          client: server.client,
+          sessionStore: FakeSessionStore()..token = 'tok');
+      expect(await backend.deleteLogEntryDetailed('gone'),
+          HabitWriteOutcome.success);
     });
 
     testWidgets('log write answered 503 → refusal string (5xx is case 7)',
@@ -331,7 +370,8 @@ void main() {
 
     test(
         'Daily Summary bool contract unchanged: postHabitCompletionEntry '
-        'stays 200-only and setHabitCompleted reports false on a 400',
+        'stays 200-only, and a 400 on the mirror no longer fails a '
+        'landed setHabitCompleted (Dec 19)',
         () async {
       final ok = _ToggleServer([]);
       expect(await loaderFor(ok).loader.postHabitCompletionEntry('Walk'),
@@ -354,7 +394,9 @@ void main() {
       expect(item, hasLength(1));
       expect(
           await loaderFor(refused).loader.setHabitCompleted(item.first, true),
-          isFalse);
+          isTrue,
+          reason: 'the habit log landed; a refused History mirror must '
+              'not restore the row on the Daily Summary');
     });
 
     test('backend detailed habit writes classify by the ruling line',

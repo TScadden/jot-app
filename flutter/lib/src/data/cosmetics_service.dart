@@ -7,6 +7,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/cosmetics.dart';
 import 'package:tabs_lab/src/data/crash_reporting.dart';
 import 'package:tabs_lab/src/data/gem_service.dart';
+import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 
 /// Gem Store cosmetics client state (Nov 27, 2026).
@@ -19,15 +20,19 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 /// - State arrives in the profile sync payload (`cosmetics`) and
 ///   in purchase/equip responses; [adoptCosmetics] is the single
 ///   adoption point.
-/// - Cold-start hydration (Nov 29, 2026): every adoption is also
-///   mirrored to a local, account-bound disk blob, and
-///   [hydrateFromDisk] seeds the service from that blob during
-///   app init — before Home's first frame, with zero network
+/// - Cold-start hydration (Nov 29, 2026; v2 binding Dec 13, 2026):
+///   every adoption is also mirrored to a local, account-bound disk
+///   blob, and [hydrateFromDisk] seeds the service from that blob
+///   during app init — before Home's first frame, with zero network
 ///   calls — so the equipped look paints immediately instead of
-///   flashing the defaults until a pull lands. Hydration never
-///   overrides a server payload: adoptions stay authoritative,
-///   and the Home app-open refresh now fires independently of
-///   the gems settle chain (see home_screen.dart).
+///   flashing the defaults until a pull lands. v2 binds the blob to
+///   the server account ID as primary, keeping email as the legacy
+///   fallback for blobs written by older builds (so an email change
+///   on the same account never wipes, and a missing ID claim on an
+///   ID-bound blob resolves deferred via [_accountIdReader]).
+///   Hydration never overrides a server payload: adoptions stay
+///   authoritative, and the Home app-open refresh now fires
+///   independently of the gems settle chain (see home_screen.dart).
 /// - purchase() is NEVER optimistic: ownership/balance change
 ///   only when the server answers. Each user purchase ATTEMPT
 ///   gets ONE idempotency key ([newPurchaseAttempt]); a retry of
@@ -90,11 +95,12 @@ class CosmeticsService extends ChangeNotifier {
   static const String storageKey = 'cosmetics_v1';
 
   /// Shipped-binary marker + persisted-blob source tag (Bandit
-  /// cosmetics cold-start fix, Nov 29, 2026): written into every
+  /// cosmetics cold-start fix, Nov 29, 2026; v2 binds the blob to
+  /// the server account ID, Dec 13, 2026): written into every
   /// persisted blob by [_persist], so the hydration code path is
   /// identifiable in the shipped AAB's libapp.so strings.
   static const String hydrationSourceTag =
-      'cosmetics-hydration-v1-local-profile-blob';
+      'cosmetics-hydration-v2-account-id-blob';
 
   CosmeticsService({
     StorePurchaseCall? purchase,
@@ -102,10 +108,12 @@ class CosmeticsService extends ChangeNotifier {
     StoreProfilePull? pullProfile,
     TabsBackend? backend,
     String Function()? keyGen,
+    Future<String?> Function()? accountIdReader,
   }) : _purchaseCall = purchase ?? _backendPurchase(backend ?? TabsBackend()),
        _equipCall = equip ?? _backendEquip(backend ?? TabsBackend()),
        _pullProfile = pullProfile ?? _backendPull(backend ?? TabsBackend()),
-       _keyGen = keyGen ?? _defaultKeyGen();
+       _keyGen = keyGen ?? _defaultKeyGen(),
+       _accountIdReader = accountIdReader ?? _defaultAccountIdReader;
 
   CosmeticsService._singleton() : this();
 
@@ -150,10 +158,19 @@ class CosmeticsService extends ChangeNotifier {
   static StoreProfilePull _backendPull(TabsBackend backend) =>
       () => backend.fetchSyncPull();
 
+  static Future<String?> _defaultAccountIdReader() async {
+    try {
+      return await SessionStore().readUserId();
+    } catch (_) {
+      return null;
+    }
+  }
+
   final StorePurchaseCall _purchaseCall;
   final StoreEquipCall _equipCall;
   final StoreProfilePull _pullProfile;
   final String Function() _keyGen;
+  final Future<String?> Function() _accountIdReader;
 
   CosmeticsState _state = CosmeticsState.defaults;
   bool _loaded = false;
@@ -172,10 +189,28 @@ class CosmeticsService extends ChangeNotifier {
   bool _diskLoaded = false;
   String? _ownerEmail;
   String? _claimedOwner;
+  String? _ownerAccountId;
+  String? _claimedAccountId;
 
   static String? _normalizeEmail(String? email) {
     final e = email?.trim().toLowerCase();
     return (e == null || e.isEmpty) ? null : e;
+  }
+
+  static String? _normalizeAccountId(String? accountId) {
+    final id = accountId?.trim();
+    return (id == null || id.isEmpty) ? null : id;
+  }
+
+  /// Known account IDs take precedence over email changes. An email
+  /// claim without an ID requires a matching email to keep a bound look.
+  bool get _ownerMismatch {
+    if (_ownerAccountId != null && _claimedAccountId != null) {
+      return _ownerAccountId != _claimedAccountId;
+    }
+    return _claimedOwner != null &&
+        (_ownerEmail != null || _ownerAccountId != null) &&
+        _ownerEmail != _claimedOwner;
   }
 
   /// In-flight purchase attempts by item id → their idempotency
@@ -222,9 +257,16 @@ class CosmeticsService extends ChangeNotifier {
   /// failure is neither an empty disk nor a corrupt blob (the
   /// C-04 doctrine) — it leaves [_diskLoaded] false so the next
   /// call retries, and leaves state and owner bindings untouched.
-  /// A blob owned by a different account than the claimed owner
-  /// is dropped (memory seed skipped, disk deleted) instead of
-  /// surfacing under the wrong session.
+  ///
+  /// Owner verification (v2, Dec 13, 2026): reads both
+  /// `ownerEmail` and `ownerAccountId`. When an ID-bound blob is
+  /// loaded before an ID claim has arrived, resolves the persisted
+  /// session account ID once via [_accountIdReader] (fail-soft).
+  /// An unbound blob (both stamps null) is claimable and restamped
+  /// rather than deleted; a mismatched blob is dropped
+  /// (memory seed skipped, disk deleted, recovery refresh queued);
+  /// an ID-bound blob without a resolved session ID stays on disk
+  /// without seeding when the emails do not establish a mismatch.
   Future<void> ensureDiskLoaded() async {
     if (_diskLoaded) return;
     final String? raw;
@@ -233,26 +275,88 @@ class CosmeticsService extends ChangeNotifier {
     } catch (_) {
       return;
     }
-    _diskLoaded = true;
-    if (raw == null || raw.isEmpty) return;
+    if (_diskLoaded) return;
     try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) return;
-      final owner = decoded['ownerEmail'];
-      _ownerEmail = owner is String ? _normalizeEmail(owner) : null;
-      if (_claimedOwner != null && _ownerEmail != _claimedOwner) {
-        _ownerEmail = _claimedOwner;
-        unawaited(_deleteQuietly());
+      final decoded = raw == null || raw.isEmpty ? null : jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) {
+        _diskLoaded = true;
         return;
       }
-      if (_loaded) return;
-      final cosmetics = decoded['cosmetics'];
-      if (cosmetics == null) return;
-      _state = CosmeticsState.fromPayload(cosmetics);
-      notifyListeners();
+      final owner = decoded['ownerEmail'];
+      final ownerId = decoded['ownerAccountId'];
+      final diskEmail = owner is String ? _normalizeEmail(owner) : null;
+      final diskId = ownerId is String ? _normalizeAccountId(ownerId) : null;
+      if (diskId != null && _claimedAccountId == null) {
+        final claimEmail = _claimedOwner;
+        String? storedId;
+        try {
+          storedId = _normalizeAccountId(await _accountIdReader());
+        } catch (_) {
+          // Fail-soft: leave _claimedAccountId null.
+        }
+        if (_diskLoaded) return;
+        if (_claimedOwner == claimEmail) _claimedAccountId ??= storedId;
+        // With no comparable identity, wait for a later claim before
+        // painting the blob or using its ID for a new write.
+        if (_claimedAccountId == null &&
+            (_claimedOwner == null ||
+                diskEmail == null ||
+                diskEmail == _claimedOwner)) {
+          return;
+        }
+      }
+      _diskLoaded = true;
+      _ownerEmail = diskEmail;
+      _ownerAccountId = diskId;
+      if (_ownerEmail == null && _ownerAccountId == null) {
+        if (!_loaded) {
+          final cosmetics = decoded['cosmetics'];
+          if (cosmetics != null) {
+            _state = CosmeticsState.fromPayload(cosmetics);
+            notifyListeners();
+          }
+        }
+        if (_claimedOwner != null) _ownerEmail = _claimedOwner;
+        if (_claimedAccountId != null) _ownerAccountId = _claimedAccountId;
+        if (_claimedOwner != null || _claimedAccountId != null) {
+          unawaited(_persist());
+        }
+        return;
+      }
+      if (_ownerMismatch) {
+        _ownerEmail = _claimedOwner;
+        _ownerAccountId = _claimedAccountId;
+        unawaited(_deleteQuietly());
+        _onOwnerWipe();
+        return;
+      }
+      var restamp = false;
+      if (_ownerAccountId == null && _claimedAccountId != null) {
+        _ownerAccountId = _claimedAccountId;
+        restamp = true;
+      }
+      if (_ownerAccountId != null &&
+          _claimedAccountId != null &&
+          _ownerAccountId == _claimedAccountId &&
+          _claimedOwner != null &&
+          _ownerEmail != _claimedOwner) {
+        _ownerEmail = _claimedOwner;
+        restamp = true;
+      }
+      if (!_loaded) {
+        final cosmetics = decoded['cosmetics'];
+        if (cosmetics != null) {
+          _state = CosmeticsState.fromPayload(cosmetics);
+          notifyListeners();
+        }
+      }
+      if (restamp) {
+        unawaited(_persist());
+      }
     } catch (_) {
       // A corrupt blob starts from defaults; the next server
       // adoption rewrites it. Never wedge startup on it.
+      _diskLoaded = true;
     }
   }
 
@@ -262,24 +366,27 @@ class CosmeticsService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  void _onOwnerWipe() {
+    if (_loaded) return;
+    unawaited(refreshFromProfile());
+  }
+
   /// Startup hydration entry (called from `main()`'s bootstrap
   /// alongside the other account-bound cache warms, BEFORE the
   /// first frame): binds the blob to the stored session account
-  /// and seeds the equipped look from disk. Zero network calls.
-  /// Never throws — any failure leaves the defaults standing and
-  /// startup proceeds identically.
-  Future<void> hydrateFromDisk({String? currentEmail}) async {
+  /// (account ID primary, email fallback) and seeds the equipped
+  /// look from disk. Zero network calls unless a foreign blob is
+  /// wiped. Never throws — any failure leaves the defaults
+  /// standing and startup proceeds identically.
+  Future<void> hydrateFromDisk({
+    String? currentEmail,
+    String? currentAccountId,
+  }) async {
     try {
-      final expected = _normalizeEmail(currentEmail);
-      if (expected != null) {
-        _claimedOwner = expected;
-        if (_ownerEmail != null && _ownerEmail != expected) {
-          // A hydrated look from a previous account must never
-          // paint under this session.
-          _state = CosmeticsState.defaults;
-          unawaited(_deleteQuietly());
-        }
-        _ownerEmail = expected;
+      final expectedEmail = _normalizeEmail(currentEmail);
+      final expectedId = _normalizeAccountId(currentAccountId);
+      if (expectedEmail != null || expectedId != null) {
+        _claimOwner(expectedEmail, expectedId);
       }
       await ensureDiskLoaded();
     } catch (_) {
@@ -289,36 +396,60 @@ class CosmeticsService extends ChangeNotifier {
 
   /// Account binding (GemService / StreakStore parity): called
   /// from the login funnel and the cold-start restore claim with
-  /// the current session email. The claim + any in-memory wipe
-  /// happen synchronously, before the first await. A null/empty
-  /// [email] (no session) never drops anything. Never throws.
-  Future<void> clearIfOwnerMismatch(String? email) async {
-    final expected = _normalizeEmail(email);
-    if (expected == null) return;
-    _claimedOwner = expected;
-    if (_ownerEmail != null && _ownerEmail != expected) {
-      _state = CosmeticsState.defaults;
-      _loaded = false;
-      unawaited(_deleteQuietly());
-    }
-    _ownerEmail = expected;
+  /// the current session email (and optional account ID). The
+  /// claim + any in-memory wipe happen synchronously, before the
+  /// first await. When both [email] and [accountId] normalize to
+  /// null (no session), never drops anything. Never throws.
+  Future<void> clearIfOwnerMismatch(String? email, {String? accountId}) async {
+    final expectedEmail = _normalizeEmail(email);
+    final expectedId = _normalizeAccountId(accountId);
+    if (expectedEmail == null && expectedId == null) return;
+    _claimOwner(expectedEmail, expectedId);
     await ensureDiskLoaded();
+  }
+
+  void _claimOwner(String? email, String? accountId) {
+    final previousId = _ownerAccountId ?? _claimedAccountId;
+    // An email-only claim for another session cannot reuse the old ID.
+    if (accountId != null || (email != null && email != _claimedOwner)) {
+      _claimedAccountId = accountId;
+    }
+    if (email != null ||
+        (accountId != null && accountId != previousId)) {
+      _claimedOwner = email;
+    }
+    final mismatch = _ownerMismatch;
+    if (mismatch || email != null) _ownerEmail = _claimedOwner;
+    if (mismatch || accountId != null) _ownerAccountId = _claimedAccountId;
+    if (!mismatch) return;
+
+    _state = CosmeticsState.defaults;
+    _loaded = false;
+    unawaited(_deleteQuietly());
+    notifyListeners();
+    _onOwnerWipe();
   }
 
   /// Persists the current state as the hydration blob. Gated on
   /// a completed disk load (the C-02b warm gate): the ensured
   /// load runs first so a partial in-memory image can never
   /// overwrite an unread blob — and so the write is stamped with
-  /// the blob's true owner. Never throws; a failed write keeps
-  /// the in-memory state and the next adoption retries.
+  /// the blob's true owner. Skips the write entirely when neither
+  /// an owner email nor account ID is known (never writes an
+  /// ownerless blob). Never throws; a failed write keeps the
+  /// in-memory state and the next adoption retries.
   Future<void> _persist() async {
     try {
       await ensureDiskLoaded();
       if (!_diskLoaded) return;
+      final ownerEmail = _ownerEmail ?? _claimedOwner;
+      final ownerId = _ownerAccountId ?? _claimedAccountId;
+      if (ownerEmail == null && ownerId == null) return;
       await _write(
         storageKey,
         jsonEncode({
-          'ownerEmail': _ownerEmail,
+          'ownerAccountId': ownerId,
+          'ownerEmail': ownerEmail,
           'source': hydrationSourceTag,
           'cosmetics': _state.toPayload(),
         }),
@@ -504,5 +635,7 @@ class CosmeticsService extends ChangeNotifier {
     _diskLoaded = false;
     _ownerEmail = null;
     _claimedOwner = null;
+    _ownerAccountId = null;
+    _claimedAccountId = null;
   }
 }

@@ -34,6 +34,15 @@ dependencies:
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
+  # Shorebird Code Push (Tabs Fast Lane Workstream 2, Dec 14, 2026) —
+  # Dart-side handle on the Shorebird updater (current patch read /
+  # check / update). The updater itself is part of Shorebird's Flutter
+  # fork and auto-updates by default; this package is the documented
+  # programmatic interface to it. 2.0.7 requires Dart >=3.5.4 and
+  # Flutter >=3.24.5, inside Tabs' pinned Flutter 3.47.7 / Dart 3.13.5.
+  # See flutter/lib/src/data/shorebird_updater.dart and
+  # ~/workspace/build-shorebird/PACKAGE.md.
+  shorebird_code_push: ^2.0.7
   http: ^1.6.0
   # Workout sync (Nov 27, 2026) — sha256 for the tier-3 dedup
   # fingerprint key (DECISIONS decision 3). Already resolved in
@@ -176,10 +185,6 @@ dependencies:
   # system share sheet via share_plus (spec addendum: no in-app
   # destination list, no direct posting, no network call).
   share_plus: ^13.3.1
-  # Opening splash (Dec 1, 2026) — the one-shot heartbeat (lub-dub)
-  # at t=1.55s of the new opening; see
-  # lib/src/features/splash/splash_screen.dart.
-  audioplayers: ^6.4.0
   # Home redesign — Bandit reading-loop video on Home (muted, looping).
   video_player: ^2.9.2
   mobile_scanner: ^7.5.0
@@ -235,10 +240,29 @@ flutter:
     - family: Nunito
       fonts:
         - asset: assets/fonts/Nunito-Variable.ttf
+    - family: Anton
+      fonts:
+        - asset: assets/fonts/Anton-Regular.ttf
+    - family: Montserrat
+      fonts:
+        - asset: assets/fonts/Montserrat-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Montserrat-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/Montserrat-ExtraBold.ttf
+          weight: 800
 
   assets:
-    # Opening splash (Dec 1, 2026) — the single heartbeat clip.
-    - assets/audio/heartbeat.wav
+    # Shorebird (Dec 14, 2026) — shorebird.yaml must be bundled as an
+    # asset so the updater in Shorebird's Flutter fork can read the
+    # app_id / flavor mapping at runtime. This is the entry
+    # `shorebird init` writes; kept at the top of the list so it is
+    # never lost in the asset list below.
+    - shorebird.yaml
+    - assets/wrapped/
+    - assets/wrapped/icons/
+    - assets/fonts/Anton-OFL.txt
+    - assets/fonts/Montserrat-OFL.txt
     # Chests (Nov 26, 2026) — the six pre-rendered chest sprites
     # (normal + gold per tier) from the founder-approved mock v5
     # pipeline; do not recolor at runtime.

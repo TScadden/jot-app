@@ -70,10 +70,17 @@ Map<String, dynamic> dailyBiometricsPayloadRow(DailyBiometrics row,
 /// day already happened since it fired.
 class SpikeInputLedger {
   final Map<String, List<int>> _pending = {};
-  final Map<String, int> _recordedAt = {};
+  final Map<String, ({int atMs, int? count, HealthHistoryStoreStamp? owner})>
+      _records = {};
 
-  void record(String date, List<int>? highMs, {required int atMs}) {
-    _recordedAt[date] = atMs;
+  void record(
+    String date,
+    List<int>? highMs, {
+    required int atMs,
+    int? count,
+    HealthHistoryStoreStamp? owner,
+  }) {
+    _records[date] = (atMs: atMs, count: count, owner: owner);
     if (highMs == null || highMs.isEmpty) {
       _pending.remove(date);
     } else {
@@ -86,7 +93,15 @@ class SpikeInputLedger {
 
   /// When a clean read of [date] last recorded its input (epoch
   /// ms), or null when none has in this isolate.
-  int? recordedAtMs(String date) => _recordedAt[date];
+  int? recordedAtMs(String date) => _records[date]?.atMs;
+
+  int? countFor(String date) => _records[date]?.count;
+
+  bool isForOwner(String date, HealthHistoryStoreStamp stamp) {
+    final record = _records[date];
+    return record != null &&
+        (record.owner == stamp || (record.owner == null && stamp.email == null));
+  }
 
   /// Release inputs a POST landed — only where the entry is still
   /// the exact list that was sent (a newer record made while the

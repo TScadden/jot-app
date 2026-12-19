@@ -1,13 +1,30 @@
-import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/features/splash/splash_screen.dart';
 
 /// Opening splash replacement (Dec 1, 2026, trial package #2) —
 /// ACCEPTANCE checks A1 (timeline math), A2 (composition), A3
-/// (heartbeat sound seam). The ending is the founder's REVISED one:
-/// trace fades fully out, logo spins back to center, fades out,
-/// splash dismissed at 3900ms (+ 550ms AppFlow exit).
+/// (spike haptic pulse; was the heartbeat sound seam until the
+/// Dec 17, 2026 sound-to-haptic change). The ending is the
+/// founder's REVISED one: trace fades fully out, logo spins back
+/// to center, fades out, splash dismissed at 3900ms (+ 550ms
+/// AppFlow exit).
+
+/// Counts HapticFeedback.vibrate calls on the platform channel.
+class _VibrateCounter {
+  int count = 0;
+
+  void install(WidgetTester tester) {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'HapticFeedback.vibrate') count++;
+        return null;
+      },
+    );
+  }
+}
 
 Widget _wrap(Widget child, {bool disableAnimations = false}) {
   return MaterialApp(
@@ -140,47 +157,38 @@ void main() {
     });
   });
 
-  group('A3 heartbeat sound', () {
-    testWidgets('fake player: exactly once when fake time crosses '
-        '1550ms, never twice on rebuild', (tester) async {
-      var calls = 0;
-      Future<void> fake() async {
-        calls++;
-      }
+  group('A3 spike haptic pulse (Dec 17, 2026)', () {
+    testWidgets('exactly one vibrate when fake time crosses the '
+        'spike moment, never twice on rebuild', (tester) async {
+      final counter = _VibrateCounter()..install(tester);
 
       // The Opening sound reader is injected ON: the default
       // (store) read goes through the secure-storage platform
       // channel, whose replies never land under fake async.
       await tester.pumpWidget(_wrap(SplashScreen(
-        heartbeatPlayer: fake,
         openingSoundEnabled: () async => true,
       )));
-      await tester.pump(const Duration(milliseconds: 1549));
-      expect(calls, 0);
+      await tester.pump(Duration(milliseconds: openingSpikeAtMs - 1));
+      expect(counter.count, 0);
       await tester.pump(const Duration(milliseconds: 2));
-      expect(calls, 1);
+      expect(counter.count, 1);
       // Rebuild (same type/position) + more time: still exactly once.
       await tester.pumpWidget(_wrap(SplashScreen(
-        heartbeatPlayer: fake,
         openingSoundEnabled: () async => true,
       )));
       await tester.pump(const Duration(milliseconds: 2000));
-      expect(calls, 1);
+      expect(counter.count, 1);
     });
 
-    testWidgets('fake player: never called under reduced motion',
-        (tester) async {
-      var calls = 0;
-      Future<void> fake() async {
-        calls++;
-      }
+    testWidgets('never fires under reduced motion', (tester) async {
+      final counter = _VibrateCounter()..install(tester);
 
       await tester.pumpWidget(_wrap(
-        SplashScreen(heartbeatPlayer: fake),
+        const SplashScreen(),
         disableAnimations: true,
       ));
       await tester.pump(const Duration(milliseconds: 3000));
-      expect(calls, 0);
+      expect(counter.count, 0);
     });
   });
 
@@ -200,54 +208,64 @@ void main() {
     });
   });
 
-  group('A4 audio focus (Dec 2, 2026 fix)', () {
-    test('the heartbeat context never requests audio focus, and '
-        'every other field keeps the plugin default', () {
-      final android = openingHeartbeatAudioContext.android;
-      // The fix: no focus request — other apps' music is never
-      // paused or ducked by the opening.
-      expect(android.audioFocus, AndroidAudioFocus.none);
-      // The heartbeat's own routing is unchanged.
-      expect(android.contentType, AndroidContentType.music);
-      expect(android.usageType, AndroidUsageType.media);
-      expect(android.isSpeakerphoneOn, isFalse);
-      expect(android.stayAwake, isFalse);
+  group('A4 no audio (Dec 17, 2026: the player is retired)', () {
+    testWidgets('a full opening run invokes the audio plugin '
+        'zero times — the Dec 2, 2026 audio-focus guarantee (the '
+        'opening never stops the user\'s music) is now structural: '
+        'nothing plays at all', (tester) async {
+      final audioCalls = <String>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('xyz.luan/audioplayers.global'),
+        (call) async {
+          audioCalls.add('global:${call.method}');
+          return null;
+        },
+      );
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('xyz.luan/audioplayers'),
+        (call) async {
+          audioCalls.add('player:${call.method}');
+          return <String, dynamic>{};
+        },
+      );
+
+      await tester.pumpWidget(_wrap(SplashScreen(
+        openingSoundEnabled: () async => true,
+      )));
+      await tester.pump(const Duration(milliseconds: openingDurationMs));
+      await tester.pump();
+      expect(audioCalls, isEmpty,
+          reason: 'the opening invoked audio: $audioCalls');
     });
   });
 
-  group('A5 Opening sound setting (Dec 2, 2026)', () {
-    testWidgets('OFF: the player is never invoked, however long '
-        'the opening runs', (tester) async {
-      var calls = 0;
-      Future<void> fake() async {
-        calls++;
-      }
+  group('A5 Opening sound setting (Dec 2, 2026; governs the pulse '
+      'since Dec 17, 2026)', () {
+    testWidgets('OFF: the pulse never fires, however long the '
+        'opening runs', (tester) async {
+      final counter = _VibrateCounter()..install(tester);
 
       await tester.pumpWidget(_wrap(SplashScreen(
-        heartbeatPlayer: fake,
         openingSoundEnabled: () async => false,
       )));
-      await tester.pump(const Duration(milliseconds: 1549));
-      expect(calls, 0);
+      await tester.pump(Duration(milliseconds: openingSpikeAtMs - 1));
+      expect(counter.count, 0);
       await tester.pump(const Duration(milliseconds: 2000));
-      expect(calls, 0);
+      expect(counter.count, 0);
     });
 
     testWidgets('a failing setting read resolves to ON (the '
-        'shipped default is never silenced by a broken store)',
+        'shipped default is never suppressed by a broken store)',
         (tester) async {
-      var calls = 0;
-      Future<void> fake() async {
-        calls++;
-      }
+      final counter = _VibrateCounter()..install(tester);
 
       await tester.pumpWidget(_wrap(SplashScreen(
-        heartbeatPlayer: fake,
         openingSoundEnabled: () async =>
             throw StateError('store unavailable'),
       )));
-      await tester.pump(const Duration(milliseconds: 1600));
-      expect(calls, 1);
+      await tester.pump(const Duration(milliseconds: 1800));
+      expect(counter.count, 1);
     });
   });
 }

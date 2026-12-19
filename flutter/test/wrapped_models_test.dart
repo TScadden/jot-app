@@ -4,8 +4,7 @@ import 'package:tabs_lab/src/features/wrapped/wrapped_models.dart';
 
 /// Tabs Wrapped payload models (DESIGN §9): parsing of the exact
 /// server schema — including share-variant fields and the
-/// shareable flag — plus the per-topic color field table (SPEC
-/// design of record; ACCEPTANCE F-10 shape).
+/// shareable flag — plus the shared carousel palette.
 
 Map<String, dynamic> _cardJson({
   String cardId = 'heart',
@@ -227,37 +226,30 @@ void main() {
     });
   });
 
-  group('per-topic color fields (SPEC table, F-10)', () {
-    test('all 13 fields exist with the table stops', () {
+  group('uniform Wrapped swirl fields', () {
+    test('all original field ids and the labs field resolve', () {
       expect(kWrappedFields.keys.toSet(), {
         'g1', 'g2', 'g3', 'g4', 'g5', 'g6',
-        'g7', 'g8', 'g9', 'g10', 'g11', 'g12', 'g13',
+        'g7', 'g8', 'g9', 'g10', 'g11', 'g12', 'g13', 'g14',
       });
-      // g13 is the water field, added by the water intake package
-      // (MERGE-CHECKLIST g13 palette).
-      expect(kWrappedFields['g13']!.stops,
-          [const Color(0xFF082F49), const Color(0xFF0369A1), const Color(0xFF22D3EE)]);
-      expect(kWrappedFields['g4']!.stops,
-          [const Color(0xFF500724), const Color(0xFFBE123C), const Color(0xFFFB7185)]);
-      expect(kWrappedFields['g5']!.stops,
-          [const Color(0xFF172554), const Color(0xFF1D4ED8), const Color(0xFF38BDF8)]);
-      expect(kWrappedFields['g1']!.stops,
-          [const Color(0xFF1E0A3C), const Color(0xFF5B21B6), const Color(0xFF9333EA)]);
-    });
-
-    test('different topics never share a field gradient', () {
-      final seen = <String>{};
-      for (final field in kWrappedFields.values) {
-        final sig = field.stops.map((c) => c.toARGB32()).join(',');
-        expect(seen.add(sig), isTrue,
-            reason: '${field.id} duplicates another field');
+      for (final id in kWrappedFields.keys) {
+        expect(wrappedFieldFor(id).id, id);
       }
     });
 
-    test('g8 is the one dark-text field (prototype .g8)', () {
-      expect(kWrappedFields['g8']!.darkText, isTrue);
-      for (final entry in kWrappedFields.entries) {
-        if (entry.key != 'g8') expect(entry.value.darkText, isFalse);
+    test('every field shares the carousel swirl on deep navy', () {
+      final swirl = wrappedFieldFor('g1').swirl;
+      expect(swirl.baseColor, const Color(0xFF080E1A));
+      expect(swirl.coverAsset, 'assets/wrapped/swirl_cover.webp');
+      expect(swirl.topicAsset, 'assets/wrapped/swirl_topic.webp');
+      for (final field in kWrappedFields.values) {
+        expect(field.swirl, same(swirl), reason: field.id);
+      }
+    });
+
+    test('every field uses cream text', () {
+      for (final field in kWrappedFields.values) {
+        expect(field.textColor, const Color(0xFFF5F0E6), reason: field.id);
       }
     });
 

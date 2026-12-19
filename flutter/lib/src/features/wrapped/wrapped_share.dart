@@ -77,10 +77,18 @@ class WrappedShareService {
     required WrappedCard card,
     required int year,
   }) async {
-    final boundary = boundaryKey.currentContext?.findRenderObject();
+    final context = boundaryKey.currentContext;
+    if (context == null) return null;
+    await WrappedCardView.preloadArtwork(context, card);
+    if (!context.mounted) return null;
+    await WidgetsBinding.instance.endOfFrame;
+    if (!context.mounted) return null;
+    final boundary = context.findRenderObject();
     if (boundary is! RenderRepaintBoundary) return null;
     final image = await boundary.toImage(pixelRatio: 1.0);
-    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+    final byteData = await image
+        .toByteData(format: ui.ImageByteFormat.png)
+        .whenComplete(image.dispose);
     if (byteData == null) return null;
     final bytes = byteData.buffer.asUint8List();
     final dir = _dirOverride != null
@@ -135,12 +143,14 @@ class WrappedShareCardHost extends StatelessWidget {
   /// The Wrapped year, for the J-5 foot line on the rendered
   /// card (see [WrappedCardView.year]).
   final int year;
+  final List<WrappedRow> closingRows;
 
   const WrappedShareCardHost({
     super.key,
     required this.boundaryKey,
     required this.card,
     required this.year,
+    this.closingRows = const [],
   });
 
   @override
@@ -162,6 +172,7 @@ class WrappedShareCardHost extends StatelessWidget {
               year: year,
               width: WrappedCardView.storyWidth,
               height: WrappedCardView.storyHeight,
+              closingRows: closingRows,
             ),
           ),
         ),

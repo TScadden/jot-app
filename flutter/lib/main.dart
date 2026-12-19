@@ -61,6 +61,7 @@ import 'package:tabs_lab/src/data/onboarding_store.dart';
 import 'package:tabs_lab/src/data/onboarding_sync_outbox.dart';
 import 'package:tabs_lab/src/data/labs_gate_verdict_store.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
+import 'package:tabs_lab/src/data/shorebird_updater.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/tabs_day.dart';
@@ -121,6 +122,12 @@ Future<void> _bootstrap() async {
   // binding its integrations expect, and with no DSN it behaves as
   // the plain WidgetsFlutterBinding.
   SentryWidgetsFlutterBinding.ensureInitialized();
+  // Shorebird Code Push (Dec 14, 2026) — fire-and-forget updater
+  // initialization. Default auto-update stays on (shorebird.yaml sets
+  // no auto_update key); this never blocks startup and is a no-op on
+  // builds not produced by Shorebird's Flutter fork. See
+  // lib/src/data/shorebird_updater.dart.
+  initShorebirdUpdater();
   // Round 19c fix (Vera BLOCKING 1) — account-bound warm: read the
   // stored session account first, and warm each cache against it.
   // A blob owned by a different account (or by no recorded account)
@@ -128,9 +135,17 @@ Future<void> _bootstrap() async {
   // start can never seed one account's rows into another's session.
   // The login-success hook enforces the same check again. Never
   // throws; an unreadable session just warms unbound.
-  ({String? email})? bootstrapSession;
+  ({String? email, String? userId})? bootstrapSession;
   try {
-    bootstrapSession = (email: await SessionStore().readEmail());
+    final sessionStore = SessionStore();
+    final email = await sessionStore.readEmail();
+    String? userId;
+    try {
+      userId = await sessionStore.readUserId();
+    } catch (_) {
+      // Fail-soft: an unreadable account ID must not discard a readable email.
+    }
+    bootstrapSession = (email: email, userId: userId);
   } catch (e, st) {
     // C7 allowlisted call site (CRASH_REPORTING_CALLSITES.md #1):
     // type + static message only — the store error can embed the
@@ -215,8 +230,11 @@ Future<void> _bootstrap() async {
         // profile payload is seeded into CosmeticsService BEFORE the
         // first frame, so a cold start paints the real look instead
         // of the defaults while the profile pull is still in flight.
-        // Local read only, zero network; never throws.
-        CosmeticsService.instance.hydrateFromDisk(currentEmail: sessionEmail),
+        // Local read first, never throws; a foreign-blob wipe may queue a recovery refresh.
+        CosmeticsService.instance.hydrateFromDisk(
+          currentEmail: sessionEmail,
+          currentAccountId: bootstrapSession?.userId,
+        ),
       ]);
       LaunchTrace.instance.mark(LaunchTrace.cachesWarmed);
     },
@@ -330,7 +348,13 @@ Future<void> _bootstrap() async {
   DailyScoreRefreshOwner.instance.onRefreshed = () {
     unawaited(WearCompanionSync.instance.pushToday());
   };
-  runApp(TabsLabApp(bootstrapSession: bootstrapSession));
+  runApp(
+    TabsLabApp(
+      bootstrapSession: bootstrapSession == null
+          ? null
+          : (email: bootstrapSession.email),
+    ),
+  );
   LaunchTrace.instance.mark(LaunchTrace.runAppCalled);
   unawaited(WearCompanionSync.instance.pushToday());
   WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1152,6 +1176,7 @@ class _AppFlowState extends State<AppFlow>
       final email = bootstrapSession == null
           ? await _readEmailOrNull()
           : bootstrapSession.email;
+      final accountId = await _readUserIdOrNull();
       // Phase 1 item 6 (F2): bind the lean-test store's owner from
       // the restored session BEFORE any home landing can load,
       // retry, or serve a lean session. The binding is
@@ -1190,7 +1215,10 @@ class _AppFlowState extends State<AppFlow>
       // fake-async-driven flows; the harness deadlock lesson).
       unawaited(StreakStore.instance.clearIfOwnerMismatch(email));
       unawaited(GemService.instance.clearIfOwnerMismatch(email));
-      unawaited(CosmeticsService.instance.clearIfOwnerMismatch(email));
+      unawaited(CosmeticsService.instance.clearIfOwnerMismatch(
+        email,
+        accountId: accountId,
+      ));
       unawaited(BadgeService.instance.clearIfOwnerMismatch(email));
       unawaited(MedicationChangeEventOutbox.instance.clearIfOwnerMismatch(email));
       // C-08: same restore-claim enforcement for the pending
@@ -1224,6 +1252,8 @@ class _AppFlowState extends State<AppFlow>
       // seeds from them (Vera COLDOPEN/VITALS NO SIGNs).
       unawaited(HeartDataCache.instance.clearIfOwnerMismatch(email));
       unawaited(HealthHistoryStore.instance.clearIfOwnerMismatch(email));
+      unawaited(
+          KnowledgeExtractionStore.instance.clearIfOwnerMismatch(email));
       // VC 100134 — verification gate, AFTER the owner claims and
       // BEFORE the onboarding gate is consulted for routing: an
       // explicitly-unverified stored session restores INTO the
@@ -1490,7 +1520,9 @@ class _AppFlowState extends State<AppFlow>
   // same clear-on-mismatch for parity (Vera named it in the same
   // fix). Both calls also bind the new account, so subsequent loads
   // stamp their cache blobs with this owner.
-  void _onLoginSuccess(String email, bool emailVerified) {
+  void _onLoginSuccess(String email, bool emailVerified) async {
+    final accountId = await _readUserIdOrNull();
+    if (!mounted || _stage != _FlowStage.login) return;
     // Push infrastructure (Dec 3, 2026) — login token
     // registration: the session is already stored (LoginScreen),
     // so this device's FCM token registers against the account.
@@ -1511,7 +1543,10 @@ class _AppFlowState extends State<AppFlow>
     // for the local streak record.
     unawaited(StreakStore.instance.clearIfOwnerMismatch(email));
     unawaited(GemService.instance.clearIfOwnerMismatch(email));
-    unawaited(CosmeticsService.instance.clearIfOwnerMismatch(email));
+    unawaited(CosmeticsService.instance.clearIfOwnerMismatch(
+      email,
+      accountId: accountId,
+    ));
       unawaited(BadgeService.instance.clearIfOwnerMismatch(email));
     // Optimistic logging: a previous account's unconfirmed entries
     // must never render under, or push into, the new account.
@@ -1704,12 +1739,16 @@ class _AppFlowState extends State<AppFlow>
     // reset performed moments ago would be silently undone, and a
     // cached false could drop the next account into onboarding).
     _tabsBackend.invalidateSyncPull();
+    final knowledgeStore = KnowledgeExtractionStore.instance;
+    final knowledgeGeneration = knowledgeStore.generation;
+    var documents = const <KnowledgeDocumentMeta>[];
     var serverReset = false;
     try {
       final body = await _tabsBackend.fetchSyncPull();
       final profile = body?['profile'];
       serverReset =
           profile is Map && profile['onboardingComplete'] == false;
+      if (body != null) documents = KnowledgeDocumentMeta.listFromPull(body);
     } catch (_) {
       serverReset = false;
     }
@@ -1728,6 +1767,13 @@ class _AppFlowState extends State<AppFlow>
       return;
     }
     if (!mounted || _stage != _FlowStage.resolving) return;
+    if (documents.isNotEmpty &&
+        knowledgeGeneration == knowledgeStore.generation) {
+      unawaited(KnowledgeDocumentService(
+        backend: _tabsBackend,
+        store: knowledgeStore,
+      ).restorePending(email, documents));
+    }
     if (serverReset) {
       // Chained behind the login claim (Vera race (c)): the stamp
       // writes onboarding flags the wipe deletes — they must land
@@ -2118,7 +2164,9 @@ class _AppFlowState extends State<AppFlow>
   // is what lets a later cold start resume onboarding instead of
   // taking the legacy-session home path — then enter the flow at
   // the consent step.
-  void _onRegisterSuccess(String email, bool emailVerified) {
+  void _onRegisterSuccess(String email, bool emailVerified) async {
+    final accountId = await _readUserIdOrNull();
+    if (!mounted || _stage != _FlowStage.login) return;
     // Push infrastructure (Dec 3, 2026) — registration is a login
     // for token purposes: the fresh session is stored, so the
     // device token registers now (it re-registers again at every
@@ -2138,7 +2186,10 @@ class _AppFlowState extends State<AppFlow>
     // for the local streak record.
     unawaited(StreakStore.instance.clearIfOwnerMismatch(email));
     unawaited(GemService.instance.clearIfOwnerMismatch(email));
-    unawaited(CosmeticsService.instance.clearIfOwnerMismatch(email));
+    unawaited(CosmeticsService.instance.clearIfOwnerMismatch(
+      email,
+      accountId: accountId,
+    ));
       unawaited(BadgeService.instance.clearIfOwnerMismatch(email));
     unawaited(LogEntryOutbox.instance.clearIfOwnerMismatch(email));
     // Register-path wipe coverage (Dec 7, 2026): same enforcement

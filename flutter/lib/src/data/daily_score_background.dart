@@ -86,6 +86,7 @@ import 'appointment_prep_background.dart';
 import 'correlation_refresh.dart';
 import 'wear_companion_sync.dart';
 import 'daily_score.dart';
+import 'energy_battery_store.dart';
 import 'hc_coverage_store.dart';
 import 'weekly_report_background.dart';
 import 'daily_score_sync.dart';
@@ -730,6 +731,10 @@ class DailyScoreBackgroundRunner {
         // before the pass can run in this isolate.
         await HcCoverageStore.instance
             .warmFromDisk(currentEmail: sessionEmail);
+        // Energy Battery v1: warm the battery store owner-bound in the
+        // background isolate before the 30-minute capture writes to it.
+        await EnergyBatteryStore.instance
+            .warmFromDisk(currentEmail: sessionEmail);
       },
     );
   }
@@ -753,7 +758,7 @@ class DailyScoreBackgroundRunner {
     final days = await _store.readAll();
     return {
       for (final e in days.entries)
-        if (e.value.dailyScore != null) e.key,
+        if (e.value.hasMinimumScore) e.key,
     };
   }
 

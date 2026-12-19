@@ -679,7 +679,7 @@ class _ProgressReportsPageState extends State<ProgressReportsPage>
             final days = await HealthHistoryStore.instance.readAll();
             return {
               for (final e in days.entries)
-                if (e.value.dailyScore != null) e.key: e.value.dailyScore!,
+                if (e.value.hasMinimumScore) e.key: e.value.dailyScore!,
             };
           },
           eventsLoader: () => _backend.fetchMedicationChangeEvents(),

@@ -54,12 +54,8 @@ import 'package:tabs_lab/src/features/home/vitals_strip.dart';
 ///   {title}" entry; entries of that shape already in a user's
 ///   log are inert history — they prove nothing and count toward
 ///   nothing — and are never produced by this surface again.)
-/// - Habits: `GET /api/habits` (`HabitDto`) for the plan rows; the
-///   check-off still posts `POST /api/habits/log` (native's only
-///   trace — a habit-side record, not a log entry) and Round 41 adds
-///   a "Completed habit: {title}" entry, from which summary
-///   completion derives (the habit `logs` list alone no longer
-///   completes a summary row).
+/// - Habits: `GET /api/habits` supplies the plan rows and completion
+///   dates. Check-ins also mirror a "Completed habit: {title}" History entry.
 /// - Trends biometrics: Health Connect via [HealthConnectService]
 ///   (per-day sleep minutes + resting-HR history). Symptom counts
 ///   come from the pulled entries + categories.
@@ -508,55 +504,8 @@ bool medSkippedFromEntries({
   return false;
 }
 
-// ── Habit completion entries (Round 41) ─────────────────────────────
-//
-// Founder rule: "everything you check off should be logged." Native
-// logs no habit check-off in Today: `toggleHabitLog` writes only
-// the habit-side record (`POST /api/habits/log`) — no deletable
-// entry in the user's log, so it could never be restored by
-// deleting one. Round 41 gives the habit check-off a real entry,
-// shaped on the closest native completion entry (the med take's
-// "Took {name} {dose}" in its category): a verb-phrase body naming
-// the item, in the seeded "Goals & Habits" category (native
-// `DefaultCategories` id 4). The entry is the completion EVIDENCE
-// the plan derives from: present → the item is complete (and, per
-// the Round 41 rendering rule, absent from the plan); deleted in
-// History → the item returns on the next load.
-//
-// (Round 41 also gave reminder check-offs an entry —
-// "Completed reminder: {title}". The Reminders train, Dec 1,
-// 2026, removed reminders from the plan entirely, so that entry
-// shape is no longer produced here; existing entries are inert
-// history.)
-
-/// Body of the log entry a Today Summary habit check-off creates.
+/// Body of the History entry a habit check-in creates.
 String habitCompletionBody(String habitTitle) => 'Completed habit: $habitTitle';
-
-bool _completionEntryPresent({
-  required String body,
-  required List<QuickLogEntry> todayEntries,
-  required String? goalsCategoryId,
-}) {
-  if (goalsCategoryId == null) return false;
-  for (final e in todayEntries) {
-    if (e.categoryId != goalsCategoryId) continue;
-    if (e.body.trim() == body) return true;
-  }
-  return false;
-}
-
-/// Whether today's entries prove the habit [habitTitle] was checked
-/// off (its completion entry stands in the Goals & Habits category).
-bool habitCompletedFromEntries({
-  required String habitTitle,
-  required List<QuickLogEntry> todayEntries,
-  required String? goalsCategoryId,
-}) =>
-    _completionEntryPresent(
-      body: habitCompletionBody(habitTitle),
-      todayEntries: todayEntries,
-      goalsCategoryId: goalsCategoryId,
-    );
 
 /// Builds the plan: meds (Daily slot) → habits; sorted
 /// incomplete first, then by `timeDisplay` string;
@@ -572,17 +521,9 @@ bool habitCompletedFromEntries({
 ///   (taken or skipped meds, completed habits) — completed items
 ///   never render. Counts and the subtitle still derive from
 ///   the full plan, so completion shows there and nowhere else.
-/// - Completion is derived from LOG EVIDENCE (today's entries),
-///   so deleting the entry in History restores the item on the
-///   next load: meds from their "Took …" / "[Corrected to
-///   Skipped] …" entries, habits from their Round 41 completion
-///   entries. The one device-local exception is a SNOOZED dose
-///   — native leaves no entry for a snooze, so the plan store's
-///   record remains its only trace. (Round 35 let the local med
-///   record win over entries; the founder's
-///   delete-the-log-to-restore-it model reverses that precedence
-///   for TAKEN/SKIPPED/PENDING — a local record whose entry was
-///   deleted no longer holds the dose out of the plan.)
+/// - Habit completion comes from the habit's server logs. Medication
+///   completion comes from today's medication entries, so deleting one
+///   restores the dose. Snoozed doses keep their local plan-store record.
 TodayPlanData buildTodayPlan({
   required List<SummaryMedication> medications,
   required List<SummaryReminder> reminders,
@@ -651,11 +592,7 @@ TodayPlanData buildTodayPlan({
       id: 'habit_${habit.id}',
       title: habit.title,
       timeDisplay: habit.targetTime,
-      isCompleted: habitCompletedFromEntries(
-        habitTitle: habit.title,
-        todayEntries: todayEntries,
-        goalsCategoryId: goalsCategoryId,
-      ),
+      isCompleted: habit.logs.contains(todayStr),
       habitId: habit.id,
       habitTargetTime: habit.targetTime,
     ));
@@ -1294,8 +1231,6 @@ class TodaySummaryLoader {
         final localState = reads[3] as TodayPlanLocalState;
         final medCategoryId = resolveSummaryCategoryId(categories,
             name: 'Medication', fallbackId: 8);
-        final goalsCategoryId = resolveSummaryCategoryId(categories,
-            name: 'Goals & Habits', fallbackId: 4);
         final plan = buildTodayPlan(
           medications: _parseMeds(profile),
           reminders: _parseReminders(profile),
@@ -1303,7 +1238,6 @@ class TodaySummaryLoader {
           localState: localState,
           entries: entries,
           medicationCategoryId: medCategoryId,
-          goalsCategoryId: goalsCategoryId,
           now: at,
         );
         _lastPlan = plan;
@@ -1526,16 +1460,8 @@ class TodaySummaryLoader {
     return outcome;
   }
 
-  /// Posts the Round 41 completion entry for [habitTitle] — THE
-  /// completion evidence [buildTodayPlan] reads (see
-  /// [habitCompletedFromEntries]). Public because completion has
-  /// more than one writer surface: the plan card (through
-  /// [setHabitCompleted]) and the Habits screen, whose toggle
-  /// mirrors the entry through here so both surfaces write the
-  /// SAME record (Dad's field reports, Dec 6, 2026 — a Habits-
-  /// panel check-off used to write only the habit-side record,
-  /// leaving the habit standing open, then overdue, in Today's
-  /// Plan). Idempotent: a standing entry is not duplicated.
+  /// Mirrors an accepted check-in to History. Both surfaces use this
+  /// write, which leaves an existing completion entry in place.
   Future<bool> postHabitCompletionEntry(String habitTitle,
           {DateTime? now}) =>
       _postCompletionEntry(
@@ -1617,39 +1543,40 @@ class TodaySummaryLoader {
   // stored-state compatibility; nothing writes it from the
   // summary anymore.
 
-  /// Habit checkbox — native `toggleHabit` → `POST /api/habits/log`
-  /// (payload byte-identical, kept first: streaks/widgets read the
-  /// habit-side record), PLUS the Round 41 completion entry (see
-  /// [habitCompletionBody]) that makes the check-off a real,
-  /// deletable log entry like a med take. Un-completing removes
-  /// the standing entry again (through
-  /// [deleteHabitCompletionEntry]) — before Dad's field reports
-  /// (Dec 6, 2026) it survived, so the plan kept reading the habit
-  /// complete after any surface un-checked it. False when either
-  /// record's write failed — the row keeps its current state and
-  /// does not dissolve, so a failed check-off never reads as done.
+  /// Checks a habit in or out and mirrors the accepted write to History.
+  /// Returns false only when the habit log itself fails. Once the
+  /// log lands, the check-in stands: a failed History mirror (a
+  /// flaky connection on `POST`/`DELETE /api/sync/entries`) no
+  /// longer reports the toggle as failed. Reporting it failed made
+  /// the Daily Summary restore a row the server already counted
+  /// done, and the drain reload then removed it again, so the row
+  /// flickered back in and out (Dec 19, 2026).
   Future<bool> setHabitCompleted(TodayPlanItem item, bool completed,
-      {DateTime? now}) async {
+      {DateTime? now, VoidCallback? onHabitNotFound}) async {
     final at = now ?? DateTime.now();
+    final bool logged;
     try {
-      final logged = await backend.logHabit(
+      logged = await backend.logHabit(
         habitId: item.habitId,
         date: dateStrOf(at),
         completed: completed,
+        onHabitNotFound: onHabitNotFound,
       );
-      if (!logged) return false;
-      // The completion entry lands NEXT — immediately after the
-      // habit-side record, never behind the notification
-      // re-projection below (Dad's field reports, Dec 6, 2026).
-      // The entry is the plan's ONLY completion evidence, and the
-      // re-projection's bridge calls can stall indefinitely (the
-      // settings screen's load-bearing-placement lesson): while
-      // it stalled, the entry never posted, the card's action
-      // chain never drained, and the item came right back on the
-      // next load with the two records split.
-      final entryOk = completed
+    } catch (_) {
+      return false;
+    }
+    if (!logged) return false;
+    try {
+      // Mirror the accepted check-in to History before the notification
+      // projection, whose bridge can stall. Its verdict no longer
+      // decides the toggle's: the habit log already landed.
+      completed
           ? await postHabitCompletionEntry(item.title, now: at)
           : await deleteHabitCompletionEntry(item.title, now: at);
+    } catch (_) {
+      // A throwing mirror is a failed mirror: the check-in stands.
+    }
+    try {
       // The habit-side write landed, so the habit daily aggregate
       // reminder re-projects (this path previously triggered no
       // notification sync at all): completing the last habit
@@ -1660,10 +1587,10 @@ class TodaySummaryLoader {
       // (or the card's chain behind it) hostage; the projection
       // self-heals at the next sync.
       await _resyncHabitDailyReminderBounded(at);
-      return entryOk;
     } catch (_) {
-      return false;
+      // Housekeeping never fails a landed habit write.
     }
+    return true;
   }
 
   /// [_resyncHabitDailyReminder] with a hard bound (Dad's field

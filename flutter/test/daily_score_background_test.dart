@@ -257,8 +257,9 @@ void main() {
         for (final d in _priorDates('2026-10-19', 28))
           DailyBiometrics(
               date: d, sleepMinutes: 480, restingHrBpm: 60, hrvRmssdMs: 40),
-        // Yesterday: sleep-only, permanently missing components.
-        const DailyBiometrics(date: '2026-10-19', sleepMinutes: 420),
+        // Yesterday: sleep and resting HR, with HRV missing.
+        const DailyBiometrics(
+            date: '2026-10-19', sleepMinutes: 420, restingHrBpm: 60),
       ]);
       await DailyScoreEngine(store: store)
           .computeMissingScores(beforeDate: '2026-10-19');
@@ -285,7 +286,8 @@ void main() {
       // never even consulted.
       expect(grantChecked, isFalse);
       final row = (await store.readAll())['2026-10-19']!;
-      expect(row.dailyScore, isNotNull);
+      // (40 × 76.5625 + 25 × 70) / 65 rounds to 74.
+      expect(row.dailyScore, 74);
       expect(row.scoreHrv, isNull); // honestly not counted
       // MF-9: the scores stand, but with the channel unavailable
       // the grant cannot be verified, so NO notification posts.
@@ -400,9 +402,10 @@ void main() {
       expect(callsAfterForeground, greaterThan(0));
       expect((await store.readAll())['2026-10-19'], isNull);
       // Data lands in the store OUTSIDE a capture (CSV import
-      // shape): yesterday appears, sleep-only, unscored.
+      // shape): yesterday appears with sleep and resting HR, unscored.
       await store.mergeRefresh([
-        const DailyBiometrics(date: '2026-10-19', sleepMinutes: 500),
+        const DailyBiometrics(
+            date: '2026-10-19', sleepMinutes: 500, restingHrBpm: 60),
       ]);
       final outcome = await _runner(
               store: store, hc: hc, notifier: notifier, sync: sync)
@@ -412,9 +415,8 @@ void main() {
       expect(outcome.captureAttempted, isTrue);
       expect(outcome.captureRan, isFalse);
       expect(hc.readCalls, callsAfterForeground);
-      // …and the past-day fallback still scored the imported day.
-      expect((await store.readAll())['2026-10-19']!.dailyScore,
-          isNotNull);
+      // The fallback scores the imported day: (40 × 100 + 25 × 70) / 65.
+      expect((await store.readAll())['2026-10-19']!.dailyScore, 88);
       expect(notifier.calls.single.date, '2026-10-19');
     });
 
@@ -432,7 +434,8 @@ void main() {
       final callsAfterOpen = hc.readCalls;
       expect(callsAfterOpen, greaterThan(0));
       await store.mergeRefresh([
-        const DailyBiometrics(date: '2026-10-19', sleepMinutes: 500),
+        const DailyBiometrics(
+            date: '2026-10-19', sleepMinutes: 500, restingHrBpm: 60),
       ]);
       final outcome = await _runner(
               store: store, hc: hc, notifier: notifier, sync: sync)
@@ -445,8 +448,7 @@ void main() {
       expect(outcome.captureAttempted, isTrue);
       expect(outcome.captureRan, isFalse);
       expect(hc.readCalls, callsAfterOpen);
-      expect((await store.readAll())['2026-10-19']!.dailyScore,
-          isNotNull);
+      expect((await store.readAll())['2026-10-19']!.dailyScore, 88);
       expect(notifier.calls.single.date, '2026-10-19');
     });
 
@@ -480,8 +482,8 @@ void main() {
     });
 
     /// Seeds a populated blob on disk: 28 complete baseline days
-    /// plus a sleep-only yesterday, all unscored. When [owner] is
-    /// non-null the blob is stamped with it (the healthy shape);
+    /// plus sleep and resting HR for yesterday, all unscored.
+    /// When [owner] is non-null the blob is stamped with it;
     /// when null the blob carries ownerEmail: null (the legacy
     /// unowned shape).
     Future<void> seedPopulatedBlob({String? owner}) async {
@@ -490,7 +492,8 @@ void main() {
         for (final d in _priorDates('2026-10-19', 28))
           DailyBiometrics(
               date: d, sleepMinutes: 480, restingHrBpm: 60, hrvRmssdMs: 40),
-        const DailyBiometrics(date: '2026-10-19', sleepMinutes: 420),
+        const DailyBiometrics(
+            date: '2026-10-19', sleepMinutes: 420, restingHrBpm: 60),
       ]);
       if (owner != null) seed.bindToAccount(owner);
       await seed.persist();
@@ -518,8 +521,7 @@ void main() {
       ).run();
       expect(outcome.skippedReason, isNull);
       expect(outcome.newlyScoredDates, contains('2026-10-19'));
-      expect((await bgStore.readAll())['2026-10-19']!.dailyScore,
-          isNotNull);
+      expect((await bgStore.readAll())['2026-10-19']!.dailyScore, 74);
 
       // The run's persist kept the owner stamp — no null
       // re-stamp over the populated blob.
@@ -536,7 +538,7 @@ void main() {
       expect(fg.ownerEmail, 'bg@example.com');
       expect(await fg.dayCount(), 29);
       final all = await fg.readAll();
-      expect(all['2026-10-19']!.dailyScore, isNotNull);
+      expect(all['2026-10-19']!.dailyScore, 74);
       expect(all['2026-10-19']!.sleepMinutes, 420);
       expect(all['2026-09-21']!.restingHrBpm, 60);
     });
@@ -582,6 +584,7 @@ void main() {
       ).run();
       expect(outcome.skippedReason, isNull);
       expect(outcome.newlyScoredDates, contains('2026-10-19'));
+      expect((await bgStore.readAll())['2026-10-19']!.dailyScore, 74);
       final blob = jsonDecode(fake.values[HealthHistoryStore.storageKey]!)
           as Map<String, dynamic>;
       expect(blob['ownerEmail'], 'bg@example.com');

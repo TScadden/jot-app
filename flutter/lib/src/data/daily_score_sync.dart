@@ -754,6 +754,7 @@ class DailyScoreSync {
     required String source,
     required int computedAt,
   }) {
+    if (!computation.hasMinimumComponents) return;
     final record = buildDailyScoreRecord(
       computation,
       source: source,
@@ -869,20 +870,22 @@ class DailyScoreSync {
       if (generation != _generation) return 0;
       return await store.applyHydratedScores([
         for (final r in records)
-          HydratedScore(
-            date: r.date,
-            dailyScore: r.score,
-            scoreSleep: r.sleepScore,
-            scoreHrv: r.hrvScore,
-            scoreRestingHr: r.restingHrScore,
-            source: r.source,
-            computedAt: r.computedAt,
-            algorithmVersion: r.algorithmVersion,
-            asleepMinutes: r.asleepMinutes,
-            hrvMs: r.hrvMs,
-            hrvSeries: r.hrvSeries,
-            restingHrBpm: r.restingHrBpm,
-          ),
+          if (dailyScoreLegCount(r.sleepScore, r.hrvScore, r.restingHrScore) >=
+              dailyScoreMinimumLegs)
+            HydratedScore(
+              date: r.date,
+              dailyScore: r.score,
+              scoreSleep: r.sleepScore,
+              scoreHrv: r.hrvScore,
+              scoreRestingHr: r.restingHrScore,
+              source: r.source,
+              computedAt: r.computedAt,
+              algorithmVersion: r.algorithmVersion,
+              asleepMinutes: r.asleepMinutes,
+              hrvMs: r.hrvMs,
+              hrvSeries: r.hrvSeries,
+              restingHrBpm: r.restingHrBpm,
+            ),
       ]);
     } catch (_) {
       return 0;

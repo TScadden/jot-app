@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -1039,5 +1042,85 @@ void main() {
           reason: 'Try again retries the SAME attempt (same key)');
       await tester.pumpWidget(const MaterialApp(home: SizedBox()));
     });
+
+    testWidgets(
+      'shop shows Owned for the hydrated look while the pull is in flight',
+      (tester) async {
+        final disk = <String, String>{
+          CosmeticsService.storageKey: jsonEncode({
+            'ownerEmail': null,
+            'source': CosmeticsService.hydrationSourceTag,
+            'cosmetics': {
+              'owned': [
+                'bandit_original',
+                'chair_classic',
+                'book_purple',
+                'bandit_sky',
+              ],
+              'equipped': {
+                'bandit': 'bandit_sky',
+                'chair': 'chair_classic',
+                'book': 'book_purple',
+                'shades': null,
+              },
+            },
+          }),
+        };
+        final pullCompleter = Completer<Map<String, dynamic>?>();
+        final cosmetics = CosmeticsService(
+          purchase: (_, _) async => (statusCode: 200, body: null),
+          equip: (_, _) async => (statusCode: 200, body: null),
+          pullProfile: () => pullCompleter.future,
+          keyGen: () => 'key-0',
+        )..debugSetStore(
+          read: (k) async => disk[k],
+          write: (k, v) async => disk[k] = v,
+          delete: (k) async => disk.remove(k),
+        );
+
+        await tester.runAsync(
+          () => cosmetics.hydrateFromDisk(currentEmail: 'founder@tabs.app'),
+        );
+
+        await pumpStore(
+          tester,
+          cosmetics: cosmetics,
+          gems: fakeGems(balance: 445),
+          streakState: const StreakState(seeded: true),
+        );
+
+        final heroPreview = tester.widget<LayeredBanditView>(
+          find.descendant(
+            of: find.byKey(const Key('gemStoreHero')),
+            matching: find.byType(LayeredBanditView),
+          ),
+        );
+        expect(
+          heroPreview.selection,
+          BanditSelection.defaults.withItem(
+            CosmeticCatalog.banditSky,
+            CosmeticSlot.bandit,
+          ),
+        );
+
+        await reveal(tester, find.byKey(const Key('storeCard-bandit_sky')));
+        final skyCard = find.byKey(const Key('storeCard-bandit_sky'));
+        expect(
+          find.descendant(of: skyCard, matching: find.text('Owned')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: skyCard,
+            matching: find.text('${CosmeticCatalog.banditSky.price}'),
+          ),
+          findsNothing,
+        );
+
+        pullCompleter.complete(null);
+        await tester.pump();
+        await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      },
+    );
   });
 }
