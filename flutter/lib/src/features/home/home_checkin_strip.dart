@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/features/home/checkin_summary_card.dart'
     show SummaryFlareOrigin, checkInSummaryLabel;
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart'
-    show feelingButtonSemantics, feelingWordForRanking;
+    show feelingButtonSemantics;
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 // ════════════════════════════════════════════════════════════════════
@@ -94,6 +94,20 @@ class HomeCheckInStrip extends StatelessWidget {
 
   const HomeCheckInStrip({super.key, required this.onSelect});
 
+  /// Home mock redesign (Dec 18, 2026, founder: "the 1–5 numbers
+  /// could look better"): the prompt over five tinted number chips,
+  /// red (1) to green (5), sized to sit in the 64dp header where the
+  /// Bandit bar goes. The word captions moved into each chip's
+  /// semantics label ([feelingButtonSemantics]) so the strip fits the
+  /// header; the tap path and keys are unchanged.
+  static Color levelColor(int level) => switch (level) {
+        1 => const Color(0xFFEF5350),
+        2 => const Color(0xFFFF9F43),
+        3 => const Color(0xFFFFD166),
+        4 => const Color(0xFF7BD88F),
+        _ => const Color(0xFF3DDC84),
+      };
+
   @override
   Widget build(BuildContext context) {
     return Column(
@@ -108,46 +122,24 @@ class HomeCheckInStrip extends StatelessWidget {
             child: Text(
               kHomeCheckInPrompt,
               style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.3,
                 color: NotelColors.textSecondary,
               ),
               textAlign: TextAlign.center,
             ),
           ),
         ),
-        const SizedBox(height: 2),
+        const SizedBox(height: 1),
         Row(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             for (var level = 1; level <= 5; level++)
-              SizedBox(
-                // 46dp column: five columns total 230dp, inside
-                // the corner band's center slot at 360dp wide
-                // (360 − 62 − 62 = 236dp) with room to spare; the
-                // streak stack's axis (31dp) and the Daily Score
-                // face's axis (width − 31dp) are untouched.
-                width: 46,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _FlatCheckInNumber(
-                      level: level,
-                      onTap: () => onSelect(level),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      feelingWordForRanking(level),
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w500,
-                        color: NotelColors.textSecondary,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
-                ),
+              _CheckInChip(
+                level: level,
+                color: levelColor(level),
+                onTap: () => onSelect(level),
               ),
           ],
         ),
@@ -156,25 +148,29 @@ class HomeCheckInStrip extends StatelessWidget {
   }
 }
 
-/// One flat number: plain text on the app background inside an
-/// invisible 44×44dp tap box. The only press feedback is the ink
-/// turning Tabs primary while pressed — no fill, no border, no
-/// container (the flat-presentation rule above).
-class _FlatCheckInNumber extends StatefulWidget {
+/// One number chip: a 36dp tinted circle inside a 44×44dp tap box.
+/// Pressing fills it with its level color.
+class _CheckInChip extends StatefulWidget {
   final int level;
+  final Color color;
   final VoidCallback onTap;
 
-  const _FlatCheckInNumber({required this.level, required this.onTap});
+  const _CheckInChip({
+    required this.level,
+    required this.color,
+    required this.onTap,
+  });
 
   @override
-  State<_FlatCheckInNumber> createState() => _FlatCheckInNumberState();
+  State<_CheckInChip> createState() => _CheckInChipState();
 }
 
-class _FlatCheckInNumberState extends State<_FlatCheckInNumber> {
+class _CheckInChipState extends State<_CheckInChip> {
   bool _pressed = false;
 
   @override
   Widget build(BuildContext context) {
+    final c = widget.color;
     return Semantics(
       button: true,
       label: feelingButtonSemantics(widget.level),
@@ -188,15 +184,28 @@ class _FlatCheckInNumberState extends State<_FlatCheckInNumber> {
         onTapCancel: () => setState(() => _pressed = false),
         child: SizedBox(
           key: ValueKey('home_checkin_number_${widget.level}'),
-          width: 44,
+          width: 46,
           height: 44,
           child: Center(
-            child: Text(
-              '${widget.level}',
-              style: TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.w600,
-                color: _pressed ? NotelColors.primary : NotelColors.textPrimary,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: _pressed ? c : c.withValues(alpha: 0.16),
+                border: Border.all(color: c.withValues(alpha: 0.7), width: 1.5),
+              ),
+              alignment: Alignment.center,
+              child: ExcludeSemantics(
+                child: Text(
+                  '${widget.level}',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: _pressed ? const Color(0xFF111111) : c,
+                  ),
+                ),
               ),
             ),
           ),

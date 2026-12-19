@@ -206,7 +206,12 @@ class HomeVitalsRings extends StatefulWidget {
 
 class _HomeVitalsRingsState extends State<HomeVitalsRings> {
   final Map<SnapshotMetric, HomeRingValue> _snapshotToday = {};
-  final Set<SnapshotMetric> _requested = {};
+  /// Metrics with a load in flight. A metric is re-read whenever it
+  /// joins the rings and whenever Home hands over a new [TodayVitals]
+  /// (Home replaces it on every refresh: Health Connect reconnect,
+  /// check-in, resume), so an empty first read or a stale value never
+  /// sticks while Home stays mounted.
+  final Set<SnapshotMetric> _inFlight = {};
 
   static bool _fromVitals(SnapshotMetric m) =>
       m == SnapshotMetric.calories ||
@@ -216,20 +221,28 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
   @override
   void initState() {
     super.initState();
-    _ensureLoaded();
+    _reload(widget.metrics);
   }
 
   @override
   void didUpdateWidget(covariant HomeVitalsRings oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _ensureLoaded();
+    // Not loadData: Home passes a fresh closure on every build.
+    if (!identical(oldWidget.vitals, widget.vitals)) {
+      _reload(widget.metrics);
+    } else {
+      final added = widget.metrics
+          .where((m) => !oldWidget.metrics.contains(m))
+          .toList();
+      if (added.isNotEmpty) _reload(added);
+    }
   }
 
-  void _ensureLoaded() {
-    for (final m in widget.metrics) {
-      if (_requested.contains(m)) continue;
-      _requested.add(m);
-      unawaited(_load(m));
+  void _reload(Iterable<SnapshotMetric> metrics) {
+    for (final m in metrics.toSet()) {
+      if (_inFlight.contains(m)) continue;
+      _inFlight.add(m);
+      unawaited(_load(m).whenComplete(() => _inFlight.remove(m)));
     }
   }
 

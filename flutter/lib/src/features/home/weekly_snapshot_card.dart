@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot.dart';
@@ -60,6 +61,12 @@ import 'package:tabs_lab/src/theme/notel_glass.dart';
 /// - The empty state shows only when the data is genuinely empty: a
 ///   failed or slow refresh never replaces a painted week with it.
 class WeeklySnapshotCard extends StatefulWidget {
+  /// Chart geometry, public so tests can tap a given day: the chart is
+  /// [chartHeight] tall and its day slots start [chartAxisGutter] in
+  /// from the left (the y-axis labels live in that gutter).
+  static const double chartHeight = 220;
+  static const double chartAxisGutter = 34;
+
   final Future<WeeklySnapshotMetricData> Function(SnapshotMetric)? loadData;
 
   /// Synchronous local data for a metric (WSNAP store-first paint),
@@ -350,17 +357,15 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
       child: CustomPaint(
         foregroundPainter: NotelGlass.rimPainter(18),
         child: Padding(
-          padding: const EdgeInsets.all(16.0),
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
           child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _header(),
             const SizedBox(height: 8),
-            _MetricSelector(selected: _selected, onSelect: _selectMetric),
-            const SizedBox(height: 12),
             if (!data.isEmpty) ...[
-              _avgRow(data),
-              const SizedBox(height: 8),
+              _headline(data),
+              const SizedBox(height: 16),
               _tooltip(data),
               // Round 14 — keyed by metric + load generation so the
               // draw-in animation restarts on every metric switch and
@@ -371,10 +376,13 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
                 selectedIndex: _selectedPoint,
                 onSelectIndex: (i) => setState(() => _selectedPoint = i),
               ),
-            ] else if (_loadInFlight && !_loadTimedOut)
-              _loadingState()
-            else
-              _emptyState(data),
+            ] else ...[
+              Align(alignment: Alignment.centerRight, child: _refreshButton()),
+              if (_loadInFlight && !_loadTimedOut)
+                _loadingState()
+              else
+                _emptyState(data),
+            ],
           ],
           ),
         ),
@@ -414,53 +422,33 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     );
   }
 
+  /// Home mock redesign (Dec 18, 2026): a small-caps "WEEKLY
+  /// SNAPSHOT" label on the left and the metric pill on the right.
+  /// The refresh action moved to the date line ([_refreshButton]).
   Widget _header() {
     return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        // GAP-13: the title shrinks to fit (scaleDown — a no-op
-        // at normal scales) instead of pushing the refresh
-        // button off the card at 2.0x/3.0x (+33px / +157px
-        // right overflows in the audit).
         Expanded(
-          child: Row(
-            children: [
-              // Home finish (Dec 3, 2026): the founder's one
-              // keeper from the redesign mocks — the multicolor
-              // bars, DRAWN (a font glyph cannot carry per-bar
-              // color). Ships in both modes (D-1: it is
-              // content, not finish).
-              const WeeklySnapshotBarsIcon(),
-              const SizedBox(width: 8),
-              Flexible(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    'Weekly Snapshot',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: NotelColors.textPrimary,
-                    ),
-                  ),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Semantics(
+              header: true,
+              child: Text(
+                'WEEKLY SNAPSHOT',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.1,
+                  color: NotelColors.textSecondary,
                 ),
               ),
-            ],
+            ),
           ),
         ),
-        // Refresh: reloads the current metric's data via [loadData].
-        // No loader → no-op (round-8 behavior).
-        IconButton(
-          onPressed: () => _reload(),
-          padding: EdgeInsets.zero,
-          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-          tooltip: 'Refresh weekly snapshot',
-          icon: Icon(
-            Icons.refresh,
-            size: 16,
-            color: NotelColors.textSecondary,
-          ),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 200),
+          child: _MetricSelector(selected: _selected, onSelect: _selectMetric),
         ),
       ],
     );
@@ -494,43 +482,92 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     );
   }
 
-  Widget _avgRow(WeeklySnapshotMetricData data) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+  /// "7-Day Avg: 66 bpm" → "Weekly Average: 66 bpm" (and Total). The
+  /// aggregator's own text stays the source; only the label changes.
+  static String headlineText(String averageOrTotalText) => averageOrTotalText
+      .replaceFirst('7-Day Avg:', 'Weekly Average:')
+      .replaceFirst('7-Day Total:', 'Weekly Total:');
+
+  /// "Dec 14 – Dec 20" from the week's first and last points.
+  static String dateRangeText(List<DailySnapshotPoint> points) {
+    String fmt(String ds) {
+      final d = DateTime.tryParse(ds);
+      if (d == null) return ds;
+      const months = [
+        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      ];
+      return '${months[d.month - 1]} ${d.day}';
+    }
+
+    if (points.isEmpty) return '';
+    return '${fmt(points.first.dateStr)} – ${fmt(points.last.dateStr)}';
+  }
+
+  /// Refresh: reloads the current metric's data via [loadData].
+  /// No loader → no-op (round-8 behavior).
+  Widget _refreshButton() => IconButton(
+        onPressed: () => _reload(),
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+        tooltip: 'Refresh weekly snapshot',
+        icon: Icon(
+          Icons.refresh,
+          size: 18,
+          color: NotelColors.textSecondary,
+        ),
+      );
+
+  Widget _headline(WeeklySnapshotMetricData data) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          data.averageOrTotalText,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w500,
-            color: NotelColors.textSecondary,
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            headlineText(data.averageOrTotalText),
+            style: TextStyle(
+              fontSize: 26,
+              fontWeight: FontWeight.w800,
+              color: NotelColors.textPrimary,
+            ),
           ),
         ),
-        // Blood Pressure Sys/Dia legend (native shows it when available).
-        if (data.metric.isBloodPressure && data.isAvailable)
-          Row(
-            children: [
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Icon(Icons.calendar_month_outlined,
+                size: 16, color: NotelColors.textSecondary),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                dateRangeText(data.points),
+                style: TextStyle(
+                  fontSize: 15,
+                  color: NotelColors.textSecondary,
+                ),
+              ),
+            ),
+            const Spacer(),
+            // Blood Pressure Sys/Dia legend (native shows it when available).
+            if (data.metric.isBloodPressure && data.isAvailable) ...[
               _LegendDot(color: NotelColors.error),
-              SizedBox(width: 4),
-              Text(
-                'Sys',
-                style: TextStyle(
-                  fontSize: 10,
-                  color: NotelColors.textSecondary,
-                ),
-              ),
-              SizedBox(width: 8),
+              const SizedBox(width: 4),
+              Text('Sys',
+                  style: TextStyle(
+                      fontSize: 10, color: NotelColors.textSecondary)),
+              const SizedBox(width: 8),
               _LegendDot(color: NotelColors.info),
-              SizedBox(width: 4),
-              Text(
-                'Dia',
-                style: TextStyle(
-                  fontSize: 10,
-                  color: NotelColors.textSecondary,
-                ),
-              ),
+              const SizedBox(width: 4),
+              Text('Dia',
+                  style: TextStyle(
+                      fontSize: 10, color: NotelColors.textSecondary)),
+              const SizedBox(width: 4),
             ],
-          ),
+            _refreshButton(),
+          ],
+        ),
       ],
     );
   }
@@ -665,7 +702,7 @@ class _MetricSelectorState extends State<_MetricSelector> {
     }
     final renderBox =
         _targetKey.currentContext?.findRenderObject() as RenderBox?;
-    final width = renderBox?.size.width ?? 300.0;
+    final width = math.max(renderBox?.size.width ?? 300.0, 220.0);
     // Overflow fix (Nov 6, 2026): the panel used to be an uncapped
     // Column of all 8 rows (>= 386dp), so when the selector sat low
     // on screen the trailing rows ran past the viewport bottom and
@@ -707,8 +744,8 @@ class _MetricSelectorState extends State<_MetricSelector> {
           ),
           CompositedTransformFollower(
             link: _layerLink,
-            targetAnchor: Alignment.bottomLeft,
-            followerAnchor: Alignment.topLeft,
+            targetAnchor: Alignment.bottomRight,
+            followerAnchor: Alignment.topRight,
             offset: const Offset(0, 4),
             child: Material(
               color: Colors.transparent,
@@ -737,27 +774,39 @@ class _MetricSelectorState extends State<_MetricSelector> {
         key: _targetKey,
         onTap: _toggle,
         behavior: HitTestBehavior.opaque,
-        child: Container(
+        // Home mock redesign (Dec 18, 2026): a compact pill at the
+        // header's right (48dp tap height kept).
+        child: SizedBox(
           height: 48,
-          decoration: BoxDecoration(
-            color: NotelColors.surfaceHigh,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: NotelColors.legacyDarkDivider, width: 1),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 12.0),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                widget.selected.displayName,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: NotelColors.primaryText,
-                ),
+          child: Center(
+            child: Container(
+              height: 40,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                    color: NotelColors.legacyDarkDivider, width: 1),
               ),
-              const Icon(Icons.arrow_drop_down, color: NotelColors.primary),
-            ],
+              padding: const EdgeInsets.only(left: 14, right: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      widget.selected.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                        color: NotelColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  Icon(Icons.arrow_drop_down,
+                      color: NotelColors.textSecondary),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -1002,19 +1051,25 @@ class _SnapshotChartState extends State<_SnapshotChart>
         final box = context.findRenderObject() as RenderBox?;
         if (box == null) return;
         final local = box.globalToLocal(details.globalPosition);
-        // The painter reserves 20dp for labels; taps map over the chart area.
-        final chartWidth = box.size.width;
+        // Taps map over the plot area, right of the y-axis gutter.
+        final chartWidth = box.size.width - _SnapshotChartPainter.axisGutter;
         final stepX = chartWidth / widget.data.points.length;
-        final idx = (local.dx / stepX).floor().clamp(
+        final idx = ((local.dx - _SnapshotChartPainter.axisGutter) / stepX)
+            .floor()
+            .clamp(
           0,
           widget.data.points.length - 1,
         );
         widget.onSelectIndex(idx == widget.selectedIndex ? null : idx);
       },
       child: SizedBox(
-        height: 160,
+        height: WeeklySnapshotCard.chartHeight,
         child: CustomPaint(
           painter: _SnapshotChartPainter(
+            // The ambient text style's font, so the axis and value
+            // labels match the app's text (a bare TextPainter style
+            // has no family).
+            baseStyle: DefaultTextStyle.of(context).style,
             data: widget.data,
             selectedIndex: widget.selectedIndex,
             progress: progress,
@@ -1034,47 +1089,104 @@ class _SnapshotChartPainter extends CustomPainter {
   /// tests). Subscribed as the repaint notifier when non-null.
   final Animation<double>? progress;
 
+  final TextStyle baseStyle;
+
   _SnapshotChartPainter({
+    required this.baseStyle,
     required this.data,
     required this.selectedIndex,
     this.progress,
   }) : super(repaint: progress);
 
+  /// Home mock redesign (Dec 18, 2026): y-axis labels sit in this
+  /// left gutter; day labels below; value labels above each bar.
+  static const double axisGutter = WeeklySnapshotCard.chartAxisGutter;
+  static const double _bottomLabels = 30;
+  static const double _topLabels = 24;
+
+  /// A "nice" step (1, 2, 2.5, 3, 4, 5 × 10^n) at or above [raw].
+  static double _niceStep(double raw) {
+    if (raw <= 0) return 1;
+    final exp = math.pow(10, (math.log(raw) / math.ln10).floor()).toDouble();
+    for (final m in const [1.0, 2.0, 2.5, 3.0, 4.0, 5.0, 10.0]) {
+      if (m * exp >= raw) return m * exp;
+    }
+    return 10 * exp;
+  }
+
+  /// The y-axis: a baseline and three labelled gridlines above it.
+  /// Counts and totals start at 0; level metrics (sleep, heart rate)
+  /// start one step under the week's lowest value, like the mock.
+  static ({double lo, double step}) axisFor(
+      SnapshotMetric metric, List<double> values) {
+    final vmax = math.max(
+        metric.chartMax ?? 0, values.isEmpty ? 0.0 : values.reduce(math.max));
+    final vmin = values.isEmpty ? 0.0 : values.reduce(math.min);
+    final zeroBased = metric.isBarChart || metric.chartMax != null;
+    var lo = 0.0;
+    var step = _niceStep(math.max(vmax * 1.1, 1) / 3);
+    if (!zeroBased) {
+      for (var pass = 0; pass < 2; pass++) {
+        lo = math.max(0, ((vmin - step) / step).floor() * step);
+        step = _niceStep(math.max(vmax * 1.05 - lo, 1) / 3);
+      }
+    }
+    while (lo + 3 * step < vmax) {
+      step = _niceStep(step * 1.01);
+    }
+    return (lo: lo, step: step);
+  }
+
+  static String _num(double v) {
+    final r = v.roundToDouble();
+    if ((v - r).abs() > 0.05) return v.toStringAsFixed(1);
+    final s = r.toInt().abs().toString();
+    final b = StringBuffer(r < 0 ? '-' : '');
+    for (var i = 0; i < s.length; i++) {
+      if (i > 0 && (s.length - i) % 3 == 0) b.write(',');
+      b.write(s[i]);
+    }
+    return b.toString();
+  }
+
+  String _valueLabel(double v) {
+    // Sleep: one-decimal hours ("7.2") keep the label as narrow as
+    // the mock's numbers; the tooltip keeps the 7h12m format.
+    if (data.metric.unit == 'h') return v.toStringAsFixed(1);
+    if (data.metric.unit == '%') return '${v.round()}%';
+    return _num(v);
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
-    const bottomPadding = 24.0; // native bottomPadding = 24.dp
-    final chartH = size.height - bottomPadding;
+    final plotW = size.width - axisGutter;
+    final chartH = size.height - _bottomLabels;
     final points = data.points;
-    final stepX = size.width / points.length;
-    final lineColor = data.metric.chartColor;
+    final stepX = plotW / points.length;
 
-    double cx(int i) => (i + 0.5) * stepX;
+    double cx(int i) => axisGutter + (i + 0.5) * stepX;
 
-    // Draw-in reveal: the series (and gridlines) sweep in left to right.
-    // Day labels stay unclipped below.
     final p = progress == null
         ? 1.0
         : Curves.easeOutCubic.transform(progress!.value);
-    canvas.save();
-    canvas.clipRect(Rect.fromLTRB(0, 0, size.width * p, size.height));
 
-    // Horizontal grid lines (3).
-    final gridPaint = Paint()
-      ..color = NotelColors.chartGrid
-      ..strokeWidth = 1;
-    for (var i = 0; i <= 2; i++) {
-      final y = chartH * (i / 2);
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
-    }
-
-    if (data.metric.isBarChart) {
-      _paintBars(canvas, chartH, stepX, lineColor);
-    } else if (data.metric.isBloodPressure) {
+    if (data.metric.isBloodPressure) {
+      // Blood pressure keeps its two lines, inside the plot area.
+      canvas.save();
+      canvas.translate(axisGutter, 0);
+      canvas.clipRect(Rect.fromLTRB(0, 0, plotW * p, size.height));
+      final grid = Paint()
+        ..color = NotelColors.chartGrid
+        ..strokeWidth = 1;
+      for (var i = 0; i <= 2; i++) {
+        final y = chartH * (i / 2);
+        canvas.drawLine(Offset(0, y), Offset(plotW, y), grid);
+      }
       _paintBloodPressure(canvas, chartH, stepX);
+      canvas.restore();
     } else {
-      _paintLine(canvas, chartH, stepX, lineColor);
+      _paintBars(canvas, size, chartH, stepX, p);
     }
-    canvas.restore();
 
     // X-axis weekday labels.
     for (var i = 0; i < points.length; i++) {
@@ -1082,8 +1194,8 @@ class _SnapshotChartPainter extends CustomPainter {
       final tp = TextPainter(
         text: TextSpan(
           text: points[i].dayLabel,
-          style: TextStyle(
-            fontSize: 11,
+          style: baseStyle.copyWith(
+            fontSize: 13,
             fontWeight: isSel ? FontWeight.bold : FontWeight.w500,
             color: isSel ? NotelColors.primaryText : NotelColors.textSecondary,
           ),
@@ -1092,114 +1204,108 @@ class _SnapshotChartPainter extends CustomPainter {
       )..layout();
       tp.paint(
         canvas,
-        Offset(cx(i) - tp.width / 2, size.height - 20 + (20 - tp.height) / 2),
+        Offset(cx(i) - tp.width / 2,
+            chartH + (_bottomLabels - tp.height) / 2 + 2),
       );
     }
   }
 
-  void _paintLine(Canvas canvas, double chartH, double stepX, Color lineColor) {
+  void _paintBars(
+      Canvas canvas, Size size, double chartH, double stepX, double p) {
     final points = data.points;
     final valid = points.map((p) => p.value).whereType<double>().toList();
-    if (valid.isEmpty) return;
-    // Bounded-scale metrics (Morning Score, 1–5) draw against their
-    // fixed domain so the line's height means the same thing every
-    // week; every other metric keeps the native data-range scaling.
-    final minV = data.metric.chartMin ?? valid.reduce((a, b) => a < b ? a : b);
-    final maxV = data.metric.chartMax ?? valid.reduce((a, b) => a > b ? a : b);
-    final range = (maxV - minV) == 0 ? 1.0 : (maxV - minV);
+    final axis = axisFor(data.metric, valid);
+    final hi = axis.lo + 3 * axis.step;
+    final plotTop = _topLabels;
+    double yFor(double v) =>
+        chartH - ((v - axis.lo) / (hi - axis.lo)) * (chartH - plotTop);
 
-    double cx(int i) => (i + 0.5) * stepX;
-    final stroke = Paint()
-      ..color = lineColor
-      ..strokeWidth = 2.5
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-
-    Path? segment;
-    void flush() {
-      if (segment != null) {
-        canvas.drawPath(segment!, stroke);
-        segment = null;
-      }
+    // Gridlines with their labels; the baseline is solid and unlabeled.
+    final grid = Paint()
+      ..color = NotelColors.chartGrid
+      ..strokeWidth = 1;
+    for (var k = 1; k <= 3; k++) {
+      final v = axis.lo + k * axis.step;
+      final y = yFor(v);
+      canvas.drawLine(Offset(axisGutter, y), Offset(size.width, y), grid);
+      final tp = TextPainter(
+        text: TextSpan(
+          text: _num(v),
+          style: baseStyle.copyWith(fontSize: 12, color: NotelColors.textSecondary),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas,
+          Offset(axisGutter - 8 - tp.width, y - tp.height / 2));
     }
+    canvas.drawLine(
+      Offset(axisGutter, chartH),
+      Offset(size.width, chartH),
+      Paint()
+        ..color = NotelColors.textSecondary.withValues(alpha: 0.45)
+        ..strokeWidth = 1.5,
+    );
 
-    for (var i = 0; i < points.length; i++) {
-      final v = points[i].value;
-      if (v != null) {
-        final cy = chartH - 12 - (((v - minV) / range) * (chartH - 24));
-        final pt = Offset(cx(i), cy);
-        if (segment == null) {
-          segment = Path()..moveTo(pt.dx, pt.dy);
-        } else {
-          segment!.lineTo(pt.dx, pt.dy);
-        }
-        final isSel = selectedIndex == i;
-        // Halo: the card surface itself, so the ring separates the
-        // dot from the line in both themes (the raw white halo was
-        // invisible on the light card).
-        canvas.drawCircle(pt, 3.5, Paint()..color = NotelColors.surface);
-        canvas.drawCircle(
-          pt,
-          isSel ? 5 : 2,
-          Paint()..color = isSel ? NotelColors.primary : lineColor,
-        );
-      } else {
-        flush();
-        // Native "no data" marker: ring + tick on the baseline.
-        final y = chartH - 12;
-        canvas.drawCircle(
-          Offset(cx(i), y),
-          3,
-          Paint()
-            ..color = NotelColors.noDataRing
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1,
-        );
+    // Dashed weekly-average line.
+    if (valid.isNotEmpty) {
+      final avg = valid.reduce((a, b) => a + b) / valid.length;
+      final y = yFor(avg);
+      final dash = Paint()
+        ..color = NotelColors.textSecondary.withValues(alpha: 0.6)
+        ..strokeWidth = 1.2;
+      for (var x = axisGutter; x < size.width; x += 8) {
         canvas.drawLine(
-          Offset(cx(i) - 2, y),
-          Offset(cx(i) + 2, y),
-          Paint()
-            ..color = NotelColors.noDataTick
-            ..strokeWidth = 1,
-        );
+            Offset(x, y), Offset(math.min(x + 4, size.width), y), dash);
       }
     }
-    flush();
-  }
 
-  void _paintBars(Canvas canvas, double chartH, double stepX, Color lineColor) {
-    final points = data.points;
-    final valid = points.map((p) => p.value).whereType<double>().toList();
-    final maxVal = valid.isEmpty
-        ? 100.0
-        : valid.reduce((a, b) => a > b ? a : b).clamp(1.0, double.infinity);
-    final barWidth = (stepX * 0.45).clamp(0.0, 28.0);
-
-    double cx(int i) => (i + 0.5) * stepX;
+    final barWidth = (stepX * 0.58).clamp(0.0, 46.0);
+    const top = Color(0xFF8B5CF6);
+    const bottom = Color(0xFF6E5BFF);
+    double cx(int i) => axisGutter + (i + 0.5) * stepX;
     for (var i = 0; i < points.length; i++) {
       final v = points[i].value;
       final isSel = selectedIndex == i;
-      if (v != null && v > 0) {
-        final barH = (v / maxVal) * (chartH * 0.85);
-        final topY = chartH - barH;
+      if (v == null) continue;
+      final fullTop = yFor(v);
+      // Draw-in: bars grow from the baseline.
+      final topY = chartH - (chartH - fullTop) * p;
+      if (v > axis.lo && chartH - topY > 0.5) {
+        final rect =
+            Rect.fromLTRB(cx(i) - barWidth / 2, topY, cx(i) + barWidth / 2, chartH);
+        final radius = Radius.circular(math.min(barWidth / 2, chartH - topY));
         canvas.drawRRect(
-          RRect.fromLTRBR(
-            cx(i) - barWidth / 2,
-            topY,
-            cx(i) + barWidth / 2,
-            chartH,
-            const Radius.circular(4),
-          ),
+          RRect.fromRectAndCorners(rect, topLeft: radius, topRight: radius),
           Paint()
-            ..color = isSel ? lineColor : lineColor.withValues(alpha: 0.75),
+            ..shader = LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: isSel
+                  ? [top, bottom]
+                  : selectedIndex == null
+                      ? [top, bottom]
+                      : [top.withValues(alpha: 0.55), bottom.withValues(alpha: 0.55)],
+            ).createShader(rect),
         );
-      } else if (v == 0) {
-        // Native: zero draws a small baseline dot, not a bar.
-        canvas.drawCircle(
-          Offset(cx(i), chartH - 3),
-          3,
-          Paint()..color = lineColor.withValues(alpha: 0.4),
-        );
+      } else {
+        // Zero: a small baseline dot, not a bar.
+        canvas.drawCircle(Offset(cx(i), chartH - 3), 3,
+            Paint()..color = bottom.withValues(alpha: 0.5));
+      }
+      if (p >= 0.999) {
+        final tp = TextPainter(
+          text: TextSpan(
+            text: _valueLabel(v),
+            style: baseStyle.copyWith(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: NotelColors.textPrimary,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout(maxWidth: stepX + 6);
+        tp.paint(canvas,
+            Offset(cx(i) - tp.width / 2, math.min(fullTop, chartH - 3) - tp.height - 4));
       }
     }
   }

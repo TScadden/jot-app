@@ -62,7 +62,7 @@ void main() {
       // Return: instant paint from the cache, revalidation behind.
       final second = Completer<WeeklySnapshotMetricData>();
       await tester.pumpWidget(card((_) => second.future, cache));
-      expect(find.text('7-Day Avg: 7.0 hrs'), findsOneWidget);
+      expect(find.text('Weekly Average: 7.0 hrs'), findsOneWidget);
       expect(find.text('Loading your week...'), findsNothing);
       second.complete(week(SnapshotMetric.sleepHours, 7.0));
       await tester.pump();
@@ -110,7 +110,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 700));
       expect(find.text('Not enough sleep data yet'), findsNothing);
-      expect(find.text('7-Day Avg: 7.0 hrs'), findsOneWidget);
+      expect(find.text('Weekly Average: 7.0 hrs'), findsOneWidget);
     });
 
     testWidgets('a refresh in flight past the 30 s timer keeps the '
@@ -130,7 +130,7 @@ void main() {
       await tester.tap(find.byTooltip('Refresh weekly snapshot'));
       await tester.pump(const Duration(seconds: 31));
       expect(find.text('Not enough sleep data yet'), findsNothing);
-      expect(find.text('7-Day Avg: 7.0 hrs'), findsOneWidget);
+      expect(find.text('Weekly Average: 7.0 hrs'), findsOneWidget);
       pending.complete(week(SnapshotMetric.sleepHours, 7.0));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 700));

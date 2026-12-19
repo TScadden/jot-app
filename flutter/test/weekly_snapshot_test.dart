@@ -92,7 +92,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Weekly Snapshot'), findsOneWidget);
+      expect(find.text('WEEKLY SNAPSHOT'), findsOneWidget);
       // Default metric is Sleep Hours (native DEFAULT).
       expect(find.text('Sleep Hours'), findsOneWidget);
       // Empty state — native aggregator message, no invented data.
@@ -125,7 +125,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Logs').last);
       await tester.pumpAndSettle();
-      expect(find.text('7-Day Total: 0 logs'), findsOneWidget);
+      expect(find.text('Weekly Total: 0 logs'), findsOneWidget);
       // No empty-state message for Logs.
       expect(find.text('No data available past 7 days'), findsNothing);
     });

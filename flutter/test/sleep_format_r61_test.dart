@@ -84,7 +84,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('7-Day Avg: 7h30m'), findsOneWidget);
+      expect(find.text('Weekly Average: 7h30m'), findsOneWidget);
       expect(find.textContaining('7h 30m'), findsNothing);
 
       // Tap the chart → tooltip for the tapped day renders via the
