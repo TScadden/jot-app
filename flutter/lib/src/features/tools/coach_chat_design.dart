@@ -199,7 +199,7 @@ class BanditWelcome extends StatelessWidget {
           clipBehavior: Clip.antiAlias,
           child: ListTile(
             leading: Icon(glyph, color: NotelColors.primary),
-            title: Text(title, style: Theme.of(context).textTheme.titleMedium),
+            title: Text(title, style: const TextStyle(fontSize: 17)),
             trailing: const Icon(Icons.chevron_right),
             onTap: tap,
           ),
