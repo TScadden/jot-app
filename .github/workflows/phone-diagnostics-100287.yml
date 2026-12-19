@@ -1,0 +1,26 @@
+name: Phone 100287 failure diagnostics
+on:
+  push:
+    branches: [rusty/phone-test-diagnostics-100287]
+permissions:
+  contents: read
+jobs:
+  reproduce:
+    if: github.ref == 'refs/heads/rusty/phone-test-diagnostics-100287'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - name: Reproduce representative phone failures
+        working-directory: flutter
+        run: |
+          flutter pub get
+          flutter test --reporter expanded --concurrency=4 \
+            test/home_screen_test.dart test/home_mock_redesign_test.dart \
+            test/home_data_cache_test.dart test/energy_battery_store_test.dart \
+            test/hc_background_sync_test.dart test/ipad_layout_test.dart \
+            test/nav_bar_style_test.dart test/weekly_snapshot_reopen_performance_test.dart
