@@ -8457,14 +8457,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                       try {
                         ok = await _actions.deleteAccount();
                       } catch (_) {
-                        // deleteAccount returns false itself when the
-                        // server delete fails, so a throw here can
-                        // only come from the local wipe AFTER a
-                        // successful server delete — the account is
-                        // gone; complete the flow and fire onLogout
-                        // rather than leaving a live local session
-                        // behind (R29b Vera fix).
-                        ok = true;
+                        ok = false;
                       }
                       if (!mounted) return;
                       if (ok) {

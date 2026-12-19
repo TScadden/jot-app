@@ -18,6 +18,7 @@ import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/features/settings/account_actions.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
 import 'package:tabs_lab/src/features/settings/settings_screen.dart';
+import 'package:tabs_lab/src/features/settings/sign_out_loading_screen.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 import 'test_helpers.dart';
@@ -108,7 +109,7 @@ class FakeSettingsBackend extends TabsBackend {
 /// failure in the middle of the account wipe (R29b fault isolation).
 class ThrowingSessionStore extends FakeSessionStore {
   @override
-  Future<void> clear() async {
+  Future<bool> clear({int? expectedGeneration}) async {
     throw StateError('secure storage unavailable');
   }
 }
@@ -961,8 +962,7 @@ void main() {
         sessionStore: session,
         settingsStore: fakeStore(storeMap),
       );
-      final revoked = await actions.logout();
-      expect(revoked, isTrue);
+      await expectLater(actions.logout(), throwsA(isA<LocalTeardownIncomplete>()));
       expectRealCachesEmpty();
       expect(storeMap, isEmpty);
     });
@@ -1342,11 +1342,12 @@ void main() {
     });
 
     testWidgets(
-        'logout dialog: session clear throws → onLogout still fires, caches cleared',
+        'logout surfaces the failure when the session clear throws',
         (tester) async {
-      // R29b: a storage throw during the wipe must not wedge the
-      // logout dialog in its logging-out state or skip the rest of
-      // the wipe.
+      // Patterns teardown (Dec 14) + sign-out loading screen (Dec 11):
+      // an incomplete local teardown must not report a signed-out
+      // state. The loading screen stays and shows the failure; the
+      // rest of the wipe still ran.
       final session = ThrowingSessionStore()
         ..token = 'tok'
         ..refreshToken = 'ref'
@@ -1370,9 +1371,16 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('logout_button')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('confirm_logout')));
-      await tester.pumpAndSettle();
-      expect(loggedOut, isTrue);
+      // The loading screen pulses, so pump past every sign-out bound
+      // instead of settling.
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(loggedOut, isFalse);
+      expect(find.text(signOutFailureMessage), findsOneWidget);
       expectRealCachesEmpty();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     });
 
     testWidgets(

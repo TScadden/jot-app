@@ -18,6 +18,7 @@
 // call stays behind the server gate exactly as before.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -25,6 +26,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
 import 'package:tabs_lab/src/data/labs_gate_verdict_store.dart';
+import 'package:tabs_lab/src/data/patterns_cache_session.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
@@ -276,6 +278,7 @@ void main() {
           'write' => backing[args['key'] as String] =
               args['value'] as String,
           'delete' => backing.remove(args['key']),
+          'containsKey' => backing.containsKey(args['key']),
           'readAll' => Map<String, String>.of(backing),
           'deleteAll' => backing.clear(),
           _ => null,
@@ -286,7 +289,19 @@ void main() {
             .setMockMethodCallHandler(channel, null);
       });
 
-      await SessionStore().clear();
+      // The session teardown runs under the Patterns cache locks
+      // (Dec 14); point them at a temp dir instead of path_provider.
+      final lockDir = await Directory.systemTemp.createTemp('labs-verdict-');
+      PatternsCacheSession.debugLockFile = File('${lockDir.path}/cache.lock');
+      PatternsCacheSession.debugCommitLockFile =
+          File('${lockDir.path}/commit.lock');
+      addTearDown(() async {
+        PatternsCacheSession.debugLockFile = null;
+        PatternsCacheSession.debugCommitLockFile = null;
+        await lockDir.delete(recursive: true);
+      });
+
+      expect(await SessionStore().clear(), isTrue);
       expect(backing, isNot(contains(LabsGateVerdictStore.storageKey)));
       expect(backing, isNot(contains('auth_token')));
     });

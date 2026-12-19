@@ -312,7 +312,7 @@ class TabsBackend {
   static const Duration syncPullTtl = Duration(minutes: 5);
 
   /// Screen-load performance (Oct 26, 2026) — the TTL cache is STATIC
-  /// and keyed by (baseUrl, token), the same scoping as the Round-60
+  /// and keyed by base URL, session generation, and token, like the
   /// in-flight slot below. It used to be per-instance, but the app
   /// constructs ~29 [TabsBackend] instances over one session (several
   /// screens mint a new one on every property access), so nearly every
@@ -321,7 +321,7 @@ class TabsBackend {
   /// STARTED (see [_pullMutationEpoch]): a body whose fetch started
   /// before the latest successful profile push or entry write is
   /// never served as fresh, on ANY instance.
-  static final Map<(String, String?), _SyncPullCacheEntry>
+  static final Map<_BackendSessionKey, _SyncPullCacheEntry>
       _syncPullCacheBySession = {};
 
   /// Counter-mutation durability (Oct 2026) — app-wide profile
@@ -390,18 +390,39 @@ class TabsBackend {
     _syncPullInFlight.clear();
   }
 
-  /// The (baseUrl, token) key scoping the shared caches, or null when
-  /// the session store is unreadable — callers then skip caching and
-  /// take the uncached path, exactly as the epoch-checked shared pull
-  /// does when its token read fails.
-  Future<(String, String?)?> _sessionKey() async {
+  Future<_BackendSessionKey?> _sessionKey() async {
     try {
-      final token = await _sessionStore.readToken();
-      return (_baseUrl, token);
+      final auth = await _readRequestSession();
+      if (auth == null || !_matchesExpectedGeneration(auth.generation)) {
+        return null;
+      }
+      return (baseUrl: _baseUrl, generation: auth.generation, token: auth.token);
     } catch (_) {
       return null;
     }
   }
+
+  static final _sessionGenerationZoneKey = Object();
+
+  /// Scope all Patterns reads, including the providers' nested sync pulls
+  /// and any 401 retry, to the generation captured by the refresher.
+  static Future<T> forSession<T>(int generation, Future<T> Function() read) =>
+      runZoned(read, zoneValues: {_sessionGenerationZoneKey: generation});
+
+  static bool _matchesExpectedGeneration(int generation, [int? expected]) {
+    final scoped = Zone.current[_sessionGenerationZoneKey];
+    return (expected == null || expected == generation) &&
+        (scoped == null || scoped == generation);
+  }
+
+  Future<_RequestSession?> _readRequestSession() =>
+      _sessionStore.withCredentials((generation) async {
+        if (generation == null) return null;
+        final token = await _sessionStore.readToken();
+        return token == null || token.trim().isEmpty
+            ? null
+            : (generation: generation, token: token);
+      });
 
   final http.Client _client;
   final SessionStore _sessionStore;
@@ -442,7 +463,7 @@ class TabsBackend {
   //   stored session is untouched — never log out on a blip.
   // - Definitive refresh failure: THIS wrapper is the single layer
   //   responsible for clearing the session — it awaits
-  //   [SessionStore.clear] and then invokes [onSessionExpired] so
+  //   [SessionStore.clearIfRejected] and then invokes [onSessionExpired] so
   //   the app shell can route back to welcome. Callers of the
   //   callback must NOT clear the store again.
   //
@@ -457,21 +478,9 @@ class TabsBackend {
   /// routes the app back to welcome. Default null (tests, tools).
   static void Function()? onSessionExpired;
 
-  /// The in-flight single-flight refresh, if any. Concurrent 401s
-  /// all await this same future, so the refresh endpoint is hit at
-  /// most once per expiry wave.
-  ///
-  /// STATIC (app-wide), not per-instance (Round 31 fix pass, Vera
-  /// BLOCKER 2): the app constructs ~20 [TabsBackend] instances
-  /// (several per-access getters), all over the SAME stored session.
-  /// A per-instance slot let concurrent cold-start 401s on different
-  /// instances each POST the old refresh token; refresh tokens
-  /// rotate, and the server's reuse detection can read the second
-  /// presentation of the rotated-out token as a revocation — its
-  /// definitive failure would then clear the fresh pair the first
-  /// instance had just saved. One app-wide slot closes that race:
-  /// exactly one refresh POST per expiry wave, app-wide.
-  static Future<_RefreshOutcome>? _refreshInFlight;
+  // One refresh per generation in this isolate. A sign-in can start a new
+  // flight even while a response for the departed generation is outstanding.
+  static final _refreshInFlight = <int, Future<_RefreshOutcome>>{};
 
   /// Sends [send] with the stored token. Returns null when there is
   /// no stored token or the transport fails; otherwise the response
@@ -479,8 +488,11 @@ class TabsBackend {
   /// original response — including the original 401 when the refresh
   /// fails temporarily or definitively).
   Future<http.Response?> _sendAuthed(
-          Future<http.Response> Function(String token) send) async =>
-      (await _sendAuthedDetailed(send)).response;
+    Future<http.Response> Function(String token) send, {
+    int? expectedGeneration,
+  }) async =>
+      (await _sendAuthedDetailed(send, expectedGeneration: expectedGeneration))
+          .response;
 
   /// The detailed form of [_sendAuthed]: identical behaviour, but a
   /// null response carries its classification (report-pdf fix, Juno
@@ -496,62 +508,47 @@ class TabsBackend {
       _sendAuthedDetailed(
     Future<http.Response> Function(String token) send, {
     Duration timeout = requestTimeout,
+    int? expectedGeneration,
   }) async {
-    // Phase 3: if a token refresh is ALREADY in flight (started
-    // by any caller — during a report generation, the collection
-    // stage's sync reads), wait for it to settle BEFORE reading
-    // the token and firing. The pre-fix code fired immediately
-    // with the stale token IN PARALLEL with the refresh: the Nov
-    // 9, 2026 report POST took a curable 401 that way, and its
-    // refresh-retry landed in the same second as a twin request
-    // (only the 401 kept the first from reaching Gemini). Waiting
-    // here makes every authed call — the report call included —
-    // order itself after the refresh instead of racing it. The
-    // refresh future never completes with an error
-    // ([_performRefresh] classifies every outcome), so awaiting
-    // it cannot throw; the token read below then sees the rotated
-    // pair the refresh saved (or the unchanged pair after a
-    // temporary failure, whose 401 path below still applies).
-    final refreshInFlight = _refreshInFlight;
-    if (refreshInFlight != null) {
-      // R-1 F4: this await is bounded — the refresh's network leg
-      // carries its own 20s timeout and its storage legs are
-      // bounded by [refreshStorageTimeout], so 45s comfortably
-      // covers a legitimate refresh; a wedged refresh must not
-      // wedge every authed call behind it. On timeout we proceed
-      // to the token read, exactly as if the refresh had settled.
-      try {
-        await refreshInFlight.timeout(refreshAwaitTimeout);
-      } on TimeoutException {
-        // Proceed: the token read below sees whatever is stored.
-      }
-    }
-    // R-1 F2: a token-read throw is a pre-dispatch failure with
-    // its own honest class — previously it propagated to the
-    // pipeline's catch-all and recorded as unknown/fatal.
-    final String? token;
+    final _RequestSession? session;
     try {
-      token = await _sessionStore.readToken();
+      var current = await _readRequestSession();
+      final inFlight = _refreshInFlight[current?.generation];
+      if (inFlight != null && current != null) {
+        try {
+          await inFlight.timeout(refreshAwaitTimeout);
+        } on TimeoutException {
+          // Proceed with the currently persisted credentials for this session.
+        }
+        final settled = await _readRequestSession();
+        current = settled?.generation == current.generation ? settled : null;
+      }
+      session = current;
     } catch (_) {
       return (response: null, failure: AiTransportFailure.preDispatch);
     }
-    if (token == null || token.trim().isEmpty) {
+    if (session == null ||
+        !_matchesExpectedGeneration(session.generation, expectedGeneration)) {
       return (response: null, failure: AiTransportFailure.noSession);
     }
     http.Response response;
     try {
-      response = await send(token).timeout(timeout);
+      response = await send(session.token).timeout(timeout);
     } on TimeoutException {
       return (response: null, failure: AiTransportFailure.timeout);
     } catch (_) {
       return (response: null, failure: AiTransportFailure.noResponse);
     }
     if (response.statusCode != 401) return (response: response, failure: null);
-    final outcome = await _refreshSingleFlight(failedToken: token);
+    final outcome = await _refreshSingleFlight(session);
     if (outcome is _RefreshSucceeded) {
       try {
+        final current = await _readRequestSession();
+        if (current == null || current.generation != session.generation) {
+          return (response: response, failure: null);
+        }
         return (
-          response: await send(outcome.token).timeout(timeout),
+          response: await send(current.token).timeout(timeout),
           failure: null,
         );
       } on TimeoutException {
@@ -563,157 +560,74 @@ class TabsBackend {
     return (response: response, failure: null);
   }
 
-  /// Single-flight entry point: the first 401 starts the refresh;
-  /// every concurrent 401 joins the same future.
-  Future<_RefreshOutcome> _refreshSingleFlight({required String failedToken}) {
-    final inFlight = _refreshInFlight;
-    if (inFlight != null) return inFlight;
-    late final Future<_RefreshOutcome> future;
-    future = _performRefresh(failedToken).whenComplete(() {
-      if (identical(_refreshInFlight, future)) _refreshInFlight = null;
-    });
-    _refreshInFlight = future;
-    return future;
+  Future<_RefreshOutcome> _refreshSingleFlight(_RequestSession session) {
+    final generation = session.generation;
+    return _refreshInFlight.putIfAbsent(
+      generation,
+      () => _performRefresh(session).whenComplete(() {
+        _refreshInFlight.remove(generation);
+      }),
+    );
   }
 
-  Future<_RefreshOutcome> _performRefresh(String failedToken) async {
+  Future<_RefreshOutcome> _performRefresh(_RequestSession session) async {
     try {
-      // A concurrent caller may already have rotated the token
-      // while this one waited for the single-flight slot — reuse
-      // the stored token instead of refreshing a second time
-      // (native AuthInterceptor does the same check under its lock).
-      final current =
-          await _sessionStore.readToken().timeout(refreshStorageTimeout);
-      if (current != null &&
-          current.trim().isNotEmpty &&
-          current != failedToken) {
-        return _RefreshSucceeded(current);
-      }
-      final refreshToken = await _sessionStore
-          .readRefreshToken()
-          .timeout(refreshStorageTimeout);
+      final credentials = await _sessionStore.withCredentials((generation) async {
+        if (generation != session.generation) return null;
+        final token = await _sessionStore.readToken();
+        if (token == null || token.trim().isEmpty) return null;
+        return (
+          token: token,
+          refreshToken: token == session.token
+              ? await _sessionStore.readRefreshToken()
+              : null,
+        );
+      }).timeout(refreshStorageTimeout);
+      if (credentials == null) return const _RefreshTemporary();
+      // Another request in this generation may have already rotated.
+      if (credentials.token != session.token) return const _RefreshSucceeded();
+      final refreshToken = credentials.refreshToken;
       if (refreshToken == null || refreshToken.trim().isEmpty) {
-        // A null/empty refresh-token READ is a local storage
-        // outcome, NOT a server verdict: the server was never
-        // asked, so it cannot have revoked anything. A transient
-        // per-key secure-storage hiccup (e.g. an
-        // EncryptedSharedPreferences/Keystore read coming back
-        // empty for this one key on the first launch after an
-        // update) must not destroy the session — this branch used
-        // to route to _definitiveFailure and wipe the stored
-        // session with zero server trace (the Nov 8, 2026 spurious
-        // logout). Treat it exactly like a storage throw (caught
-        // below): temporary failure, session preserved, the next
-        // call/open retries the refresh. Only an actual server
-        // response classified [RefreshDefinitiveFailure] by
-        // [AuthApiClient.refreshSession] may clear the session.
-        // This also covers the WorkManager background isolate,
-        // which runs this same code with no onSessionExpired
-        // registered: a local read outcome there must never wipe
-        // the shared stored session silently either.
         return const _RefreshTemporary();
       }
+
       final result = await _authApi.refreshSession(refreshToken);
       if (result is RefreshSuccess) {
-        // Both tokens rotate; the stored email stays unchanged.
-        //
-        // H1-02: the server has ALREADY rotated the refresh
-        // token and invalidated the old one at this point, so
-        // the rotated pair must ALWAYS be persisted — no
-        // subsequent storage read may be able to discard it.
-        // The pre-fix code read the email here inside the
-        // outer try: a throwing readEmail escaped before
-        // saveSession, the outer catch returned a temporary
-        // failure, and the next refresh presented the old,
-        // already-rotated token — which the server reads as
-        // reuse and kills the session. A null read was just
-        // as bad in the other direction: it persisted
-        // user_email as '', silently unbinding every
-        // email-scoped local store. The email read is now
-        // isolated in its own try: on a throw, null, or empty
-        // read the pair is saved token-only, leaving the
-        // previously stored email untouched.
-        String? email;
-        try {
-          email = await _sessionStore
-              .readEmail()
-              .timeout(refreshStorageTimeout);
-        } catch (_) {
-          email = null;
-        }
-        if (email != null && email.isNotEmpty) {
-          await _sessionStore
-              .saveSession(
-                token: result.token,
-                refreshToken: result.refreshToken,
-                email: email,
-              )
-              .timeout(refreshStorageTimeout);
-        } else {
-          await _sessionStore
-              .saveRotatedTokens(
-                token: result.token,
-                refreshToken: result.refreshToken,
-              )
-              .timeout(refreshStorageTimeout);
-        }
-        return _RefreshSucceeded(result.token);
+        final saved = await _sessionStore.withCredentials((generation) async {
+          if (generation != session.generation ||
+              await _sessionStore.readRefreshToken() != refreshToken) {
+            return false;
+          }
+          return _sessionStore.saveRotatedTokensIfCurrent(
+            generation: session.generation,
+            token: result.token,
+            refreshToken: result.refreshToken,
+          );
+        }).timeout(refreshStorageTimeout);
+        if (saved) return const _RefreshSucceeded();
+      } else if (result is RefreshDefinitiveFailure) {
+        return await _definitiveFailure(session.generation, refreshToken);
       }
-      if (result is RefreshDefinitiveFailure) {
-        return await _definitiveFailure();
-      }
-      if (result is RefreshAlreadyRotated) {
-        // Server grace response: the refresh token this call
-        // presented had JUST been rotated — a racing isolate
-        // (typically the WorkManager background isolate replaying
-        // the token, or this app replaying the background's) won
-        // the rotation, and the winner saves the rotated pair to
-        // the shared session store. Re-read the stored pair NOW:
-        // if storage already holds a DIFFERENT access token than
-        // the one that failed, continue with it — the session
-        // heals itself with no re-login. If storage still holds
-        // the failed token (or none), fall through to the
-        // temporary outcome. This path NEVER reaches
-        // _definitiveFailure and never clears the session.
-        final storedPair = (
-          token: await _sessionStore
-              .readToken()
-              .timeout(refreshStorageTimeout),
-          refreshToken: await _sessionStore
-              .readRefreshToken()
-              .timeout(refreshStorageTimeout),
-        );
-        final storedToken = storedPair.token;
-        if (storedToken != null &&
-            storedToken.trim().isNotEmpty &&
-            storedToken != failedToken) {
-          return _RefreshSucceeded(storedToken);
+
+      if (result is RefreshSuccess || result is RefreshAlreadyRotated) {
+        // A racing isolate may have won. Only reuse the winner from this
+        // generation, even if a new account already has usable credentials.
+        final current = await _readRequestSession().timeout(refreshStorageTimeout);
+        if (current != null &&
+            current.generation == session.generation &&
+            current.token != session.token) {
+          return const _RefreshSucceeded();
         }
       }
-      return const _RefreshTemporary();
     } catch (_) {
-      // Storage surprise mid-refresh: preserve the session.
-      return const _RefreshTemporary();
+      // An unreadable or incomplete local session is a temporary failure.
     }
+    return const _RefreshTemporary();
   }
 
-  /// Definitive failure handling — the ONE place the session is
-  /// cleared on refresh rejection. Clears first, then notifies.
-  ///
-  /// INVARIANT: this is reachable ONLY on an actual server verdict
-  /// — a [RefreshDefinitiveFailure] returned by
-  /// [AuthApiClient.refreshSession] from a real refresh response
-  /// (HTTP 401/403, or a 200 body carrying a classified error).
-  /// No local condition (a null/empty/throwing storage read, in
-  /// the foreground or in the WorkManager background isolate) may
-  /// route here: local outcomes are temporary failures and the
-  /// session is preserved.
-  Future<_RefreshOutcome> _definitiveFailure() async {
-    try {
-      await _sessionStore.clear();
-    } catch (_) {
-      // SessionStore.clear already isolates per-key failures; this
-      // is a last-resort guard so the callback still fires.
+  Future<_RefreshOutcome> _definitiveFailure(int generation, String refreshToken) async {
+    if (!await _sessionStore.clearIfRejected(generation, refreshToken)) {
+      return const _RefreshTemporary();
     }
     final callback = onSessionExpired;
     if (callback != null) {
@@ -725,7 +639,6 @@ class TabsBackend {
     }
     return const _RefreshDefinitive();
   }
-
   /// Round 60 — single-flight for the sync-pull NETWORK fetch,
   /// scoped per session (the same pattern as the Round 31 refresh
   /// slot, and for the same reason): the app constructs many
@@ -738,7 +651,7 @@ class TabsBackend {
   /// Now concurrent callers for the SAME session join the first
   /// caller's in-flight request instead of duplicating it.
   ///
-  /// The scope key is the (baseUrl, token) pair itself, as a Dart
+  /// The scope key is the base URL, session generation, and bearer, as a Dart
   /// record: structural equality decides, the hash only buckets.
   /// (Round 60 fix, Juno blocker: the first cut keyed the map by
   /// the `Object.hash(baseUrl, token)` INT alone and never compared
@@ -762,7 +675,7 @@ class TabsBackend {
   /// its per-instance TTL cache first, in [fetchSyncPull]), so no
   /// stale body can ever be served from here.
   static final Map<
-      (String, String?),
+      _BackendSessionKey,
       Future<
           ({
             Map<String, dynamic>? body,
@@ -788,7 +701,7 @@ class TabsBackend {
   static const int _maxPullReissues = 3;
 
   Future<({Map<String, dynamic>? body, int fetchEpoch})>
-      _getSyncPullEpochChecked() async {
+      _getSyncPullEpochChecked(int? generation) async {
     // Analytics (Nov 28, 2026): this is the one place a sync run
     // actually finishes — the epoch-checked pull. TTL-cached serves
     // never reach here, so they fire nothing (no sync run occurred).
@@ -797,14 +710,14 @@ class TabsBackend {
     // `partial` value is never emitted from here.
     final syncWatch = Stopwatch()..start();
     var fetchEpoch = _pullMutationEpoch;
-    var body = await _getJson('/api/sync/pull');
+    var body = await _getJson('/api/sync/pull', expectedGeneration: generation);
     var reissues = 0;
     while (body != null &&
         _pullMutationEpoch != fetchEpoch &&
         reissues < _maxPullReissues) {
       reissues++;
       fetchEpoch = _pullMutationEpoch;
-      body = await _getJson('/api/sync/pull');
+      body = await _getJson('/api/sync/pull', expectedGeneration: generation);
     }
     if (body != null && _pullMutationEpoch != fetchEpoch) {
       Analytics.capture(AnalyticsEvent.syncCompleted, properties: {
@@ -824,22 +737,13 @@ class TabsBackend {
   }
 
   Future<({Map<String, dynamic>? body, int fetchEpoch})>
-      _fetchSyncPullSharedRecord() async {
-    String? token;
-    try {
-      token = await _sessionStore.readToken();
-    } catch (_) {
-      // Unreadable store → behave exactly as the pre-Round-60 code
-      // (the read inside _sendAuthed surfaces the same outcome),
-      // still epoch-checked.
-      return _getSyncPullEpochChecked();
-    }
-    final key = (_baseUrl, token);
+      _fetchSyncPullSharedRecord(_BackendSessionKey? key) async {
+    if (key == null) return _getSyncPullEpochChecked(null);
     final inFlight = _syncPullInFlight[key];
     if (inFlight != null) return inFlight;
     late final Future<({Map<String, dynamic>? body, int fetchEpoch})>
         future;
-    future = _getSyncPullEpochChecked().whenComplete(() {
+    future = _getSyncPullEpochChecked(key.generation).whenComplete(() {
       if (identical(_syncPullInFlight[key], future)) {
         _syncPullInFlight.remove(key);
       }
@@ -883,7 +787,7 @@ class TabsBackend {
         return entry;
       }
     }
-    final result = await _fetchSyncPullSharedRecord();
+    final result = await _fetchSyncPullSharedRecord(key);
     final body = result.body;
     if (body == null) return null;
     final entry = _SyncPullCacheEntry(
@@ -893,7 +797,7 @@ class TabsBackend {
       // Offline-streak package: keep the answered pull on disk so
       // History and the Daily Summary still have real data with no
       // connection. Signed-in sessions only; never awaited.
-      if (key.$2 != null) _saveOfflineSnapshot(body);
+      _saveOfflineSnapshot(body);
       // A pull in flight across a sign-out (or account switch)
       // must not record the previous account's age: the generation
       // captured above no longer matches, so the record no-ops.
@@ -909,8 +813,7 @@ class TabsBackend {
   /// Settings parse, and the direct body readers alike. Only for
   /// a signed-in session ([key] carries a token).
   static void _recordSleepPrior(
-      Map<String, dynamic> body, (String, String?) key, int generation) {
-    if (key.$2 == null) return;
+      Map<String, dynamic> body, _BackendSessionKey key, int generation) {
     final profile = body['profile'];
     if (profile is Map<String, dynamic>) {
       recordSleepPriorProfile(profile, generation: generation);
@@ -1049,11 +952,15 @@ class TabsBackend {
       {String targetTime = 'Anytime', String? color}) async {
     final key = await _sessionKey();
     final before = _habitsCacheBySession[key]?.habits ?? const <HabitDto>[];
-    final sent = await _postHabit(title, targetTime, color);
+    final sent = await _postHabit(title, targetTime, color,
+        generation: key?.generation);
     final id = _createdHabitId(sent.response);
     if (id == null) return null;
     invalidateHabits();
-    final sentKey = (_baseUrl, sent.token);
+    final sentToken = sent.token;
+    if (key == null || sentToken == null) return null;
+    final _BackendSessionKey sentKey =
+        (baseUrl: _baseUrl, generation: key.generation, token: sentToken);
     if (await _sessionKey() != sentKey) return null;
     final habits = await fetchHabitsOrNull();
     if (await _sessionKey() != sentKey) return null;
@@ -1147,7 +1054,7 @@ class TabsBackend {
     final initialEpoch = _habitsMutationEpoch;
     final previous = _habitsCacheBySession[initialKey];
     var id = habitId;
-    (String, String?)? sentKey;
+    _BackendSessionKey? sentKey;
 
     Future<http.Response> send(String token, String target) {
       if (log == null) {
@@ -1168,13 +1075,18 @@ class TabsBackend {
       );
     }
 
+    // Patterns session fence: the write is bound to the generation
+    // captured above, so a token rotated within that session keys the
+    // same generation, and a different account's session never sends.
     var response = await _sendAuthed((token) {
-      sentKey = (_baseUrl, token);
+      sentKey = initialKey == null
+          ? null
+          : (baseUrl: _baseUrl, generation: initialKey.generation, token: token);
       id = sentKey == initialKey
           ? previous?.replacements[habitId] ?? habitId
           : habitId;
       return send(token, id);
-    });
+    }, expectedGeneration: initialKey?.generation);
 
     if (_habitNotFound(response)) {
       final key = sentKey;
@@ -1194,9 +1106,9 @@ class TabsBackend {
       // This specific 404 refused the first write, so a retry cannot
       // duplicate a log that already landed.
       response = await _sendAuthed((token) {
-        if (token != key.$2) throw StateError('Habit session changed');
+        if (token != key.token) throw StateError('Habit session changed');
         return send(token, id);
-      });
+      }, expectedGeneration: key.generation);
     }
 
     final accepted = response?.statusCode == 200 ||
@@ -1262,9 +1174,9 @@ class TabsBackend {
 
   Future<({http.Response? response, String? token})> _postHabit(
       String title, String targetTime, String? color,
-      {String? sessionToken}) async {
+      {String? sessionToken, int? generation}) async {
     String? sentToken;
-    final response = await _sendAuthed((token) {
+    final response = await _sendAuthed(expectedGeneration: generation, (token) {
       if (sessionToken != null && token != sessionToken) {
         throw StateError('Habit session changed');
       }
@@ -2632,12 +2544,12 @@ class TabsBackend {
   /// Failures (null) are never cached — a failed read must not blank
   /// habits for the TTL window. Every successful habit write
   /// ([logHabit], [createHabit], [deleteHabit]) invalidates.
-  static final Map<(String, String?), _HabitSnapshot> _habitsCacheBySession =
+  static final Map<_BackendSessionKey, _HabitSnapshot> _habitsCacheBySession =
       {};
-  static final Map<(String, String?), Future<List<HabitDto>?>>
+  static final Map<_BackendSessionKey, Future<List<HabitDto>?>>
       _habitsInFlight = {};
 
-  static final Map<(String, String?), Future<List<HabitDto>>>
+  static final Map<_BackendSessionKey, Future<List<HabitDto>>>
       _habitsReconciling = {};
   static int _habitsMutationEpoch = 0;
 
@@ -2667,7 +2579,7 @@ class TabsBackend {
 
   Future<List<HabitDto>?> fetchHabitsOrNull() async {
     final key = await _sessionKey();
-    if (key == null || key.$2 == null) return _fetchHabitsUncached();
+    if (key == null) return _fetchHabitsUncached();
     final entry = _habitsCacheBySession[key];
     final epoch = _habitsMutationEpoch;
     if (entry != null &&
@@ -2687,14 +2599,14 @@ class TabsBackend {
 
     late final Future<List<HabitDto>?> future;
     future = (() async {
-      final pulled = await _fetchHabitsUncached();
+      final pulled = await _fetchHabitsUncached(generation: key.generation);
       if (pulled == null || await _sessionKey() != key) return pulled;
       if (epoch != _habitsMutationEpoch) return pulled;
       final replacements = <String, String>{...?entry?.replacements};
       var result = pulled;
       if (entry != null) {
         final reconciliation = _reconcileHabits(
-            entry.habits, pulled, replacements, key.$2!, epoch);
+            entry.habits, pulled, replacements, key, epoch);
         _habitsReconciling[key] = reconciliation;
         try {
           result = await reconciliation;
@@ -2719,9 +2631,10 @@ class TabsBackend {
     List<HabitDto> previous,
     List<HabitDto> pulled,
     Map<String, String> replacements,
-    String token,
+    _BackendSessionKey key,
     int epoch,
   ) async {
+    final token = key.token;
     final claimed = previous.map((habit) => habit.id).toSet();
     var habits = pulled;
     for (final local in previous) {
@@ -2740,10 +2653,11 @@ class TabsBackend {
         replacement = matches.single;
       } else {
         final sent = await _postHabit(local.title, local.targetTime, local.color,
-            sessionToken: token);
+            sessionToken: token, generation: key.generation);
         final id = _createdHabitId(sent.response);
         if (id == null) continue;
-        final verified = await _fetchHabitsUncached(sessionToken: token);
+        final verified = await _fetchHabitsUncached(
+            sessionToken: token, generation: key.generation);
         if (verified == null) continue;
         replacement = _verifiedHabit(verified, habits, id,
             local.title, local.targetTime, local.color);
@@ -2780,8 +2694,10 @@ class TabsBackend {
   @visibleForTesting
   static bool persistOfflineSnapshot = true;
 
-  Future<List<HabitDto>?> _fetchHabitsUncached({String? sessionToken}) async {
-    final body = await _getJson('/api/habits', sessionToken: sessionToken);
+  Future<List<HabitDto>?> _fetchHabitsUncached(
+      {String? sessionToken, int? generation}) async {
+    final body = await _getJson('/api/habits',
+        sessionToken: sessionToken, expectedGeneration: generation);
     if (body == null) return null;
     final habits = body['habits'];
     if (habits is! List) return null;
@@ -3817,15 +3733,23 @@ class TabsBackend {
 
   /// Authenticated GET → decoded JSON object, or null on any failure.
   /// The token is used only here, in the header; never logged anywhere.
-  Future<Map<String, dynamic>?> _getJson(String path,
-      {String? sessionToken}) async {
-    final response = await _sendAuthed((token) {
-      if (sessionToken != null && token != sessionToken) {
-        throw StateError('Habit session changed');
-      }
-      return _client.get(Uri.parse('$_baseUrl$path'),
-          headers: {'Authorization': 'Bearer $token'});
-    });
+  Future<Map<String, dynamic>?> _getJson(
+    String path, {
+    String? sessionToken,
+    int? expectedGeneration,
+  }) async {
+    final response = await _sendAuthed(
+      (token) {
+        if (sessionToken != null && token != sessionToken) {
+          throw StateError('Habit session changed');
+        }
+        return _client.get(
+          Uri.parse('$_baseUrl$path'),
+          headers: {'Authorization': 'Bearer $token'},
+        );
+      },
+      expectedGeneration: expectedGeneration,
+    );
     if (response == null || response.statusCode != 200) return null;
     try {
       final decoded = jsonDecode(response.body);
@@ -4578,6 +4502,9 @@ class FriendDetail {
   }
 }
 
+typedef _BackendSessionKey = ({String baseUrl, int generation, String token});
+typedef _RequestSession = ({int generation, String token});
+
 /// Round 31 — internal outcome of the single-flight refresh.
 /// Never leaves this file; callers of the backend only see the
 /// retried response or their normal failure result.
@@ -4586,14 +4513,11 @@ sealed class _RefreshOutcome {
 }
 
 /// Refresh succeeded (or a concurrent caller already rotated the
-/// token) — retry the original request with [token].
+/// token) — retry with the current bearer if the generation still matches.
 class _RefreshSucceeded extends _RefreshOutcome {
-  final String token;
-  const _RefreshSucceeded(this.token);
+  const _RefreshSucceeded();
 }
 
-/// Temporary refresh failure — session preserved; the caller gets
-/// its original 401 as its normal failure.
 class _RefreshTemporary extends _RefreshOutcome {
   const _RefreshTemporary();
 }

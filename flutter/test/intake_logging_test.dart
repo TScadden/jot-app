@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/water_store.dart';
@@ -160,6 +162,7 @@ Future<void> _pumpUntil(
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late Map<String, String> disk;
   late Map<String, String> settingsDisk;
   late Map<String, String> waterDisk;
@@ -172,6 +175,14 @@ void main() {
       );
 
   setUp(() async {
+    // The Patterns cache locks run in-process here (flutter_test_config);
+    // the session regression suites exercise the real file lock.
+    FlutterSecureStorage.setMockInitialValues({});
+    await SessionStore().saveSession(
+      token: 'token',
+      refreshToken: 'refresh',
+      email: _owner,
+    );
     TabsBackend.debugResetSharedCaches();
     disk = <String, String>{};
     settingsDisk = <String, String>{};
@@ -220,6 +231,7 @@ void main() {
         tabsBackend: server.backend(),
         logEntryOutbox: LogEntryOutbox.instance,
         settingsStore: settingsStore(),
+        dailyScoreSnapshotCapture: ({bool force = false}) async => false,
       ),
     ));
     await _pumpUntil(
@@ -993,6 +1005,11 @@ void main() {
         server.requestLog.where((r) => r.contains('/api/sync/profile')),
         isEmpty,
       );
+      // With a signed-in session (setUp) the Today Summary also starts
+      // its bounded Health Connect reads; let their 30 s bounds lapse so
+      // no timer outlives the test.
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      await tester.pump(const Duration(seconds: 31));
     });
   });
 
