@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/features/connections/health_connect_disclosure.dart';
+import 'package:tabs_lab/src/features/connections/tracker_setup_button.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
@@ -500,6 +501,12 @@ class _OnboardingConnectionsScreenState
                   ),
                 ],
               ],
+              if (!_iosUnavailable && _status != HealthConnectStatus.unavailable)
+                TrackerSetupButton(
+                  isIOS: _service.isIOS,
+                  canRequest: !_connected && !_requesting,
+                  onContinue: _onConnectTap,
+                ),
                       if (_error != null) ...[
                         const SizedBox(height: 12),
                         Text(

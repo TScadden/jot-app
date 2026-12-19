@@ -1,0 +1,21 @@
+name: Verify wearable connection picker
+on:
+  push:
+    branches: [rusty/oura-health-bridge]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test --reporter expanded test/tracker_setup_button_test.dart test/onboarding_flow3_test.dart test/hc_status_surfaces_phase2_test.dart test/onboarding_fix_vera_test.dart
