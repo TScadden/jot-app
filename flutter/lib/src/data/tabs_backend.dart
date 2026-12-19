@@ -12,6 +12,7 @@ import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/medication_change_events.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/sleep_prior_source.dart';
@@ -889,6 +890,10 @@ class TabsBackend {
         body: body, at: DateTime.now(), epoch: result.fetchEpoch);
     if (key != null) {
       _syncPullCacheBySession[key] = entry;
+      // Offline-streak package: keep the answered pull on disk so
+      // History and the Daily Summary still have real data with no
+      // connection. Signed-in sessions only; never awaited.
+      if (key.$2 != null) _saveOfflineSnapshot(body);
       // A pull in flight across a sign-out (or account switch)
       // must not record the previous account's age: the generation
       // captured above no longer matches, so the record no-ops.
@@ -1003,6 +1008,29 @@ class TabsBackend {
         await _writeHabit(habitId, log: (date: date, completed: completed)),
         onHabitNotFound,
       );
+
+  /// [logHabit] with the failure class kept (offline-streak
+  /// package): success keeps [logHabit]'s 200-only rule; a 2xx that
+  /// is not 200 reads as refused, exactly as [logHabit] reads it as
+  /// failed. [HabitWriteOutcome.noAnswer] tells the Daily Summary
+  /// the phone is offline, so the check-in can wait in
+  /// [HabitLogOutbox] instead of being undone.
+  Future<HabitWriteOutcome> logHabitWithOutcome({
+    required String habitId,
+    required String date,
+    required bool completed,
+    VoidCallback? onHabitNotFound,
+  }) async {
+    final response =
+        await _writeHabit(habitId, log: (date: date, completed: completed));
+    if (_habitWriteSucceeded(response, onHabitNotFound)) {
+      return HabitWriteOutcome.success;
+    }
+    final outcome = _classifyHabitWrite(response);
+    return outcome == HabitWriteOutcome.success
+        ? HabitWriteOutcome.refused
+        : outcome;
+  }
 
   /// Records a check-in with the failure class needed for Package B copy.
   Future<HabitWriteOutcome> logHabitDetailed({
@@ -2733,11 +2761,40 @@ class TabsBackend {
     return habits;
   }
 
+  /// Offline-streak package: writes the answered pull's offline
+  /// fields to [OfflineSyncSnapshot]. Fire-and-forget; never throws.
+  void _saveOfflineSnapshot(Map<String, dynamic> body) {
+    if (!persistOfflineSnapshot || !OfflineSyncSnapshot.instance.isEnabled) {
+      return;
+    }
+    unawaited(() async {
+      try {
+        await OfflineSyncSnapshot.instance
+            .savePull(body, owner: await readEmail());
+      } catch (_) {}
+    }());
+  }
+
+  /// Off switch for the offline snapshot writes (tests that count
+  /// storage traffic). Production leaves it on.
+  @visibleForTesting
+  static bool persistOfflineSnapshot = true;
+
   Future<List<HabitDto>?> _fetchHabitsUncached({String? sessionToken}) async {
     final body = await _getJson('/api/habits', sessionToken: sessionToken);
     if (body == null) return null;
     final habits = body['habits'];
     if (habits is! List) return null;
+    if (persistOfflineSnapshot &&
+        sessionToken == null &&
+        OfflineSyncSnapshot.instance.isEnabled) {
+      unawaited(() async {
+        try {
+          await OfflineSyncSnapshot.instance
+              .saveHabits(habits, owner: await readEmail());
+        } catch (_) {}
+      }());
+    }
     final out = <HabitDto>[];
     for (final h in habits) {
       if (h is Map<String, dynamic> && _habitId(h['id']).isNotEmpty) {

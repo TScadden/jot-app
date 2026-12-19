@@ -209,6 +209,25 @@ class StreakState {
   /// JSON-tolerant: pre-fix blobs deserialize with it empty.
   final Set<String> invalidatedDays;
 
+  /// Which freeze kind bridged each restored day (offline-streak
+  /// package, Dec 19, 2026): `purchased`, `earned` or `monthly`,
+  /// keyed by the ISO Tabs day. Written by settlement's bridge walk
+  /// so a later refund ([refundFreezeForCompletedDay]) returns the
+  /// exact freeze that was spent. Days bridged before this field
+  /// existed carry no entry; the refund infers their kind.
+  /// Additive + JSON-tolerant: older blobs deserialize with it empty.
+  final Map<String, String> freezeKinds;
+
+  /// Days whose freeze was REFUNDED because the day's Daily Summary
+  /// turned out to have been completed in time (offline-streak
+  /// package, Dec 19, 2026), mapped to the kind that was refunded.
+  /// A tombstone like [invalidatedDays]: the adoption merge unions
+  /// it, never lets a stale blob re-mark the day as freeze-bridged,
+  /// and re-applies the refund's inventory change only to a blob
+  /// that still holds the day as restored (that blob's counters
+  /// predate the refund). Additive + JSON-tolerant.
+  final Map<String, String> refundedDays;
+
   const StreakState({
     this.seeded = false,
     this.seededCurrent = 0,
@@ -226,6 +245,8 @@ class StreakState {
     this.summaryCompletedDays = const {},
     this.graceCompletedDays = const {},
     this.invalidatedDays = const {},
+    this.freezeKinds = const {},
+    this.refundedDays = const {},
   });
 
   /// Whether a freeze of any kind was consumed with attribution to
@@ -263,6 +284,8 @@ class StreakState {
     Set<String>? summaryCompletedDays,
     Set<String>? graceCompletedDays,
     Set<String>? invalidatedDays,
+    Map<String, String>? freezeKinds,
+    Map<String, String>? refundedDays,
   }) {
     return StreakState(
       seeded: seeded ?? this.seeded,
@@ -282,6 +305,8 @@ class StreakState {
       summaryCompletedDays: summaryCompletedDays ?? this.summaryCompletedDays,
       graceCompletedDays: graceCompletedDays ?? this.graceCompletedDays,
       invalidatedDays: invalidatedDays ?? this.invalidatedDays,
+      freezeKinds: freezeKinds ?? this.freezeKinds,
+      refundedDays: refundedDays ?? this.refundedDays,
     );
   }
 
@@ -303,7 +328,14 @@ class StreakState {
     'summaryCompletedDays': summaryCompletedDays.toList()..sort(),
     'graceCompletedDays': graceCompletedDays.toList()..sort(),
     'invalidatedDays': invalidatedDays.toList()..sort(),
+    if (freezeKinds.isNotEmpty) 'freezeKinds': _sortedMap(freezeKinds),
+    if (refundedDays.isNotEmpty) 'refundedDays': _sortedMap(refundedDays),
   };
+
+  static Map<String, String> _sortedMap(Map<String, String> m) {
+    final keys = m.keys.toList()..sort();
+    return {for (final k in keys) k: m[k]!};
+  }
 
   /// Parses a v2 blob, or migrates a v1 blob losslessly (A4+B1):
   /// the day-level record and counters carry over untouched;
@@ -334,6 +366,16 @@ class StreakState {
     }
 
     int heldOf(String key) => intOf(key).clamp(0, 1);
+
+    Map<String, String> mapOf(String key) {
+      final v = json[key];
+      if (v is! Map) return const {};
+      return {
+        for (final e in v.entries)
+          if (e.key is String && e.value is String)
+            e.key as String: e.value as String,
+      };
+    }
 
     // Gem-buy rule change (Nov 21, 2026): the purchased-class
     // bucket can legitimately hold up to the cap of 3 (a money
@@ -375,6 +417,9 @@ class StreakState {
       // Streak-bugs fix: absent on every pre-fix blob — {} is the
       // correct default (nothing tombstoned yet).
       invalidatedDays: setOf('invalidatedDays'),
+      // Offline-streak package: absent on every older blob.
+      freezeKinds: mapOf('freezeKinds'),
+      refundedDays: mapOf('refundedDays'),
     );
   }
 
@@ -396,7 +441,9 @@ class StreakState {
       other.freezeFreeMonthsCompleted == freezeFreeMonthsCompleted &&
       setEquals(other.summaryCompletedDays, summaryCompletedDays) &&
       setEquals(other.graceCompletedDays, graceCompletedDays) &&
-      setEquals(other.invalidatedDays, invalidatedDays);
+      setEquals(other.invalidatedDays, invalidatedDays) &&
+      mapEquals(other.freezeKinds, freezeKinds) &&
+      mapEquals(other.refundedDays, refundedDays);
 
   @override
   int get hashCode => Object.hash(
@@ -416,6 +463,12 @@ class StreakState {
     Object.hashAllUnordered(summaryCompletedDays),
     Object.hashAllUnordered(graceCompletedDays),
     Object.hashAllUnordered(invalidatedDays),
+    Object.hashAllUnordered(
+      freezeKinds.entries.map((e) => '${e.key}=${e.value}'),
+    ),
+    Object.hashAllUnordered(
+      refundedDays.entries.map((e) => '${e.key}=${e.value}'),
+    ),
   );
 }
 
@@ -705,6 +758,7 @@ StreakSettleResult _settleDetailed(StreakState s, String today) {
   final counted = Set<String>.of(s.countedDays);
   final restored = Set<String>.of(s.restoredDays);
   final invalidated = Set<String>.of(s.invalidatedDays);
+  final freezeKinds = Map<String, String>.of(s.freezeKinds);
   var consumed = Set<String>.of(s.consumedSaveMonths);
   final spoiled = Set<String>.of(s.spoiledMonths);
   final bridged = <String>[];
@@ -767,6 +821,9 @@ StreakSettleResult _settleDetailed(StreakState s, String today) {
           invalidated.remove(e.key);
           // Spoils attribution (A5): the missed day's month.
           spoiled.add(_monthOfDay(e.key));
+          // Remember what paid for the day so a later refund
+          // (offline-streak package) returns that exact freeze.
+          freezeKinds[e.key] = e.value.name;
           bridged.add(e.key);
           kinds[e.key] = e.value;
         }
@@ -852,6 +909,8 @@ StreakSettleResult _settleDetailed(StreakState s, String today) {
   // the current Tabs day, exactly as the shipped engine stamps
   // every evaluation. A backwards clock never moves the stamp
   // backwards (adoption comparisons depend on its monotonicity).
+  freezeKinds.removeWhere((d, _) => !restored.contains(d));
+
   final stamp =
       (s.lastEvaluatedDay != null && s.lastEvaluatedDay!.compareTo(today) > 0)
       ? s.lastEvaluatedDay!
@@ -861,6 +920,7 @@ StreakSettleResult _settleDetailed(StreakState s, String today) {
     countedDays: counted,
     restoredDays: restored,
     invalidatedDays: invalidated,
+    freezeKinds: freezeKinds,
     consumedSaveMonths: consumed,
     earnedFreezes: earned,
     purchasedFreezes: purchased,
@@ -1086,4 +1146,196 @@ StreakState streakEvaluate(StreakState s, DateTime now) {
     consumedSaveMonths: consumed,
     lastEvaluatedDay: today,
   );
+}
+
+
+// ── Late completions + freeze refunds (offline-streak package) ─────
+//
+// Founder ask (Dec 19, 2026): a Daily Summary finished while the
+// phone had no connection must still count for the day it was
+// finished on. Every completion carries the moment it happened;
+// when that moment falls inside the day's Tabs window, the day
+// counts no matter when the record reaches the server, and a
+// freeze that settlement spent covering the day in the meantime
+// is given back.
+
+/// The freeze kind a refund returns for [day]: the recorded kind
+/// when settlement stamped one, otherwise inferred for days bridged
+/// before kinds were recorded (the month's grant when it is marked
+/// used, else the earned slot).
+String _refundKindFor(StreakState s, String day) {
+  final recorded = s.freezeKinds[day];
+  if (recorded != null) return recorded;
+  return s.consumedSaveMonths.contains(_monthOfDay(day))
+      ? FreezeKind.monthly.name
+      : FreezeKind.earned.name;
+}
+
+/// Whether any freeze-bridged day other than the refunded ones
+/// still draws on [month]'s grant (its kind is monthly, or unknown
+/// and so possibly monthly).
+bool _monthGrantStillUsed(
+  Set<String> restored,
+  Map<String, String> kinds,
+  String month,
+) {
+  for (final d in restored) {
+    if (_monthOfDay(d) != month) continue;
+    final k = kinds[d];
+    if (k == null || k == FreezeKind.monthly.name) return true;
+  }
+  return false;
+}
+
+/// The day-set half of a refund for every day in [refunds]: the
+/// days stop being freeze-bridged, become summary-completed counted
+/// days, and the month grants and spoils they alone held are
+/// released. Inventory counters are NOT touched here (see
+/// [_refundInventory]); the adoption merge needs the two halves
+/// apart.
+StreakState _refundDaySets(StreakState s, Map<String, String> refunds) {
+  if (refunds.isEmpty) return s;
+  final restored = Set<String>.of(s.restoredDays)..removeAll(refunds.keys);
+  final kinds = Map<String, String>.of(s.freezeKinds)
+    ..removeWhere((d, _) => refunds.containsKey(d));
+  final consumed = Set<String>.of(s.consumedSaveMonths);
+  final spoiled = Set<String>.of(s.spoiledMonths);
+  for (final e in refunds.entries) {
+    final month = _monthOfDay(e.key);
+    if (e.value == FreezeKind.monthly.name &&
+        !_monthGrantStillUsed(restored, kinds, month)) {
+      consumed.remove(month);
+    }
+    // A month whose close has not been evaluated yet loses its
+    // spoil once no freeze-bridged day remains in it. A month that
+    // already closed keeps its record: its accrual was decided.
+    final open = s.accrualMonth.isEmpty || month.compareTo(s.accrualMonth) >= 0;
+    if (open && !restored.any((d) => _monthOfDay(d) == month)) {
+      spoiled.remove(month);
+    }
+  }
+  return s.copyWith(
+    restoredDays: restored,
+    freezeKinds: kinds,
+    consumedSaveMonths: consumed,
+    spoiledMonths: spoiled,
+    countedDays: {...s.countedDays, ...refunds.keys},
+    summaryCompletedDays: {...s.summaryCompletedDays, ...refunds.keys},
+    invalidatedDays: Set<String>.of(s.invalidatedDays)
+      ..removeAll(refunds.keys),
+    refundedDays: {...s.refundedDays, ...refunds},
+  );
+}
+
+/// The inventory half of a refund: one earned or purchased freeze
+/// per refunded day goes back as an EARNED freeze (a monthly
+/// refund is entirely the released grant in [_refundDaySets]).
+///
+/// A purchased freeze comes back in the earned slot because the
+/// server's purchased-freeze column only ever rises through the
+/// purchase-verify endpoint, so a client-side increase would be
+/// overwritten by the next profile pull. When the earned slot is
+/// already full, the refund waits as the pending earned freeze,
+/// which lands at the next settlement with room (A1).
+StreakState _refundInventory(StreakState s, Map<String, String> refunds) {
+  var earned = s.earnedFreezes;
+  var pending = s.earnedPending;
+  for (final kind in refunds.values) {
+    if (kind == FreezeKind.monthly.name) continue;
+    if (earned == 0) {
+      earned = 1;
+    } else {
+      pending = true;
+    }
+  }
+  if (earned == s.earnedFreezes && pending == s.earnedPending) return s;
+  return s.copyWith(earnedFreezes: earned, earnedPending: pending);
+}
+
+/// The result of counting one late completion.
+class LateCompletionResult {
+  final StreakState state;
+
+  /// True when the day was newly counted or newly refunded.
+  final bool changed;
+
+  /// The freeze kind given back, when the day had been covered by
+  /// a freeze.
+  final String? refundedKind;
+
+  const LateCompletionResult({
+    required this.state,
+    required this.changed,
+    this.refundedKind,
+  });
+}
+
+/// Counts a Daily Summary that was completed at [completedAt] but
+/// reached the streak record only later (no connection at the time,
+/// or another device settled the day first).
+///
+/// The completion counts only when [completedAt] falls inside
+/// [summaryTabsDay]'s own Tabs window, i.e. before that day's
+/// streak reset. Then:
+/// - a day settlement covered with a freeze becomes a normal
+///   completed day and the freeze is given back;
+/// - a day that was simply missed is counted, which re-joins the
+///   run on either side of it (the streak is derived from the
+///   counted days);
+/// - a day already recorded as completed is left alone.
+/// Freezes spent on OTHER days are never touched, and no day other
+/// than [summaryTabsDay] is added. Pure.
+LateCompletionResult recordLateCompletion(
+  StreakState s, {
+  required String summaryTabsDay,
+  required DateTime completedAt,
+}) {
+  if (tabsDayStr(completedAt) != summaryTabsDay) {
+    return LateCompletionResult(state: s, changed: false);
+  }
+  if (s.restoredDays.contains(summaryTabsDay)) {
+    final kind = _refundKindFor(s, summaryTabsDay);
+    final refunds = {summaryTabsDay: kind};
+    final next = _refundInventory(_refundDaySets(s, refunds), refunds);
+    return LateCompletionResult(
+      state: next,
+      changed: true,
+      refundedKind: kind,
+    );
+  }
+  if (s.summaryCompletedDays.contains(summaryTabsDay) &&
+      s.countedDays.contains(summaryTabsDay)) {
+    return LateCompletionResult(state: s, changed: false);
+  }
+  final next = s.copyWith(
+    countedDays: {...s.countedDays, summaryTabsDay},
+    summaryCompletedDays: {...s.summaryCompletedDays, summaryTabsDay},
+    invalidatedDays: Set<String>.of(s.invalidatedDays)
+      ..remove(summaryTabsDay),
+  );
+  return LateCompletionResult(state: next, changed: true);
+}
+
+/// Adoption-merge rule for refunds (used by StreakStore's union
+/// merge). [merged] is the union-merged record whose counters came
+/// from [counterSource]. Every refunded day is kept out of the
+/// freeze-bridged set; when [counterSource] still held a refunded
+/// day as freeze-bridged, its counters predate that refund, so the
+/// refund's inventory change is applied to them once. A refund the
+/// counter source already reflects is never applied twice.
+StreakState applyRefundTombstones(
+  StreakState merged, {
+  required StreakState counterSource,
+}) {
+  final refunds = merged.refundedDays;
+  if (refunds.isEmpty) return merged;
+  final stale = {
+    for (final e in refunds.entries)
+      if (counterSource.restoredDays.contains(e.key)) e.key: e.value,
+  };
+  // Re-run the day-set half over every refunded day (idempotent for
+  // days already released) so a stale blob's restored mark, month
+  // grant, or spoil never comes back through the union.
+  final sets = _refundDaySets(merged, refunds);
+  return _refundInventory(sets, stale);
 }

@@ -1,0 +1,582 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import 'package:tabs_lab/src/data/health_data.dart';
+import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/tabs_backend.dart';
+
+/// Offline Daily Summary + History (founder ask, Dec 19, 2026):
+/// "when you are offline, you have no Wi-Fi, you can still complete
+/// daily summaries and see the history of your logs", and a
+/// completion made offline keeps the streak when it happened before
+/// the reset.
+///
+/// Three small account-bound stores, each one JSON blob in
+/// flutter_secure_storage with injectable storage for tests (the
+/// HomeDataCache pattern):
+///
+/// - [OfflineSyncSnapshot]: the last pull the server actually
+///   answered (log entries, categories, the profile's plan fields)
+///   and the last habits list. Read ONLY when the live read fails,
+///   so History and the Daily Summary have real data to show with
+///   no connection. It never stands in for a successful pull
+///   anywhere the distinction matters (the streak record keeps its
+///   own pull-succeeded rule).
+/// - [HabitLogOutbox]: habit check-ins made with no connection,
+///   each with the moment it was tapped. They overlay the habits
+///   list until they reach `POST /api/habits/log`, still dated the
+///   day they were made, and their History rows carry the original
+///   time.
+/// - [SummaryCompletionJournal]: every Daily Summary completion
+///   with the moment it happened. On the next app-open settlement
+///   any day the streak record does not yet show as completed is
+///   counted through StreakStore.recordLateCompletions, which gives
+///   back a freeze spent covering it.
+
+String? _normalizeOwner(String? email) {
+  final e = email?.trim().toLowerCase();
+  return (e == null || e.isEmpty) ? null : e;
+}
+
+/// Shared storage + owner binding for the three stores.
+abstract class _OwnedBlobStore {
+  String get storageKey;
+
+  Future<String?> Function(String key) _read =
+      (key) => const FlutterSecureStorage().read(key: key);
+  Future<void> Function(String key, String value) _write =
+      (key, value) => const FlutterSecureStorage().write(key: key, value: value);
+  Future<void> Function(String key) _delete =
+      (key) => const FlutterSecureStorage().delete(key: key);
+
+  @visibleForTesting
+  void debugSetStore({
+    required Future<String?> Function(String key) read,
+    required Future<void> Function(String key, String value) write,
+    Future<void> Function(String key)? delete,
+  }) {
+    _read = read;
+    _write = write;
+    if (delete != null) _delete = delete;
+    debugReset();
+    _enabled = true;
+  }
+
+  /// Off until [warmFromDisk] runs (main.dart, before the first
+  /// frame) or a test injects storage: an unwarmed store serves and
+  /// saves nothing and never touches a platform channel, so the
+  /// paths that consult it (Home, the Daily Summary, History) behave
+  /// exactly as before wherever the app was not started through
+  /// main().
+  bool _enabled = false;
+
+  /// Whether the store is on (see [_enabled]).
+  bool get isEnabled => _enabled;
+
+  /// Pre-frame warm: turns the store on and loads the blob for
+  /// [currentEmail] (a blob owned by another account is wiped).
+  /// Never throws.
+  Future<void> warmFromDisk({String? currentEmail}) async {
+    _enabled = true;
+    try {
+      await _ensureFor(currentEmail);
+    } catch (_) {}
+  }
+
+  bool _loaded = false;
+  String? _owner;
+  String? _lastWritten;
+
+  @mustCallSuper
+  void debugReset() {
+    _loaded = false;
+    _owner = null;
+    _lastWritten = null;
+    resetData();
+  }
+
+  void resetData();
+  void decodeData(Map<String, dynamic> json);
+  Map<String, dynamic> encodeData();
+
+  /// Loads the blob once. A blob owned by another account than
+  /// [owner] is wiped and never served. With no readable [owner]
+  /// nothing is served (the owner may be anyone).
+  Future<bool> _ensureFor(String? owner) async {
+    if (!_enabled) return false;
+    final expected = _normalizeOwner(owner);
+    if (expected == null) return false;
+    if (_loaded) {
+      if (_owner == expected) return true;
+      resetData();
+      _owner = expected;
+      await _wipe();
+      return true;
+    }
+    try {
+      final raw = await _read(storageKey);
+      _loaded = true;
+      _owner = expected;
+      if (raw == null || raw.isEmpty) return true;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return true;
+      final blobOwner = decoded['ownerEmail'] is String
+          ? _normalizeOwner(decoded['ownerEmail'] as String)
+          : null;
+      if (blobOwner != expected) {
+        await _wipe();
+        return true;
+      }
+      decodeData(decoded);
+      _lastWritten = raw;
+      return true;
+    } catch (_) {
+      // Unreadable storage: serve nothing this time, retry later.
+      _loaded = false;
+      return false;
+    }
+  }
+
+  Future<void> _persist() async {
+    final owner = _owner;
+    if (owner == null) return;
+    final raw = jsonEncode({'ownerEmail': owner, ...encodeData()});
+    if (raw == _lastWritten) return;
+    try {
+      await _write(storageKey, raw);
+      _lastWritten = raw;
+    } catch (_) {
+      // Memory copy stands; the next change retries the write.
+    }
+  }
+
+  Future<void> _wipe() async {
+    _lastWritten = null;
+    try {
+      await _delete(storageKey);
+    } catch (_) {}
+  }
+
+  /// Logout / account-deletion hook. Never throws.
+  Future<void> clear() async {
+    if (!_enabled) return;
+    _loaded = true;
+    _owner = null;
+    resetData();
+    await _wipe();
+  }
+}
+
+// ── Last-known pull + habits ────────────────────────────────────────
+
+class OfflineSyncSnapshot extends _OwnedBlobStore {
+  static final OfflineSyncSnapshot instance = OfflineSyncSnapshot._();
+  OfflineSyncSnapshot._();
+  factory OfflineSyncSnapshot.testInstance() = OfflineSyncSnapshot._;
+
+  @override
+  String get storageKey => 'offline_sync_snapshot_v1';
+
+  /// The profile fields the Daily Summary plan reads.
+  static const List<String> profileKeys = [
+    'medications',
+    'reminders',
+    'habitReminderEnabled',
+  ];
+
+  List<dynamic>? _entries;
+  List<dynamic>? _categories;
+  Map<String, dynamic>? _profile;
+  List<dynamic>? _habits;
+  int? _savedAtMs;
+
+  @override
+  void resetData() {
+    _entries = null;
+    _categories = null;
+    _profile = null;
+    _habits = null;
+    _savedAtMs = null;
+  }
+
+  @override
+  void decodeData(Map<String, dynamic> json) {
+    _entries = json['entries'] is List ? json['entries'] as List : null;
+    _categories =
+        json['categories'] is List ? json['categories'] as List : null;
+    _profile = json['profile'] is Map<String, dynamic>
+        ? json['profile'] as Map<String, dynamic>
+        : null;
+    _habits = json['habits'] is List ? json['habits'] as List : null;
+    _savedAtMs = json['savedAt'] is int ? json['savedAt'] as int : null;
+  }
+
+  @override
+  Map<String, dynamic> encodeData() => {
+        'entries': ?_entries,
+        'categories': ?_categories,
+        'profile': ?_profile,
+        'habits': ?_habits,
+        'savedAt': ?_savedAtMs,
+      };
+
+  /// When the snapshot was last refreshed from a live answer.
+  DateTime? get savedAt => _savedAtMs == null
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(_savedAtMs!);
+
+  /// Records the parts of a successful sync pull the offline views
+  /// read. Never throws.
+  Future<void> savePull(Map<String, dynamic> body, {String? owner}) async {
+    if (!await _ensureFor(owner)) return;
+    final entries = body['entries'];
+    final categories = body['categories'];
+    final profile = body['profile'];
+    if (entries is List) _entries = entries;
+    if (categories is List) _categories = categories;
+    if (profile is Map<String, dynamic>) {
+      _profile = {
+        for (final k in profileKeys)
+          if (profile.containsKey(k)) k: profile[k],
+      };
+    }
+    _savedAtMs = DateTime.now().millisecondsSinceEpoch;
+    await _persist();
+  }
+
+  /// Records a habits list the server actually answered with (the
+  /// raw `habits` rows of `GET /api/habits`). Never throws.
+  Future<void> saveHabits(List<dynamic> rawHabits, {String? owner}) async {
+    if (!await _ensureFor(owner)) return;
+    _habits = rawHabits;
+    await _persist();
+  }
+
+  Future<List<QuickLogEntry>?> entries({String? owner}) async {
+    if (!await _ensureFor(owner)) return null;
+    final raw = _entries;
+    if (raw == null) return null;
+    final out = <QuickLogEntry>[];
+    for (final e in raw) {
+      if (e is Map<String, dynamic>) {
+        try {
+          out.add(QuickLogEntry.fromJson(e));
+        } catch (_) {}
+      }
+    }
+    return out;
+  }
+
+  Future<List<QuickLogCategory>?> categories({String? owner}) async {
+    if (!await _ensureFor(owner)) return null;
+    final raw = _categories;
+    if (raw == null) return null;
+    final out = <QuickLogCategory>[];
+    for (final c in raw) {
+      if (c is Map<String, dynamic>) {
+        try {
+          out.add(QuickLogCategory.fromJson(c));
+        } catch (_) {}
+      }
+    }
+    return out;
+  }
+
+  /// The saved profile plan fields, or null when none were saved.
+  Future<Map<String, dynamic>?> profile({String? owner}) async {
+    if (!await _ensureFor(owner)) return null;
+    final p = _profile;
+    return p == null ? null : Map<String, dynamic>.of(p);
+  }
+
+  Future<List<HabitDto>?> habits({String? owner}) async {
+    if (!await _ensureFor(owner)) return null;
+    final raw = _habits;
+    if (raw == null) return null;
+    final out = <HabitDto>[];
+    for (final h in raw) {
+      if (h is Map<String, dynamic>) {
+        try {
+          final dto = HabitDto.fromJson(h);
+          if (dto.id.isNotEmpty) out.add(dto);
+        } catch (_) {}
+      }
+    }
+    return out;
+  }
+}
+
+// ── Offline habit check-ins ─────────────────────────────────────────
+
+/// One habit check-in that has not reached the server yet.
+@immutable
+class PendingHabitLog {
+  final String habitId;
+  final String title;
+
+  /// The `yyyy-MM-dd` day the check-in belongs to (the day it was
+  /// tapped), sent as `completed_date` when it is delivered.
+  final String date;
+  final bool completed;
+
+  /// The moment it was tapped.
+  final DateTime at;
+
+  const PendingHabitLog({
+    required this.habitId,
+    required this.title,
+    required this.date,
+    required this.completed,
+    required this.at,
+  });
+
+  String get key => '$habitId|$date';
+
+  Map<String, dynamic> toJson() => {
+        'habitId': habitId,
+        'title': title,
+        'date': date,
+        'completed': completed,
+        'at': at.millisecondsSinceEpoch,
+      };
+
+  static PendingHabitLog? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final id = j['habitId'];
+    final date = j['date'];
+    final at = j['at'];
+    if (id is! String || date is! String || at is! int) return null;
+    return PendingHabitLog(
+      habitId: id,
+      title: j['title'] is String ? j['title'] as String : '',
+      date: date,
+      completed: j['completed'] == true,
+      at: DateTime.fromMillisecondsSinceEpoch(at),
+    );
+  }
+}
+
+class HabitLogOutbox extends _OwnedBlobStore {
+  static final HabitLogOutbox instance = HabitLogOutbox._();
+  HabitLogOutbox._();
+  factory HabitLogOutbox.testInstance() = HabitLogOutbox._;
+
+  @override
+  String get storageKey => 'habit_log_outbox_v1';
+
+  final Map<String, PendingHabitLog> _pending = {};
+  bool _flushing = false;
+
+  /// Whether a check-in is queued in memory (warmed before the first
+  /// frame, so this is the whole queue for the signed-in account).
+  bool get hasPending => _pending.isNotEmpty;
+
+  @override
+  void resetData() => _pending.clear();
+
+  @override
+  void decodeData(Map<String, dynamic> json) {
+    final list = json['pending'];
+    if (list is! List) return;
+    for (final row in list) {
+      final p = PendingHabitLog.fromJson(row);
+      if (p != null) _pending[p.key] = p;
+    }
+  }
+
+  @override
+  Map<String, dynamic> encodeData() => {
+        'pending': [for (final p in _pending.values) p.toJson()],
+      };
+
+  Future<List<PendingHabitLog>> pending({String? owner}) async {
+    if (!await _ensureFor(owner)) return const [];
+    final out = _pending.values.toList()
+      ..sort((a, b) => a.at.compareTo(b.at));
+    return out;
+  }
+
+  /// Queues a check-in. A later toggle of the same habit on the
+  /// same day replaces the earlier one (only the final state is
+  /// delivered). Returns false when nothing could be queued (no
+  /// readable account).
+  Future<bool> stage(PendingHabitLog log, {String? owner}) async {
+    if (!await _ensureFor(owner)) return false;
+    _pending[log.key] = log;
+    await _persist();
+    return true;
+  }
+
+  /// The habits list as it will read once every queued check-in has
+  /// landed: each queued day is added to (or removed from) its
+  /// habit's logs.
+  Future<List<HabitDto>> overlay(List<HabitDto> habits,
+      {String? owner}) async {
+    final queued = await pending(owner: owner);
+    if (queued.isEmpty) return habits;
+    return [
+      for (final h in habits) _overlayOne(h, queued),
+    ];
+  }
+
+  static HabitDto _overlayOne(HabitDto h, List<PendingHabitLog> queued) {
+    final mine = queued.where((p) => p.habitId == h.id);
+    if (mine.isEmpty) return h;
+    final logs = List<String>.of(h.logs);
+    for (final p in mine) {
+      if (p.completed) {
+        if (!logs.contains(p.date)) logs.add(p.date);
+      } else {
+        logs.remove(p.date);
+      }
+    }
+    return HabitDto(
+      id: h.id,
+      title: h.title,
+      logs: logs,
+      targetTime: h.targetTime,
+      color: h.color,
+      createdAt: h.createdAt,
+    );
+  }
+
+  /// Delivers queued check-ins oldest first. Each goes to
+  /// `POST /api/habits/log` with the day it was made; once it lands,
+  /// [mirror] writes its History row (with the original time). A
+  /// refused check-in (the habit was deleted, say) is dropped. Stops
+  /// at the first one that gets no answer — still offline. Returns
+  /// the number delivered. Never throws.
+  Future<int> flush(
+    TabsBackend backend, {
+    String? owner,
+    Future<void> Function(PendingHabitLog log)? mirror,
+  }) async {
+    if (_flushing) return 0;
+    _flushing = true;
+    var delivered = 0;
+    try {
+      for (final p in await pending(owner: owner)) {
+        HabitWriteOutcome outcome;
+        try {
+          outcome = await backend.logHabitDetailed(
+            habitId: p.habitId,
+            date: p.date,
+            completed: p.completed,
+          );
+        } catch (_) {
+          outcome = HabitWriteOutcome.noAnswer;
+        }
+        if (outcome == HabitWriteOutcome.noAnswer) break;
+        _pending.remove(p.key);
+        await _persist();
+        if (outcome == HabitWriteOutcome.success) {
+          delivered++;
+          if (mirror != null) {
+            try {
+              await mirror(p);
+            } catch (_) {
+              // The habit log landed; the History row self-heals on
+              // the next mirror (PR #320's rule).
+            }
+          }
+        }
+      }
+    } finally {
+      _flushing = false;
+    }
+    return delivered;
+  }
+}
+
+// ── Completion journal ──────────────────────────────────────────────
+
+class SummaryCompletionJournal extends _OwnedBlobStore {
+  static final SummaryCompletionJournal instance =
+      SummaryCompletionJournal._();
+  SummaryCompletionJournal._();
+  factory SummaryCompletionJournal.testInstance() =
+      SummaryCompletionJournal._;
+
+  @override
+  String get storageKey => 'summary_completion_journal_v1';
+
+  /// How long a completion is kept for reconciliation.
+  static const Duration retention = Duration(days: 21);
+
+  /// Tabs day → first completion moment (epoch ms).
+  final Map<String, int> _completions = {};
+
+  /// Days confirmed counted against a server-answered record.
+  final Set<String> _reconciled = {};
+
+  @override
+  void resetData() {
+    _completions.clear();
+    _reconciled.clear();
+  }
+
+  @override
+  void decodeData(Map<String, dynamic> json) {
+    final c = json['completions'];
+    if (c is Map) {
+      for (final e in c.entries) {
+        if (e.key is String && e.value is int) {
+          _completions[e.key as String] = e.value as int;
+        }
+      }
+    }
+    final r = json['reconciled'];
+    if (r is List) _reconciled.addAll(r.whereType<String>());
+  }
+
+  @override
+  Map<String, dynamic> encodeData() => {
+        'completions': Map<String, int>.of(_completions),
+        'reconciled': _reconciled.toList()..sort(),
+      };
+
+  /// Records that [day]'s Daily Summary completed at [at]. The
+  /// earliest moment for a day is kept. Never throws.
+  Future<void> record(String day, DateTime at, {String? owner}) async {
+    if (!await _ensureFor(owner)) return;
+    final ms = at.millisecondsSinceEpoch;
+    final prior = _completions[day];
+    if (prior != null && prior <= ms) return;
+    _completions[day] = ms;
+    _reconciled.remove(day);
+    _prune(at);
+    await _persist();
+  }
+
+  /// Completions not yet confirmed against a server-answered record.
+  Future<List<({String day, DateTime completedAt})>> unreconciled(
+      {String? owner}) async {
+    if (!await _ensureFor(owner)) return const [];
+    final out = <({String day, DateTime completedAt})>[
+      for (final e in _completions.entries)
+        if (!_reconciled.contains(e.key))
+          (
+            day: e.key,
+            completedAt: DateTime.fromMillisecondsSinceEpoch(e.value),
+          ),
+    ]..sort((a, b) => a.day.compareTo(b.day));
+    return out;
+  }
+
+  Future<void> markReconciled(Iterable<String> days,
+      {String? owner, DateTime? now}) async {
+    if (!await _ensureFor(owner)) return;
+    _reconciled.addAll(days.where(_completions.containsKey));
+    _prune(now ?? DateTime.now());
+    await _persist();
+  }
+
+  void _prune(DateTime now) {
+    final cutoff = now.subtract(retention).millisecondsSinceEpoch;
+    _completions.removeWhere((_, ms) => ms < cutoff);
+    _reconciled.removeWhere((d) => !_completions.containsKey(d));
+  }
+}
