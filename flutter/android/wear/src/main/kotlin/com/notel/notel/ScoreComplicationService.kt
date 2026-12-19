@@ -30,11 +30,9 @@ private val LABELED_SUPPORTED_TYPES = setOf(
 internal fun resolveComplicationScoreText(context: Context): String {
     val today = LocalDate.now()
     val signedInNow = EncryptedWatchTokenStore(context).read() != null
-    val summary = if (signedInNow) {
-        PrefsWatchSummaryStore(context).state().summary
-    } else {
-        null
-    }
+    val state = if (signedInNow) PrefsWatchSummaryStore(context).state() else null
+    WatchScoreAutoRefresh.request(context, signedInNow, state)
+    val summary = state?.summary
     val payload = if (signedInNow) null else readTodayPayload(context)
     return complicationTextPrecedence(signedInNow, summary, payload, today)
 }

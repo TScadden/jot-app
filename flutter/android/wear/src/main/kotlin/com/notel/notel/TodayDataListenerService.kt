@@ -8,9 +8,9 @@ import com.google.android.gms.wearable.WearableListenerService
  * Push-refresh for the score complications: when a new /tabs/today
  * payload lands, request updates for every active complication of both
  * [ScoreComplicationService] and [ScoreIconComplicationService]. Each
- * complication then re-reads the persisted DataItem itself. No polling
- * anywhere — the arrival is the only trigger. (The activity's own
- * while-visible listener is separate and unchanged.)
+ * complication then re-reads the local cache. If paired and stale,
+ * the arrival can also request the shared server refresh without the app.
+ * (The activity's visible listener is separate.)
  */
 class TodayDataListenerService : WearableListenerService() {
 
@@ -26,6 +26,7 @@ class TodayDataListenerService : WearableListenerService() {
             }
         }
         if (!todayChanged) return
+        WatchScoreAutoRefresh.request(this, paired = EncryptedWatchTokenStore(this).read() != null)
         pokeScoreComplication(this)
     }
 

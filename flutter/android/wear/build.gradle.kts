@@ -18,7 +18,7 @@ android {
         applicationId = "com.notel.notel"
         minSdk = 30
         targetSdk = 36
-        versionCode = 1100277
+        versionCode = 1100278
         versionName = "1.0"
     }
 
@@ -110,6 +110,7 @@ dependencies {
     implementation("androidx.security:security-crypto:1.1.0-alpha03")
     debugImplementation("androidx.compose.ui:ui-test-manifest:1.9.2")
     testImplementation("androidx.compose.ui:ui-test-junit4:1.9.2")
+    testImplementation("androidx.work:work-testing:2.11.0")
     testImplementation("org.robolectric:robolectric:4.16.1")
     testImplementation("junit:junit:4.13.2")
 }

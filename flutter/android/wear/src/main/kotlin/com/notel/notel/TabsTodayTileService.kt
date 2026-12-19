@@ -18,6 +18,8 @@ import androidx.wear.protolayout.ResourceBuilders.Resources
 import androidx.wear.protolayout.TimelineBuilders.TimeInterval
 import androidx.wear.protolayout.TimelineBuilders.Timeline
 import androidx.wear.protolayout.TimelineBuilders.TimelineEntry
+import androidx.wear.tiles.EventBuilders.TileEnterEvent
+import androidx.wear.tiles.EventBuilders.TileInteractionEvent
 import androidx.wear.tiles.RequestBuilders.ResourcesRequest
 import androidx.wear.tiles.RequestBuilders.TileRequest
 import androidx.wear.tiles.TileBuilders.Tile
@@ -44,10 +46,23 @@ class TabsTodayTileService : TileService() {
     override fun onTileResourcesRequest(requestParams: ResourcesRequest) =
         completedTileFuture(Resources.Builder().setVersion(RESOURCES_VERSION).build())
 
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION") // Entry callback on older Wear OS releases.
+    override fun onTileEnterEvent(requestParams: TileEnterEvent) = requestRefresh()
+
+    override fun onRecentInteractionEventsAsync(events: List<TileInteractionEvent>): ListenableFuture<Void> {
+        if (events.any { it.eventType == TileInteractionEvent.ENTER }) requestRefresh()
+        return super.onRecentInteractionEventsAsync(events)
+    }
+
+    private fun requestRefresh() {
+        WatchScoreAutoRefresh.request(this, paired = EncryptedWatchTokenStore(this).read() != null)
+    }
+
     private fun todayTimeline(now: ZonedDateTime): Timeline {
-        val summary = if (EncryptedWatchTokenStore(this).read() != null) {
-            PrefsWatchSummaryStore(this).state().summary
-        } else null
+        val paired = EncryptedWatchTokenStore(this).read() != null
+        val state = if (paired) PrefsWatchSummaryStore(this).state() else null
+        WatchScoreAutoRefresh.request(this, paired, state)
+        val summary = state?.summary
         val layout = Timeline.Builder()
             .addTimelineEntry(TimelineEntry.fromLayoutElement(content(EMPTY_METRIC)))
         val score = complicationServerScoreText(summary, now.toLocalDate())
