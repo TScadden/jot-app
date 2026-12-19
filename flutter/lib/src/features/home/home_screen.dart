@@ -64,7 +64,6 @@ import 'package:tabs_lab/src/features/home/checkin_sheets.dart';
 import 'package:tabs_lab/src/features/home/checkin_summary_card.dart';
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart';
 import 'package:tabs_lab/src/features/home/flare_day_logging.dart';
-import 'package:tabs_lab/src/features/home/intake_logging.dart';
 import 'package:tabs_lab/src/features/home/good_day_logging.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
 import 'package:tabs_lab/src/features/settings/settings_screen.dart';
@@ -88,7 +87,6 @@ import 'package:tabs_lab/src/theme/slide_page_route.dart';
 part 'home_screen_daily_score.dart';
 part 'home_screen_completion.dart';
 part 'home_screen_checkin.dart';
-part 'home_screen_intake.dart';
 part 'home_screen_health_streak.dart';
 part 'home_screen_rewards.dart';
 part 'home_screen_navigation.dart';
@@ -470,34 +468,9 @@ class _HomeScreenState extends State<HomeScreen>
   bool _flareCommitInFlight = false;
   bool _goodCommitInFlight = false;
 
-  // ── Phase 1 item 4: salt & fluid tracking ───────────────────────
-  /// Null until the sync pull resolves the Hydration category BY
-  /// NAME (no fallback — spec §4.1/Q4): the intake card renders
-  /// only once it resolves, and never on a miss.
-  String? _intakeCategoryId;
-
-  /// The last known entry set AS MERGED with the outbox overlay —
-  /// the local view intake derivation reads, so a just-pushed entry
-  /// stays counted even after its queue record leaves the outbox,
-  /// until the next pull confirms it.
-  List<QuickLogEntry> _intakeEntries = const [];
-
-  /// Today's intake rows + totals, DERIVED from [_intakeEntries]
-  /// on every change (never persisted as separate state).
-  List<QuickLogEntry> _intakeTodayEntries = const [];
-  IntakeDayTotals? _intakeTotals;
-
-  /// Target versions + the version in force today, and the
-  /// remembered quick-add presets — device-local settings
-  /// (SettingsStore), loaded by [_loadIntakeState].
-  List<IntakeTargetVersion> _intakeTargetVersions = const [];
-  IntakeTargetVersion? _intakeTargetsToday;
-
   LogEntryOutbox get _outbox => widget.logEntryOutbox ?? LogEntryOutbox.instance;
 
   SettingsStore get _settingsStore => widget.settingsStore ?? SettingsStore();
-
-  IntakeSettings get _intakeSettings => IntakeSettings(_settingsStore);
 
   // ── Round 34: event counters ─────────────────────────────────────
   /// Active counters in Settings list order. Empty until the cache or
@@ -848,8 +821,6 @@ class _HomeScreenState extends State<HomeScreen>
     unawaited(_loadRingMetrics());
     _loadCheckInState();
     _outbox.addListener(_onCheckInOutboxChanged);
-    _loadIntakeState();
-    _outbox.addListener(_onIntakeOutboxChanged);
     _loadCounters();
     _loadDailyScore();
     // Round 60 — non-essentials defer until AFTER the first frame:
@@ -913,27 +884,8 @@ class _HomeScreenState extends State<HomeScreen>
     _completionWatcher?.dispose();
     widget.migraineController?.removeListener(_onMigraineChanged);
     _outbox.removeListener(_onCheckInOutboxChanged);
-    _outbox.removeListener(_onIntakeOutboxChanged);
     super.dispose();
   }
-  // ── Phase 1 item 4: salt & fluid tracking ──────────────────────
-  //
-  // Writes ride the shipped VC 100107 optimistic mechanism
-  // (LogEntryOutbox): allocate the id through the outbox's post-load
-  // allocation, stage durably on device FIRST, apply on screen, and
-  // flush in the background through the existing /api/sync/entries
-  // upsert. This flow never calls postLogCategories and never
-  // writes the profile blob — it only reads the pulled category set
-  // and resolves `Hydration` BY NAME (no fallback, no creation:
-  // a miss hides the whole surface, spec §4.1/Q4).
-
-  /// The outbox changed (disk load landed, an entry was staged, a
-  /// push settled): re-derive from the local merged view.
-  void _onIntakeOutboxChanged() {
-    if (!mounted || _intakeCategoryId == null) return;
-    _deriveIntakeState(_intakeEntries);
-  }
-
   /// The outbox changed: re-derive from the local merged view.
   void _onCheckInOutboxChanged() {
     if (!mounted) return;
