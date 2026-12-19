@@ -1,4 +1,5 @@
-# Flutter production AAB — TAKEOVER Phase 1 (archive-only).
+# Flutter production AAB — build, verify, archive, and (when armed)
+# upload to the Play INTERNAL track as a DRAFT.
 #
 # What it does, end to end:
 #   1. Validates the dispatch inputs: version_code must be an integer
@@ -55,16 +56,30 @@
 #        signing certificate SHA-256 == the Play-registered upload cert
 #      The step fails if ANY check fails, and every check is written
 #      to the job summary either way.
-#   8. Archives the AAB as a workflow artifact. THAT IS ALL.
+#   8. Archives the AAB as a workflow artifact.
+#   9. Uploads the verified AAB to Google Play — ONLY when the
+#      PLAY_UPLOADS_LIVE repository variable is 'true'. Otherwise the
+#      step is skipped and the run is archive-only, exactly as before.
 #
-# There is deliberately NO Play upload step in this workflow — no
-# upload action, no service-account secret use, no track input.
-# Uploading stays a separate, founder-approved phase.
+# Play upload policy (same founder rules as play-internal-release.yml):
+#   - Track is hardcoded to `internal` and status to `draft`. There is
+#     no input, variable, or secret that can redirect an upload to
+#     production, beta/alpha, or any other track.
+#   - Nothing reaches testers until a human rolls out the draft in Play
+#     Console; production is always promoted by hand there.
+#   - Only runs on a manual dispatch (this workflow has no other
+#     trigger). Dispatch it on the branch whose commit was tested: the
+#     AAB contains exactly that branch's code.
+#   - The upload runs only after every verification check above has
+#     passed (any failed check stops the job before this step).
 #
 # Required repository SECRETS (already provisioned for the native
 # pipeline, see ~/workspace/tabs-signing/GITHUB_SECRETS.md):
 #   UPLOAD_KEYSTORE_BASE64   base64 of tabs-upload.keystore
 #   KEYSTORE_PASSWORD        keystore password (also the key password)
+#   PLAY_SERVICE_ACCOUNT_JSON  Play service-account JSON key (upload step)
+# Required repository VARIABLE to arm uploads:
+#   PLAY_UPLOADS_LIVE=true   (unset or anything else = archive-only)
 #   SHOREBIRD_TOKEN          Shorebird CI service-account API key
 #                            (added when the Shorebird account exists;
 #                            see ~/workspace/build-shorebird/
@@ -120,7 +135,7 @@ env:
 
 jobs:
   build-prod-aab:
-    name: Build and verify production AAB (archive-only)
+    name: Build, verify and upload production AAB
     runs-on: ubuntu-latest
     steps:
       - name: Check out code
@@ -455,9 +470,23 @@ jobs:
           path: ${{ env.AAB_PATH }}
           if-no-files-found: error
 
-      # NOTE: no Play upload step exists in this workflow by design
-      # (TAKEOVER Phase 1 is archive-only). Upload is a separate,
-      # founder-approved phase.
+      - name: Upload to Play (internal track, draft)
+        # Armed only by the PLAY_UPLOADS_LIVE repository variable. Track
+        # and status are hardcoded: see "Play upload policy" above.
+        if: vars.PLAY_UPLOADS_LIVE == 'true'
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: ${{ env.PACKAGE_NAME }}
+          releaseFiles: ${{ env.AAB_PATH }}
+          tracks: internal
+          status: draft
+          releaseName: "Tabs ${{ inputs.version_name }} (versionCode ${{ inputs.version_code }})"
+
+      - name: Note when the Play upload was skipped
+        if: vars.PLAY_UPLOADS_LIVE != 'true'
+        run: |
+          echo "PLAY_UPLOADS_LIVE is not 'true': AAB archived only, nothing sent to Play." | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Remove restored keystore and injected signing properties
         if: always()
