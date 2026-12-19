@@ -43,8 +43,11 @@ String _key(DateTime d) =>
     '${d.month.toString().padLeft(2, '0')}-'
     '${d.day.toString().padLeft(2, '0')}';
 
-DailyBiometrics _bio(String day, int score) =>
-    DailyBiometrics(date: day, dailyScore: score);
+/// A scored day with two legs equal to the score (founder's Dec 13,
+/// 2026 ruling: a score needs >= 2 of 3 legs; a leg-less row reads as
+/// unscored). Same shape as the Dec 16 fixture pass (c6d586b).
+DailyBiometrics _bio(String day, int score) => DailyBiometrics(
+    date: day, dailyScore: score, scoreHrv: score, scoreRestingHr: score);
 
 MedicationChangeEvent _event({
   required String id,
