@@ -540,8 +540,12 @@ void main() {
 
     // The neighbor rects are deterministic in this fixture
     // (counter line 74..286, Daily Score center at width−31,
-    // Bandit top at 144), so each case asserts them absolutely —
+    // Bandit top at 172), so each case asserts them absolutely —
     // identical expectations across cases IS the no-move proof.
+    // Bandit top was 144 until the Energy Battery stack (Dec 13,
+    // 2026, 66c31ed) mounted under the Daily Score face; its 28dp
+    // deepens the band by design. The no-move proof is unchanged:
+    // pill width must not move Bandit, whatever the band height.
     testWidgets('at 360dp: 415 gems / 32 streak render at intrinsic width; '
         'neighbors at their fixed rects', (tester) async {
       await pumpHome(
@@ -572,7 +576,7 @@ void main() {
         lessThan(rotator.left),
         reason: 'flame pill clears the counter line',
       );
-      expect(bandit.top, closeTo(144, 0.6));
+      expect(bandit.top, closeTo(172, 0.6));
     });
 
     testWidgets('at 360dp: 10000 gems / 132 streak render at intrinsic '
@@ -603,7 +607,7 @@ void main() {
       expect(rotator.left, closeTo(74, 0.6));
       expect(
         bandit.top,
-        closeTo(144, 0.6),
+        closeTo(172, 0.6),
         reason: 'band height unchanged — nothing below shifts',
       );
       // Clearance at the widest flame pill: the counter line's

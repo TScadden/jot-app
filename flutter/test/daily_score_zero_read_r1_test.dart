@@ -218,11 +218,16 @@ void main() {
       await store.mergeRefresh([
         // Oldest 7 prior days: real HRV at 40 ms.
         for (final d in priors.sublist(0, 7))
-          DailyBiometrics(date: d, hrvRmssdMs: 40, caloriesKcal: 2000),
+          DailyBiometrics(
+              date: d, hrvRmssdMs: 40, restingHrBpm: 60, caloriesKcal: 2000),
         // The 21 most recent prior days: failed HRV reads (0 ms).
         for (final d in priors.sublist(7))
-          DailyBiometrics(date: d, hrvRmssdMs: 0, caloriesKcal: 2000),
-        const DailyBiometrics(date: target, hrvRmssdMs: 40),
+          DailyBiometrics(
+              date: d, hrvRmssdMs: 0, restingHrBpm: 60, caloriesKcal: 2000),
+        // Resting HR 60 throughout sits at baseline (70), a second
+        // leg so the day can persist under the Dec 13, 2026 two-leg
+        // ruling without moving the 70 this test pins.
+        const DailyBiometrics(date: target, hrvRmssdMs: 40, restingHrBpm: 60),
       ]);
       final days = await store.readAll();
       final c = computeDailyScore(days, target)!;

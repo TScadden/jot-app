@@ -537,10 +537,13 @@ void main() {
       final store = _storeFor(<String, String>{});
       await store.warmFromDisk();
       await store.mergeRefresh([
-        // 10 priors carry sleep + resting HR only, so the day
+        // 20 priors carry sleep + resting HR only, so the day
         // scores on those components; NO prior carries SDNN, so
         // the target's HRV component cannot count (baseline < 7).
-        for (final d in _priorDates('2026-11-20', 10))
+        // 20, not 10: the sleep leg needs >= 14 prior nights
+        // (Sleep Need v2), and since the Dec 13, 2026 two-leg
+        // ruling a resting-HR-only day no longer scores.
+        for (final d in _priorDates('2026-11-20', 20))
           DailyBiometrics(date: d, sleepMinutes: 480, restingHrBpm: 60),
         const DailyBiometrics(
             date: '2026-11-20',

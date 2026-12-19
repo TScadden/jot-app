@@ -87,6 +87,7 @@ class _FakeHc extends HealthConnectService {
 /// done, ONE habit ("Stretch") outstanding, profile 29/29.
 class _DelayServer {
   final List<Map<String, dynamic>> serverEntries = [];
+  final Set<String> habitLogDates = {};
 
   _DelayServer() {
     final now = DateTime.now();
@@ -144,6 +145,16 @@ class _DelayServer {
       return http.Response(jsonEncode(_pullBody()), 200);
     }
     if (request.url.path == '/api/habits/log') {
+      // Reflect the check-in in later habit pulls, like the real
+      // server: completion reads the habit's server logs since the
+      // habit reconciliation change (1f23919, Dec 15, 2026).
+      final log = jsonDecode(request.body) as Map<String, dynamic>;
+      final date = log['completed_date'] as String;
+      if (log['is_completed'] == true) {
+        habitLogDates.add(date);
+      } else {
+        habitLogDates.remove(date);
+      }
       return http.Response('{"success":true}', 200);
     }
     if (request.url.path == '/api/habits') {
@@ -154,7 +165,7 @@ class _DelayServer {
               'id': 'h1',
               'title': 'Stretch',
               'target_time': 'Anytime',
-              'logs': <String>[],
+              'logs': habitLogDates.toList(),
             },
           ],
         }),

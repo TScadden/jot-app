@@ -321,8 +321,12 @@ void main() {
             DailyBiometrics(
               date: day(DateTime(now.year, now.month, now.day - i)),
               restingHrBpm: 60,
+              hrvRmssdMs: 50,
             ),
-          DailyBiometrics(date: yesterday, restingHrBpm: 54),
+          // RHR 54 vs 60 and HRV 63 vs 50 both saturate: two legs,
+          // so yesterday still scores 100 under the Dec 13, 2026
+          // two-leg ruling.
+          DailyBiometrics(date: yesterday, restingHrBpm: 54, hrvRmssdMs: 63),
         ]);
         final releaseHrv = Completer<void>();
         final spikeStarted = Completer<void>();
@@ -360,7 +364,10 @@ void main() {
           await store.mergeRefresh([
             DailyBiometrics(date: today, restingHrBpm: 54),
           ]);
-          await store.replaceScore(today, dailyScore: 72, scoreRestingHr: 72);
+          // Two legs: a 1-leg row reads as unscored since the Dec 13,
+          // 2026 two-leg ruling.
+          await store.replaceScore(today,
+              dailyScore: 72, scoreHrv: 72, scoreRestingHr: 72);
           releaseHrv.complete();
           await tester.pump();
           expect(spikeStarted.isCompleted, isTrue);

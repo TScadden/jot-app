@@ -15,19 +15,19 @@ import 'package:tabs_lab/src/data/health_history_sync.dart';
 /// is partial on effectively every capture.
 ///
 /// Founder ruling (Dec 11, 2026): score whatever we have at
-/// 8 AM, and if the rest lands later it rescores. This suite
-/// pins:
-///  (a) the cutoff is 08:00 local (07:59 scoreless, 08:00
-///      provisional — engine level, injected clocks);
-///  (b) a PARTIAL capture at/after the cutoff still evaluates
-///      TODAY (provisional created from the components the
-///      merged store holds) — B-02's skip no longer starves
-///      the provisional;
-///  (c) a partial capture BEFORE the cutoff creates nothing;
-///  (d) a late HRV landing finalizes a standing provisional on
-///      a partial capture (the rescore half, wired);
-///  (e) a changed component updates the provisional on a
-///      partial capture;
+/// 8 AM, and if the rest lands later it rescores. SUPERSEDED by
+/// the founder's Dec 13, 2026 two-leg ruling (SPEC.md): a score
+/// exists once 2 of 3 legs count, at any hour, and updates once
+/// when the third lands. The starvation fix (partial captures
+/// still evaluate today) stands. This suite pins:
+///  (b) a PARTIAL capture still evaluates TODAY from the legs
+///      the merged store holds — B-02's skip no longer starves
+///      it;
+///  (c) there is no 08:00 cutoff: a partial capture before 8 AM
+///      scores today too;
+///  (d) a late HRV landing completes a standing 2-leg score on
+///      a partial capture (2 -> 3);
+///  (e) a same-count change leaves a 2-leg score fixed;
 ///  (f) B-02 itself is preserved: a partial capture scores NO
 ///      past day; the next clean capture scores it as before.
 
@@ -150,40 +150,13 @@ void main() {
     HealthHistorySync.debugResetFlight();
   });
 
-  group('(a) the cutoff is 08:00 local', () {
-    Future<HealthHistoryStore> engineStore(_FakeStore fake) async {
-      final store = _fakeStore(fake);
-      await store.mergeRefresh([
-        ..._priors(),
-        const DailyBiometrics(
-            date: _today, sleepMinutes: 480, restingHrBpm: 60),
-      ]);
-      return store;
-    }
+  // (a) — the 08:00 cutoff — is retired: the founder's Dec 13,
+  // 2026 two-leg ruling (SPEC.md §2.4) replaced it. Today scores
+  // as soon as two legs count, whatever the hour.
 
-    test('07:59 — incomplete today stays scoreless', () async {
-      final store = await engineStore(_FakeStore());
-      final engine = DailyScoreEngine(
-          store: store, now: () => DateTime(2026, 12, 11, 7, 59));
-      await engine.computeMissingScores(completeOnlyDate: _today);
-      expect((await store.readAll())[_today]!.dailyScore, isNull);
-    });
-
-    test('08:00 — incomplete today scores provisionally', () async {
-      final store = await engineStore(_FakeStore());
-      final engine = DailyScoreEngine(
-          store: store, now: () => DateTime(2026, 12, 11, 8, 0));
-      await engine.computeMissingScores(completeOnlyDate: _today);
-      final row = (await store.readAll())[_today]!;
-      expect(row.dailyScore, isNotNull);
-      expect(row.scoreHrv, isNull);
-      expect(store.scoreMetaFor(_today)!.provisional, isTrue);
-    });
-  });
-
-  group('(b/c) partial captures and the cutoff', () {
+  group('(b/c) partial captures score today at two legs', () {
     test(
-        'partial capture at 08:30 creates today\'s provisional '
+        'partial capture at 08:30 creates today\'s score '
         'from sleep + resting HR (HRV absent)', () async {
       final store = await _seededStore(_FakeStore());
       final hc = _StarvedHc()..hrvPartial = true;
@@ -194,33 +167,36 @@ void main() {
       expect(row.restingHrBpm, 60);
       expect(row.hrvRmssdMs, isNull);
       expect(row.dailyScore, isNotNull,
-          reason: 'a partial capture must still evaluate today '
-              'past the cutoff — B-02 protects past days, and a '
-              'provisional today cannot freeze');
+          reason: 'a partial capture must still evaluate today — '
+              'B-02 protects past days, and a 2-leg today can '
+              'still complete to 3');
       expect(row.scoreSleep, isNotNull);
       expect(row.scoreRestingHr, isNotNull);
       expect(row.scoreHrv, isNull);
-      expect(store.scoreMetaFor(_today)!.provisional, isTrue);
       expect(row.dailyScore, computeDailyScore(days, _today)!.dailyScore);
     });
 
-    test('partial capture at 07:30 creates nothing', () async {
+    test('partial capture at 07:30 also scores today (no cutoff '
+        'since the Dec 13 two-leg ruling)', () async {
       final store = await _seededStore(_FakeStore());
       final hc = _StarvedHc()..hrvPartial = true;
       await _capture(hc, store, DateTime(2026, 12, 11, 7, 30));
-      expect((await store.readAll())[_today]!.dailyScore, isNull);
+      final days = await store.readAll();
+      expect(days[_today]!.dailyScore, isNotNull);
+      expect(days[_today]!.dailyScore,
+          computeDailyScore(days, _today)!.dailyScore);
     });
   });
 
-  group('(d/e) the rescore half, on partial captures', () {
+  group('(d/e) the 2 -> 3 rule, on partial captures', () {
     test(
-        'late HRV landing finalizes the provisional on a '
+        'late HRV landing completes the 2-leg score on a '
         'partial capture', () async {
       final store = await _seededStore(_FakeStore());
       final hc = _StarvedHc();
-      // Clean capture at 08:30: provisional (HRV absent).
+      // Clean capture at 08:30: a 2-leg score (HRV absent).
       await _capture(hc, store, DateTime(2026, 12, 11, 8, 30));
-      expect(store.scoreMetaFor(_today)!.provisional, isTrue);
+      expect((await store.readAll())[_today]!.dailyScore, isNotNull);
       expect((await store.readAll())[_today]!.scoreHrv, isNull);
 
       // HRV lands (a sample inside last night's session window
@@ -234,28 +210,28 @@ void main() {
       final row = days[_today]!;
       expect(row.hrvRmssdMs, 50.0);
       expect(row.scoreHrv, isNotNull,
-          reason: 'the rescore must fire on the partial capture '
-              'that merged the missing component');
+          reason: 'the 2 -> 3 update must fire on the partial '
+              'capture that merged the missing leg');
       expect(row.dailyScore, computeDailyScore(days, _today)!.dailyScore);
-      expect(store.scoreMetaFor(_today)!.provisional, isFalse);
     });
 
     test(
-        'a changed component updates the provisional on a '
-        'partial capture; the flag stays', () async {
+        'a same-count change leaves the 2-leg score fixed on a '
+        'partial capture (SPEC §2.3: never 2 -> 2)', () async {
       final store = await _seededStore(_FakeStore());
       final hc = _StarvedHc();
       await _capture(hc, store, DateTime(2026, 12, 11, 8, 30));
       final first = (await store.readAll())[_today]!;
-      expect(store.scoreMetaFor(_today)!.provisional, isTrue);
+      expect(first.dailyScore, isNotNull);
+      expect(first.scoreHrv, isNull);
 
       hc.hrvPartial = true;
       hc.session = _shortSession;
       await _capture(hc, store, DateTime(2026, 12, 11, 9, 0));
       final second = (await store.readAll())[_today]!;
       expect(second.sleepMinutes, 210);
-      expect(second.dailyScore, isNot(first.dailyScore));
-      expect(store.scoreMetaFor(_today)!.provisional, isTrue);
+      expect(second.scoreHrv, isNull);
+      expect(second.dailyScore, first.dailyScore);
     });
   });
 
