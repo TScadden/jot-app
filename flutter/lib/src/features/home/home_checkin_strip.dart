@@ -46,13 +46,15 @@ const String kHomeCheckInPromptSemantics = 'How are you feeling?';
 /// The Today Summary sheet's UNSCORED display row (Juno §5 —
 /// verbatim): label + supporting text. The row is display-only —
 /// no numerals, no tap — it says where the one input lives.
+/// Full-screen Daily Summary (Dec 19, 2026): the page now covers
+/// Home, so "up top" became "on Home".
 const String kSheetCheckInLabel = 'Morning Score';
 const String kSheetCheckInUnscoredText =
-    "one tap up top, whenever you're ready";
+    "one tap on Home, whenever you're ready";
 
 /// Semantics for the sheet's unscored row (Juno §6, verbatim).
 const String kSheetCheckInUnscoredSemantics =
-    "Morning Score. One tap up top, whenever you're ready.";
+    "Morning Score. One tap on Home, whenever you're ready.";
 
 /// The Item 7.1 composition for a logged check-in (Oct 28, 2026):
 /// the sheet summary card's label verbatim, and — with the

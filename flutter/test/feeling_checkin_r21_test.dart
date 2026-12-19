@@ -485,8 +485,9 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
       await tester.pump();
       expect(find.text('How are you feeling?'), findsNothing);
-      // Sheet summary row keeps the bare Item 7.1 label (Q1/Q2).
-      expect(find.text('Morning Score: 5 · Really good'), findsOneWidget);
+      // The full-screen page (Dec 19, 2026) covers the face line; its
+      // summary row keeps the bare Item 7.1 label (Q1/Q2).
+      expect(find.text('Morning Score: 5 · Really good'), findsNothing);
       expect(find.text('5 · Really good'), findsOneWidget);
     });
 

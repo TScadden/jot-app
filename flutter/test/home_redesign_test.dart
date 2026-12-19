@@ -643,9 +643,9 @@ void main() {
       expect(find.byType(CheckInSummaryCard), findsOneWidget);
       expect(find.byType(FeelingCheckInCard), findsNothing);
       expect(find.byType(HomeCheckInStrip), findsNothing);
-      // Face line (behind the sheet, prefixed per Q2) + the
-      // sheet's bare Item 7.1 summary label.
-      expect(find.text('Morning Score: 3 · Average'), findsOneWidget);
+      // The full-screen page (Dec 19, 2026) covers the face line,
+      // so only the page's bare Item 7.1 summary label shows.
+      expect(find.text('Morning Score: 3 · Average'), findsNothing);
       expect(find.text('3 · Average'), findsOneWidget);
       // The commit re-ran Home's health load, which starts a
       // fresh history-capture flight — drain it before teardown.
@@ -668,13 +668,13 @@ void main() {
           find.byKey(const ValueKey('todaySheetCheckInDisplayOnly')),
           findsOneWidget);
       expect(find.byType(FeelingCheckInCard), findsNothing);
-      // The top strip (the real input, behind the sheet) carries
-      // the prompt once; the sheet's display-only row is Juno SS5
-      // verbatim: label + 'one tap up top' supporting text.
-      expect(find.text('how are you feeling?'), findsOneWidget);
+      // The top strip (the real input) is covered by the full-screen
+      // page (Dec 19, 2026); the page's display-only row is the
+      // label + 'one tap on Home' supporting text.
+      expect(find.text('how are you feeling?'), findsNothing);
       expect(find.text('Morning Score'), findsOneWidget);
       expect(
-          find.text("one tap up top, whenever you're ready"),
+          find.text("one tap on Home, whenever you're ready"),
           findsOneWidget);
 
       await tester.tap(
@@ -881,16 +881,15 @@ void main() {
           .getRect(find.byKey(const ValueKey('todaySummaryProgressMarker')));
       expect(marker.right, closeTo(track.right, 1.0));
 
-      // Sheet: header subtitle AND the Today's Plan line agree —
-      // three copies of the complete line in total (card subtitle,
-      // sheet header, sheet plan body), none reading remaining.
+      // Full-screen page (Dec 19, 2026): it covers the card, and its
+      // header carries the complete line once, none reading remaining.
       await tester.tap(find.text('Today Summary'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
       await tester.pump();
       expect(find.text("Today's Plan"), findsOneWidget);
       expect(find.text('Everything planned for today is complete'),
-          findsNWidgets(3));
+          findsOneWidget);
       expect(find.text('1 item remaining'), findsNothing);
     });
 

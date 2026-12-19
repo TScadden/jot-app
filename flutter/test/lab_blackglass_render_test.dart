@@ -512,31 +512,6 @@ void main() {
       lessThan(800),
     );
 
-    // FRAME 2 — plan frame (the open sheet).
-    await capture('plan', '_plan');
-
-    // Dismiss the sheet before the settings frames: the gear sits
-    // behind the modal scrim, so a tap there would only close
-    // the sheet instead of pushing Settings.
-    await tester.tapAt(const Offset(180, 20));
-    await tester.pump();
-    await _bridge(tester);
-    await tester.pump(const Duration(seconds: 1));
-    expect(find.text('SS-31 Peptide'), findsNothing);
-
-    // ── Settings frames (root boundary — the pushed Settings
-    // route is a Navigator-overlay route and lives OUTSIDE the
-    // inner boundary). Settings-fullscreen round: the gear pushes
-    // the full-screen SettingsScreen (the tray frames this block
-    // used to capture are gone with the tray). The page-level
-    // MediaQuery disables animations for Home's own widgets, so
-    // the gear's SlidePageRoute is built with reducedMotion and
-    // the pushed screen is settled when captured.
-    // Explicit-filename root capture for the settings frames:
-    // their deliverable names are fixed by the package
-    // (tabs_settings_fullscreen_v1.png /
-    // tabs_settings_fullscreen_subpage_v1.png), not derived from
-    // the Home prefix. The JSON sidecar carries the same stem.
     Future<void> captureRootAs(String frame, String fileStem) async {
       final boundary =
           rootBoundaryKey.currentContext!.findRenderObject()!
@@ -562,6 +537,33 @@ void main() {
         );
       });
     }
+
+    // FRAME 2 — plan frame (the open full-screen Daily Summary,
+    // Dec 19, 2026). The page is a root-navigator route that covers
+    // Home (and the inner boundary), so it captures from the root.
+    await captureRootAs('plan', '${prefix}_plan');
+
+    // Close the page before the settings frames: it covers the
+    // gear, so go back to Home first.
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pump();
+    await _bridge(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('SS-31 Peptide'), findsNothing);
+
+    // ── Settings frames (root boundary — the pushed Settings
+    // route is a Navigator-overlay route and lives OUTSIDE the
+    // inner boundary). Settings-fullscreen round: the gear pushes
+    // the full-screen SettingsScreen (the tray frames this block
+    // used to capture are gone with the tray). The page-level
+    // MediaQuery disables animations for Home's own widgets, so
+    // the gear's SlidePageRoute is built with reducedMotion and
+    // the pushed screen is settled when captured.
+    // Explicit-filename root capture for the settings frames:
+    // their deliverable names are fixed by the package
+    // (tabs_settings_fullscreen_v1.png /
+    // tabs_settings_fullscreen_subpage_v1.png), not derived from
+    // the Home prefix. The JSON sidecar carries the same stem.
 
     final gearFinder = find.byKey(const ValueKey('home_settings_gear'));
     final settingsFinder = find.byType(SettingsScreen);

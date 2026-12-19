@@ -229,9 +229,9 @@ Future<void> openSheet(WidgetTester tester) async {
 }
 
 Future<void> closeSheet(WidgetTester tester) async {
-  // Tap the barrier above the sheet (the sheet caps at ~80% of the
-  // screen height, so the top strip is the modal barrier).
-  await tester.tapAt(const Offset(20, 20));
+  // Full-screen Daily Summary (Dec 19, 2026): the page closes
+  // through its Back button (it replaced the 80% sheet + scrim).
+  await tester.tap(find.byTooltip('Back'));
   await tester.pumpAndSettle();
 }
 
@@ -269,7 +269,7 @@ void main() {
     await openSheet(tester);
     expect(find.text('Desvenlafaxine Succinate ER'), findsOneWidget);
     expect(find.text('Ivabradine'), findsOneWidget);
-    expect(find.textContaining('2 items remaining'), findsWidgets);
+    expect(find.textContaining('2 things left'), findsWidgets);
     await closeSheet(tester);
 
     // The founder's action, on another screen: archive
@@ -286,7 +286,7 @@ void main() {
         reason: 'an archived medication must leave Today\'s Plan '
             'when the sheet is reopened');
     expect(find.text('Ivabradine'), findsOneWidget);
-    expect(find.textContaining('1 item remaining'), findsWidgets);
+    expect(find.textContaining('1 thing left'), findsWidgets);
     expect(server.pullCount, greaterThan(pullsAfterWrite),
         reason: 'the reopen reload must refetch after a profile '
             'push moved the epoch');
@@ -313,7 +313,7 @@ void main() {
         reason: 'a restored medication must reappear in Today\'s '
             'Plan when the sheet is reopened');
     expect(find.text('Ivabradine'), findsOneWidget);
-    expect(find.textContaining('2 items remaining'), findsWidgets);
+    expect(find.textContaining('2 things left'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 
