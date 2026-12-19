@@ -325,15 +325,15 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
             width: 44,
             height: 44,
             decoration: BoxDecoration(
-              color: NotelColors.primary.withValues(alpha: 0.14),
+              color: NotelColors.error.withValues(alpha: 0.14),
               shape: BoxShape.circle,
               border: Border.all(
-                color: NotelColors.primary.withValues(alpha: 0.28),
+                color: NotelColors.error.withValues(alpha: 0.28),
               ),
             ),
             alignment: Alignment.center,
             child: Icon(Icons.whatshot,
-                color: NotelColors.primary, size: 24),
+                color: NotelColors.error, size: 24),
           ),
           const SizedBox(width: 14),
           Expanded(
@@ -458,7 +458,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
           children: [
             Container(
               decoration: BoxDecoration(
-                color: NotelColors.primary.withValues(alpha: 0.14),
+                color: NotelColors.error.withValues(alpha: 0.14),
                 borderRadius: BorderRadius.circular(8),
               ),
               padding: const EdgeInsets.symmetric(
@@ -466,7 +466,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
               child: Text(
                 '#${index + 1}',
                 style: TextStyle(
-                  color: NotelColors.primary,
+                  color: NotelColors.error,
                   fontSize: 11,
                   fontWeight: FontWeight.w900,
                 ),
@@ -507,7 +507,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
                 Text(
                   '${spike.peakBpm} bpm',
                   style: TextStyle(
-                    color: NotelColors.textPrimary,
+                    color: NotelColors.error,
                     fontWeight: FontWeight.w900,
                     fontSize: 15,
                   ),
@@ -632,7 +632,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
                   children: [
                     Container(
                       decoration: BoxDecoration(
-                        color: NotelColors.primary.withValues(alpha: 0.14),
+                        color: NotelColors.error.withValues(alpha: 0.14),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       padding: const EdgeInsets.symmetric(
@@ -640,7 +640,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
                       child: Text(
                         '#${index + 1}',
                         style: TextStyle(
-                          color: NotelColors.primary,
+                          color: NotelColors.error,
                           fontSize: 11,
                           fontWeight: FontWeight.w900,
                         ),
@@ -681,7 +681,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
                         Text(
                           '${spike.peakBpm} bpm',
                           style: TextStyle(
-                            color: NotelColors.textPrimary,
+                            color: NotelColors.error,
                             fontWeight: FontWeight.w900,
                             fontSize: 15,
                           ),
@@ -722,7 +722,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
                         size: Size.infinite,
                         painter: SpikeContextSparkPainter(
                           readings: contextReadings,
-                          line: NotelColors.primary,
+                          line: NotelColors.error,
                           guide: NotelColors.divider,
                         ),
                       ),
@@ -744,7 +744,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
                           '${r.bpm} bpm',
                           style: TextStyle(
                             color: r.bpm >= 100
-                                ? NotelColors.primary
+                                ? NotelColors.error
                                 : NotelColors.textPrimary,
                             fontSize: 12,
                             fontWeight: r.bpm >= 100

@@ -2567,17 +2567,23 @@ class _HeartScreenState extends State<HeartScreen> {
   /// one icon treatment shared by the summary, spikes and source
   /// rows (replaces the solid heart, the red flame disc and the
   /// navy source circle).
-  Widget _iconDisc(IconData icon, {double size = 40, Widget? child}) {
+  Widget _iconDisc(
+    IconData icon, {
+    double size = 40,
+    Color? color,
+    Widget? child,
+  }) {
+    final tint = color ?? NotelColors.primary;
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: NotelColors.primary.withValues(alpha: 0.14),
+        color: tint.withValues(alpha: 0.14),
         shape: BoxShape.circle,
-        border: Border.all(color: NotelColors.primary.withValues(alpha: 0.28)),
+        border: Border.all(color: tint.withValues(alpha: 0.28)),
       ),
       alignment: Alignment.center,
-      child: child ?? Icon(icon, color: NotelColors.primary, size: size * 0.5),
+      child: child ?? Icon(icon, color: tint, size: size * 0.5),
     );
   }
 
@@ -2619,11 +2625,17 @@ class _HeartScreenState extends State<HeartScreen> {
 
   // ── 2. Today's pattern card ─────────────────────────────────────────
   Widget _patternCard(HeartDayData data) {
+    // Heart polish (Dec 2026): the chart spans the card edge to
+    // edge; the title, notes and legend keep the 16dp inset.
+    const inset = EdgeInsets.symmetric(horizontal: 16);
     return _GlassyCard(
+      padding: const EdgeInsets.symmetric(vertical: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          Padding(
+            padding: inset,
+            child: Row(
             children: [
               // GAP-13: title shrinks to fit beside the 48dp
               // info target at large text scales (scaleDown is
@@ -2662,9 +2674,13 @@ class _HeartScreenState extends State<HeartScreen> {
               ),
             ],
           ),
-          Text(
-            'Heart rate from 12 AM to 11:59 PM',
-            style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+          ),
+          Padding(
+            padding: inset,
+            child: Text(
+              'Heart rate from 12 AM to 11:59 PM',
+              style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+            ),
           ),
           const SizedBox(height: 16),
           SizedBox(
@@ -2703,14 +2719,20 @@ class _HeartScreenState extends State<HeartScreen> {
           if (data.storedSummaryOnly &&
               (_chartBucketsByDate[_dateStr]?.isEmpty ?? true)) ...[
             const SizedBox(height: 8),
-            Text(
-              heartChartSummaryOnlyMessage,
-              style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+            Padding(
+              padding: inset,
+              child: Text(
+                heartChartSummaryOnlyMessage,
+                style:
+                    TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+              ),
             ),
           ],
           const SizedBox(height: 16),
           // Legend (native FlowRow, SpaceBetween).
-          Wrap(
+          Padding(
+            padding: inset,
+            child: Wrap(
             alignment: WrapAlignment.spaceBetween,
             spacing: 8,
             runSpacing: 8,
@@ -2767,15 +2789,11 @@ class _HeartScreenState extends State<HeartScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Container(
-                    width: 10,
-                    height: 10,
+                    width: 8,
+                    height: 8,
                     decoration: BoxDecoration(
-                      color: NotelColors.textPrimary,
+                      color: NotelColors.error,
                       shape: BoxShape.circle,
-                      border: Border.all(
-                        color: NotelColors.primary,
-                        width: 2.5,
-                      ),
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -2793,6 +2811,7 @@ class _HeartScreenState extends State<HeartScreen> {
                 ],
               ),
             ],
+          ),
           ),
         ],
       ),
@@ -2841,7 +2860,8 @@ class _HeartScreenState extends State<HeartScreen> {
         children: [
           Row(
             children: [
-              _iconDisc(Icons.whatshot, size: 40),
+              // Spikes stay red (Tyson, Dec 19): flame, peak, chip.
+              _iconDisc(Icons.whatshot, size: 40, color: NotelColors.error),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -2925,11 +2945,11 @@ class _HeartScreenState extends State<HeartScreen> {
                 Container(
                   decoration: BoxDecoration(
                     color: high
-                        ? NotelColors.primary.withValues(alpha: 0.14)
+                        ? NotelColors.error.withValues(alpha: 0.14)
                         : Colors.transparent,
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: NotelColors.primary.withValues(alpha: 0.45),
+                      color: NotelColors.error.withValues(alpha: 0.45),
                     ),
                   ),
                   padding: const EdgeInsets.symmetric(
@@ -2939,7 +2959,7 @@ class _HeartScreenState extends State<HeartScreen> {
                   child: Text(
                     loadLevel,
                     style: TextStyle(
-                      color: NotelColors.primary,
+                      color: NotelColors.error,
                       fontSize: 11,
                       fontWeight: FontWeight.bold,
                     ),
@@ -2965,6 +2985,7 @@ class _HeartScreenState extends State<HeartScreen> {
                     'Peak',
                     card.maxBpm > 0 ? '${card.maxBpm}' : '--',
                     'bpm',
+                    color: NotelColors.error,
                   ),
                   _spikeMetric(
                     'Largest jump',
@@ -2988,6 +3009,7 @@ class _HeartScreenState extends State<HeartScreen> {
                   'Peak',
                   card.maxBpm > 0 ? '${card.maxBpm}' : '--',
                   'bpm',
+                  color: NotelColors.error,
                 ),
                 _spikeMetric(
                   'Largest jump',
@@ -3277,8 +3299,11 @@ class _HeartPatternPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    const leftPad = 36.0;
-    const rightPad = 16.0;
+    // Heart polish (Dec 2026): the plot runs flush to the card's
+    // edges; y labels sit inside it, just above their gridlines.
+    const leftPad = 0.0;
+    const rightPad = 0.0;
+    const labelInset = 12.0;
     const topPad = 24.0;
     const bottomPad = 28.0;
     final graphW = size.width - leftPad - rightPad;
@@ -3347,11 +3372,9 @@ class _HeartPatternPainter extends CustomPainter {
           ..color = NotelColors.divider
           ..strokeWidth = 1,
       );
+      if (tick == 20) continue; // the floor needs no label
       final labelSize = measureLabel('$tick');
-      drawLabel(
-        '$tick',
-        Offset(leftPad - labelSize.width - 8, y - labelSize.height / 2),
-      );
+      drawLabel('$tick', Offset(labelInset, y - labelSize.height - 1));
     }
 
     // 2. Resting band 45–70.
@@ -3379,8 +3402,8 @@ class _HeartPatternPainter extends CustomPainter {
       }
       final labelSize = measureLabel(label, weight: FontWeight.w500);
       final clampedX = (x - labelSize.width / 2).clamp(
-        leftPad,
-        size.width - rightPad - labelSize.width,
+        labelInset,
+        size.width - labelInset - labelSize.width,
       );
       drawLabel(
         label,
@@ -3424,12 +3447,12 @@ class _HeartPatternPainter extends CustomPainter {
       canvas.drawCircle(
         Offset(px, py),
         6,
-        Paint()..color = NotelColors.primary,
+        Paint()..color = NotelColors.error,
       );
       canvas.drawCircle(
         Offset(px, py),
-        3.5,
-        Paint()..color = NotelColors.textPrimary,
+        2.5,
+        Paint()..color = Colors.white,
       );
       final label = '${peak.bpm}';
       final labelSize = measureLabel(
@@ -3438,15 +3461,15 @@ class _HeartPatternPainter extends CustomPainter {
         weight: FontWeight.bold,
       );
       final clampedX = (px - labelSize.width / 2).clamp(
-        leftPad,
-        size.width - rightPad - labelSize.width,
+        labelInset,
+        size.width - labelInset - labelSize.width,
       );
       drawLabel(
         label,
         Offset(clampedX, py - labelSize.height - 6),
         fontSize: 12,
         weight: FontWeight.bold,
-        color: NotelColors.textPrimary,
+        color: NotelColors.error,
       );
     }
   }
