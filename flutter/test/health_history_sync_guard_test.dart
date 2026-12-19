@@ -261,7 +261,7 @@ void main() {
   group('stalled flight (watch freeze fix, Dec 19, 2026)', () {
     test(
         'a flight that never settles is abandoned past the stall limit '
-        'and the next call starts a fresh capture', () async {
+        'when the next call arrives, and that call starts a fresh capture', () async {
       final saved = HealthHistorySync.captureStallLimit;
       HealthHistorySync.captureStallLimit = const Duration(milliseconds: 100);
       addTearDown(() => HealthHistorySync.captureStallLimit = saved);
@@ -276,7 +276,7 @@ void main() {
       final stalled = sync.capture();
       await _flush();
       expect(hc.restingHrCalls, 1);
-      expect(await stalled, isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
 
       // The flight state is shared across instances: before the fix a
       // second sync would join the stalled flight and never read.
@@ -286,6 +286,7 @@ void main() {
         store: store,
         readTimeoutOverride: const Duration(hours: 1),
       ).capture();
+      expect(await stalled, isFalse); // settled by the join check
       await _flush();
       expect(hc2.restingHrCalls, 1); // a new run, not the stalled one
       hc2.gates.single.complete(const []);
