@@ -137,6 +137,12 @@ jobs:
   build-prod-aab:
     name: Build, verify and upload production AAB
     runs-on: ubuntu-latest
+    env:
+      # Shorebird is used only when its CI token is configured. Without
+      # it the AAB is built with plain `flutter build appbundle` (same
+      # flavor, flags and output path), so a release is never blocked on
+      # Shorebird. Founder decision, Dec 19, 2026.
+      HAS_SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN != '' }}
     steps:
       - name: Check out code
         uses: actions/checkout@v4
@@ -157,8 +163,11 @@ jobs:
             echo "::error::version_code $VERSION_CODE is below the minimum $MIN_VERSION_CODE (highest code on Play is 10091)."
             exit 1
           fi
-          if ! printf '%s' "$VERSION_NAME" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?([.-][0-9A-Za-z]+)?$'; then
-            echo "::error::version_name '$VERSION_NAME' does not look like a version name (expected e.g. 2.4 or 2.4.1)."
+          # Before public launch the founder names builds by their version
+          # code (version_name == version_code, e.g. 100278); after launch,
+          # dotted names like 2.4 / 2.4.1. Both are accepted.
+          if [ "$VERSION_NAME" != "$VERSION_CODE" ] && ! printf '%s' "$VERSION_NAME" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?([.-][0-9A-Za-z]+)?$'; then
+            echo "::error::version_name '$VERSION_NAME' must equal version_code or look like a version name (e.g. 2.4 or 2.4.1)."
             exit 1
           fi
           echo "Building production AAB: versionCode=$VERSION_CODE versionName=$VERSION_NAME"
@@ -348,11 +357,13 @@ jobs:
         run: bash tool/check_widget_apk.sh build/app/outputs/flutter-apk/app-arm64-v8a-lab-release.apk
 
       - name: Set up Shorebird
+        if: env.HAS_SHOREBIRD_TOKEN == 'true'
         uses: shorebirdtech/setup-shorebird@v1
         with:
           cache: true
 
       - name: Build production AAB (Shorebird release)
+        if: env.HAS_SHOREBIRD_TOKEN == 'true'
         working-directory: flutter
         env:
           # CI service-account API key (GitHub secret; see header).
@@ -370,6 +381,16 @@ jobs:
             --build-number="$VERSION_CODE" \
             --build-name="$VERSION_NAME" \
             -- --dart-define=TABS_PRODUCTION_BILLING=true
+
+      - name: Build production AAB (plain Flutter, no Shorebird token)
+        if: env.HAS_SHOREBIRD_TOKEN != 'true'
+        working-directory: flutter
+        run: |
+          echo "SHOREBIRD_TOKEN not set: building without Shorebird (this release cannot receive Shorebird patches)." | tee -a "$GITHUB_STEP_SUMMARY"
+          flutter build appbundle --release --flavor prod \
+            --build-number="$VERSION_CODE" \
+            --build-name="$VERSION_NAME" \
+            --dart-define=TABS_PRODUCTION_BILLING=true
 
       - name: Build prod sibling APK (for the widget gate)
         working-directory: flutter
