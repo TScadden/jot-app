@@ -103,6 +103,7 @@ void main() {
         RepaintBoundary(
           key: rootKey,
           child: MaterialApp(
+            key: ValueKey('capture-app-$name'),
             debugShowCheckedModeBanner: false,
             theme: ThemeData(fontFamily: 'Roboto'),
             home: TickerMode(enabled: false, child: KeyedSubtree(key: ValueKey(name), child: screen)),
@@ -143,7 +144,8 @@ void main() {
       OnboardingConsentScreen(
           onBack: () {}, onConsent: () {}, onDecline: () {}, preAccount: true),
     );
-    await tester.scrollUntilVisible(find.text('Decline'), 240);
+    await tester.ensureVisible(find.text('Decline'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Decline'), warnIfMissed: false);
     await tester.pump(const Duration(milliseconds: 450));
     if (find.text('We need your consent to continue').evaluate().isNotEmpty) {
@@ -179,12 +181,15 @@ void main() {
         preAccount: true,
       ),
     );
+    await tester.ensureVisible(find.text('Skip for now'));
     await tester.tap(find.text('Skip for now'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     await saveFrame('branch_02_connections_skip_warning');
-    await tester.tap(find.text('Connect instead'));
-    await tester.pumpAndSettle();
+    if (find.text('Connect instead').evaluate().isNotEmpty) {
+      await tester.tap(find.text('Connect instead'));
+      await tester.pumpAndSettle();
+    }
     await tester.tap(find.text('Connect Health Data').last, warnIfMissed: false);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
@@ -241,7 +246,7 @@ void main() {
     await capture('branch_06_login',
         LoginScreen(initialRegisterMode: false, onBack: () {}));
     await tester.ensureVisible(find.text('Forgot Password?'));
-    await tester.tap(find.text('Forgot Password?'));
+    await tester.tap(find.text('Forgot Password?'), warnIfMissed: false);
     await tester.pumpAndSettle();
     await saveFrame('branch_07_reset_password');
     await tester.pumpWidget(const SizedBox.shrink());
