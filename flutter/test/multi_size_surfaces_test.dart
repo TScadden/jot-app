@@ -148,6 +148,30 @@ Finder _gridCells() => find.descendant(
       matching: find.byType(LayoutBuilder),
     );
 
+/// The bento's first two featured cards (tall + top-right) share
+/// a top edge: two across.
+void _expectFeaturedTwoAcross(WidgetTester tester) {
+  final drags = find.byType(LongPressDraggable<ToolTile>);
+  final a = tester.getTopLeft(drags.at(0));
+  final b = tester.getTopLeft(drags.at(1));
+  expect(b.dy, closeTo(a.dy, 1.0));
+  expect(b.dx, greaterThan(a.dx));
+}
+
+Future<void> _scrollToMoreTools(WidgetTester tester) async {
+  await tester.scrollUntilVisible(
+    find.byKey(const ValueKey('tools_more_grid')),
+    200,
+    scrollable: find
+        .descendant(
+          of: find.byKey(const ValueKey('tools_scroll')),
+          matching: find.byType(Scrollable),
+        )
+        .first,
+  );
+  await tester.pump();
+}
+
 ToolOrderStore _fakeToolStore() {
   final map = <String, String>{};
   final store = ToolOrderStore();
@@ -389,30 +413,30 @@ void main() {
 
   group('tablet adaptation assertions at wide sizes (P2-3)', () {
     for (final entry in wideSizes.entries) {
-      testWidgets('shell caps at 680, Tools 4-up — ${entry.key}',
+      // Tools bento (Dec 18, 2026): at the 680 cap the More tools
+      // grid goes 6-up; the featured cards stay two across.
+      testWidgets('shell caps at 680, Tools More grid 6-up — ${entry.key}',
           (tester) async {
         await _loadRealFonts(tester);
         await _pumpShellAt(
           tester,
           entry.value,
-          ToolsScreen(orderStore: _fakeToolStore()),
+          ToolsScreen(
+              orderStore: _fakeToolStore(), liveLoader: () async => const {}),
         );
         expect(tester.takeException(), isNull);
         expect(_shellRenderWidth(tester), 680);
-        // Direct count: the delegate itself.
-        expect(_gridCounts(tester), [4]);
-        // Filled-row geometry: the first four CELLS share a row,
-        // the fifth wraps below them (13 tiles on the screen, so
-        // a filled 4-up row is genuinely observed).
+        _expectFeaturedTwoAcross(tester);
+        await _scrollToMoreTools(tester);
+        expect(_gridCounts(tester), [6]);
         final cells = _gridCells();
-        expect(cells, findsWidgets);
         final tops = [
-          for (var i = 0; i < 5; i++) tester.getTopLeft(cells.at(i)).dy,
+          for (var i = 0; i < 7; i++) tester.getTopLeft(cells.at(i)).dy,
         ];
-        for (final top in tops.sublist(1, 4)) {
+        for (final top in tops.sublist(1, 6)) {
           expect(top, closeTo(tops.first, 1.0));
         }
-        expect(tops[4], greaterThan(tops.first));
+        expect(tops[6], greaterThan(tops.first));
         expect(tester.takeException(), isNull);
       });
 
@@ -554,24 +578,30 @@ void main() {
 
   group('phone gate assertions (P2-6)', () {
     for (final entry in phoneSizes.entries) {
-      testWidgets('shell never binds, Tools stays 2-up — ${entry.key}',
+      // Tools bento (Dec 18, 2026): featured cards two across, the
+      // More tools grid 4-up on every phone width.
+      testWidgets('shell never binds, Tools More grid 4-up — ${entry.key}',
           (tester) async {
         await _loadRealFonts(tester);
         await _pumpShellAt(
           tester,
           entry.value,
-          ToolsScreen(orderStore: _fakeToolStore()),
+          ToolsScreen(
+              orderStore: _fakeToolStore(), liveLoader: () async => const {}),
         );
         expect(tester.takeException(), isNull);
         expect(_shellRenderWidth(tester), entry.value.width);
-        expect(_gridCounts(tester), [2]);
-        // Cell geometry: two across, the third wraps.
+        _expectFeaturedTwoAcross(tester);
+        await _scrollToMoreTools(tester);
+        expect(_gridCounts(tester), [4]);
         final cells = _gridCells();
         final tops = [
-          for (var i = 0; i < 3; i++) tester.getTopLeft(cells.at(i)).dy,
+          for (var i = 0; i < 5; i++) tester.getTopLeft(cells.at(i)).dy,
         ];
-        expect(tops[1], closeTo(tops[0], 1.0));
-        expect(tops[2], greaterThan(tops[0]));
+        for (final top in tops.sublist(1, 4)) {
+          expect(top, closeTo(tops.first, 1.0));
+        }
+        expect(tops[4], greaterThan(tops.first));
         expect(tester.takeException(), isNull);
       });
 

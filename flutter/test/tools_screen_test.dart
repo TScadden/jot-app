@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/features/tools/habits_screen.dart';
 import 'package:tabs_lab/src/features/tools/tool_placeholder_screen.dart';
+import 'package:tabs_lab/src/features/tools/tools_live.dart';
 import 'package:tabs_lab/src/features/tools/tools_screen.dart';
 
 ToolOrderStore _memoryStore([Map<String, String>? backing]) {
@@ -14,12 +15,28 @@ ToolOrderStore _memoryStore([Map<String, String>? backing]) {
   return store;
 }
 
-Future<void> _pumpTools(WidgetTester tester, ToolOrderStore store) async {
+Future<void> _pumpTools(WidgetTester tester, ToolOrderStore store,
+    {Map<String, ToolLive> live = const {}}) async {
   await tester.pumpWidget(
-    MaterialApp(home: ToolsScreen(orderStore: store)),
+    MaterialApp(
+      home: ToolsScreen(orderStore: store, liveLoader: () async => live),
+    ),
   );
   await tester.pumpAndSettle();
 }
+
+Finder get _toolsScroll => find.descendant(
+      of: find.byKey(const ValueKey('tools_scroll')),
+      matching: find.byType(Scrollable),
+    ).first;
+
+/// The tool id held by the first drag source (featured slot 0).
+String? _firstToolId(WidgetTester tester) => tester
+    .widgetList<LongPressDraggable<ToolTile>>(
+        find.byType(LongPressDraggable<ToolTile>))
+    .first
+    .data
+    ?.id;
 
 void main() {
   group('default tile list (native DEFAULT_INFO_TILES)', () {
@@ -28,10 +45,16 @@ void main() {
     // Home drawer (founder, Nov 23, 2026) — no 'sleep',
     // no 'medications'. Runs tool (Nov 29, 2026) appended 'runs'
     // — 14 tiles; 15 since the Water tool (Dec 5, 2026).
-    test('has all 15 tiles in native order', () {
+    // Bento redesign (Dec 18, 2026): the tools with a live glance
+    // lead so they fill the featured cards; the rest keep the
+    // native order.
+    test('has all 15 tiles in bento order', () {
       final ids = defaultToolTiles.map((t) => t.id).toList();
       expect(ids, [
         'habits',
+        'water',
+        'blood_pressure',
+        'runs',
         'reminders',
         'lists',
         'notes',
@@ -41,12 +64,8 @@ void main() {
         'health_coach',
         'key_metrics',
         'trends',
-        'blood_pressure',
         'food',
         'research',
-        'runs',
-        // Water / Liquid Intake (Dec 5, 2026): all users, appended.
-        'water',
       ]);
     });
 
@@ -132,11 +151,33 @@ void main() {
     });
   });
 
+  group('swapTiles', () {
+    test('two tools trade places, the rest stay put', () {
+      final next = swapTiles(defaultToolTiles, 'water', 'notes');
+      final ids = next.map((t) => t.id).toList();
+      expect(ids[1], 'notes');
+      expect(ids[6], 'water');
+      expect(ids.length, 15);
+      expect(ids.where((id) => id != 'water' && id != 'notes').toList(),
+          defaultToolTiles
+              .map((t) => t.id)
+              .where((id) => id != 'water' && id != 'notes')
+              .toList());
+    });
+
+    test('same or unknown ids are a no-op returning the same instance', () {
+      expect(identical(swapTiles(defaultToolTiles, 'water', 'water'),
+          defaultToolTiles), isTrue);
+      expect(identical(swapTiles(defaultToolTiles, 'nope', 'water'),
+          defaultToolTiles), isTrue);
+    });
+  });
+
   group('moveTile', () {
     test('moves a tile forward', () {
-      final next = moveTile(defaultToolTiles, 'habits', 'notes');
+      final next = moveTile(defaultToolTiles, 'habits', 'runs');
       expect(next.map((t) => t.id).take(4).toList(),
-          ['reminders', 'lists', 'notes', 'habits']);
+          ['water', 'blood_pressure', 'runs', 'habits']);
     });
 
     test('moves a tile backward', () {
@@ -185,26 +226,123 @@ void main() {
   });
 
   group('ToolsScreen widget', () {
-    testWidgets('renders header, banner, and all tiles', (tester) async {
+    testWidgets('renders header, search, and all tiles', (tester) async {
       await _pumpTools(tester, _memoryStore());
       expect(find.text('Tools'), findsOneWidget);
-      expect(
-          find.text('Explore your health resources. Long-press to reorder.'),
-          findsOneWidget);
-      // The grid is lazy: scroll each tile into view before asserting.
-      final scrollable = find.descendant(
-        of: find.byType(GridView),
-        matching: find.byType(Scrollable),
-      );
+      expect(find.text('Search tools'), findsOneWidget);
       for (final tile in defaultToolTiles) {
         await tester.scrollUntilVisible(
           find.text(tile.title),
           300,
-          scrollable: scrollable,
+          scrollable: _toolsScroll,
         );
         expect(find.text(tile.title), findsWidgets);
-        expect(find.text(tile.description), findsWidgets);
       }
+    });
+
+    testWidgets('featured cards without live data show the description',
+        (tester) async {
+      await _pumpTools(tester, _memoryStore());
+      for (final tile in defaultToolTiles.take(kFeaturedToolSlots)) {
+        await tester.scrollUntilVisible(find.text(tile.description), 300,
+            scrollable: _toolsScroll);
+        expect(find.text(tile.description), findsOneWidget);
+      }
+    });
+
+    testWidgets('featured cards show their live glance', (tester) async {
+      await _pumpTools(tester, _memoryStore(), live: {
+        'habits': const ToolLive(
+          value: '3',
+          unit: '/5',
+          caption: 'done today',
+          items: [ToolLiveItem('Walk 20 min', true)],
+        ),
+        'water': const ToolLive(value: '40', unit: ' / 64 fl oz'),
+        'blood_pressure': const ToolLive(value: '118/76', caption: '7:40 AM'),
+      });
+      expect(find.text('done today'), findsOneWidget);
+      expect(find.text('Walk 20 min'), findsOneWidget);
+      expect(find.textContaining('118/76', findRichText: true), findsOneWidget);
+      expect(find.text('7:40 AM'), findsOneWidget);
+      // A live glance replaces the tool's description.
+      expect(find.text('Daily routine tracking'), findsNothing);
+    });
+
+    testWidgets('More tools boxes carry the tool name inside the box',
+        (tester) async {
+      await _pumpTools(tester, _memoryStore());
+      await tester.scrollUntilVisible(find.text('MORE TOOLS'), 300,
+          scrollable: _toolsScroll);
+      final grid = find.byKey(const ValueKey('tools_more_grid'));
+      for (final tile in defaultToolTiles.skip(kFeaturedToolSlots)) {
+        await tester.scrollUntilVisible(
+            find.descendant(of: grid, matching: find.text(tile.title)), 200,
+            scrollable: _toolsScroll);
+        final box = find.ancestor(
+          of: find.descendant(of: grid, matching: find.text(tile.title)),
+          matching: find.byType(LongPressDraggable<ToolTile>),
+        );
+        expect(box, findsOneWidget);
+        final boxRect = tester.getRect(box);
+        final textRect = tester.getRect(
+            find.descendant(of: grid, matching: find.text(tile.title)));
+        expect(boxRect.contains(textRect.topLeft), isTrue);
+        expect(boxRect.contains(textRect.bottomRight), isTrue);
+      }
+    });
+
+    testWidgets('tapping Wrapped says it is coming soon and opens nothing',
+        (tester) async {
+      await _pumpTools(tester, _memoryStore());
+      await tester.tap(find.byKey(const ValueKey('tools_wrapped_entry')));
+      await tester.pump();
+      expect(find.text('Wrapped, your year in review, is coming soon.'),
+          findsOneWidget);
+      expect(find.byType(ToolsScreen), findsOneWidget);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('search filters the tools', (tester) async {
+      await _pumpTools(tester, _memoryStore());
+      await tester.enterText(find.byKey(const ValueKey('tools_search')), 'pres');
+      await tester.pumpAndSettle();
+      expect(find.text('Blood Pressure'), findsOneWidget);
+      expect(find.text('Habits'), findsNothing);
+      expect(find.byKey(const ValueKey('tools_wrapped_entry')), findsNothing);
+      await tester.enterText(find.byKey(const ValueKey('tools_search')), 'zzz');
+      await tester.pumpAndSettle();
+      expect(find.text('No tools match "zzz".'), findsOneWidget);
+    });
+
+    testWidgets('dragging a featured tool onto a More tool swaps them',
+        (tester) async {
+      // A tall phone so the featured cards and More tools share the
+      // screen without scrolling.
+      tester.view.physicalSize = const Size(1170, 4200);
+      tester.view.devicePixelRatio = 3.0;
+      addTearDown(tester.view.reset);
+      final backing = <String, String>{};
+      await _pumpTools(tester, _memoryStore(backing));
+      final from = tester.getCenter(find.text('Water').first);
+      final grid = find.byKey(const ValueKey('tools_more_grid'));
+      final to = tester.getCenter(
+          find.descendant(of: grid, matching: find.text('Lists')));
+      final g = await tester.startGesture(from);
+      await tester.pump(const Duration(milliseconds: 500));
+      for (var i = 1; i <= 10; i++) {
+        await g.moveTo(Offset.lerp(from, to, i / 10)!);
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await g.up();
+      await tester.pumpAndSettle();
+      // Lists now fills Water's featured card; Water is a More box.
+      expect(find.descendant(of: grid, matching: find.text('Water')),
+          findsOneWidget);
+      expect(find.descendant(of: grid, matching: find.text('Lists')),
+          findsNothing);
+      expect(backing.values.single, contains('"lists","blood_pressure"'));
     });
 
     // Added scope #7 (founder, Nov 20, 2026): the Tools grid
@@ -213,10 +351,7 @@ void main() {
     testWidgets('renders no Community entry anywhere in the grid',
         (tester) async {
       await _pumpTools(tester, _memoryStore());
-      final scrollable = find.descendant(
-        of: find.byType(GridView),
-        matching: find.byType(Scrollable),
-      );
+      final scrollable = _toolsScroll;
       for (final tile in defaultToolTiles) {
         await tester.scrollUntilVisible(
           find.text(tile.title),
@@ -235,10 +370,7 @@ void main() {
     testWidgets('renders no Sleep entry anywhere in the grid',
         (tester) async {
       await _pumpTools(tester, _memoryStore());
-      final scrollable = find.descendant(
-        of: find.byType(GridView),
-        matching: find.byType(Scrollable),
-      );
+      final scrollable = _toolsScroll;
       for (final tile in defaultToolTiles) {
         await tester.scrollUntilVisible(
           find.text(tile.title),
@@ -258,18 +390,7 @@ void main() {
       final store = _memoryStore();
       await store.saveOrder(['sleep', 'habits']);
       await _pumpTools(tester, store);
-      final grid = find.byType(GridView);
-      final firstCell = tester
-          .widgetList<DragTarget<ToolTile>>(
-              find.descendant(of: grid, matching: find.byType(DragTarget<ToolTile>)))
-          .first;
-      final draggable = find.descendant(
-          of: find.byWidget(firstCell),
-          matching: find.byType(LongPressDraggable<ToolTile>));
-      final data = tester
-          .widget<LongPressDraggable<ToolTile>>(draggable)
-          .data;
-      expect(data?.id, 'habits');
+      expect(_firstToolId(tester), 'habits');
       expect(find.text('Sleep'), findsNothing);
     });
 
@@ -280,10 +401,7 @@ void main() {
     testWidgets('renders no Medications entry anywhere in the grid',
         (tester) async {
       await _pumpTools(tester, _memoryStore());
-      final scrollable = find.descendant(
-        of: find.byType(GridView),
-        matching: find.byType(Scrollable),
-      );
+      final scrollable = _toolsScroll;
       for (final tile in defaultToolTiles) {
         await tester.scrollUntilVisible(
           find.text(tile.title),
@@ -304,18 +422,7 @@ void main() {
       final store = _memoryStore();
       await store.saveOrder(['medications', 'habits']);
       await _pumpTools(tester, store);
-      final grid = find.byType(GridView);
-      final firstCell = tester
-          .widgetList<DragTarget<ToolTile>>(
-              find.descendant(of: grid, matching: find.byType(DragTarget<ToolTile>)))
-          .first;
-      final draggable = find.descendant(
-          of: find.byWidget(firstCell),
-          matching: find.byType(LongPressDraggable<ToolTile>));
-      final data = tester
-          .widget<LongPressDraggable<ToolTile>>(draggable)
-          .data;
-      expect(data?.id, 'habits');
+      expect(_firstToolId(tester), 'habits');
       expect(find.text('Medications'), findsNothing);
     });
 
@@ -323,19 +430,7 @@ void main() {
       final store = _memoryStore();
       await store.saveOrder(['notes', 'habits']);
       await _pumpTools(tester, store);
-      final grid = find.byType(GridView);
-      final firstCell = tester
-          .widgetList<DragTarget<ToolTile>>(
-              find.descendant(of: grid, matching: find.byType(DragTarget<ToolTile>)))
-          .first;
-      // The first cell's draggable carries the first tile's data.
-      final draggable = find.descendant(
-          of: find.byWidget(firstCell),
-          matching: find.byType(LongPressDraggable<ToolTile>));
-      final data = tester
-          .widget<LongPressDraggable<ToolTile>>(draggable)
-          .data;
-      expect(data?.id, 'notes');
+      expect(_firstToolId(tester), 'notes');
     });
 
     testWidgets('tapping a card opens its real screen', (tester) async {
@@ -366,7 +461,8 @@ void main() {
       await tester.tap(find.byIcon(Icons.swap_vert));
       await tester.pumpAndSettle();
       expect(find.text('Done'), findsOneWidget);
-      expect(find.text("Drag tiles to reorder. Tap 'Done' to save."),
+      expect(
+          find.text('Drag a tool onto another to swap them. Tap Done to save.'),
           findsOneWidget);
       // Tapping a card in edit mode does not navigate.
       await tester.tap(find.text('Habits').first);
