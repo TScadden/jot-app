@@ -50,16 +50,14 @@ extension _HomeLayout on _HomeScreenState {
               Padding(
                 key: const ValueKey('home_header_center'),
                 padding: const EdgeInsets.symmetric(horizontal: 62),
-                child: Center(
-                  child: _feelingVisible
-                      ? FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: HomeCheckInStrip(
-                              onSelect: _onFeelingSelect),
-                        )
-                      : HomeBanditBar(
-                          onTap: () => unawaited(_openCoach()),
-                        ),
+                // Answering drops the chips out of the header,
+                // then the bar fades back in (HomeHeaderCenter).
+                child: HomeHeaderCenter(
+                  showCheckIn: _feelingVisible,
+                  onSelect: _onFeelingSelect,
+                  bandit: HomeBanditBar(
+                    onTap: () => unawaited(_openCoach()),
+                  ),
                 ),
               ),
               Row(

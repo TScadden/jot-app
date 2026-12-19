@@ -152,7 +152,7 @@ void main() {
     final cache = WeeklySnapshotCache.testInstance(); // cold: empty
     await tester.pumpWidget(_card(repo, cache));
 
-    expect(find.textContaining('7-Day Avg'), findsOneWidget);
+    expect(find.textContaining('Weekly Average'), findsOneWidget);
     expect(find.text('Loading your week...'), findsNothing);
     expect(find.text('Not enough sleep data yet'), findsNothing);
     expect(hc.calls, 0, reason: 'the first paint waits on no HC call');
@@ -162,7 +162,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 700));
     expect(hc.sleepDaysAsked, isNotEmpty);
     expect(cache.lookup(SnapshotMetric.sleepHours), isNotNull);
-    expect(find.textContaining('7-Day Avg'), findsOneWidget);
+    expect(find.textContaining('Weekly Average'), findsOneWidget);
   });
 
   testWidgets('(e) local data painted + refresh wedged past 30 s: never '
@@ -180,7 +180,7 @@ void main() {
     for (var i = 0; i < 25; i++) {
       await tester.pump(const Duration(seconds: 2));
       expect(find.text('Not enough sleep data yet'), findsNothing);
-      expect(find.textContaining('7-Day Avg'), findsOneWidget);
+      expect(find.textContaining('Weekly Average'), findsOneWidget);
     }
   });
 }

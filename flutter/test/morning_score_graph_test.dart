@@ -374,11 +374,14 @@ void main() {
       Rect? found;
       for (var i = 0; i < paints.evaluate().length; i++) {
         final r = tester.getRect(paints.at(i));
-        if (r.height == 160) found = r;
+        if (r.height == WeeklySnapshotCard.chartHeight) found = r;
       }
       expect(found, isNotNull,
-          reason: 'the 160dp snapshot chart should be rendered');
-      return found!;
+          reason: 'the snapshot chart should be rendered');
+      // Day slots start after the y-axis gutter.
+      found = Rect.fromLTRB(found!.left + WeeklySnapshotCard.chartAxisGutter,
+          found.top, found.right, found.bottom);
+      return found;
     }
 
     testWidgets('the option is listed and selecting it graphs the week',
@@ -403,7 +406,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 700));
 
       // (3+4+2+5+4)/5 = 3.6 — the average of the plotted days only.
-      expect(find.text('7-Day Avg: 3.6 / 5'), findsOneWidget);
+      expect(find.text('Weekly Average: 3.6 / 5'), findsOneWidget);
     });
 
     testWidgets('tapping a plotted day reads back its exact score',
@@ -423,7 +426,7 @@ void main() {
       await selectMorningScore(tester);
       // Selection + load landed (single plotted day: the average is
       // that day's score) before any tap is attempted.
-      expect(find.text('7-Day Avg: 2 / 5'), findsOneWidget);
+      expect(find.text('Weekly Average: 2 / 5'), findsOneWidget);
 
       final rect = chartRect(tester);
       await tester.tapAt(
@@ -452,7 +455,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       await selectMorningScore(tester);
-      expect(find.text('7-Day Avg: 2 / 5'), findsOneWidget);
+      expect(find.text('Weekly Average: 2 / 5'), findsOneWidget);
 
       final rect = chartRect(tester);
       await tester.tapAt(
