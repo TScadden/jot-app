@@ -557,7 +557,9 @@ void main() {
         // CRASH_REPORTING_CALLSITES.md — the cosmetics profile
         // refresh + store purchase/equip transport catches.
         'lib/src/data/cosmetics_service.dart',
-        'lib/src/features/home/home_screen.dart',
+        // Home split (Dec 19, 2026): rows #8/#9 moved verbatim
+        // with the app-open sync methods into the Home part file.
+        'lib/src/features/home/home_screen_rewards.dart',
       };
       final libDir = Directory('lib');
       for (final entity in libDir.listSync(recursive: true)) {
