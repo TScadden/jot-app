@@ -394,6 +394,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             // Round 13: typed Health Connect reads.
             "readHeartRateSamples" -> readHeartRateSamples(call.argument<String>("dateStr"), result)
             "readActiveCalories" -> readActiveCalories(call.argument<String>("dateStr"), result)
+            "readTotalCalories" -> readTotalCalories(call.argument<String>("dateStr"), result)
             "readSleepMinutes" -> readSleepMinutes(call.argument<String>("dateStr"), result)
             "readSleepStages" -> readSleepStages(call.argument<String>("dateStr"), result)
             "readRestingHeartRate" -> readRestingHeartRate(call.argument<String>("dateStr"), result)
@@ -981,6 +982,32 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 result.success(active ?: total)
             } catch (e: Exception) {
                 result.error("CALORIES_READ_FAILED", "Could not read active calories.", hcErrorDetails(e))
+            }
+        }
+    }
+
+    // Home's calorie ring shows total energy burned, not active energy.
+    // Aggregate only this metric, with only its own read permission.
+    private fun readTotalCalories(dateStr: String?, result: MethodChannel.Result) {
+        val client = hcClientOrError(result) ?: return
+        engineScope.launch {
+            try {
+                val (dayStart, dayEnd) = dayRange(dateStr)
+                val (start, end) = LiveDayWindow.capAtNow(dayStart, dayEnd, Instant.now())
+                if (!end.isAfter(start)) {
+                    result.success(null)
+                    return@launch
+                }
+                val metric = TotalCaloriesBurnedRecord.ENERGY_TOTAL
+                val response = client.aggregate(
+                    AggregateRequest(
+                        metrics = setOf(metric),
+                        timeRangeFilter = TimeRangeFilter.between(start, end)
+                    )
+                )
+                result.success(response[metric]?.inKilocalories?.toInt())
+            } catch (e: Exception) {
+                result.error("TOTAL_CALORIES_READ_FAILED", "Could not read total calories.", hcErrorDetails(e))
             }
         }
     }
