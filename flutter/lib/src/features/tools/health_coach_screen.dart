@@ -4004,6 +4004,8 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
                 labelKey: i == 0 ? _firstLabelKey : null,
                 message: _messages[i],
                 sources: _evidenceByMessage[_messages[i].id] ?? const [],
+                simpleApprovalLabels: widget.banditDesign,
+                onCalendarConnect: _showCalendarSetup,
                 sessionMessages: _messages,
                 actionBusy: _actionBusy,
                 calendarConnected: widget.calendarConnected,
@@ -4193,6 +4195,8 @@ class _CrisisResourceRow extends StatelessWidget {
 class _ChatBubble extends StatelessWidget {
   final CoachChatMessage message;
   final List<CoachEvidence> sources;
+  final bool simpleApprovalLabels;
+  final VoidCallback? onCalendarConnect;
 
   /// Every message in this session (Round 55 fix pass, Mira N9:
   /// the File proposal card checks it for its upload source, the
@@ -4215,6 +4219,8 @@ class _ChatBubble extends StatelessWidget {
     this.labelKey,
     required this.message,
     this.sources = const [],
+    this.simpleApprovalLabels = false,
+    this.onCalendarConnect,
     this.sessionMessages = const [],
     required this.actionBusy,
     this.calendarConnected = false,
@@ -4337,7 +4343,7 @@ class _ChatBubble extends StatelessWidget {
             emoji: '📝',
             title: 'Suggested Note Log',
             approveLabel: 'Approve',
-            denyLabel: 'Dismiss',
+            denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
             busy: actionBusy,
             onApprove: () => onProposal('note', true),
             onDeny: () => onProposal('note', false),
@@ -4370,7 +4376,7 @@ class _ChatBubble extends StatelessWidget {
             emoji: '📁',
             title: 'Save Document to Tabs DB?',
             approveLabel: 'Approve',
-            denyLabel: 'Dismiss',
+            denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
             // Round 55 fix pass (Mira N9): when this session has
             // no uploaded-file source message, the limitation is
             // stated on the card face and approve is disabled
@@ -4412,7 +4418,7 @@ class _ChatBubble extends StatelessWidget {
             emoji: '📋',
             title: 'Create List?',
             approveLabel: 'Approve',
-            denyLabel: 'Dismiss',
+            denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
             busy: actionBusy,
             onApprove: () => onProposal('list', true),
             onDeny: () => onProposal('list', false),
@@ -4452,8 +4458,8 @@ class _ChatBubble extends StatelessWidget {
           addCard(_ProposalCard(
             emoji: '🔔',
             title: 'Set Reminder?',
-            approveLabel: 'Set It',
-            denyLabel: 'Dismiss',
+            approveLabel: simpleApprovalLabels ? 'Approve' : 'Set It',
+            denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
             busy: actionBusy,
             onApprove: () => onProposal('reminder', true),
             onDeny: () => onProposal('reminder', false),
@@ -4497,14 +4503,21 @@ class _ChatBubble extends StatelessWidget {
             emoji: '📅',
             title: 'Proposed Calendar Event',
             approveLabel:
-                calendarConnected ? 'Approve & Add' : 'Native App Required',
+                calendarConnected
+                    ? (simpleApprovalLabels ? 'Approve' : 'Approve & Add')
+                    : (simpleApprovalLabels ? 'Connect first' : 'Native App Required'),
             approveEnabled: calendarConnected,
             notice: calendarConnected ? null : coachCalendarCardLimitation,
-            denyLabel: 'Dismiss',
+            denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
             busy: actionBusy,
             onApprove: () => onProposal('calendar', true),
             onDeny: () => onProposal('calendar', false),
             children: [
+              if (simpleApprovalLabels && !calendarConnected)
+                TextButton(
+                  onPressed: onCalendarConnect,
+                  child: const Text('Connect Google Calendar'),
+                ),
               Text(parsed.calendarTitle!,
                   style: TextStyle(
                       fontSize: 14,
@@ -4562,17 +4575,22 @@ class _ChatBubble extends StatelessWidget {
             title: 'Proposed Calendar Deletion',
             titleColor: NotelColors.error,
             approveLabel: calendarConnected
-                ? 'Approve & Delete'
-                : 'Native App Required',
+                ? (simpleApprovalLabels ? 'Approve' : 'Approve & Delete')
+                : (simpleApprovalLabels ? 'Connect first' : 'Native App Required'),
             approveEnabled: calendarConnected,
             notice: calendarConnected
                 ? coachCalendarDeleteScopeNotice
                 : coachCalendarCardLimitation,
-            denyLabel: 'Dismiss',
+            denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
             busy: actionBusy,
             onApprove: () => onProposal('calendarDelete', true),
             onDeny: () => onProposal('calendarDelete', false),
             children: [
+              if (simpleApprovalLabels && !calendarConnected)
+                TextButton(
+                  onPressed: onCalendarConnect,
+                  child: const Text('Connect Google Calendar'),
+                ),
               Text(parsed.calendarDeleteTitle!,
                   style: TextStyle(
                       fontSize: 14,
@@ -4609,7 +4627,7 @@ class _ChatBubble extends StatelessWidget {
             emoji: '📓',
             title: 'Proposed Log Entry',
             approveLabel: 'Approve',
-            denyLabel: 'Dismiss',
+            denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
             busy: actionBusy,
             onApprove: () => onProposal('logEntry', true),
             onDeny: () => onProposal('logEntry', false),
@@ -4665,7 +4683,7 @@ class _ChatBubble extends StatelessWidget {
             emoji: '⏳',
             title: 'Proposed Event Counter',
             approveLabel: 'Approve',
-            denyLabel: 'Dismiss',
+            denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
             busy: actionBusy,
             onApprove: () => onProposal('counter', true),
             onDeny: () => onProposal('counter', false),
@@ -4708,8 +4726,8 @@ class _ChatBubble extends StatelessWidget {
             title: parsed.medications.length > 1
                 ? 'Proposed Medications'
                 : 'Proposed Medication',
-            approveLabel: 'Approve & Add',
-            denyLabel: 'Dismiss',
+            approveLabel: simpleApprovalLabels ? 'Approve' : 'Approve & Add',
+            denyLabel: simpleApprovalLabels ? 'Deny' : 'Dismiss',
             busy: actionBusy,
             onApprove: () => onProposal('medication', true),
             onDeny: () => onProposal('medication', false),
