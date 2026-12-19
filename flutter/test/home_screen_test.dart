@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/main.dart';
 import 'package:tabs_lab/src/data/auth_api.dart';
+import 'package:tabs_lab/src/features/home/home_mock_widgets.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -94,22 +95,17 @@ void main() {
     // Native today route: Scaffold containerColor = NotelBackground.
     expect(scaffold.backgroundColor, NotelColors.background);
     expect(NotelColors.background.toARGB32(), 0xFF0A0A0B); // BlackGlass v4 Lab theme token (named delta)
-    // Home redesign header: hamburger button, the compact vitals
-    // pill as the AppBar title, and ONE settings gear. The "Today"
-    // title text and the watch action are gone from the header
-    // (the watch moved into Settings' AppBar).
+    // Home mock redesign header (Dec 18, 2026): hamburger button,
+    // the center slot (Bandit bar, or the check-in strip while it is
+    // due), and ONE settings gear. The weather element and the
+    // vitals pill are gone from Home; the vitals are the rings.
     expect(find.text('Today'), findsNothing);
-    expect(find.byKey(const ValueKey('vitalsStripCompact')), findsOneWidget);
+    expect(find.byKey(const ValueKey('home_header_center')), findsOneWidget);
     expect(find.byKey(const ValueKey('home_drawer_button')), findsOneWidget);
     expect(find.byKey(const ValueKey('home_settings_gear')), findsOneWidget);
     expect(find.byIcon(Icons.watch), findsNothing);
-    // Seventh ruling: the weather element now lives in the Today
-    // Summary card header — the living AnimatedWeatherIcon (a static
-    // cloud when no condition has loaded yet) renders there instead.
-    expect(find.byType(AnimatedWeatherIcon), findsOneWidget);
-    expect(find.byTooltip('Weather'), findsOneWidget);
-    // Weather unavailable (mock 500s): icon only — never a zero.
-    expect(find.text('0°'), findsNothing);
+    expect(find.byType(AnimatedWeatherIcon), findsNothing);
+    expect(find.byType(HomeVitalsRings), findsOneWidget);
     // Let the staggered-entrance delay timers fire (no pending timers
     // at teardown).
     await tester.pump(const Duration(milliseconds: 700));
@@ -137,27 +133,6 @@ void main() {
         find.byType(SingleChildScrollView), const Offset(0, -2000));
     await tester.pump();
     expectNoEmailRendered(tester, 'founder@tabs.app');
-    await tester.pump(const Duration(milliseconds: 700));
-  });
-
-  testWidgets(
-      'summary card header shows the live temp once loaded '
-      '(seventh ruling: weather element moved out of the AppBar)',
-      (tester) async {
-    await tester.pumpWidget(MaterialApp(
-      home: HomeScreen(
-          weatherApi: WeatherApiClient(client: _mockWeatherClient(61))),
-    ));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('61°'), findsOneWidget);
-    expect(find.byType(AnimatedWeatherIcon), findsOneWidget);
-    // The weather element is NOT in the AppBar anymore.
-    expect(
-        find.descendant(
-            of: find.byType(AppBar),
-            matching: find.byType(AnimatedWeatherIcon)),
-        findsNothing);
     await tester.pump(const Duration(milliseconds: 700));
   });
 

@@ -790,25 +790,82 @@ void main() {
       }
     }
 
-    testWidgets('Home pending line names the missing components',
+    // Founder ruling (Dec 18, 2026): Home's Daily Score corner shows
+    // no visible "Waiting on…" / "Provisional" lines; the ring's
+    // semantics label carries them.
+    String cornerLabel(WidgetTester tester) => tester
+        .widget<Semantics>(find
+            .ancestor(
+                of: find.byKey(const ValueKey('home_daily_score_corner')),
+                matching: find.byType(Semantics))
+            .first)
+        .properties
+        .label!;
+
+    Future<void> openScoreFromCorner(WidgetTester tester) async {
+      await tester
+          .tap(find.byKey(const ValueKey('home_daily_score_corner')));
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    testWidgets('Home pending label names the missing components',
         (tester) async {
       final store = await seedToday(_FakeStore(), provisional: false);
       await pumpHome(tester, store);
+      final label = cornerLabel(tester);
+      expect(label, contains('Waiting on HRV and resting heart rate'));
+      expect(label, isNot(contains('Provisional')));
+      // The mockup keeps the corner clean: no visible lines.
       expect(find.text('Waiting on HRV and resting heart rate'),
+          findsNothing);
+      // Tapping the ring opens the Daily Score screen, whose today
+      // card shows the waiting line.
+      await openScoreFromCorner(tester);
+      final card = find.byKey(const ValueKey('daily_score_today_status'));
+      expect(card, findsOneWidget);
+      expect(
+          find.descendant(
+              of: card,
+              matching: find.text('The score for today is waiting on HRV '
+                  'and resting heart rate.')),
           findsOneWidget);
-      expect(find.text('Provisional'), findsNothing);
+      expect(
+          find.descendant(
+              of: card, matching: find.textContaining('Provisional')),
+          findsNothing);
     });
 
-    testWidgets('Home provisional line shows under the number',
+    testWidgets('Home provisional state is in the score label',
         (tester) async {
       final store = await seedToday(_FakeStore(), provisional: true);
       final score = (await store.readAll())[todayStr()]!.dailyScore!;
       await pumpHome(tester, store);
-      expect(find.text('Provisional'), findsOneWidget);
       expect(find.text('$score'), findsOneWidget);
+      final label = cornerLabel(tester);
+      expect(label, contains('Daily Score $score'));
+      expect(label, contains('Provisional'));
       // Ported (9349876d): the two-leg state also names the one
-      // missing component under the number.
-      expect(find.text('Waiting on HRV'), findsOneWidget);
+      // missing component.
+      expect(label, contains('Waiting on HRV'));
+      expect(find.text('Provisional'), findsNothing);
+      // The Daily Score screen shows both on today's row: the
+      // Provisional chip and the waiting line.
+      await openScoreFromCorner(tester);
+      await tester.scrollUntilVisible(
+          find.byKey(const ValueKey('daily_score_today_provisional_chip')),
+          200,
+          scrollable: find.byType(Scrollable).last);
+      expect(
+          find.byKey(const ValueKey('daily_score_today_provisional_chip')),
+          findsOneWidget);
+      final waiting =
+          find.byKey(const ValueKey('daily_score_today_waiting_line'));
+      expect(waiting, findsOneWidget);
+      expect(tester.widget<Text>(waiting).data, 'Waiting on HRV');
+      expect(find.byKey(const ValueKey('daily_score_today_status')),
+          findsNothing);
     });
 
     testWidgets('score screen pending line is Juno byte-exact',

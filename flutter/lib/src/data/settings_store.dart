@@ -185,6 +185,12 @@ class SettingsStore extends ChangeNotifier {
   // and are owner-checked like the tombstones above.
   static const identityOwnerEmailKey = 'settings_identity_owner_email';
 
+  // Home mock redesign (Dec 18, 2026): the three Home vitals rings'
+  // chosen metrics, left to right, as comma-separated
+  // SnapshotMetric stable keys. Device-only appearance pref; the
+  // defaults (Calories, Sleep, Resting HR) apply when unset.
+  static const homeRingMetricsKey = 'settings_home_ring_metrics';
+
   Future<String?> Function(String key) _read =
       (key) => const FlutterSecureStorage().read(key: key);
   Future<void> Function(String key, String value) _write =
@@ -204,6 +210,24 @@ class SettingsStore extends ChangeNotifier {
     required Future<void> Function(String key) delete,
   }) =>
       SettingsStore._(read, write, delete);
+
+  /// The Home rings' stored metric keys (left to right), or null
+  /// when never set or unreadable — callers apply their defaults.
+  Future<List<String>?> getHomeRingMetricKeys() async {
+    try {
+      final v = await _read(homeRingMetricsKey);
+      if (v == null || v.isEmpty) return null;
+      return v.split(',');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> setHomeRingMetricKeys(List<String> keys) async {
+    try {
+      await _write(homeRingMetricsKey, keys.join(','));
+    } catch (_) {}
+  }
 
   Future<bool> _readBool(String key, bool fallback) async {
     try {
@@ -900,6 +924,7 @@ class SettingsStore extends ChangeNotifier {
       intakeTargetsKey,
       intakePresetsKey,
       identityOwnerEmailKey,
+      homeRingMetricsKey,
       // VC 100129: the report generation journal is
       // account-bound outcome metadata — wiped with the rest
       // (key owned by report_generation_journal.dart).

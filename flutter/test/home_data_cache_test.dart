@@ -500,22 +500,22 @@ void main() {
         ),
       ));
       // First frame: cached numbers, no "--" flash for the seeded cells.
-      // (Round 17b: sleep renders native "7h0m", not total minutes.)
-      expect(find.text('72'), findsOneWidget);
+      // Home mock redesign (Dec 18, 2026): the Calories and Sleep
+      // rings read the cached vitals (sleep as "7h 00") and the LOGS
+      // tile reads the cached log count. Heart rate and the streak
+      // are no longer on Home, so 72 / 12 / 30 never render.
       expect(find.text('450'), findsOneWidget);
-      expect(find.text('7h0m'), findsOneWidget);
+      expect(find.text('7h 00'), findsOneWidget);
       expect(find.text('3'), findsOneWidget);
-      expect(find.text('12'), findsOneWidget);
-      // Scope #5 (Nov 20, 2026): the cached best streak (30) is
-      // still seeded in the cache, but the trophy pill is gone from
-      // Home — it no longer renders on screen.
+      expect(find.text('72'), findsNothing);
+      expect(find.text('12'), findsNothing);
       expect(find.text('30'), findsNothing);
 
       // Time passes with the background load stalled: values stay put,
       // no loading state ever appears.
       await tester.pump(const Duration(seconds: 5));
-      expect(find.text('72'), findsOneWidget);
-      expect(find.text('12'), findsOneWidget);
+      expect(find.text('450'), findsOneWidget);
+      expect(find.text('3'), findsOneWidget);
       // The Weekly Snapshot card below the vitals is NOT stalled: its
       // load completes empty promptly (HC unavailable) and, since the
       // Oct 26, 2026 founder spec (365a0ef), it legitimately shows its
@@ -591,16 +591,19 @@ void main() {
           ),
         ),
       ));
-      // First frame: the stale cache.
-      expect(find.text('70'), findsOneWidget);
+      // First frame: the stale cache (the Calories ring and the
+      // LOGS tile; heart rate and the streak are off Home).
+      expect(find.text('400'), findsOneWidget);
+      expect(find.text('2'), findsOneWidget);
 
       // Refresh resolves (two sequential 100ms delays: vitals, then
       // streak): new values swap in (no count-up replay — the once-per-day
       // gate fails closed in tests, so they render instantly).
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump();
-      expect(find.text('75'), findsOneWidget);
-      expect(find.text('12'), findsOneWidget);
+      expect(find.text('460'), findsOneWidget);
+      expect(find.text('4'), findsOneWidget);
+      expect(find.text('400'), findsNothing);
 
       // Flush the staggered-entrance timers before teardown (see above).
       await tester.pump(const Duration(seconds: 1));

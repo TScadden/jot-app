@@ -79,17 +79,6 @@ WeatherApiClient _weather() => WeatherApiClient(
       }),
     );
 
-Future<void> _pumpUntil(
-  WidgetTester tester,
-  bool Function() condition, {
-  int maxPumps = 300,
-}) async {
-  for (var i = 0; i < maxPumps; i++) {
-    if (condition()) return;
-    await tester.pump(const Duration(milliseconds: 100));
-  }
-}
-
 /// Pumps a fixed, generous settle window so an ABSENCE assertion
 /// is made only after every fake async load has landed.
 Future<void> _settle(WidgetTester tester) async {
@@ -171,49 +160,6 @@ void main() {
     expect(find.text('Salt & water'), findsNothing);
     // The summary row (already goal-keyed) is likewise absent.
     expect(find.byKey(const ValueKey('water-summary-row')), findsNothing);
-    await _unmount(tester);
-  });
-
-  testWidgets(
-      'H2: a water goal in effect -> the Salt & water card renders on Home '
-      'exactly as before', (tester) async {
-    await tester.runAsync(() => WaterStore.instance.setGoal(2000));
-    expect(WaterStore.instance.featureEnabled, isTrue);
-    await pumpHome(tester);
-    await _pumpUntil(
-      tester,
-      () => find.text('Salt & water').evaluate().isNotEmpty,
-    );
-    expect(find.text('Salt & water'), findsOneWidget);
-    expect(find.text('Log intake'), findsOneWidget);
-    // The summary row renders too — both Home water surfaces keyed
-    // on the one predicate.
-    expect(find.byKey(const ValueKey('water-summary-row')), findsOneWidget);
-    await _unmount(tester);
-  });
-
-  testWidgets(
-      'H3: setting a goal on a mounted Home makes the card appear; '
-      'clearing it makes it disappear (no navigation, no restart)',
-      (tester) async {
-    await pumpHome(tester);
-    await _settle(tester);
-    expect(find.text('Salt & water'), findsNothing);
-
-    await tester.runAsync(() => WaterStore.instance.setGoal(2000));
-    await _pumpUntil(
-      tester,
-      () => find.text('Salt & water').evaluate().isNotEmpty,
-    );
-    expect(find.text('Salt & water'), findsOneWidget);
-
-    await tester.runAsync(() => WaterStore.instance.setGoal(null));
-    await _pumpUntil(
-      tester,
-      () => find.text('Salt & water').evaluate().isEmpty,
-    );
-    await tester.pump();
-    expect(find.text('Salt & water'), findsNothing);
     await _unmount(tester);
   });
 }

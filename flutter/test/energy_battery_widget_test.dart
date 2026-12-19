@@ -24,6 +24,7 @@ import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/home/daily_score_circle.dart';
 import 'package:tabs_lab/src/features/home/energy_battery_screen.dart';
 import 'package:tabs_lab/src/features/home/energy_battery_stack.dart';
+import 'package:tabs_lab/src/features/home/home_mock_widgets.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 
@@ -40,6 +41,18 @@ Finder _inside(Finder root, Finder leaf) =>
 
 Finder _keyInside(Finder root, Key key) =>
     _inside(root, find.byKey(key, skipOffstage: false));
+
+/// Home mock redesign (Dec 18, 2026): Home shows the energy battery
+/// as the BATTERY tile (a glyph plus a one-line detail such as
+/// "64% battery"), not the full [EnergyBatteryStack]. Home tests
+/// find the battery through the tile.
+final _homeBattery =
+    find.byKey(const ValueKey('home_battery_tile'), skipOffstage: false);
+
+Finder _homeBatteryPercent() => _inside(
+  _homeBattery,
+  find.textContaining('%', findRichText: true, skipOffstage: false),
+);
 
 Finder _stackPercent() => _inside(
   _stack,
@@ -479,8 +492,8 @@ void main() {
     }
 
     Future<void> openBreakdownFromHome(WidgetTester tester) async {
-      expect(_stack, findsOneWidget);
-      await tester.tap(_stack);
+      expect(_homeBattery, findsOneWidget);
+      await tester.tap(_homeBattery);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(_screen, findsOneWidget);
@@ -534,7 +547,7 @@ void main() {
           historyStore: historyStore,
           batteryStore: batteryStore,
         );
-        expect(_stackPercent(), findsNothing);
+        expect(_homeBatteryPercent(), findsNothing);
 
         await openBreakdownFromHome(tester);
         expectNoPreStartFigures();
@@ -558,7 +571,7 @@ void main() {
           historyStore: historyStore,
           batteryStore: batteryStore,
         );
-        expect(_stackPercent(), findsNothing);
+        expect(_homeBatteryPercent(), findsNothing);
 
         await openBreakdownFromHome(tester);
         expectNoPreStartFigures();
@@ -625,7 +638,7 @@ void main() {
           historyStore: historyStore,
           batteryStore: batteryStore,
         );
-        expect(_stackPercent(), findsNothing);
+        expect(_homeBatteryPercent(), findsNothing);
 
         await openBreakdownFromHome(tester);
         expectNoPreStartFigures();
@@ -661,10 +674,10 @@ void main() {
           batteryStore: batteryStore,
         );
         expect(
-          _inside(_stack, find.text('Day 3 of $CALIBRATION_VALID_DAYS')),
+          _inside(_homeBattery, find.text('Learning · Day 3')),
           findsOneWidget,
         );
-        expect(_stackPercent(), findsNothing);
+        expect(_homeBatteryPercent(), findsNothing);
 
         await openBreakdownFromHome(tester);
         expectNoPreStartFigures();
@@ -724,7 +737,7 @@ void main() {
           historyStore: historyStore,
           batteryStore: batteryStore,
         );
-        expect(_stackPercent(), findsNothing);
+        expect(_homeBatteryPercent(), findsNothing);
 
         await openBreakdownFromHome(tester);
         expectNoPreStartFigures();
@@ -807,9 +820,11 @@ void main() {
           },
         );
         expect(tester.takeException(), isNull);
-        expect(_stackPercent(), findsNothing);
+        expect(_homeBatteryPercent(), findsNothing);
         expect(
-          tester.getSize(_keyInside(_stack, _trackKey)).height,
+          tester
+              .getSize(_inside(_homeBattery, find.byType(HomeBatteryGlyph)))
+              .height,
           greaterThan(0),
         );
 
@@ -1038,7 +1053,7 @@ void main() {
 
           // First paint must not leak account A's percentage.
           expect(
-            _stackPercent(),
+            _homeBatteryPercent(),
             findsNothing,
             reason: 'First paint for account B must not show account A percent',
           );
@@ -1052,7 +1067,7 @@ void main() {
           // Account B's Home battery area must show none of A's numbers:
           // not A's start/remaining percent and not A's calibration state.
           expect(
-            _stackPercent(),
+            _homeBatteryPercent(),
             findsNothing,
             reason:
                 'Post-refresh Home for account B must not show account A percent',
@@ -1178,7 +1193,7 @@ void main() {
         await tester.pump();
         await tester.pump();
         expect(historyReadCount, greaterThanOrEqualTo(1));
-        expect(_stackPercent(), findsNothing);
+        expect(_homeBatteryPercent(), findsNothing);
 
         // Mid-await, genuinely advance the battery store's owner stamp by binding owner B.
         await batteryStore.warmFromDisk(currentEmail: ownerB);
@@ -1194,7 +1209,7 @@ void main() {
         // The stale refresh for A must be discarded (or rebound cleanly) rather than
         // serving a cross-account percentage computed from A's score over B's store.
         expect(
-          _stackPercent(),
+          _homeBatteryPercent(),
           findsNothing,
           reason:
               'Stale in-flight refresh completed after owner stamp advanced must not serve cross-account percent',

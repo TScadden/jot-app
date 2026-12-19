@@ -7,9 +7,7 @@ import 'package:http/testing.dart';
 import 'package:tabs_lab/main.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot.dart';
-import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/home/feeling_checkin_card.dart';
-import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/home/weekly_snapshot_card.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
 import 'package:tabs_lab/src/features/splash/splash_screen.dart';
@@ -373,37 +371,6 @@ void main() {
       await tester.tap(find.byTooltip('Dismiss'));
       await tester.pumpAndSettle();
       expect(find.textContaining('Could not delete that chat.'), findsNothing);
-    });
-
-    testWidgets('Home weather button is labelled Weather', (tester) async {
-      final weather = WeatherApiClient(
-        client: MockClient((request) async {
-          if (request.url.host == 'ipinfo.io') {
-            return http.Response(
-                '{"city":"Orem","loc":"40.2969,-111.6946","country":"US"}',
-                200);
-          }
-          return http.Response(
-              '{"current":{"temperature_2m":61.0,"weather_code":2,"is_day":1}}',
-              200);
-        }),
-      );
-      await tester.pumpWidget(
-          MaterialApp(home: HomeScreen(weatherApi: weather)));
-      await tester.pump();
-      // Home redesign (seventh ruling): the weather button lives
-      // in the Today Summary card header now, and the card enters
-      // through StaggeredEntrance — its subtree is semantics-
-      // excluded while the entrance Opacity sits at 0, so run the
-      // entrance (160ms delay + 450ms fade) out before reading
-      // the label back.
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.pump();
-      expectLabel(tester, 'Weather');
-      // Let the staggered-entrance delay timers fire before teardown.
-      await tester.pump(const Duration(milliseconds: 500));
     });
   });
 

@@ -167,13 +167,13 @@ void main() {
     // Frame 1 — a full week of morning scores.
     await pumpCard(const {0: 3, 1: 4, 2: 2, 3: 5, 4: 4, 5: 3, 6: 4});
     await selectMorningScore();
-    expect(find.text('7-Day Avg: 3.6 / 5'), findsOneWidget);
+    expect(find.text('Weekly Average: 3.6 / 5'), findsOneWidget);
     await capture('tabs_weekly_morningscore_graph_v1_full.png');
 
     // Frame 2 — a sparse week: two scored days, five gaps.
     await pumpCard(const {1: 2, 5: 5});
     await selectMorningScore();
-    expect(find.text('7-Day Avg: 3.5 / 5'), findsOneWidget);
+    expect(find.text('Weekly Average: 3.5 / 5'), findsOneWidget);
     await capture('tabs_weekly_morningscore_graph_v1_sparse.png');
 
     // Frame 3 — the options dropdown open on the full week.

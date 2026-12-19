@@ -204,7 +204,7 @@ void main() {
     // Redesign: the "Today" title text is gone from Home — the
     // vitals pill (the AppBar title) is the fixed Home anchor
     // whose dx proves the page did not move.
-    final pillKey = find.byKey(const ValueKey('vitalsStripCompact'));
+    final pillKey = find.byKey(const ValueKey('home_header_center'));
     final todayDx = tester.getTopLeft(pillKey).dx;
 
     await tester.tap(dockIcon(Icons.home)); // already on Home

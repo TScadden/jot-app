@@ -461,13 +461,12 @@ void main() {
       for (var i = 0; i < 10; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
-      expect(find.text('71'), findsOneWidget,
-          reason: 'heart rate repaints without waiting for the '
-              'streak pull');
+      // Home mock redesign (Dec 18, 2026): calories and sleep paint
+      // in the rings; heart rate is no longer on Home.
       expect(find.text('321'), findsOneWidget,
           reason: 'calories repaint without waiting for the '
               'streak pull');
-      expect(find.text('7h36m'), findsOneWidget,
+      expect(find.text('7h 36'), findsOneWidget,
           reason: 'sleep repaints without waiting for the streak '
               'pull');
       // Release the pull so the load (and its settle) can finish

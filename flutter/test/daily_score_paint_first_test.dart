@@ -288,6 +288,12 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump();
+      // Home mock redesign (Dec 18, 2026): the score ring now sits in
+      // the second staggered row (the Today Summary card's corner),
+      // which stays out of the semantics tree until its fade-in
+      // ends. Let the entrance finish; the snapshot stays gated.
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
       // Stored score painted while the snapshot is still stalled.
       expect(gate.isCompleted, isFalse);
       expect(find.text('100'), findsOneWidget);

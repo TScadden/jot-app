@@ -63,7 +63,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));
     expect(find.text('Loading your week...'), findsNothing);
-    expect(find.text('7-Day Avg: 6.8 hrs'), findsOneWidget);
+    expect(find.text('Weekly Average: 6.8 hrs'), findsOneWidget);
   });
 
   testWidgets('never-resolving load: empty only at 30 s, late data swaps in',
@@ -88,7 +88,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));
     expect(find.text('Not enough sleep data yet'), findsNothing);
-    expect(find.text('7-Day Avg: 6.8 hrs'), findsOneWidget);
+    expect(find.text('Weekly Average: 6.8 hrs'), findsOneWidget);
   });
 
   testWidgets('load completing empty shows the empty state, not loading',
@@ -225,7 +225,7 @@ void main() {
     await tester.pumpWidget(wrap(loader));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));
-    expect(find.text('7-Day Avg: 6.8 hrs'), findsOneWidget);
+    expect(find.text('Weekly Average: 6.8 hrs'), findsOneWidget);
 
     // Switch to Resting Heart Rate, whose load never resolves.
     await tester.tap(find.byIcon(Icons.arrow_drop_down));
@@ -237,7 +237,7 @@ void main() {
     // New metric is loading again: no stale content, no empty flash.
     expect(find.text('Loading your week...'), findsOneWidget);
     expect(find.text('No heart rate data logged past 7 days'), findsNothing);
-    expect(find.text('7-Day Avg: 6.8 hrs'), findsNothing);
+    expect(find.text('Weekly Average: 6.8 hrs'), findsNothing);
 
     // Clean up the pending timer so the test can end.
     await tester.pump(const Duration(seconds: 30));
