@@ -385,7 +385,7 @@ void main() {
           }), 200);
         case '/api/sync/profile':
           writes++;
-          profile = Map<String, dynamic>.of(jsonDecode(request.body) as Map);
+          profile = jsonDecode(request.body) as Map<String, dynamic>;
           return http.Response('{"saved":true,"synced":1}', 200);
         case '/api/sync/coach_messages':
           return http.Response('unavailable', 500);

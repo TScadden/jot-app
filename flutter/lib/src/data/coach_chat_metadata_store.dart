@@ -31,7 +31,7 @@ class CoachChatMetadataStore {
 
   Future<T> _queue<T>(Future<T> Function() perform) {
     final result = _tail.then((_) => perform());
-    _tail = result.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    _tail = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     return result;
   }
 

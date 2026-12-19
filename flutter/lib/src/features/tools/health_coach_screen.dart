@@ -2632,7 +2632,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
           expected.trim().toLowerCase() != current.trim().toLowerCase()) {
         return false;
       }
-      return _chatMetadata.save(
+      return await _chatMetadata.save(
         generation: _chatMetadataGeneration, email: current, sessionId: _sessionId,
         messageId: messageId, action: action, resolution: resolution,
         evidence: evidence?.map((item) => item.toJson()).toList(),
@@ -3029,7 +3029,9 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
   Future<void> _retrySend() async {
     final turn = _retryTurn;
     if (turn == null || !_retryAllowed || _sending || _actionBusy ||
-        _loadingChatMetadata) return;
+        _loadingChatMetadata) {
+      return;
+    }
     await _runSend(turn, retry: true);
   }
 
