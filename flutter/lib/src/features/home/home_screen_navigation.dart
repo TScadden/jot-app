@@ -14,13 +14,29 @@ extension _HomeNavigation on _HomeScreenState {
   /// [HealthCoachScreen].
   Future<void> _openCoach() async {
     await Navigator.of(context).push(
-      SlidePageRoute(
-        reducedMotion: animationsDisabled(context),
-        builder: (_) => HealthCoachScreen(
+      PageRouteBuilder<void>(
+        transitionDuration: animationsDisabled(context)
+            ? Duration.zero : const Duration(milliseconds: 300),
+        reverseTransitionDuration: animationsDisabled(context)
+            ? Duration.zero : const Duration(milliseconds: 180),
+        pageBuilder: (_, _, _) => HealthCoachScreen(
           backend: _backend,
           notificationService: _checkInNotifs,
           accountEmail: widget.email,
+          openInChat: true,
         ),
+        transitionsBuilder: (_, animation, _, child) {
+          final eased = animation.drive(CurveTween(curve: Curves.easeOutCubic));
+          return FadeTransition(
+            opacity: eased,
+            child: SlideTransition(
+              position: eased.drive(Tween(
+                begin: const Offset(0, 0.025), end: Offset.zero,
+              )),
+              child: child,
+            ),
+          );
+        },
       ),
     );
   }

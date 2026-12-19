@@ -1,0 +1,24 @@
+name: Verify Bandit chat preview
+on:
+  push:
+    branches: [rusty/bandit-chat-first-slice]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - working-directory: flutter
+        name: Analyze and test Bandit chat and existing approval flows
+        run: |
+          flutter pub get
+          flutter analyze --no-pub lib/src/features/tools/coach_chat_design.dart lib/src/features/tools/health_coach_screen.dart lib/src/features/home/home_screen.dart test/coach_chat_design_test.dart
+          flutter test --no-pub --reporter expanded --concurrency 2 test/coach_chat_design_test.dart test/coach_mascot_bandit_test.dart test/coach_crisis_resources_test.dart test/tools_r54_coachcal_test.dart test/tools_r57_coachsave_test.dart test/coach_scroll_label_test.dart
