@@ -166,6 +166,12 @@ open class WatchActivity : ComponentActivity() {
     private var now by mutableStateOf(ZonedDateTime.now())
     private var payload by mutableStateOf<TodayPayload?>(null)
     private var heartRate by mutableStateOf<Double?>(null)
+    private val expireHeartRate = Runnable { heartRate = null }
+
+    private fun clearLiveHeartRate() {
+        clockHandler.removeCallbacks(expireHeartRate)
+        heartRate = null
+    }
     private var permissionDenied by mutableStateOf(false)
     private var permissionLaunches = 0
     private var permissionResults = 0
@@ -362,7 +368,7 @@ open class WatchActivity : ComponentActivity() {
         val callback = heartRateCallback
         heartRateCallback = null
         if (callback != null) measureClient.unregisterMeasureCallbackAsync(DataType.HEART_RATE_BPM, callback)
-        heartRate = null
+        clearLiveHeartRate()
         super.onPause()
     }
 
@@ -641,19 +647,30 @@ open class WatchActivity : ComponentActivity() {
             override fun onDataReceived(data: DataPointContainer) {
                 if (heartRateCallback !== this) return
                 val latest = data.getData(DataType.HEART_RATE_BPM).maxByOrNull { it.timeDurationFromBoot }
-                if (latest != null) heartRate = latest.value
+                if (latest != null) {
+                    val remaining = liveHeartRateRemainingMs(
+                        latest.timeDurationFromBoot.toMillis(), SystemClock.elapsedRealtime(),
+                    )
+                    if (remaining == 0L || !latest.value.isFinite() || latest.value <= 0.0) {
+                        clearLiveHeartRate()
+                    } else {
+                        clockHandler.removeCallbacks(expireHeartRate)
+                        heartRate = latest.value
+                        clockHandler.postDelayed(expireHeartRate, remaining)
+                    }
+                }
             }
 
             override fun onAvailabilityChanged(dataType: DeltaDataType<*, *>, availability: Availability) {
                 if (heartRateCallback === this && (availability == DataTypeAvailability.UNAVAILABLE ||
                         availability == DataTypeAvailability.UNAVAILABLE_DEVICE_OFF_BODY)
                 ) {
-                    heartRate = null
+                    clearLiveHeartRate()
                 }
             }
 
             override fun onRegistrationFailed(throwable: Throwable) {
-                if (heartRateCallback === this) heartRate = null
+                if (heartRateCallback === this) clearLiveHeartRate()
             }
         }
         heartRateCallback = callback

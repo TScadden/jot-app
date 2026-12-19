@@ -43,4 +43,9 @@
     <string name="watch_speech_unavailable">Dictation unavailable</string>
     <string name="watch_done">Done</string>
     <string name="watch_tile">Tabs Today</string>
+    <string name="watch_home_today">Today</string>
+    <string name="watch_today_summary">Today Summary</string>
+    <string name="watch_live_hr_label">Live HR</string>
+    <string name="watch_spikes_label">Spikes</string>
+    <string name="watch_sensor_bpm">%1$s bpm</string>
 </resources>

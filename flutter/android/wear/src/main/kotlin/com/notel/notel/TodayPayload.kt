@@ -276,6 +276,15 @@ internal fun complicationTextPrecedence(
     complicationScoreText(payload, today)
 }
 
+// Same monotonic clock as Health Services readings. Never render a replayed
+// sensor sample as live while a new measurement is unavailable.
+internal const val LIVE_HR_MAX_AGE_MS = 30_000L
+
+internal fun liveHeartRateRemainingMs(sampleElapsedMs: Long, nowElapsedMs: Long): Long {
+    if (sampleElapsedMs <= 0L || sampleElapsedMs > nowElapsedMs) return 0L
+    return (LIVE_HR_MAX_AGE_MS - (nowElapsedMs - sampleElapsedMs)).coerceAtLeast(0L)
+}
+
 internal data class HeartRateState(val text: String, val permissionDenied: Boolean) {
     companion object {
         fun from(reading: Double?, permissionDenied: Boolean): HeartRateState {

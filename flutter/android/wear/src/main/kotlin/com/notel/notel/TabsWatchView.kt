@@ -1,5 +1,7 @@
 package com.notel.notel
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
@@ -10,34 +12,29 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.PathMeasure
-import android.graphics.Rect
-import android.graphics.RectF
-import android.graphics.Typeface
 import android.text.format.DateFormat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import android.os.SystemClock
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -45,16 +42,14 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material.Text
@@ -62,11 +57,8 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
 internal val Navy = Color(0xFF080E1A)
-private val Violet = Color(0xFF7C6EFF)
 private val MutedWhite = Color.White.copy(alpha = 0.7f)
 private val ClockWhite = Color.White.copy(alpha = 0.85f)
-private val GlowViolet = Color(0xFF231354)
-private val GaugeLabelColor = Color(0xFFC9BFFF)
 private val Clock12Hour = DateTimeFormatter.ofPattern("h:mm")
 private val Clock24Hour = DateTimeFormatter.ofPattern("HH:mm")
 
@@ -85,24 +77,6 @@ internal val GAUGE_GRADIENT_STOPS: List<Pair<Float, Color>> = listOf(
     150f / 360f to GaugeGradientLight,
     1f to GaugeGradientDeep,
 )
-private const val GAUGE_END_DEGREES = 30f
-private const val GAUGE_START_DEGREES = GAUGE_END_DEGREES + SCORE_ARC_DEGREES
-
-// Each accent segment hugs its gauge end and reaches this far along
-// the accent circle toward the label. Kept short so a clear gap of
-// air separates the segment's inner end from the nearest label glyph
-// on both sides, as on the ad face, where the thin lines float beside
-// the text instead of running up against it.
-private const val ACCENT_SWEEP_DEGREES = 14f
-
-// The curved label's baseline sits this fraction of the label text
-// size outside the accent-line circle. Text drawn on the path rises
-// from its baseline toward the circle's center by roughly half the
-// cap height, so this lift puts the glyphs' vertical center on the
-// accent circle itself: the segments flanking the label bisect the
-// text height instead of passing underneath it.
-private const val LABEL_BASELINE_LIFT = 0.36f
-
 @Composable
 internal fun TabsWatchView(
     now: ZonedDateTime,
@@ -117,83 +91,152 @@ internal fun TabsWatchView(
     animated: Boolean = false,
 ) {
     val format = if (DateFormat.is24HourFormat(LocalContext.current)) Clock24Hour else Clock12Hour
+    val dictate by rememberUpdatedState(onDictate)
     Box(
-        modifier = Modifier.fillMaxSize().background(TabsNight).pointerInput(onDictate) {
-            detectTapGestures(onDoubleTap = { onDictate() })
+        modifier = Modifier.fillMaxSize().background(TabsNight).pointerInput(Unit) {
+            // Child buttons consume their own taps. Double-tapping the card or
+            // other non-interactive space still opens the same dictation flow.
+            detectTapGestures(onDoubleTap = { dictate() })
         },
     ) {
         WatchLavaGlow(animated, Modifier.fillMaxSize())
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 8.dp),
+                .padding(top = 7.dp, bottom = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(now.format(format), color = ClockWhite, fontSize = 11.sp)
-            Text(stringResource(R.string.watch_today), color = TabsLilac, fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold, letterSpacing = 1.5.sp)
-            Box(Modifier.size(54.dp), contentAlignment = Alignment.Center) {
-                Canvas(Modifier.fillMaxSize().padding(3.dp)) {
-                    drawArc(GlowViolet, 141f, 258f, false,
-                        style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
-                    state.score?.let {
-                        drawArc(Brush.sweepGradient(GAUGE_GRADIENT_STOPS.map { stop -> stop.second }),
-                            141f, 258f * it.coerceIn(0, 100) / 100f, false,
-                            style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
-                    }
-                }
-                Text(state.scoreText, color = Color.White, fontSize = 31.sp,
+            Text(now.format(format), color = ClockWhite, fontSize = 10.sp, lineHeight = 12.sp)
+            val pill = RoundedCornerShape(50)
+            Row(
+                Modifier.padding(top = 2.dp, bottom = 4.dp).background(Color(0xFF24232D), pill)
+                    .border(1.dp, Color(0xFF353342), pill)
+                    .padding(horizontal = 8.dp, vertical = 1.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Image(painterResource(R.drawable.watch_home_bandit), null, Modifier.size(16.dp))
+                Text(stringResource(R.string.watch_home_today), color = Color.White, fontSize = 11.sp,
                     fontWeight = FontWeight.Bold)
             }
-            Text(stringResource(R.string.watch_daily_score), color = TabsLilac, fontSize = 11.sp)
-            Text(
-                if (heartRate.text != EMPTY_METRIC) stringResource(R.string.watch_live_bpm, heartRate.text)
-                else if (heartRate.permissionDenied) stringResource(R.string.watch_bpm_permission)
-                else stringResource(R.string.watch_no_live_bpm),
-                color = Color.White, fontSize = 12.sp, textAlign = TextAlign.Center,
-            )
-            Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                WatchAction(stringResource(R.string.watch_quick_log), onDictate)
-                val refreshLabel = stringResource(
-                    if (refreshInProgress) R.string.watch_refreshing else R.string.watch_refresh,
-                )
-                Box(Modifier.size(48.dp).clip(RoundedCornerShape(50))
-                    .background(Color(0xFF281E43))
-                    .clickable(enabled = !refreshInProgress, role = Role.Button, onClick = onRefresh)
-                    .semantics { contentDescription = refreshLabel },
-                    contentAlignment = Alignment.Center) {
-                    Canvas(Modifier.size(18.dp)) {
-                        val w = size.width
-                        drawArc(TabsLilac, 20f, 290f, false,
-                            style = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round))
-                        drawLine(TabsLilac, Offset(w * .91f, w * .23f), Offset(w * .86f, w * .02f),
-                            strokeWidth = 1.8.dp.toPx(), cap = StrokeCap.Round)
-                        drawLine(TabsLilac, Offset(w * .91f, w * .23f), Offset(w * .69f, w * .22f),
-                            strokeWidth = 1.8.dp.toPx(), cap = StrokeCap.Round)
+            Row(
+                Modifier.fillMaxWidth(.79f).widthIn(max = 196.dp)
+                    .watchHomeCard().padding(horizontal = 9.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.watch_today_summary), color = Color.White,
+                        fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                    Text(stringResource(R.string.watch_daily_score), color = MutedWhite,
+                        fontSize = 10.sp, maxLines = 1)
+                }
+                Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                    Canvas(Modifier.fillMaxSize().padding(2.dp)) {
+                        val stroke = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round)
+                        val start = Offset(stroke.width / 2f, stroke.width / 2f)
+                        val inner = Size(size.width - stroke.width, size.height - stroke.width)
+                        val track = if (state.isSettledEmpty) Color(0xFF616268) else Color(0xFF304033)
+                        drawArc(track, -90f, 360f, false, start, inner, style = stroke)
+                        state.score?.takeIf { it > 0 }?.let {
+                            drawArc(Color(0xFF4EC768), -90f, 360f * it.coerceIn(0, 100) / 100f,
+                                false, start, inner, style = stroke)
+                        }
                     }
+                    Text(state.scoreText, color = Color.White, fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold)
                 }
             }
-            val captions = faceCaptions(state, heartRate, noteCount, signedIn)
-            for (caption in captions) {
-                val line = when (caption) {
-                    WatchCaption.AS_OF -> state.staleClock(now)?.let { stringResource(R.string.stale_today, it) }
-                    WatchCaption.NOT_SYNCED_TODAY -> stringResource(R.string.wrong_day)
-                    WatchCaption.PERMISSION_DENIED -> null // Described alongside live heart rate.
-                    WatchCaption.NOTE_SAVED -> stringResource(R.string.note_queued)
-                    WatchCaption.SERVER_AS_OF -> state.asOfLine
-                    WatchCaption.REFRESH_FAILED -> state.refreshFailedLine
-                    WatchCaption.NOTE_QUEUED_COUNT -> queuedNotesLine(noteCount)
-                }
-                if (line != null) Text(line, color = TabsLilac, fontSize = 10.sp,
-                    textAlign = TextAlign.Center)
+            Row(
+                Modifier.padding(top = 4.dp).fillMaxWidth(.73f).widthIn(max = 185.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val hrAvailable = heartRate.text != EMPTY_METRIC
+                WatchMetricCard(
+                    label = stringResource(R.string.watch_live_hr_label),
+                    value = if (hrAvailable) stringResource(R.string.watch_sensor_bpm, heartRate.text)
+                        else EMPTY_METRIC,
+                    accent = Color(0xFF63D57C),
+                    modifier = Modifier.weight(1f),
+                )
+                WatchMetricCard(
+                    label = stringResource(R.string.watch_spikes_label),
+                    value = state.spikes.takeUnless { state.status == PayloadStatus.WRONG_DAY }
+                        ?.toString() ?: EMPTY_METRIC,
+                    accent = Color(0xFFAB91FF),
+                    modifier = Modifier.weight(1f),
+                )
             }
-            if (refreshInProgress) Text(stringResource(R.string.watch_refreshing),
-                color = TabsLilac, fontSize = 10.sp, textAlign = TextAlign.Center)
-            if (state.status != PayloadStatus.WRONG_DAY && state.spikes != null) {
-                Text(stringResource(R.string.watch_spikes_today, state.spikesText),
-                    color = TabsLilac, fontSize = 10.sp)
+            val quickShape = RoundedCornerShape(50)
+            Box(Modifier.padding(top = 2.dp).heightIn(min = 48.dp)
+                .widthIn(min = 106.dp).clip(quickShape)
+                .clickable(role = Role.Button, onClick = { dictate() }),
+                contentAlignment = Alignment.Center) {
+                Row(
+                    Modifier.background(
+                        Brush.verticalGradient(listOf(Color(0xFFA48AFF), Color(0xFF7559E4))),
+                        quickShape,
+                    ).border(1.dp, Color(0xFFB29BFF), quickShape)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Canvas(Modifier.size(12.dp)) {
+                        val fg = Color(0xFF160E29)
+                        val w = size.width; val h = size.height
+                        val mic = androidx.compose.ui.geometry.CornerRadius(w * .18f)
+                        drawRoundRect(fg, Offset(w * .34f, 0f), Size(w * .32f, h * .59f), mic)
+                        drawArc(fg, 0f, 180f, false, Offset(w * .2f, h * .26f),
+                            Size(w * .6f, h * .52f), style = Stroke(1.dp.toPx(), cap = StrokeCap.Round))
+                        drawLine(fg, Offset(w * .5f, h * .8f), Offset(w * .5f, h * .97f),
+                            1.dp.toPx(), StrokeCap.Round)
+                    }
+                    Text(stringResource(R.string.watch_quick_log), color = Color(0xFF160E29),
+                        fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            Column(
+                Modifier.fillMaxWidth(.75f).widthIn(max = 196.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (heartRate.permissionDenied) Caption(stringResource(R.string.watch_bpm_permission), 1f)
+                for (caption in faceCaptions(state, heartRate, noteCount, signedIn)) {
+                    val line = when (caption) {
+                        WatchCaption.AS_OF -> state.staleClock(now)
+                            ?.let { stringResource(R.string.stale_today, it) }
+                        WatchCaption.NOT_SYNCED_TODAY -> stringResource(R.string.wrong_day)
+                        WatchCaption.PERMISSION_DENIED -> null
+                        WatchCaption.NOTE_SAVED -> stringResource(R.string.note_queued)
+                        WatchCaption.SERVER_AS_OF -> state.asOfLine
+                        WatchCaption.REFRESH_FAILED -> state.refreshFailedLine
+                        WatchCaption.NOTE_QUEUED_COUNT -> queuedNotesLine(noteCount)
+                    }
+                    if (line != null) Caption(line, 1f)
+                }
+                WatchAction(
+                    stringResource(if (refreshInProgress) R.string.watch_refreshing else R.string.watch_refresh),
+                    onRefresh, secondary = true, enabled = !refreshInProgress,
+                )
             }
         }
+    }
+}
+
+private fun Modifier.watchHomeCard(): Modifier {
+    val shape = RoundedCornerShape(13.dp)
+    return background(Brush.verticalGradient(listOf(Color(0xFF24232E), Color(0xFF171720))), shape)
+        .border(1.dp, Color(0xFF393645), shape)
+}
+
+@Composable
+private fun WatchMetricCard(label: String, value: String, accent: Color, modifier: Modifier) {
+    Column(modifier.watchHomeCard().padding(horizontal = 7.dp, vertical = 3.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(3.dp).background(accent, RoundedCornerShape(50)))
+            Text(label, color = MutedWhite, fontSize = 9.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+        }
+        Text(value, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 
@@ -238,115 +281,11 @@ private fun WatchLavaGlow(animated: Boolean, modifier: Modifier = Modifier) {
             size.height * (.31f + .12f * cos(p)))
         val b = Offset(size.width * (.65f + .18f * cos(p)),
             size.height * (.64f + .13f * sin(p)))
-        drawRect(Brush.radialGradient(listOf(Color(0xFF523097), Color.Transparent),
+        drawRect(Brush.radialGradient(listOf(Color(0x90523097), Color.Transparent),
             center = a, radius = size.minDimension * .57f))
-        drawRect(Brush.radialGradient(listOf(Color(0xB84B2A87), Color.Transparent),
+        drawRect(Brush.radialGradient(listOf(Color(0x784B2A87), Color.Transparent),
             center = b, radius = size.minDimension * .50f))
     }
-}
-
-@Composable
-private fun ScoreGauge(sweep: Float?, settled: Boolean, label: String, labelTextSizePx: Float, modifier: Modifier) {
-    val labelPaint = remember {
-        Paint().apply {
-            isAntiAlias = true
-            typeface = Typeface.DEFAULT
-            color = GaugeLabelColor.toArgb()
-        }
-    }
-    Canvas(modifier) {
-        val center = Offset(size.width / 2f, size.height / 2f)
-        // Soft violet glow behind the numbers, over the navy face.
-        val glowCenter = Offset(center.x, size.height * 0.38f)
-        val glowRadius = size.minDimension * 0.58f
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(GlowViolet.copy(alpha = 0.55f), GlowViolet.copy(alpha = 0f)),
-                center = glowCenter,
-                radius = glowRadius,
-            ),
-            radius = glowRadius,
-            center = glowCenter,
-        )
-        val gaugeCenter = Offset(center.x, size.height * 0.575f)
-        val strokeWidth = size.minDimension * 0.052f
-        val radius = size.minDimension * 0.38f
-        val topLeft = Offset(gaugeCenter.x - radius, gaugeCenter.y - radius)
-        val bounds = Size(radius * 2f, radius * 2f)
-        val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-        // The ad face's thin inner accent line, in two short segments
-        // inside the gauge at its ends, ending well clear of the label.
-        val accentRadius = radius - strokeWidth * 1.45f
-        val accentTopLeft = Offset(gaugeCenter.x - accentRadius, gaugeCenter.y - accentRadius)
-        val accentBounds = Size(accentRadius * 2f, accentRadius * 2f)
-        val accent = Stroke(width = size.minDimension * 0.008f, cap = StrokeCap.Round)
-        drawArc(
-            Violet.copy(alpha = 0.35f), GAUGE_END_DEGREES, ACCENT_SWEEP_DEGREES,
-            false, accentTopLeft, accentBounds, style = accent,
-        )
-        drawArc(
-            Violet.copy(alpha = 0.35f), GAUGE_START_DEGREES - ACCENT_SWEEP_DEGREES,
-            ACCENT_SWEEP_DEGREES,
-            false, accentTopLeft, accentBounds, style = accent,
-        )
-        // Track, then the gradient fill growing from the left end.
-        // A settled-empty day (finalNoData) draws the track solid pale
-        // instead of the pending violet — visually closed, no number,
-        // no new words (ported from the v2 ScoreArc settled treatment;
-        // v2's resting dot is omitted: it never rendered in v2's own
-        // geometry).
-        val trackColor = if (settled) Color.White.copy(alpha = 0.45f) else Violet.copy(alpha = 0.20f)
-        drawArc(
-            trackColor, GAUGE_END_DEGREES, SCORE_ARC_DEGREES,
-            false, topLeft, bounds, style = stroke,
-        )
-        if (sweep != null && sweep > 0f) {
-            drawArc(
-                brush = Brush.sweepGradient(*GAUGE_GRADIENT_STOPS.toTypedArray(), center = gaugeCenter),
-                startAngle = GAUGE_START_DEGREES - sweep,
-                sweepAngle = sweep,
-                useCenter = false,
-                topLeft = topLeft,
-                size = bounds,
-                style = stroke,
-            )
-        }
-        drawGaugeLabel(
-            label, gaugeCenter,
-            pathRadius = accentRadius + labelTextSizePx * LABEL_BASELINE_LIFT,
-            textSizePx = labelTextSizePx,
-            paint = labelPaint,
-        )
-    }
-}
-
-// The score label rides the gauge's curve, inside the arc, centered on
-// the bottom. The path runs from the left end through the bottom to the
-// right end, so the text reads upright along the curve.
-private fun DrawScope.drawGaugeLabel(
-    text: String,
-    center: Offset,
-    pathRadius: Float,
-    textSizePx: Float,
-    paint: Paint,
-) {
-    paint.textSize = textSizePx
-    val rect = RectF(
-        center.x - pathRadius, center.y - pathRadius,
-        center.x + pathRadius, center.y + pathRadius,
-    )
-    val path = Path().apply { addArc(rect, GAUGE_START_DEGREES, -SCORE_ARC_DEGREES) }
-    val length = PathMeasure(path, false).length
-    // Center the label's ink, not its advance box: the trailing
-    // dashes carry right side bearing, so centering on the measured
-    // advance leaves the glyphs sitting left of the gauge's bottom
-    // center. Centering on the text bounds puts the midpoint of the
-    // rendered text on the bottom-center angle, with equal arc (and
-    // equal accent gaps) on both sides.
-    val bounds = Rect()
-    paint.getTextBounds(text, 0, text.length, bounds)
-    val start = (length / 2f - (bounds.left + bounds.right) / 2f).coerceAtLeast(0f)
-    drawContext.canvas.nativeCanvas.drawTextOnPath(text, path, start, 0f, paint)
 }
 
 @Composable
