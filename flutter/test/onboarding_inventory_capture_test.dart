@@ -20,6 +20,7 @@ import 'package:tabs_lab/src/features/onboarding/onboarding_connections_screen.d
 import 'package:tabs_lab/src/features/onboarding/post_onboarding_notification_card.dart';
 import 'package:tabs_lab/src/features/onboarding/profile_setup_screen.dart';
 import 'package:tabs_lab/src/features/onboarding/welcome_screen.dart';
+import 'package:tabs_lab/src/theme/notel_theme.dart';
 
 /// Flow3 capture harness (modeled on gems_capture_test.dart).
 /// Frames @ DPR 3.0, 360dp wide, into $ONBOARDING_CAPTURE_OUT
@@ -69,6 +70,12 @@ void main() {
       loader.addFont(rootBundle.load('assets/fonts/Roboto-Regular.ttf'));
       loader.addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf'));
       await loader.load();
+      for (final alias in ['serif', 'Ahem']) {
+        final font = FontLoader(alias);
+        font.addFont(rootBundle.load('assets/fonts/Roboto-Regular.ttf'));
+        font.addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf'));
+        await font.load();
+      }
       final iconsFile = File(
         '${Platform.environment['FLUTTER_ROOT'] ?? ''}/bin/cache/'
         'artifacts/material_fonts/MaterialIcons-Regular.otf',
@@ -105,7 +112,7 @@ void main() {
           child: MaterialApp(
             key: ValueKey('capture-app-$name'),
             debugShowCheckedModeBanner: false,
-            theme: ThemeData(fontFamily: 'Roboto'),
+            theme: notelDarkTheme().copyWith(textTheme: ThemeData.dark().textTheme.apply(fontFamily: 'Roboto')),
             home: TickerMode(enabled: false, child: KeyedSubtree(key: ValueKey(name), child: screen)),
           ),
         ),
@@ -129,12 +136,6 @@ void main() {
       await saveFrame(name);
     }
 
-    final store = OnboardingStore.withStorage(
-      read: (k) async => null,
-      write: (k, v) async {},
-      delete: (k) async {},
-    );
-
     await capture(
       'flow3_01_signup_360',
       WelcomeScreen(onRegister: () {}, onLogin: () {}),
@@ -147,108 +148,11 @@ void main() {
     await tester.ensureVisible(find.text('Decline'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Decline'), warnIfMissed: false);
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 450));
     if (find.text('We need your consent to continue').evaluate().isNotEmpty) {
       await saveFrame('branch_01_consent_declined');
     }
-    await capture(
-      'flow3_03_profile_360',
-      ProfileSetupScreen(
-        onBack: () {},
-        onNavigateNext: () {},
-        onboardingStore: store,
-        backend: _FakeBackend(),
-        deferServerSync: true,
-      ),
-    );
-    await capture(
-      'flow3_04_conditions_360',
-      OnboardingConditionsScreen(
-        onBack: () {},
-        onNavigateNext: () {},
-        onSkip: () {},
-        onboardingStore: store,
-        backend: _FakeBackend(),
-        deferServerSync: true,
-      ),
-    );
-    await capture(
-      'flow3_05_connections_360',
-      OnboardingConnectionsScreen(
-        onBack: () {},
-        onNavigateNext: () {},
-        healthConnectService: _FakeHC(),
-        preAccount: true,
-      ),
-    );
-    await tester.ensureVisible(find.text('Skip for now'));
-    await tester.tap(find.text('Skip for now'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 350));
-    await saveFrame('branch_02_connections_skip_warning');
-    if (find.text('Connect instead').evaluate().isNotEmpty) {
-      await tester.tap(find.text('Connect instead'));
-      await tester.pumpAndSettle();
-    }
-    await tester.tap(find.text('Connect Health Data').last, warnIfMissed: false);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 350));
-    if (find.byType(Dialog).evaluate().isNotEmpty || find.byType(AlertDialog).evaluate().isNotEmpty) {
-      await saveFrame('branch_03_health_connect_disclosure');
-    }
-    await capture('branch_04_connections_already_connected',
-        OnboardingConnectionsScreen(
-          onBack: () {}, onNavigateNext: () {}, preAccount: true,
-          healthConnectService: _FakeHC(HealthConnectStatus.connected),
-        ));
-    await capture(
-      'flow3_06_gems_360',
-      GemsOnboardingScreen(onBack: () {}, onContinue: () {}),
-    );
-    await capture('flow3_07_create_account',
-        LoginScreen(initialRegisterMode: true, isPreAccountRegister: true, onBack: () {}));
-    await capture('flow3_08_verify_email',
-        EmailVerificationScreen(email: 'demo@example.com', backend: _FakeBackend(),
-            onVerified: () {}, onEscape: () {}));
-    await capture(
-      'flow3_09_membership',
-      MembershipOnboardingScreen(
-        onBack: () {},
-        onSkip: () {},
-        backend: _FakeBackend(),
-      ),
-    );
-    await capture('branch_05_membership_verify_gate', MembershipOnboardingScreen(
-        onBack: () {}, onSkip: () {}, backend: _FakeBackend(),
-        emailVerified: false, onVerifyEmail: () {},
-    ));
-    await capture('flow3_10_preparing_profile', SetupLoadingScreen(
-        onNavigateMain: () {}, onboardingStore: store, backend: _FakeBackend(),
-    ));
-    await tester.pump(const Duration(seconds: 3));
-    await tester.pump();
-    await saveFrame('flow3_11_profile_ready');
-    await capture(
-      'flow3_12_home_notifications',
-      Scaffold(
-        backgroundColor: const Color(0xFF080E1A),
-        body: Center(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 64, 24, 24),
-            child: PostOnboardingNotificationCard(
-              onAllow: () {},
-              onDontAllow: () {},
-            ),
-          ),
-        ),
-      ),
-    );
-    await capture('branch_06_login',
-        LoginScreen(initialRegisterMode: false, onBack: () {}));
-    await tester.ensureVisible(find.text('Forgot Password?'));
-    await tester.tap(find.text('Forgot Password?'), warnIfMissed: false);
-    await tester.pumpAndSettle();
-    await saveFrame('branch_07_reset_password');
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }
