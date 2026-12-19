@@ -46,6 +46,20 @@ extension _HomeCheckIn on _HomeScreenState {
       }
       await _outbox.load(ownerEmail: email);
       final pull = await _backend.fetchSyncPull();
+      if (pull == null && OfflineSyncSnapshot.instance.isEnabled) {
+        // Offline-streak package: no connection — derive from the
+        // last answered pull so the check-in (a Daily Summary leg)
+        // still reads and can be completed offline.
+        final snap = OfflineSyncSnapshot.instance;
+        final cats = await snap.categories(owner: email);
+        final saved = await snap.entries(owner: email);
+        if (cats == null || saved == null || !mounted) return;
+        _feelingCategoryId = resolveFeelingCategoryId(cats);
+        _flareCategoryId = resolveFlareCategoryId(cats);
+        _deriveCheckInState(saved);
+        if (mounted) _update(() {});
+        return;
+      }
       if (pull == null) return;
       final nicknameRaw = pull['nickname'];
       if (nicknameRaw is String) _nickname = nicknameRaw;
@@ -150,6 +164,29 @@ extension _HomeCheckIn on _HomeScreenState {
     // Any log-entry commit is a D11 completion trigger (the
     // check-in commit rides this same listener).
     _queueSummaryCompletionEvaluation();
+  }
+
+  /// Fresh-pull context for a commit: invalidates the pull,
+  /// re-reads entries + categories when the pull succeeds, and
+  /// returns the merged view commits must re-check against (the
+  /// check-in's re-check precedent, mirrored from _commitFlare).
+  /// A failed pull falls back to the local merged view — the
+  /// outbox allocation + stage still guard the write, exactly as
+  /// the shipped flare commit behaved on a null pull.
+  Future<({List<QuickLogEntry> fresh, List<QuickLogEntry> merged, bool pullOk})>
+      _freshCommitContext() async {
+    _backend.invalidateSyncPull();
+    final pull = await _backend.fetchSyncPull();
+    if (pull == null) {
+      return (fresh: _mergedEntries, merged: _mergedEntries, pullOk: false);
+    }
+    final entries = await _backend.fetchLogEntryDtos();
+    final categories = await _backend.fetchLogCategories();
+    final feelingId = resolveFeelingCategoryId(categories);
+    if (feelingId != null) _feelingCategoryId = feelingId;
+    final flareId = resolveFlareCategoryId(categories);
+    if (flareId != null) _flareCategoryId = flareId;
+    return (fresh: entries, merged: _outbox.merge(entries), pullOk: true);
   }
 
   /// Whether [entry]'s id is server-known for staging: the outbox

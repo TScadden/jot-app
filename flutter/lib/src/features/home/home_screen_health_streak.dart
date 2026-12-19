@@ -218,6 +218,47 @@ extension _HomeHealthStreak on _HomeScreenState {
     unawaited(_loadDailyScore());
   }
 
+  /// The streak-record pull for [_settleStreakWithEngine], taken
+  /// under the Midnight Grace gate (Vera C1): returns the pulled
+  /// record only when settlement is not deferred at the moment
+  /// the pull LANDS, and null when a live grace window defers the
+  /// settle (the grace-end handler re-runs it). When the only
+  /// deferral is an unresolved crossing evaluation, this waits
+  /// for the evaluation and loops — re-checking, then re-pulling
+  /// fresh — so the settle proceeds in this same call when the
+  /// crossing resolves with no window, and defers (null) when a
+  /// window opened. The loop is bounded by the crossing itself:
+  /// evaluations resolve in seconds and happen once per boundary.
+  Future<
+      ({
+        bool succeeded,
+        int? current,
+        int? best,
+        String? stateJson,
+        int? purchasedFreezes
+      })?> _pullStreakRecordGated() async {
+    while (true) {
+      final grace = _grace;
+      if (grace?.settlementDeferred ?? false) {
+        if (grace!.isActive) return null;
+        await grace.waitForCrossingEvaluation();
+        continue;
+      }
+      final pulled = await _healthRepo.loadStreakRecord();
+      // TOCTOU re-check: the boundary may have been crossed while
+      // this pull was in flight (a window opened, or a crossing
+      // evaluation started). Never hand a record to recordOpen
+      // while the gate has since closed.
+      final graceAfter = _grace;
+      if (graceAfter?.settlementDeferred ?? false) {
+        if (graceAfter!.isActive) return null;
+        await graceAfter.waitForCrossingEvaluation();
+        continue;
+      }
+      return pulled;
+    }
+  }
+
   /// The bounded re-settlement hook for [_settleStreakWithEngine]
   /// (Nov 25, 2026): resolves each candidate past day's inputs
   /// through the SAME resolution path as a live completeness
@@ -299,6 +340,62 @@ extension _HomeHealthStreak on _HomeScreenState {
     }
   }
 
+  /// Offline-streak package (founder ask, Dec 19, 2026): delivers
+  /// habit check-ins made offline, then counts every journaled Daily
+  /// Summary completion the streak record does not show yet
+  /// ([StreakStore.recordLateCompletions]: only a completion whose
+  /// moment fell before its day's reset counts, and a freeze spent
+  /// covering that day comes back). A day is marked reconciled only
+  /// against a server-answered record, so a completion another
+  /// device's settlement raced is re-checked once online.
+  /// Fail-soft.
+  Future<void> _reconcileLateCompletions(
+    ({
+      bool succeeded,
+      int? current,
+      int? best,
+      String? stateJson,
+      int? purchasedFreezes
+    }) rec,
+  ) async {
+    try {
+      final journal = SummaryCompletionJournal.instance;
+      if (!journal.isEnabled) return;
+      final email = await _backend.readEmail();
+      if (rec.succeeded && HabitLogOutbox.instance.hasPending) {
+        unawaited(TodaySummaryLoader(backend: _backend)
+            .flushOfflineHabitLogs());
+      }
+      final pending = await journal.unreconciled(owner: email);
+      if (pending.isEmpty) return;
+      final now = DateTime.now();
+      final outcome = await StreakStore.instance.recordLateCompletions(
+        completions: pending,
+        pullSucceeded: rec.succeeded,
+        seedCurrent: rec.current,
+        seedBest: rec.best,
+        seedStateJson: rec.stateJson,
+        seedPurchasedFreezes: rec.purchasedFreezes,
+        now: now,
+        push: _healthRepo.pushStreakRecord,
+      );
+      if (!rec.succeeded || !outcome.state.seeded) return;
+      final today = tabsDayStr(now);
+      await journal.markReconciled(
+        [
+          for (final c in pending)
+            if (c.day.compareTo(today) < 0 &&
+                outcome.state.summaryCompletedDays.contains(c.day))
+              c.day,
+        ],
+        owner: email,
+        now: now,
+      );
+    } catch (_) {
+      // Fail-soft: the journal keeps the completions for next open.
+    }
+  }
+
   /// Settle the streak engine for this app open against the
   /// authoritative server record, off the load's critical path.
   /// The engine records today (consuming the monthly save for a
@@ -353,6 +450,13 @@ extension _HomeHealthStreak on _HomeScreenState {
       // the summary the user actually completed. One-shot via the
       // predicate-version marker; fail-soft like everything here.
       await _maybeResettleSkippedDays(rec);
+      // Offline-streak package: count Daily Summaries completed in
+      // time whose completion has not reached the record yet, and
+      // give back any freeze spent covering them — BEFORE the
+      // rollover below would settle those days as missed.
+      if (SummaryCompletionJournal.instance.isEnabled) {
+        await _reconcileLateCompletions(rec);
+      }
       final engineState = await StreakStore.instance.recordOpen(
         pullSucceeded: rec.succeeded,
         seedCurrent: rec.current,

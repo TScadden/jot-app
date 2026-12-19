@@ -311,12 +311,143 @@ extension _HomeCompletion on _HomeScreenState {
   Future<void> _refreshMergedEntriesForEvaluation() async {
     try {
       _backend.invalidateSyncPull();
-      final entries = await _backend.fetchLogEntryDtos();
+      List<QuickLogEntry> entries;
+      if (OfflineSyncSnapshot.instance.isEnabled &&
+          await _backend.fetchSyncPull() == null) {
+        // Offline-streak package: an empty failed read must not wipe
+        // the merged view; fall back to the last answered pull.
+        final saved = await OfflineSyncSnapshot.instance
+            .entries(owner: await _backend.readEmail());
+        if (saved == null) return;
+        entries = saved;
+      } else {
+        entries = await _backend.fetchLogEntryDtos();
+      }
       if (!mounted) return;
       _deriveCheckInState(entries);
     } catch (_) {
       // See the doc above: degrade to the last merged view.
     }
+  }
+
+  /// The resolved inputs of one completeness evaluation for the
+  /// feeling day starting at [dayStart]: the watcher context (the
+  /// day's attested plan + the merged entries + the mood category)
+  /// and the streak-record seeds the watcher call mirrors. Shared
+  /// by the D11 evaluation below and the Midnight Grace closing-day
+  /// evaluator — one resolution path, so a grace evaluation reads
+  /// exactly the evidence a normal evaluation would.
+  /// [evidenceWindowEnd] is the grace override (the deadline);
+  /// null keeps the day's own +24h evidence window.
+  Future<
+      ({
+        SummaryCompletionContext context,
+        bool pullSucceeded,
+        int? seedCurrent,
+        int? seedBest,
+        String? seedStateJson,
+        int? seedPurchasedFreezes,
+      })> _resolveCompletionInputs({
+    required DateTime dayStart,
+    DateTime? evidenceWindowEnd,
+  }) async {
+    final rec = await _healthRepo.loadStreakRecord();
+    var profile = await _backend.fetchProfile();
+    var categories = await _backend.fetchLogCategories();
+    // P0 fix (Defect A2): the NULLABLE habits fetch — a failed
+    // fetch (null) must not read as "no habits planned" in the
+    // attestation below (fetchHabits collapses failure to []).
+    var habits = await _backend.fetchHabitsOrNull();
+    String? email;
+    try {
+      email = await _backend.readEmail();
+    } catch (_) {
+      email = null;
+    }
+    // Offline-streak package (Dec 19, 2026): with no connection the
+    // plan inputs come from the last answered pull + habits list.
+    // Those are real loaded values (not defaults), so they attest
+    // the plan exactly as a live answer would; a phone that never
+    // had an answer still attests nothing.
+    final snap = OfflineSyncSnapshot.instance;
+    if (snap.isEnabled) {
+      profile ??= await snap.profile(owner: email);
+      habits ??= await snap.habits(owner: email);
+      if (categories.isEmpty) {
+        categories = await snap.categories(owner: email) ?? categories;
+      }
+    }
+    // Check-ins still waiting to be delivered read as made.
+    if (habits != null && HabitLogOutbox.instance.hasPending) {
+      habits = await HabitLogOutbox.instance.overlay(habits, owner: email);
+    }
+    final localState = await TodayPlanStore.instance.load(
+      email: email,
+      todayStr: dateStrOf(dayStart),
+    );
+    AttestedPlan? attestedPlan;
+    if (profile != null) {
+        final meds = <SummaryMedication>[];
+        for (final row
+            in TabsBackend.decodeProfileList(profile['medications'])) {
+          final med = SummaryMedication.fromBlobRow(row);
+          if (med != null) meds.add(med);
+        }
+        final reminders = <SummaryReminder>[];
+        final rows = TabsBackend.decodeProfileList(profile['reminders']);
+        for (var i = 0; i < rows.length; i++) {
+          final rem =
+              SummaryReminder.fromBlobRow(rows[i], fallbackId: -(i + 1));
+          if (rem != null) reminders.add(rem);
+        }
+        final plan = buildPlanForFeelingDay(
+          feelingDayStart: dayStart,
+          medications: meds,
+          reminders: reminders,
+          habits: habits ?? const [],
+          localState: localState,
+          entries: _mergedEntries,
+          medicationCategoryId: resolveSummaryCategoryId(
+            categories,
+            name: 'Medication',
+            fallbackId: 8,
+          ),
+          goalsCategoryId: resolveSummaryCategoryId(
+            categories,
+            name: 'Goals & Habits',
+            fallbackId: 4,
+          ),
+          evidenceWindowEnd: evidenceWindowEnd,
+        );
+        // P0 fix (Defect A2): AUTHORITATIVE attestation — each
+        // plan input attests ITSELF at the decode layer (field
+        // present + decodable; habits fetch answered). The pre-fix
+        // proxy `profile != null` let an absent/partial payload
+        // read plannedCount == 0 and fire on the check-in alone.
+        attestedPlan = AttestedPlan(
+          plan: plan,
+          attestation: PlanAttestation(
+            medicationsResolved:
+                profileListFieldResolved(profile, 'medications'),
+            remindersResolved:
+                profileListFieldResolved(profile, 'reminders'),
+            habitsResolved: habits != null,
+          ),
+        );
+      }
+    return (
+      context: SummaryCompletionContext(
+        attestedPlan: attestedPlan,
+        entries: _mergedEntries,
+        moodCategoryId:
+            resolveFeelingCategoryId(categories) ?? _feelingCategoryId,
+      ),
+      pullSucceeded: rec.succeeded,
+      seedCurrent: rec.current,
+      seedBest: rec.best,
+      seedStateJson: rec.stateJson,
+      seedPurchasedFreezes: rec.purchasedFreezes,
+    );
   }
 
   /// One completeness re-evaluation for the currently open
@@ -377,6 +508,9 @@ extension _HomeCompletion on _HomeScreenState {
           graceStillActive: graceWindow == null
               ? null
               : () => identical(_grace?.activeWindow, graceWindow),
+          journalOwner: SummaryCompletionJournal.instance.isEnabled
+              ? await _backend.readEmail()
+              : null,
         );
         if (fired && graceWindow != null) {
           _grace?.resolveCompleted();

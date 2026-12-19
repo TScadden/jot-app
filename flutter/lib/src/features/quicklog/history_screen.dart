@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/text_caps.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
@@ -325,6 +326,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
   List<QuickLogCategory> _categories = const [];
   DateTime? _lastSyncAt;
 
+  /// Offline-streak package: true while the list shows the last
+  /// answered pull because the server cannot be reached.
+  bool _offline = false;
+
   String _searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
   String? _categoryFilter;
@@ -452,6 +457,18 @@ class _HistoryScreenState extends State<HistoryScreen> {
       if (!mounted) return;
       if (!isNewest()) return;
       if (pull == null) {
+        // Offline-streak package (Dec 19, 2026): with no connection,
+        // show the history saved from the last answered pull (plus
+        // anything staged since) instead of an error.
+        if ((!quiet || _entries.isEmpty) &&
+            OfflineSyncSnapshot.instance.isEnabled) {
+          final shown = await _showOfflineHistory();
+          if (!mounted || !isNewest()) return;
+          if (shown) {
+            unawaited(_outbox.flush(_backend));
+            return;
+          }
+        }
         // Quiet failure keeps the displayed data; only the bare
         // initial load surfaces the error screen — and only when
         // there is not even a locally staged entry to show.
@@ -473,6 +490,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         _serverEntryIds = {for (final e in serverEntries) e.id};
         _entries = _outbox.merge(serverEntries);
         _lastSyncAt = DateTime.now();
+        _offline = false;
         _loading = false;
         _loadError = null;
       });
@@ -516,6 +534,33 @@ class _HistoryScreenState extends State<HistoryScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _showEntryDetail(entry);
     });
+  }
+
+  /// Fills the list from [OfflineSyncSnapshot]. False when no saved
+  /// history exists for this account.
+  Future<bool> _showOfflineHistory() async {
+    try {
+      final snap = OfflineSyncSnapshot.instance;
+      final email = await _backend.readEmail();
+      final saved = await snap.entries(owner: email);
+      if (saved == null) return false;
+      final cats = await snap.categories(owner: email);
+      if (!mounted) return false;
+      final sorted = [...saved]
+        ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+      setState(() {
+        _serverEntryIds = {for (final e in sorted) e.id};
+        _entries = _outbox.merge(sorted);
+        if (cats != null) _categories = cats;
+        _lastSyncAt = snap.savedAt;
+        _offline = true;
+        _loading = false;
+        _loadError = null;
+      });
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   List<QuickLogEntry> _sorted(Map<String, dynamic> pull) {
@@ -1103,9 +1148,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
               ),
             ),
             Text(
-              _lastSyncAt != null
-                  ? 'Last synced: ${_formatSyncTime(_lastSyncAt!)}'
-                  : 'Saved locally',
+              _offline
+                  ? (_lastSyncAt != null
+                      ? 'Offline · last synced ${_formatSyncTime(_lastSyncAt!)}'
+                      : 'Offline · saved on this phone')
+                  : _lastSyncAt != null
+                      ? 'Last synced: ${_formatSyncTime(_lastSyncAt!)}'
+                      : 'Saved locally',
               style: TextStyle(
                 color: NotelColors.textSecondary,
                 fontSize: 11,

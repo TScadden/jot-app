@@ -24,6 +24,7 @@ import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/health_repository.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/midnight_grace.dart';
 import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
@@ -595,109 +596,6 @@ class _HomeScreenState extends State<HomeScreen>
   /// throws (fail-safe catch inside), so the chain never wedges.
   Future<void> _completionEvalChain = Future<void>.value();
 
-  /// The resolved inputs of one completeness evaluation for the
-  /// feeling day starting at [dayStart]: the watcher context (the
-  /// day's attested plan + the merged entries + the mood category)
-  /// and the streak-record seeds the watcher call mirrors. Shared
-  /// by the D11 evaluation below and the Midnight Grace closing-day
-  /// evaluator — one resolution path, so a grace evaluation reads
-  /// exactly the evidence a normal evaluation would.
-  /// [evidenceWindowEnd] is the grace override (the deadline);
-  /// null keeps the day's own +24h evidence window.
-  Future<
-      ({
-        SummaryCompletionContext context,
-        bool pullSucceeded,
-        int? seedCurrent,
-        int? seedBest,
-        String? seedStateJson,
-        int? seedPurchasedFreezes,
-      })> _resolveCompletionInputs({
-    required DateTime dayStart,
-    DateTime? evidenceWindowEnd,
-  }) async {
-    final rec = await _healthRepo.loadStreakRecord();
-    final profile = await _backend.fetchProfile();
-    final categories = await _backend.fetchLogCategories();
-    // P0 fix (Defect A2): the NULLABLE habits fetch — a failed
-    // fetch (null) must not read as "no habits planned" in the
-    // attestation below (fetchHabits collapses failure to []).
-    final habits = await _backend.fetchHabitsOrNull();
-    String? email;
-    try {
-      email = await _backend.readEmail();
-    } catch (_) {
-      email = null;
-    }
-    final localState = await TodayPlanStore.instance.load(
-      email: email,
-      todayStr: dateStrOf(dayStart),
-    );
-    AttestedPlan? attestedPlan;
-    if (profile != null) {
-        final meds = <SummaryMedication>[];
-        for (final row
-            in TabsBackend.decodeProfileList(profile['medications'])) {
-          final med = SummaryMedication.fromBlobRow(row);
-          if (med != null) meds.add(med);
-        }
-        final reminders = <SummaryReminder>[];
-        final rows = TabsBackend.decodeProfileList(profile['reminders']);
-        for (var i = 0; i < rows.length; i++) {
-          final rem =
-              SummaryReminder.fromBlobRow(rows[i], fallbackId: -(i + 1));
-          if (rem != null) reminders.add(rem);
-        }
-        final plan = buildPlanForFeelingDay(
-          feelingDayStart: dayStart,
-          medications: meds,
-          reminders: reminders,
-          habits: habits ?? const [],
-          localState: localState,
-          entries: _mergedEntries,
-          medicationCategoryId: resolveSummaryCategoryId(
-            categories,
-            name: 'Medication',
-            fallbackId: 8,
-          ),
-          goalsCategoryId: resolveSummaryCategoryId(
-            categories,
-            name: 'Goals & Habits',
-            fallbackId: 4,
-          ),
-          evidenceWindowEnd: evidenceWindowEnd,
-        );
-        // P0 fix (Defect A2): AUTHORITATIVE attestation — each
-        // plan input attests ITSELF at the decode layer (field
-        // present + decodable; habits fetch answered). The pre-fix
-        // proxy `profile != null` let an absent/partial payload
-        // read plannedCount == 0 and fire on the check-in alone.
-        attestedPlan = AttestedPlan(
-          plan: plan,
-          attestation: PlanAttestation(
-            medicationsResolved:
-                profileListFieldResolved(profile, 'medications'),
-            remindersResolved:
-                profileListFieldResolved(profile, 'reminders'),
-            habitsResolved: habits != null,
-          ),
-        );
-      }
-    return (
-      context: SummaryCompletionContext(
-        attestedPlan: attestedPlan,
-        entries: _mergedEntries,
-        moodCategoryId:
-            resolveFeelingCategoryId(categories) ?? _feelingCategoryId,
-      ),
-      pullSucceeded: rec.succeeded,
-      seedCurrent: rec.current,
-      seedBest: rec.best,
-      seedStateJson: rec.stateJson,
-      seedPurchasedFreezes: rec.purchasedFreezes,
-    );
-  }
-
   /// The grace window this Home last reacted to (identity-compared)
   /// — the controller notifies on every 250ms tick, and only the
   /// open/close transitions concern Home's own state.
@@ -917,29 +815,6 @@ class _HomeScreenState extends State<HomeScreen>
   // and resolves `Hydration` BY NAME (no fallback, no creation:
   // a miss hides the whole surface, spec §4.1/Q4).
 
-  /// Fresh-pull context for a commit: invalidates the pull,
-  /// re-reads entries + categories when the pull succeeds, and
-  /// returns the merged view commits must re-check against (the
-  /// check-in's re-check precedent, mirrored from _commitFlare).
-  /// A failed pull falls back to the local merged view — the
-  /// outbox allocation + stage still guard the write, exactly as
-  /// the shipped flare commit behaved on a null pull.
-  Future<({List<QuickLogEntry> fresh, List<QuickLogEntry> merged, bool pullOk})>
-      _freshCommitContext() async {
-    _backend.invalidateSyncPull();
-    final pull = await _backend.fetchSyncPull();
-    if (pull == null) {
-      return (fresh: _mergedEntries, merged: _mergedEntries, pullOk: false);
-    }
-    final entries = await _backend.fetchLogEntryDtos();
-    final categories = await _backend.fetchLogCategories();
-    final feelingId = resolveFeelingCategoryId(categories);
-    if (feelingId != null) _feelingCategoryId = feelingId;
-    final flareId = resolveFlareCategoryId(categories);
-    if (flareId != null) _flareCategoryId = flareId;
-    return (fresh: entries, merged: _outbox.merge(entries), pullOk: true);
-  }
-
   /// The in-flight (or last) streak settle for this Home mount.
   /// The streak screen's tap target awaits this future — it never
   /// evaluates the engine itself (VC 100115 anti-fabrication rule).
@@ -951,47 +826,6 @@ class _HomeScreenState extends State<HomeScreen>
   /// cache (Bug 3 unification); raw pulled counters are
   /// provisional seed values only.
   bool _streakSettleLanded = false;
-
-  /// The streak-record pull for [_settleStreakWithEngine], taken
-  /// under the Midnight Grace gate (Vera C1): returns the pulled
-  /// record only when settlement is not deferred at the moment
-  /// the pull LANDS, and null when a live grace window defers the
-  /// settle (the grace-end handler re-runs it). When the only
-  /// deferral is an unresolved crossing evaluation, this waits
-  /// for the evaluation and loops — re-checking, then re-pulling
-  /// fresh — so the settle proceeds in this same call when the
-  /// crossing resolves with no window, and defers (null) when a
-  /// window opened. The loop is bounded by the crossing itself:
-  /// evaluations resolve in seconds and happen once per boundary.
-  Future<
-      ({
-        bool succeeded,
-        int? current,
-        int? best,
-        String? stateJson,
-        int? purchasedFreezes
-      })?> _pullStreakRecordGated() async {
-    while (true) {
-      final grace = _grace;
-      if (grace?.settlementDeferred ?? false) {
-        if (grace!.isActive) return null;
-        await grace.waitForCrossingEvaluation();
-        continue;
-      }
-      final pulled = await _healthRepo.loadStreakRecord();
-      // TOCTOU re-check: the boundary may have been crossed while
-      // this pull was in flight (a window opened, or a crossing
-      // evaluation started). Never hand a record to recordOpen
-      // while the gate has since closed.
-      final graceAfter = _grace;
-      if (graceAfter?.settlementDeferred ?? false) {
-        if (graceAfter!.isActive) return null;
-        await graceAfter.waitForCrossingEvaluation();
-        continue;
-      }
-      return pulled;
-    }
-  }
 
   // ── Tabs Wrapped banner (Dec 2026, DESIGN §2) ──────────────
   WrappedPayload? _wrappedPayload;
