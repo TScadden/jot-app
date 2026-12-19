@@ -247,12 +247,14 @@ void main() {
           healthConnect: FakeHealthConnect(minutes: minutes),
         ),
       );
-      expect(find.text('Sleep Profile'), findsOneWidget);
-      expect(find.text('Time Asleep Today'), findsOneWidget);
+      // Sleep redesign (Dec 19, 2026): hero ring for last night, the
+      // week chart's average; the old hero "Deficit" is not shown.
+      expect(find.text('Sleep'), findsOneWidget);
+      expect(find.text('LAST NIGHT'), findsOneWidget);
       expect(find.text('7h30m'), findsWidgets);
-      expect(find.text('Deficit: -1h30m'), findsOneWidget);
-      expect(find.text('Recent Nights'), findsOneWidget);
-      expect(find.text('7-Day Average: 7h30m'), findsOneWidget);
+      expect(find.textContaining('Deficit'), findsNothing);
+      expect(find.text('LAST 7 NIGHTS'), findsOneWidget);
+      expect(find.text('Average 7h30m'), findsOneWidget);
     });
 
     testWidgets('HC not connected → "--", never invented', (tester) async {
@@ -265,7 +267,7 @@ void main() {
       );
       expect(find.text('Sleep Analysis'), findsOneWidget);
       expect(find.text("Today's sleep: --"), findsOneWidget);
-      expect(find.text('Recent Nights'), findsNothing);
+      expect(find.text('LAST 7 NIGHTS'), findsNothing);
     });
 
     testWidgets('zero minutes are failed reads → "--"', (tester) async {
@@ -296,9 +298,9 @@ void main() {
           healthConnect: FakeHealthConnect(minutes: minutes),
         ),
       );
-      // Hero falls back to today's HC read; deficit unknown → "--".
+      // Hero falls back to today's HC read; no profile needed.
       expect(find.text('7h30m'), findsWidgets);
-      expect(find.text('Deficit: --'), findsOneWidget);
+      expect(find.textContaining('Deficit'), findsNothing);
     });
   });
 

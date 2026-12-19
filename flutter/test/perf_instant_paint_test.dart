@@ -398,10 +398,10 @@ void main() {
 
       // The connection verdict has NOT landed yet (gate pending) —
       // the store's real last data is already on screen.
-      expect(find.text('Time Asleep Today'), findsOneWidget);
+      expect(find.text('LAST NIGHT'), findsOneWidget);
       expect(find.text('7h30m'), findsWidgets,
           reason: 'today\'s stored 450 minutes paint instantly');
-      expect(find.text('Recent Nights'), findsOneWidget);
+      expect(find.text('LAST 7 NIGHTS'), findsOneWidget);
 
       hc.connectedGate.complete(true);
       await tester.pumpAndSettle();

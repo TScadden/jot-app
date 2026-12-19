@@ -122,32 +122,36 @@ void main() {
     };
     await pumpNeed(tester, history: history, perDay: perDay);
 
-    expect(find.text('Sleep Need'), findsOneWidget);
-    expect(find.text('Tonight\'s target, from your recent nights'),
-        findsOneWidget);
-    // THE headline: one number, labeled target (SPEC §8.5).
-    expect(find.text('Tonight\'s sleep target: 8h15m'), findsOneWidget);
-    // R70's second/third need figures are gone.
+    // Sleep redesign (Dec 19, 2026), option A: THE headline is
+    // tonight's target, on the TONIGHT tile (SPEC §8.5 — one
+    // number); the ruled long copy moved, byte-exact, into the
+    // "How Tabs figures these numbers" sheet.
+    expect(find.text('TONIGHT'), findsOneWidget);
+    expect(find.text('8h15m'), findsOneWidget);
+    expect(find.text('target'), findsOneWidget);
+    // R70's second/third need figures stay gone.
     expect(find.text('That night\'s need'), findsNothing);
     expect(find.text('Tonight\'s need'), findsNothing);
-    expect(find.text('Your usual need, from your recent nights'),
-        findsNothing);
-    // Last night's actual sleep is not a need figure and stays.
-    expect(find.text('Last night asleep'), findsOneWidget);
+    // Last night's actual sleep (not a need figure) leads the hero,
+    // against that night's target.
+    expect(find.text('LAST NIGHT'), findsOneWidget);
     expect(find.text('7h0m'), findsWidgets);
-    // Debt: the slow ledger, Juno §8.6 forms.
-    expect(find.text('Sleep debt: about 1h0m'), findsOneWidget);
-    expect(
-      find.text('Sleep debt is a model, not a measurement. It tracks '
-          'the pattern of your short nights, not a substance in your body.'),
-      findsOneWidget,
-    );
-    // Balance bars in target language.
-    expect(find.text('This week\'s balance'), findsOneWidget);
-    expect(find.text('Below target'), findsOneWidget);
+    expect(find.text('-1h0m vs target'), findsOneWidget);
+    // Debt: the slow ledger, on its tile.
+    expect(find.text('SLEEP DEBT'), findsOneWidget);
+    expect(find.text('1h0m'), findsOneWidget);
+    // Week chart in target language; per-row status words are gone.
+    expect(find.text('each night\'s target'), findsOneWidget);
+    expect(find.text('Below target'), findsNothing);
     expect(find.text('Below need'), findsNothing);
-    expect(find.text('-1h0m'), findsOneWidget);
-    // Detail block: the baseline, with its range, 15-min rounded,
+    // The long copy is off the screen until the sheet opens.
+    const model = 'Sleep debt is a model, not a measurement. It tracks '
+        'the pattern of your short nights, not a substance in your body.';
+    expect(find.text(model), findsNothing);
+    await tester.tap(find.byKey(const Key('sleep_info_row')));
+    await tester.pumpAndSettle();
+    expect(find.text(model), findsOneWidget);
+    // Detail: the baseline, with its range, 15-min rounded,
     // provisional tag, and the v2 inferred-not-measured footnote.
     expect(
       find.text('Your estimated sleep need: 8h0m '
@@ -165,17 +169,28 @@ void main() {
           'patterns over time, including nights when nothing wakes you.'),
       findsOneWidget,
     );
+    expect(
+      find.text('If you still feel unrefreshed after two weeks of '
+          'meeting your target, or you snore loudly or stop breathing '
+          'in your sleep, talk to a clinician. No app can rule out a '
+          'sleep disorder.'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('N3 scan: no rendered text labels a target figure '
       'with the word "need"', (tester) async {
     final history = baseHistory();
     await pumpNeed(tester, history: history, perDay: history);
+    // Scan the screen AND the explanation sheet (Sleep redesign,
+    // Dec 19, 2026: the long copy lives there now).
+    await tester.tap(find.byKey(const Key('sleep_info_row')));
+    await tester.pumpAndSettle();
     // Every rendered Text containing "need" (any case) must be
     // one of the ruled baseline/feature strings — never a label
     // on tonight's target or a per-night target.
     const allowed = {
-      'Sleep Need',
+      'Sleep need',
       'Still learning — this estimate gets firmer as Tabs sees more of your nights.',
     };
     for (final e in find.byType(Text).evaluate()) {
@@ -211,7 +226,13 @@ void main() {
     );
     // 8h15m of target minus the full 60-min nap credit = 7h15m:
     // the banner never reduces the credit.
-    expect(find.text('Tonight\'s sleep target: 7h15m'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('sleep_tonight_tile')),
+        matching: find.text('7h15m'),
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('insufficient data: honest still-learning state, '
@@ -222,7 +243,7 @@ void main() {
       _ago(1): 460,
     };
     await pumpNeed(tester, history: history, perDay: history);
-    expect(find.text('Sleep Need'), findsOneWidget);
+    expect(find.text('TONIGHT'), findsOneWidget);
     // Juno build addendum §4: the v2 cold-state copy, verbatim
     // (14 nights, and the figure that comes is the target).
     expect(
@@ -230,8 +251,8 @@ void main() {
           'show here once at least 14 nights are recorded.'),
       findsOneWidget,
     );
-    expect(find.textContaining('Tonight\'s sleep target:'), findsNothing);
-    expect(find.text('This week\'s balance'), findsNothing);
+    expect(find.byKey(const Key('sleep_tonight_tile')), findsNothing);
+    expect(find.byKey(const Key('sleep_debt_tile')), findsNothing);
   });
 
   group('classifyNapSessions', () {

@@ -179,13 +179,18 @@ void main() {
               _SleepHc(minutes: _minutesAll(450), hangStages: true),
         ),
       );
-      expect(find.text('Time Asleep Today'), findsOneWidget);
+      expect(find.text('LAST NIGHT'), findsOneWidget);
       expect(find.text('7h30m'), findsWidgets);
-      expect(find.text('Recent Nights'), findsOneWidget);
+      expect(find.text('LAST 7 NIGHTS'), findsOneWidget);
       expect(find.text('Loading Sleep Data...'), findsNothing);
+      // These fakes leave the range/session reads on the real (absent)
+      // channel; let those calls' long timeout timers run out.
+      await tester.pump(const Duration(minutes: 2));
     });
 
-    testWidgets('compare days: picker → comparison card with difference',
+    // Sleep redesign (Dec 19, 2026): Compare Days / Compare Weeks
+    // became the week chart's "vs last week" toggle.
+    testWidgets('vs last week: toggle shows the week before\'s average',
         (tester) async {
       _bigSurface(tester);
       await _pump(
@@ -195,22 +200,21 @@ void main() {
           healthConnect: _SleepHc(minutes: _minutesAll(450)),
         ),
       );
-      expect(find.text('Compare Days'), findsOneWidget);
-      expect(find.text('Compare Weeks'), findsOneWidget);
-      await tester.tap(find.text('Compare Days'));
+      expect(find.text('Compare Days'), findsNothing);
+      expect(find.text('Week before: 7h30m'), findsNothing);
+      await tester.tap(find.byKey(const Key('sleep_compare_last_week')));
       await tester.pumpAndSettle();
-      // Date picker is showing; confirm today (450m, same as selected).
-      await tester.tap(find.text('OK'));
+      expect(find.text('Week before: 7h30m'), findsOneWidget);
+      expect(find.text('week before'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('sleep_compare_last_week')));
       await tester.pumpAndSettle();
-      expect(find.text('Daily Comparison'), findsOneWidget);
-      expect(find.text('Difference: +0m'), findsOneWidget);
-      // Clear button removes the card.
-      await tester.tap(find.byIcon(Icons.close));
-      await tester.pumpAndSettle();
-      expect(find.text('Daily Comparison'), findsNothing);
+      expect(find.text('Week before: 7h30m'), findsNothing);
+      // These fakes leave the range/session reads on the real (absent)
+      // channel; let those calls' long timeout timers run out.
+      await tester.pump(const Duration(minutes: 2));
     });
 
-    testWidgets('tapping a recent night selects it (Daily label + Today)',
+    testWidgets('tapping a week bar selects that night (+ Today action)',
         (tester) async {
       _bigSurface(tester);
       await _pump(
@@ -220,16 +224,20 @@ void main() {
           healthConnect: _SleepHc(minutes: _minutesAll(450)),
         ),
       );
-      expect(find.text('Time Asleep Today'), findsOneWidget);
+      expect(find.text('LAST NIGHT'), findsOneWidget);
       expect(find.byIcon(Icons.today), findsNothing);
-      await tester.tap(find.byIcon(Icons.bedtime).first);
+      final first = sevenDayWindow().first.dateStr;
+      await tester.tap(find.byKey(Key('sleep_week_bar_$first')));
       await tester.pumpAndSettle();
-      expect(find.text('Daily Time Asleep'), findsOneWidget);
+      expect(find.text('LAST NIGHT'), findsNothing);
       expect(find.byIcon(Icons.today), findsOneWidget);
-      // Back to today via the Today action.
+      // Back to last night via the Today action.
       await tester.tap(find.byIcon(Icons.today));
       await tester.pumpAndSettle();
-      expect(find.text('Time Asleep Today'), findsOneWidget);
+      expect(find.text('LAST NIGHT'), findsOneWidget);
+      // These fakes leave the range/session reads on the real (absent)
+      // channel; let those calls' long timeout timers run out.
+      await tester.pump(const Duration(minutes: 2));
     });
   });
 

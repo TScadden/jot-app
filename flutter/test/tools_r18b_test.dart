@@ -495,9 +495,12 @@ void main() {
         ),
       );
       expect(find.text('8h42m'), findsWidgets);
-      expect(find.text('REM: 2h0m'), findsOneWidget);
-      expect(find.text('Efficiency: 91%'), findsOneWidget);
-      // Deep/Light stage cards show real values, not "--".
+      // Sleep redesign (Dec 19, 2026): the hero's stage strip legend.
+      expect(find.text('REM'), findsOneWidget);
+      expect(find.text('2h0m'), findsOneWidget); // rem 120m
+      expect(find.text('Efficiency'), findsOneWidget);
+      expect(find.text('91%'), findsOneWidget);
+      // Deep/Light show real values, not "--".
       expect(find.text('1h16m'), findsOneWidget); // deep 76m
       expect(find.text('4h0m'), findsOneWidget); // light 240m
     });
@@ -514,11 +517,14 @@ void main() {
           healthConnect: _FakeHcWithStages(minutes: minutes, stages: null),
         ),
       );
-      expect(find.text('REM: --'), findsOneWidget);
-      expect(find.text('Efficiency: --'), findsOneWidget);
+      // No stage data: the strip is hidden — nothing invented.
+      expect(find.text('REM'), findsNothing);
+      expect(find.text('Efficiency'), findsNothing);
+      expect(find.text('0%'), findsNothing);
+      expect(find.text('8h42m'), findsWidgets);
     });
 
-    testWidgets('negative deficit keeps native copy', (tester) async {
+    testWidgets('the old hero deficit no longer renders', (tester) async {
       await pumpScreen(
         tester,
         SleepScreen(
@@ -529,8 +535,11 @@ void main() {
           healthConnect: _FakeHcWithStages(minutes: const {}),
         ),
       );
-      // R61: renders "Deficit: -Xm" (compact) when sleep exceeds the target.
-      expect(find.text('Deficit: -53m'), findsOneWidget);
+      // Sleep redesign (Dec 19, 2026): one debt number on the screen
+      // (the Sleep Need ledger); the profile's todaySleepDebt is no
+      // longer shown.
+      expect(find.textContaining('Deficit'), findsNothing);
+      expect(find.text('8h42m'), findsWidgets);
     });
   });
 }
