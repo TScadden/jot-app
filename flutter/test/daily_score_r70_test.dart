@@ -869,12 +869,18 @@ void main() {
 
     final face = find.byType(DailyScoreFace);
     final faceText = find.descendant(of: face, matching: find.byType(Text));
-    final scoreColumn =
-        find.ancestor(of: face, matching: find.byType(Column)).first;
 
-    int visibleStatus(Finder status) =>
-        find.descendant(of: scoreColumn, matching: status)
-            .hitTestable().evaluate().length;
+    // Founder ruling (Dec 18, 2026): Home's Daily Score corner shows
+    // no visible "Waiting on…" / "Provisional" lines; the ring's
+    // semantics label carries them.
+    String cornerLabel(WidgetTester tester) => tester
+        .widget<Semantics>(find
+            .ancestor(
+                of: find.byKey(const ValueKey('home_daily_score_corner')),
+                matching: find.byType(Semantics))
+            .first)
+        .properties
+        .label!;
 
     testWidgets('a7: Home with only resting HR at 09:00 shows dashes and waits',
         (tester) async {
@@ -887,11 +893,13 @@ void main() {
       ).computeMissingScores(onlyDate: today, completeOnlyDate: today);
 
       await showHome(tester, store);
+      final label = cornerLabel(tester);
       expect((
         tester.widget<Text>(faceText.hitTestable()).data,
-        visibleStatus(find.text('Waiting on sleep and HRV')),
-        visibleStatus(find.text('Provisional')),
-      ), ('--', 1, 0), reason: '(score face, waiting lines, provisional markers)');
+        label.contains('Waiting on sleep and HRV'),
+        label.contains('Provisional'),
+      ), ('--', true, false),
+          reason: '(score face, waiting in label, provisional in label)');
     });
 
     testWidgets('a7: Home shows a pending indication alongside a two-leg score',
@@ -908,10 +916,10 @@ void main() {
       await showHome(tester, store);
       expect((
         tester.widget<Text>(faceText.hitTestable()).data,
-        visibleStatus(find.textContaining(
-          RegExp(r'\b(waiting|pending|updating|loading)\b', caseSensitive: false),
-        )),
-      ), ('46', 1), reason: '(score face, pending or updating lines)');
+        RegExp(r'\b(waiting|pending|updating|loading)\b',
+                caseSensitive: false)
+            .hasMatch(cornerLabel(tester)),
+      ), ('46', true), reason: '(score face, pending indication in label)');
     });
   });
 }

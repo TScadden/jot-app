@@ -3322,11 +3322,17 @@ class _HomeScreenState extends State<HomeScreen>
   /// Today Summary card's top-right corner (it moved there from the
   /// old corner band). Same tap (Daily Score screen) and the same
   /// semantics sentences as the band's face.
+  ///
+  /// Founder ruling (Dec 18, 2026): the corner stays clean — no
+  /// visible "Waiting on…" / "Provisional" lines under the ring. Both
+  /// are carried in the ring's semantics label instead, including
+  /// the missing components of a scored-but-incomplete day.
   Widget _buildDailyScoreCorner() {
     final String label;
     if (_todayScore != null) {
       label = 'Daily Score $_todayScore, '
-          '${bandForScore(_todayScore!).label}';
+          '${bandForScore(_todayScore!).label}'
+          '${_todayScorePending && _todayMissing.isNotEmpty ? ', ${homeWaitingOnLine(_todayMissing)}' : ''}';
     } else if (_todayScorePending && _todayMissing.isNotEmpty) {
       label = 'Daily Score, ${homeWaitingOnLine(_todayMissing)}';
     } else if (_todayScorePending) {
