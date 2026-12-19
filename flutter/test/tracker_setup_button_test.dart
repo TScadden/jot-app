@@ -3,55 +3,116 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/features/connections/tracker_setup_button.dart';
 
 void main() {
-  Future<void> mount(WidgetTester tester, {required bool ios,
-      required bool canRequest, required Future<void> Function() callback}) async {
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: TrackerSetupButton(
-        isIOS: ios, canRequest: canRequest, onContinue: callback))));
-    await tester.tap(find.text('Set up a wearable'));
-    await tester.pumpAndSettle();
+  Widget app({
+    bool isIOS = false,
+    bool unavailable = false,
+    bool connected = false,
+    Future<void> Function()? request,
+    VoidCallback? skip,
+    HealthPickerVerifier? verifier,
+  }) {
+    return MaterialApp(
+      home: Scaffold(
+        body: UniversalHealthPicker(
+          isIOS: isIOS,
+          canRequest: !unavailable && !connected,
+          unavailable: unavailable,
+          isConnected: connected,
+          onContinue: request ?? () async {},
+          onSkip: skip ?? () {},
+          verifySource: verifier,
+        ),
+      ),
+    );
   }
 
-  testWidgets('Android Oura forwards to existing permission flow only after Continue',
+  Finder source(HealthPickerSource item) {
+    return find.byKey(ValueKey('health_source_${item.name}'));
+  }
+
+  testWidgets('iPhone and Android have the same provider options and order',
       (tester) async {
-    var calls = 0;
-    await mount(tester, ios: false, canRequest: true, callback: () async { calls++; });
-    expect(find.text('Fitbit or Pixel Watch'), findsOneWidget);
-    expect(find.text('Galaxy Watch or Samsung Health'), findsOneWidget);
-    expect(find.text('Apple Watch'), findsNothing);
-    await tester.tap(find.text('Oura Ring'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('Data Sharing → Health Connect'), findsOneWidget);
-    expect(calls, 0);
-    await tester.tap(find.text('Continue with Health Connect'));
-    await tester.pumpAndSettle();
-    expect(calls, 1);
+    for (final ios in [false, true]) {
+      await tester.pumpWidget(app(isIOS: ios));
+      await tester.pumpAndSettle();
+      final found = tester.widgetList<ListTile>(
+        find.byType(ListTile, skipOffstage: false),
+      );
+      expect(
+        found.map((tile) => tile.key).toList(),
+        HealthPickerSource.values
+            .map((s) => ValueKey('health_source_${s.name}'))
+            .toList(),
+      );
+      expect(find.text('Skip for now'), findsOneWidget);
+    }
   });
 
-  testWidgets('iPhone uses Apple Health and Not now never requests access',
+  testWidgets('tracker guides do not request permission without confirmation',
       (tester) async {
-    var calls = 0;
-    await mount(tester, ios: true, canRequest: true, callback: () async { calls++; });
-    expect(find.text('Apple Watch'), findsOneWidget);
-    expect(find.text('Fitbit or Pixel Watch'), findsNothing);
-    await tester.tap(find.text('Oura Ring'));
+    var requests = 0;
+    await tester.pumpWidget(app(request: () async { requests++; }));
+    await tester.tap(source(HealthPickerSource.oura));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Data Sharing → Apple Health'), findsOneWidget);
-    expect(find.text('Continue with Apple Health'), findsOneWidget);
+    expect(requests, 0);
+    expect(find.textContaining('No data from this source has been verified'), findsOneWidget);
     await tester.tap(find.text('Not now'));
     await tester.pumpAndSettle();
-    expect(calls, 0);
+    expect(requests, 0);
+    await tester.tap(source(HealthPickerSource.oura));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue to Health Connect'));
+    await tester.pumpAndSettle();
+    expect(requests, 1);
   });
 
-  testWidgets('existing phone grants leave Oura help available without a second prompt',
+  testWidgets('iPhone explains both Fitbit support and Pixel Watch limitation',
       (tester) async {
-    var calls = 0;
-    await mount(tester, ios: false, canRequest: false, callback: () async { calls++; });
-    await tester.tap(find.text('Garmin'));
+    await tester.pumpWidget(app(isIOS: true));
+    await tester.tap(source(HealthPickerSource.googleHealth));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Android 14'), findsOneWidget);
-    expect(find.text('Continue with Health Connect'), findsNothing);
+    expect(find.textContaining('Fitbit: in the Google Health app'), findsOneWidget);
+    expect(find.textContaining('Pixel Watch does not pair with iPhone'), findsOneWidget);
+    expect(find.text('Continue to Apple Health'), findsOneWidget);
+  });
+
+  testWidgets('iPhone Galaxy Watch does not request an unsupported connection',
+      (tester) async {
+    var skipped = false;
+    await tester.pumpWidget(app(isIOS: true, skip: () { skipped = true; }));
+    await tester.ensureVisible(source(HealthPickerSource.galaxy));
+    await tester.tap(source(HealthPickerSource.galaxy));
+    await tester.pumpAndSettle();
+    expect(find.text('Not supported on this phone.'), findsOneWidget);
+    expect(find.byKey(const ValueKey('health_picker_permission')), findsNothing);
     await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
-    expect(calls, 0);
+    await tester.tap(find.text('Skip for now'));
+    expect(skipped, isTrue);
+  });
+
+  testWidgets('hub ready does not mark a vendor as detected', (tester) async {
+    HealthPickerSource? checked;
+    await tester.pumpWidget(app(connected: true, verifier: (source) async {
+      checked = source;
+      return HealthPickerEvidence.noData;
+    }));
+    await tester.tap(source(HealthPickerSource.oura));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('hasn’t been verified'), findsOneWidget);
+    expect(find.textContaining('source detected'), findsNothing);
+    await tester.tap(find.text('Check for data'));
+    await tester.pumpAndSettle();
+    expect(checked, HealthPickerSource.oura);
+    expect(find.text('No recent data detected from this source.'), findsOneWidget);
+  });
+
+  testWidgets('an unavailable phone hub never starts a permission prompt',
+      (tester) async {
+    await tester.pumpWidget(app(isIOS: true, unavailable: true));
+    await tester.tap(source(HealthPickerSource.phone));
+    await tester.pumpAndSettle();
+    expect(find.text('Apple Health is unavailable on this phone.'), findsOneWidget);
+    expect(find.byKey(const ValueKey('health_picker_permission')), findsNothing);
   });
 }
