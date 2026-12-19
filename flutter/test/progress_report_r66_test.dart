@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/appointment_prep.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
@@ -189,6 +190,10 @@ void main() {
   // R70 WS2 — the union helper reads/writes the shared history
   // store; reset it (in-memory backing) so cases stay isolated.
   setUp(() {
+    // Report data now includes session-bound intake targets, read under
+    // the Patterns session marker in secure storage; an unregistered
+    // channel never answers inside a widget test's fake clock.
+    FlutterSecureStorage.setMockInitialValues({});
     final mem = <String, String>{};
     HealthHistoryStore.instance.debugSetStore(
       read: (k) async => mem[k],

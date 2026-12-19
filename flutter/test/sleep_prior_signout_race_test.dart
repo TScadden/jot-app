@@ -16,7 +16,9 @@ import 'package:tabs_lab/src/data/tabs_backend.dart';
 /// pull that starts inside that window captures the NEW generation
 /// (guard passes) but still reads the OLD token, so it records the
 /// previous account's age after sign-out. The fix clears the age a
-/// second time once the token delete has landed.
+/// second time once the token delete has landed, and since the
+/// Patterns session fix (Dec 14, 2026) the pull's credential read
+/// waits on the teardown lock, so the window is closed outright.
 ///
 /// Drives the REAL SessionStore over a mocked secure-storage
 /// channel whose `auth_token` delete is held open by a gate, and a
@@ -75,8 +77,10 @@ void main() {
       'before the token delete lands does not leave the previous '
       "account's age recorded once clear completes", () async {
     final session = SessionStore();
+    final sentTokens = <String?>[];
     final backend = TabsBackend(
       client: MockClient((http.Request req) async {
+        sentTokens.add(req.headers['Authorization']);
         return http.Response(
           jsonEncode({
             'profile': {'age': 22},
@@ -88,32 +92,30 @@ void main() {
       sessionStore: session,
     );
 
-    // Sign-out begins: the first age clear + generation bump run
-    // synchronously, then the token delete goes in flight (held).
+    // Sign-out begins: the age clear runs, then the token delete goes
+    // in flight (held) under the Patterns session lock.
     final clearing = session.clear();
     await tokenDeleteStarted.future;
 
-    // Inside the window: the pull captures the NEW generation but
-    // still reads account A's token, and completes.
-    final profile = await backend.fetchProfile();
-    expect(profile, isNotNull, reason: 'the pull ran on the old token');
-    expect(
-      secureStore['auth_token'],
-      'account-a',
-      reason: 'the token delete has not landed yet',
-    );
-    // The race is real: the in-window pull DID record account A's
-    // age (the first clear's generation guard did not stop it).
-    expect(
-      currentSleepPriorMinutes(),
-      sleepNeedPriorForAge(22),
-      reason: 'the window must be reached, or the test proves nothing',
-    );
+    // Inside the window: since the Patterns session fix (Dec 14) the
+    // pull's credential read waits on the teardown lock, so it can no
+    // longer read account A's token while the delete is pending.
+    var pullDone = false;
+    final pulling = backend.fetchProfile().whenComplete(() => pullDone = true);
+    for (var i = 0; i < 20; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(pullDone, isFalse, reason: 'the pull waits for the teardown');
+    expect(sentTokens, isEmpty);
+    expect(currentSleepPriorMinutes(), sleepNeedPriorUnknownAge);
 
-    // The token delete lands; clear finishes.
+    // The token delete lands; clear finishes; the pull then finds no
+    // session and records nothing.
     tokenDeleteGate.complete();
-    await clearing;
+    expect(await clearing, isTrue);
     expect(secureStore.containsKey('auth_token'), isFalse);
+    expect(await pulling, isNull);
+    expect(sentTokens, isEmpty);
 
     // After sign-out completes, no previous-account age may prior
     // the next account's score.
