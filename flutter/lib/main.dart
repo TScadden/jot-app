@@ -71,6 +71,7 @@ import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/data/wear_companion_sync.dart';
+import 'package:tabs_lab/src/data/device_diagnostics_upload.dart';
 import 'package:tabs_lab/src/data/widget_sync.dart';
 import 'package:tabs_lab/src/features/auth/email_verification_screen.dart';
 import 'package:tabs_lab/src/features/auth/login_screen.dart';
@@ -354,6 +355,8 @@ Future<void> _bootstrap() async {
     hasSession: sessionEmail != null,
     snapshot: HomeDataCache.instance.snapshot,
   ));
+  // Device diagnostics upload (Dec 19, 2026): on in the real app only.
+  DeviceDiagnosticsUpload.instance.enabled = true;
   DailyScoreRefreshOwner.instance.onRefreshed = () {
     unawaited(WearCompanionSync.instance.pushToday());
   };
@@ -1969,6 +1972,7 @@ class _AppFlowState extends State<AppFlow>
       (_) => WearCompanionSync.instance.pushToday(),
       onError: (_) => WearCompanionSync.instance.pushToday(),
     ));
+    unawaited(DeviceDiagnosticsUpload.instance.send('app-open'));
     // Spikes input send (S2, Dec 12, 2026): the light today-only
     // send rides every app open/resume — after this open's capture
     // settles, never overlapping its reads (DESIGN §4.1 trigger 2).

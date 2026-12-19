@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 
 import 'package:tabs_lab/src/data/crash_reporting.dart';
+import 'package:tabs_lab/src/data/device_diagnostics_upload.dart';
 import 'package:tabs_lab/src/data/daily_score.dart';
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
 import 'package:tabs_lab/src/data/daily_biometrics_sync.dart';
@@ -1073,7 +1074,63 @@ class HealthHistorySync {
         backgroundDoor: backgroundDoor,
       );
 
+  /// Device diagnostics (Dec 19, 2026): the step the running capture
+  /// has reached, and the error type that stopped the last one. Codes
+  /// only. Read by [DeviceDiagnosticsUpload] and recorded per run under
+  /// the store's `captureRun` entry, so a capture that dies or hangs
+  /// partway shows where.
+  static String _captureStage = 'idle';
+  static String? _captureErrorType;
+  static int? _captureStartedAtMs;
+  static String get captureStage => _captureStage;
+  static int? get captureStartedAtMs => _captureStartedAtMs;
+
   Future<bool> _captureFromHealthConnect({
+    required bool force,
+    required bool bypassThrottle,
+    required bool backgroundDoor,
+    bool coordinated = false,
+    void Function()? onScalarLegsComplete,
+    void Function(Future<bool>)? onPost,
+  }) async {
+    final startedAt = DateTime.now().millisecondsSinceEpoch;
+    _captureStage = 'started';
+    _captureErrorType = null;
+    _captureStartedAtMs = startedAt;
+    final door = backgroundDoor ? 'background' : (force ? 'forced' : 'foreground');
+    var ran = false;
+    try {
+      ran = await _captureFromHealthConnectRun(
+        force: force,
+        bypassThrottle: bypassThrottle,
+        backgroundDoor: backgroundDoor,
+        coordinated: coordinated,
+        onScalarLegsComplete: onScalarLegsComplete,
+        onPost: onPost,
+      );
+      return ran;
+    } finally {
+      final stage = _captureStage;
+      final error = _captureErrorType;
+      final outcome = ran
+          ? 'completed'
+          : error != null
+              ? 'error:$error'
+              : 'stopped';
+      _captureStage = 'idle';
+      _captureStartedAtMs = null;
+      await _store.recordCaptureRun(
+        outcome: outcome,
+        stage: stage,
+        door: door,
+        startedAtMs: startedAt,
+        atMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      unawaited(DeviceDiagnosticsUpload.instance.send('capture-$outcome'));
+    }
+  }
+
+  Future<bool> _captureFromHealthConnectRun({
     required bool force,
     required bool bypassThrottle,
     required bool backgroundDoor,
@@ -1117,6 +1174,7 @@ class HealthHistorySync {
         if (age >= 0 && age < throttle.inMilliseconds) return false;
       }
 
+      _captureStage = 'due-setup';
       // ── Due-days pass setup (DESIGN §§1–2) ──────────────────
       final historyOwner = stamp.email;
       var coverageReady = true;
@@ -1451,6 +1509,7 @@ class HealthHistorySync {
       // Critical-first order: resting HR → sleep → HRV, then
       // the sibling reads (calories, spikes). Each read's block
       // keeps its outcome and coverage bookkeeping before the merge.
+      _captureStage = 'read-restingHr';
       final hrOutcome = await boundedRead(
           _hc.readRestingHrHistoryWithOutcome(restingHrWindowDays));
       noteRead('restingHr', hrOutcome);
@@ -1477,6 +1536,7 @@ class HealthHistorySync {
       // sessions and attribution degrades to pure calendar for
       // this capture — safe, and the next clean capture
       // re-derives the window.
+      _captureStage = 'read-sleep';
       final sleepOutcome = await boundedRead(
           _hc.readSleepHistoryWithOutcome(sleepWindowDays));
       final List<SleepSessionRaw> sleepSessions =
@@ -1712,6 +1772,7 @@ class HealthHistorySync {
         }
       }
 
+      _captureStage = 'read-calories';
       final calOutcome = await boundedRead(
           _hc.readCaloriesHistoryWithOutcome(caloriesWindowDays));
       noteRead('calories', calOutcome);
@@ -1753,6 +1814,7 @@ class HealthHistorySync {
       // alone keys the window now.
       final spikeWindowDays = scopedWindow(
           'spikeCounts', _store.spikeBackfillComplete ? 31 : 180);
+      _captureStage = 'spike-walk';
       final spikeSummaryWindowDays = scopedWindow(
           'spikeSummary', _store.spikeBackfillComplete ? 31 : 180);
       final spikeWalkWindowDays = spikeWindowDays > spikeSummaryWindowDays
@@ -2112,6 +2174,7 @@ class HealthHistorySync {
 
       // A failed read leaves a visible trace even though the
       // capture itself still completes: the diagnostics record is on the store.
+      _captureStage = 'record-diagnostics';
       await _store.recordCaptureDiagnostics(
         captureRows: [...scalarRows, ...byDate.values],
         stamp: stamp,
@@ -2241,6 +2304,7 @@ class HealthHistorySync {
       // gated-date comparison reads the same time the capture
       // merged under (production: DateTime.now, unchanged).
       if (!_store.stampIsCurrent(stamp)) return false;
+      _captureStage = 'score';
       if (!captureHadPartial) {
         await DailyScoreEngine(store: _store, scoreSync: _scoreSync, now: _now)
             .computeMissingScores(
@@ -2254,6 +2318,7 @@ class HealthHistorySync {
         );
       }
       if (!_store.stampIsCurrent(stamp)) return false;
+      _captureStage = 'battery';
       if (_batteryStore != null) {
         final todayStr = _historyDateStr(now);
         for (final walked in batteryWalkDays) {
@@ -2338,6 +2403,7 @@ class HealthHistorySync {
       // coverage (an aborted run marks nothing — its days stay
       // due). The BACKGROUND door already ran this leg first
       // and awaited at the pass head, so it never re-fires here.
+      _captureStage = 'tail';
       final workoutSync = _workoutSync;
       if (workoutSync != null && !backgroundWorkoutsSettled) {
         if ((dueByType['workouts'] ?? const []).isNotEmpty) {
@@ -2413,6 +2479,7 @@ class HealthHistorySync {
           unawaited(fillTail);
         }
       }
+      _captureStage = 'record-pass';
       await recordPassDiagnostics();
       if (!_store.stampIsCurrent(stamp)) return false;
       final completedAt = _now().millisecondsSinceEpoch;
@@ -2423,6 +2490,7 @@ class HealthHistorySync {
       if (!_store.stampIsCurrent(stamp)) return false;
       // Start the full-series POST once, after the snapshot and completion
       // stamp have landed. The runner keeps this future through its own tail.
+      _captureStage = 'post';
       final post = _biometricsSync?.syncAfterCapture();
       if (post != null) {
         final receipt = post.then((sent) async {
@@ -2440,6 +2508,7 @@ class HealthHistorySync {
       }
       return true;
     } catch (e, st) {
+      _captureErrorType = e.runtimeType.toString();
       // Capture failure must never break a screen. C7 allowlisted
       // call site (CRASH_REPORTING_CALLSITES.md #3): type + static
       // message only — a Health Connect read error can embed health

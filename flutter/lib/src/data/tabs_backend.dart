@@ -3251,6 +3251,25 @@ class TabsBackend {
     return true;
   }
 
+  /// Device diagnostics (Dec 19, 2026): `POST /api/device-diagnostics`
+  /// with `{snapshot}` (codes, counts and times only; see
+  /// DeviceDiagnosticsUpload). True on 201. Never throws.
+  Future<bool> postDeviceDiagnostics(Map<String, dynamic> snapshot) async {
+    try {
+      final response = await _sendAuthed((token) => _client.post(
+            Uri.parse('$_baseUrl/api/device-diagnostics'),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({'snapshot': snapshot}),
+          ));
+      return response?.statusCode == 201;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Daily biometrics sync (MCP spike-data package, Nov 23, 2026)
   /// — push a batch of daily biometrics rows via
   /// `POST /api/sync/daily-biometrics` with `{"days": [...]}` →
