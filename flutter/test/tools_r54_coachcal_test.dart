@@ -540,17 +540,16 @@ void main() {
   });
 
   group('calendar approval flows', () {
-    testWidgets('Bandit Approve applies one change only after a tap', (tester) async {
+    testWidgets('Bandit previews Calendar changes without applying them',
+        (tester) async {
       final bridge = FakeCalendarBridge();
       await pumpChat(tester, bridge: bridge, messages: const [_addMsg],
           banditDesign: true);
+      final approve = find.widgetWithText(ElevatedButton, 'Approve');
+      expect(approve, findsOneWidget);
+      expect(tester.widget<ElevatedButton>(approve).onPressed, isNull);
       expect(bridge.callsTo('insertEvent'), isEmpty);
-      final approve = find.text('Approve');
-      await tester.ensureVisible(approve);
-      await tester.pumpAndSettle();
-      await tester.tap(approve);
-      await tester.pumpAndSettle();
-      expect(bridge.callsTo('insertEvent'), hasLength(1));
+      expect(bridge.callsTo('deleteEventsByTitleOnDate'), isEmpty);
     });
 
     testWidgets('Bandit Deny leaves the calendar untouched', (tester) async {

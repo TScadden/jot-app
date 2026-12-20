@@ -367,7 +367,7 @@ void main() {
       expect(find.byType(VitalsStrip), findsNothing);
       // Rings: the three defaults, with today's live vitals.
       expect(find.byType(HomeVitalsRings), findsOneWidget);
-      expect(find.text('CALORIES'), findsOneWidget);
+      expect(find.text('TOTAL CAL'), findsOneWidget);
       expect(find.text('SLEEP'), findsOneWidget);
       expect(find.text('RHR'), findsOneWidget);
       expect(find.text('275'), findsOneWidget);

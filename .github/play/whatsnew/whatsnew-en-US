@@ -1,1 +1,1 @@
-This test build updates Weekly Snapshot and Home, shows total energy from Health Connect, adds a 90-minute migraine timer option, and improves Bandit chat and Premium entry. It also improves score and health sync retries and updates Customize settings.
+Home picks up your health data as it arrives, without switching tabs. This test build moves Android heart-rate processing off the UI thread, distinguishes missing spike data from zero, and gives the Daily Score circle more space.
