@@ -38,13 +38,16 @@ void main() {
         delete: (_) async { data = null; },
       );
       await tester.pumpWidget(MaterialApp(
-        home: CoachChatScreen(
+        home: Builder(builder: (context) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: true),
+          child: CoachChatScreen(
           backend: backend,
           accountEmail: fixtureOwner,
           notificationService: FakeReminderNotificationService(),
           banditDesign: true,
-          preferenceStore: store,
-        ),
+            preferenceStore: store,
+          ),
+        )),
       ));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'Keep my weekly recaps short.');
