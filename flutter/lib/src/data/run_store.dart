@@ -15,6 +15,8 @@ library;
 
 import 'dart:convert';
 
+import 'package:tabs_lab/src/data/workout_deletion_barrier.dart';
+
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -307,6 +309,8 @@ class RunStore {
   /// .testInstance pattern).
   factory RunStore.testInstance() => RunStore._internal();
 
+  final _deletion = WorkoutDeletionBarrier();
+
   Future<String?> Function(String key) _read =
       (key) => const FlutterSecureStorage().read(key: key);
   Future<void> Function(String key, String value) _write = (key, value) =>
@@ -415,6 +419,8 @@ class RunStore {
   // ── Warm / owner binding (WorkoutSyncStore contract) ─────────
 
   Future<void> warmFromDisk({String? currentEmail}) async {
+    if (_deletion.blocked && !await _deletion.ready()) return;
+    final generation = _ownerGeneration;
     final expected = _normalizeEmail(currentEmail);
     if (_warmed) {
       if (currentEmail != null) await clearIfOwnerMismatch(currentEmail);
@@ -426,6 +432,7 @@ class RunStore {
     } catch (_) {
       return; // stay unwarmed; persist stays gated (H1-04)
     }
+    if (_deletion.blocked || generation != _ownerGeneration) return;
     if (raw == null || raw.isEmpty) {
       if (expected != null) {
         _ownerEmail = expected;
@@ -494,6 +501,7 @@ class RunStore {
   /// throws. Returns true when a populated foreign/unowned store
   /// was dropped.
   Future<bool> clearIfOwnerMismatch(String? email) async {
+    if (_deletion.blocked && !await _deletion.ready()) return false;
     final expected = _normalizeEmail(email);
     if (expected == null) return false;
     await _ensureWarmed();
@@ -514,8 +522,23 @@ class RunStore {
     return true;
   }
 
+  /// Deletes only the departing account's locally retained workouts.
+  Future<bool> eraseDeletedAccount(String email) {
+    final owner = _normalizeEmail(email);
+    if (owner == null) return Future.value(false);
+    return _deletion.erase(
+      owner: owner,
+      currentOwner: _ownerEmail,
+      resetMemory: _resetMemory,
+      read: () => _read(storageKey),
+      delete: () => _delete(storageKey),
+      writeEmpty: () => _write(storageKey, ''),
+    );
+  }
+
   /// Wipes memory + disk (owner-mismatch drop). Never throws.
   Future<void> clear() async {
+    if (_deletion.blocked && !await _deletion.ready()) return;
     _resetMemory();
     _warmed = true;
     try {
@@ -528,9 +551,9 @@ class RunStore {
   /// promised the user a stored run MUST surface that honestly
   /// (Juno §A: never a phantom import). Never throws.
   Future<bool> persist() async {
-    if (!_warmed) return false;
+    if (!_warmed || _deletion.blocked) return false;
     try {
-      await _write(
+      await _deletion.trackWrite(() => _write(
         storageKey,
         jsonEncode({
           'ownerEmail': _ownerEmail,
@@ -538,7 +561,7 @@ class RunStore {
             for (final e in _runs.entries) e.key: e.value.toJson(),
           },
         }),
-      );
+      ));
       return true;
     } catch (_) {
       return false;
@@ -556,7 +579,11 @@ class RunStore {
   /// Returns false — with memory rolled back — when the persist
   /// fails, so an import can never claim a run it did not store.
   Future<bool> addRun(RunRecord record) async {
+    final startingGeneration = _ownerGeneration;
     await _ensureWarmed();
+    if (_deletion.blocked || startingGeneration != _ownerGeneration) {
+      return false;
+    }
     if (!_routeWriteAllowed(record)) return false;
     final generation = _ownerGeneration;
     final capped = _boundedRecord(record, _ownerEmail);
@@ -583,7 +610,11 @@ class RunStore {
   /// Permanently removes only GPS from this workout. History, metrics,
   /// and heart-rate data are unchanged, and there is no GPS undo snapshot.
   Future<bool> removeRoute(String id) async {
+    final startingGeneration = _ownerGeneration;
     await _ensureWarmed();
+    if (_deletion.blocked || startingGeneration != _ownerGeneration) {
+      return false;
+    }
     if (!canAccessRoutes) return false;
     final prior = _runs[id];
     if (prior == null || prior.routeSegments.isEmpty) return false;
@@ -601,13 +632,20 @@ class RunStore {
   /// removed record (the Undo snapshot), or null when absent or
   /// the persist failed (record restored in that case).
   Future<RunRecord?> removeRun(String id) async {
+    final startingGeneration = _ownerGeneration;
     await _ensureWarmed();
+    if (_deletion.blocked || startingGeneration != _ownerGeneration) {
+      return null;
+    }
+    final generation = _ownerGeneration;
     final prior = _runs[id];
     if (prior == null) return null;
     _runs.remove(id);
     final entryId = prior.entryId;
     if (entryId != null) _reverse.remove(entryId);
-    if (await persist()) return prior;
+    final saved = await persist();
+    if (generation != _ownerGeneration) return null;
+    if (saved) return prior;
     _runs[id] = prior;
     if (entryId != null) _reverse[entryId] = id;
     return null;
@@ -619,7 +657,11 @@ class RunStore {
   /// memory never claims a restore the durable blob lacks
   /// (Vera condition 2 — the persist-bool discipline).
   Future<bool> restoreRun(RunRecord record) async {
+    final startingGeneration = _ownerGeneration;
     await _ensureWarmed();
+    if (_deletion.blocked || startingGeneration != _ownerGeneration) {
+      return false;
+    }
     if (!_routeWriteAllowed(record)) return false;
     final generation = _ownerGeneration;
     record = _boundedRecord(record, _ownerEmail);
@@ -653,14 +695,21 @@ class RunStore {
     required String entryId,
     required RunEntryLinkState state,
   }) async {
+    final startingGeneration = _ownerGeneration;
     await _ensureWarmed();
+    if (_deletion.blocked || startingGeneration != _ownerGeneration) {
+      return false;
+    }
+    final generation = _ownerGeneration;
     final prior = _runs[runId];
     if (prior == null) return false;
     final oldEntryId = prior.entryId;
     if (oldEntryId != null) _reverse.remove(oldEntryId);
     _runs[runId] = prior.copyWith(entryId: entryId, entryLinkState: state);
     _reverse[entryId] = runId;
-    if (await persist()) return true;
+    final saved = await persist();
+    if (generation != _ownerGeneration) return false;
+    if (saved) return true;
     _runs[runId] = prior;
     _reverse.remove(entryId);
     if (oldEntryId != null) _reverse[oldEntryId] = runId;
@@ -681,7 +730,12 @@ class RunStore {
   /// path the consult exists to close).
   Future<({RunRecord prior, bool persisted})?> tombstoneForEntry(
       String entryId) async {
+    final startingGeneration = _ownerGeneration;
     await _ensureWarmed();
+    if (_deletion.blocked || startingGeneration != _ownerGeneration) {
+      return null;
+    }
+    final generation = _ownerGeneration;
     final runId = _reverse[entryId];
     if (runId == null) return null;
     final prior = _runs[runId];
@@ -692,7 +746,9 @@ class RunStore {
       entryLinkState: RunEntryLinkState.tombstoned,
     );
     _reverse.remove(entryId);
-    if (await persist()) return (prior: prior, persisted: true);
+    final saved = await persist();
+    if (generation != _ownerGeneration) return null;
+    if (saved) return (prior: prior, persisted: true);
     // Roll back: the tombstone is NOT stored.
     _runs[runId] = prior;
     _reverse[entryId] = runId;

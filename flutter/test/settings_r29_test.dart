@@ -11,10 +11,12 @@ import 'package:tabs_lab/src/data/migraine_attack_store.dart';
 import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/quick_log_cache.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
+import 'package:tabs_lab/src/data/workout_sync_store.dart';
 import 'package:tabs_lab/src/features/settings/account_actions.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
 import 'package:tabs_lab/src/features/settings/settings_screen.dart';
@@ -986,7 +988,7 @@ void main() {
       expect(session.token, isNull);
     });
 
-    test('delete success wipes the session and all three real caches',
+    test('delete success wipes caches and prevents same-email GPS recovery',
         () async {
       // Juno N5 (R29b): seed the REAL cache singletons (as the
       // logout test does) instead of the injected clearCaches stub,
@@ -999,15 +1001,63 @@ void main() {
       final storeMap = <String, String>{'settings_theme_mode': 'LIGHT'};
       seedRealCaches();
       expectRealCachesSeeded();
+      final disk = <String, String>{};
+      RunStore useRuns() => RunStore.testInstance()
+        ..debugSetStore(
+          read: (key) async => disk[key],
+          write: (key, value) async => disk[key] = value,
+          delete: (key) async => disk.remove(key),
+        );
+      WorkoutSyncStore useWorkouts() => WorkoutSyncStore.testInstance()
+        ..debugSetStore(
+          read: (key) async => disk[key],
+          write: (key, value) async => disk[key] = value,
+          delete: (key) async => disk.remove(key),
+        );
+      const email = 'a@example.com';
+      final runs = useRuns();
+      await runs.warmFromDisk(currentEmail: email);
+      expect(await runs.addRun(RunRecord.fromJson({
+        'id': 'private-run',
+        'startMs': 100000,
+        'endMs': 220000,
+        'elapsedSec': 120,
+        'distanceMeters': 1000,
+        'routeSegments': [[[31.1, -111.1], [31.2, -111.2]]],
+      })!), isTrue);
+      final workouts = useWorkouts();
+      await workouts.warmFromDisk(currentEmail: email);
+      await workouts.recordLink(
+        key: 'connected-run',
+        entryId: 'history-run',
+        state: WorkoutLinkState.linked,
+        origin: WorkoutLinkOrigin.synced,
+      );
+      await workouts.recordSummary('connected-run', const WorkoutSessionSummary(
+        exerciseType: 56, startMs: 100000, endMs: 220000,
+        entryId: 'history-run', origin: WorkoutLinkOrigin.synced,
+      ));
+      expect(disk[RunStore.storageKey], contains('routeSegments'));
+      expect(disk[WorkoutSyncStore.storageKey], contains('connected-run'));
       final actions = AccountActions(
         backend: backend,
         sessionStore: session,
+        runStore: runs,
+        workoutSyncStore: workouts,
         settingsStore: fakeStore(storeMap),
       );
       expect(await actions.deleteAccount(), isTrue);
       expect(session.token, isNull);
       expectRealCachesEmpty();
       expect(storeMap, isEmpty);
+      expect(disk, isEmpty);
+      final recreatedRuns = useRuns();
+      final recreatedWorkouts = useWorkouts();
+      await recreatedRuns.warmFromDisk(currentEmail: email);
+      await recreatedWorkouts.warmFromDisk(currentEmail: email);
+      expect(recreatedRuns.runs, isEmpty);
+      expect(recreatedWorkouts.links, isEmpty);
+      expect(recreatedWorkouts.summaries, isEmpty);
     });
 
     test('delete failure keeps the session and caches untouched',

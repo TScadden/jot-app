@@ -1,0 +1,22 @@
+name: Runs account deletion proof
+on:
+  push:
+    branches: [rusty/runs-delete-local-proof]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: dart analyze --fatal-infos lib/src/data/run_store.dart lib/src/data/workout_deletion_barrier.dart lib/src/data/workout_sync_store.dart lib/src/features/settings/account_actions.dart test/workout_deletion_barrier_test.dart test/settings_r29_test.dart
+      - run: flutter test test/workout_deletion_barrier_test.dart test/settings_r29_test.dart test/run_store_test.dart test/run_import_service_test.dart test/workout_sync_store_test.dart test/patterns_session_teardown_test.dart test/patterns_store_wipe_test.dart test/patterns_teardown_interleavings_test.dart test/patterns_late_refresh_wipe_test.dart test/logout_bounded_sync_test.dart test/energy_battery_store_test.dart
