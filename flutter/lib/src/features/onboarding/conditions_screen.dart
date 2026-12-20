@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import 'package:tabs_lab/src/data/common_conditions.dart';
 import 'package:tabs_lab/src/data/onboarding_store.dart';
+import 'package:tabs_lab/src/data/onboarding_condition_catalog.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_header.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -68,12 +69,16 @@ class _OnboardingConditionsScreenState
   List<String> _selected = <String>[];
   bool _searching = false;
   String _query = '';
+  final _searchInput = TextEditingController();
   Timer? _pushDebounce;
   bool _loaded = false;
   bool _saving = false;
   bool _saveError = false;
 
   List<String> get _filtered {
+    if (widget.optionalProfileSetup) {
+      return OnboardingConditionCatalog.search(_query);
+    }
     if (_query.isEmpty) return commonConditions;
     final q = _query.toLowerCase();
     return commonConditions
@@ -95,6 +100,7 @@ class _OnboardingConditionsScreenState
   @override
   void dispose() {
     _pushDebounce?.cancel();
+    _searchInput.dispose();
     super.dispose();
   }
 
@@ -260,6 +266,7 @@ class _OnboardingConditionsScreenState
                   ? null
                   : () => setState(() {
                     _query = '';
+                    _searchInput.clear();
                     _searching = true;
                   }),
               child: Container(
@@ -370,6 +377,7 @@ class _OnboardingConditionsScreenState
                                           ),
                                         ),
                                         IconButton(
+                                          tooltip: 'Remove $condition',
                                           onPressed: () => _toggle(condition),
                                           iconSize: 18,
                                           padding: EdgeInsets.zero,
@@ -417,6 +425,8 @@ class _OnboardingConditionsScreenState
   }
 
   Widget _buildSearch() {
+    final results = _filtered;
+    final custom = _query.trim();
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -454,12 +464,15 @@ class _OnboardingConditionsScreenState
           const SizedBox(height: 16),
           TextField(
             autofocus: true,
+            controller: _searchInput,
+            maxLength: widget.optionalProfileSetup ? 100 : null,
             style: TextStyle(
               color: NotelColors.textPrimary,
               fontSize: 14,
             ),
             cursorColor: NotelColors.primary,
             decoration: InputDecoration(
+              counterText: '',
               hintText: 'Search all conditions',
               hintStyle: TextStyle(color: NotelColors.textSecondary),
               prefixIcon: Icon(
@@ -469,7 +482,10 @@ class _OnboardingConditionsScreenState
               suffixIcon: _query.isEmpty
                   ? null
                   : IconButton(
-                      onPressed: () => setState(() => _query = ''),
+                      onPressed: () {
+                        _searchInput.clear();
+                        setState(() => _query = '');
+                      },
                       icon: Icon(
                         Icons.close,
                         color: NotelColors.textSecondary,
@@ -486,26 +502,26 @@ class _OnboardingConditionsScreenState
           ),
           const SizedBox(height: 16),
           if (widget.optionalProfileSetup &&
-              _query.trim().isNotEmpty &&
-              !_isSelected(_query.trim()) &&
-              !commonConditions.any((c) => c.toLowerCase() == _query.trim().toLowerCase()))
+              custom.isNotEmpty &&
+              !_isSelected(custom) &&
+              !OnboardingConditionCatalog.isExact(custom))
             TextButton.icon(
               onPressed: () async {
-                await _toggle(_query.trim());
+                await _toggle(custom);
                 if (mounted) setState(() => _searching = false);
               },
               icon: const Icon(Icons.add),
-              label: Text('Add "${_query.trim()}"'),
+              label: Text('Add "$custom"'),
             ),
           Expanded(
             child: ListView.separated(
-              itemCount: _filtered.length,
+              itemCount: results.length,
               separatorBuilder: (_, _) => Divider(
                 color: NotelColors.surfaceHigh.withValues(alpha: 0.5),
                 height: 1,
               ),
               itemBuilder: (context, index) {
-                final condition = _filtered[index];
+                final condition = results[index];
                 final selected = _isSelected(condition);
                 return InkWell(
                   onTap: () async {
@@ -542,6 +558,12 @@ class _OnboardingConditionsScreenState
               },
             ),
           ),
+          if (widget.optionalProfileSetup)
+            Text('Condition names include information from MedlinePlus.gov.',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: NotelColors.textSecondary,
+                )),
         ],
       ),
     );

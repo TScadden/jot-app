@@ -327,7 +327,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
       if (!mounted) return;
       final staged = await outbox.stageProfile(backend, {
         if (initialContext.isNotEmpty) 'userContext': initialContext,
-        if (conditions != null) 'conditions': conditions,
+        'conditions': ?conditions,
         'onboardingComplete': true,
       });
       if (!staged) throw StateError('Onboarding sync could not be queued');

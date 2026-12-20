@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/onboarding_store.dart';
+import 'package:tabs_lab/src/data/onboarding_condition_catalog.dart';
 import 'package:tabs_lab/src/data/onboarding_sync_outbox.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/onboarding/onboarding_flow.dart';
@@ -31,6 +32,20 @@ class _Outbox extends Fake implements OnboardingSyncOutbox {
 }
 
 void main() {
+  test('offline catalog supports aliases, caps results, and keeps custom entry',
+      () {
+    expect(OnboardingConditionCatalog.size, greaterThan(450));
+    expect(
+      OnboardingConditionCatalog.search('IBS')
+          .any((label) => label.toLowerCase().contains('irritable bowel')),
+      isTrue,
+    );
+    expect(OnboardingConditionCatalog.search('irritable bowel', limit: 2).length,
+      lessThanOrEqualTo(2));
+    expect(OnboardingConditionCatalog.search('').length, 20);
+    expect(OnboardingConditionCatalog.search('Demo custom item'), isEmpty);
+    expect(OnboardingConditionCatalog.isExact('Demo custom item'), isFalse);
+  });
   testWidgets('tracking profile accepts fewer than 50 words without subscribing to AI',
       (tester) async {
     final store = _store();
