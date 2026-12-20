@@ -96,6 +96,10 @@ void main() {
     await tester.pump();
     final table = find.byKey(const ValueKey('membership_compare_table'));
     expect(table, findsOneWidget);
+    expect(tester.getTopLeft(find.text('Monthly Plan')).dy,
+        lessThan(tester.getTopLeft(table).dy));
+    expect(tester.getTopLeft(find.text('Yearly Plan')).dy,
+        lessThan(tester.getTopLeft(table).dy));
     for (final row in _expectedRows) {
       expect(
         find.descendant(of: table, matching: find.text(row.$1)),

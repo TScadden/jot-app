@@ -2504,6 +2504,22 @@ class _SettingsScreenState extends State<SettingsScreen>
       children: [
         _membershipCard(tier,
             effectiveUnlimited: effectiveUnlimited, isAdmin: d.isAdmin),
+        if (tier == MembershipTier.free) ...[
+          const SizedBox(height: 24),
+          ..._membershipSubscribeSection(),
+        ],
+        const SizedBox(height: 36),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Text(
+            'Tabs Premium is for education and personal self tracking only. It does not provide medical advice, diagnosis, or treatment. Talk to a qualified health professional about any health decisions.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+                color: NotelColors.textSecondary.withValues(alpha: 0.8),
+                fontSize: 11,
+                height: 16 / 11),
+          ),
+        ),
         const SizedBox(height: 24),
         Padding(
           padding: const EdgeInsets.only(left: 4),
@@ -2525,22 +2541,6 @@ class _SettingsScreenState extends State<SettingsScreen>
         // onboarding paywall carries. The caption above still
         // keys on the flag exactly as before.
         const TierCompareTable(),
-        if (tier == MembershipTier.free) ...[
-          const SizedBox(height: 24),
-          ..._membershipSubscribeSection(),
-        ],
-        const SizedBox(height: 36),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Text(
-            'Tabs Premium is for education and personal self tracking only. It does not provide medical advice, diagnosis, or treatment. Talk to a qualified health professional about any health decisions.',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-                color: NotelColors.textSecondary.withValues(alpha: 0.8),
-                fontSize: 11,
-                height: 16 / 11),
-          ),
-        ),
       ],
     );
   }
