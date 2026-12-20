@@ -409,6 +409,105 @@ void main() {
     h.controller.dispose();
   });
 
+  testWidgets('Tools morphs the Wrapped slot and opens the running attack',
+      (tester) async {
+    final h = Harness();
+    await h.controller.initialize();
+    final store = ToolOrderStore()..debugSetIO(
+        read: (_) async => null, write: (_, _) async {});
+    tester.view.physicalSize = const Size(900, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(home: ToolsScreen(
+        orderStore: store, liveLoader: () async => {},
+        migraineController: h.controller)));
+    await tester.pumpAndSettle();
+
+    final slot = find.byKey(const ValueKey('tools_wrapped_entry'));
+    final original = tester.getRect(slot);
+    expect(find.text('Wrapped 2026'), findsOneWidget);
+    expect(await h.controller.startGuidedAttack(pain: 5, autoTimer: false),
+        isTrue);
+    await tester.pump();
+    expect(find.descendant(of: slot, matching: find.byType(AnimatedSwitcher)),
+        findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.text('Migraine in progress'), findsOneWidget);
+    expect(find.text('0 MIN ELAPSED'), findsOneWidget);
+    expect(tester.getRect(slot), original);
+
+    h.now = h.now.add(const Duration(minutes: 1));
+    await tester.pump(const Duration(minutes: 1));
+    await tester.pump();
+    expect(find.text('1 MIN ELAPSED'), findsOneWidget);
+    await tester.tap(slot);
+    await tester.pumpAndSettle();
+    expect(find.text('End attack'), findsOneWidget);
+    await tester.tap(find.text('End attack'));
+    await tester.pumpAndSettle();
+    expect(h.controller.activeAttack?.guidedEndTimestamp, isNotNull);
+    Navigator.of(tester.element(find.byType(GuidedMigraineFlow))).pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Wrapped 2026'), findsOneWidget);
+    expect(tester.getRect(slot), original);
+    expect(h.gateway.posted, isEmpty);
+    expect(find.byKey(const ValueKey('tools_migraine_attack')), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    h.controller.dispose();
+  });
+
+  testWidgets('Tools restores Wrapped on auto-end with reduced motion',
+      (tester) async {
+    final h = Harness();
+    await h.controller.initialize();
+    final store = ToolOrderStore()..debugSetIO(
+        read: (_) async => null, write: (_, _) async {});
+    await tester.pumpWidget(MaterialApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(disableAnimations: true),
+        child: child!,
+      ),
+      home: ToolsScreen(
+          orderStore: store, liveLoader: () async => {},
+          migraineController: h.controller),
+    ));
+    await tester.pumpAndSettle();
+    final slot = find.byKey(const ValueKey('tools_wrapped_entry'));
+    expect(await h.controller.startGuidedAttack(pain: 5, autoTimer: true),
+        isTrue);
+    await tester.pump();
+    expect(find.text('Migraine in progress'), findsOneWidget);
+    expect(find.descendant(of: slot, matching: find.byType(AnimatedSwitcher)),
+        findsNothing);
+    h.now = h.now.add(const Duration(minutes: 90));
+    await tester.pump(const Duration(minutes: 90));
+    await tester.pumpAndSettle();
+    expect(find.text('Wrapped 2026'), findsOneWidget);
+    expect(h.controller.activeAttack?.guidedEndTimestamp, isNotNull);
+    expect(h.gateway.posted, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    h.controller.dispose();
+  });
+
+  testWidgets('removing active Tools cancels the elapsed display timer',
+      (tester) async {
+    final h = Harness();
+    await h.controller.initialize();
+    final store = ToolOrderStore()..debugSetIO(
+        read: (_) async => null, write: (_, _) async {});
+    expect(await h.controller.startGuidedAttack(pain: 5, autoTimer: false),
+        isTrue);
+    await tester.pumpWidget(MaterialApp(home: ToolsScreen(
+        orderStore: store, liveLoader: () async => {},
+        migraineController: h.controller)));
+    await tester.pumpAndSettle();
+    expect(find.text('Migraine in progress'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(await h.controller.finishGuidedTimer(), isTrue);
+    h.controller.dispose();
+  });
+
   testWidgets('a hosted summary block can hide the idle starter', (tester) async {
     final h = Harness();
     await h.controller.initialize();

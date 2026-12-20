@@ -1,0 +1,20 @@
+name: Verify Tools migraine morph (no upload)
+on:
+  push:
+    branches: [rusty/audit-tools-migraine-morph]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze lib/src/features/tools/tools_screen.dart test/migraine_timer_test.dart
+          flutter test --reporter expanded test/migraine_timer_test.dart test/migraine_log_trio_test.dart test/tools_screen_test.dart test/tools_live_progressive_test.dart test/tools_tab_restore_test.dart
