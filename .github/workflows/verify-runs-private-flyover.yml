@@ -17,7 +17,10 @@ jobs:
           flutter-version: '3.47.7'
           cache: true
       - run: flutter pub get
-      - run: RUN_FLYOVER_CAPTURE_OUT="$PWD/build/route-animation" flutter test --reporter expanded test/run_flyover_screen_test.dart
+      - run: |
+          export MATERIAL_ICONS_OTF="$(dirname "$(command -v flutter)")/cache/artifacts/material_fonts/MaterialIcons-Regular.otf"
+          test -s "$MATERIAL_ICONS_OTF"
+          RUN_FLYOVER_CAPTURE_OUT="$PWD/build/route-animation" flutter test --reporter expanded test/run_flyover_screen_test.dart
       - uses: actions/upload-artifact@v4
         with:
           name: tabs-route-animation-synthetic

@@ -352,15 +352,9 @@ class _PerspectiveRoute extends CustomPainter {
     Offset? runner;
     for (var index = 0; index < paths.length; index++) {
       final points = paths[index];
-      final background = Path(), line = Path();
       final start = project(points.first, 12);
-      background.moveTo(start.dx, start.dy);
-      line.moveTo(start.dx, start.dy);
-      for (var i = 1; i < points.length; i++) {
-        final next = project(points[i], 12);
-        background.lineTo(next.dx, next.dy);
-      }
-      canvas.drawPath(background, base);
+      final active = <Offset>[start];
+      canvas.drawPath(_softened(points.map((p) => project(p, 12)).toList()), base);
       if (travelled <= target) {
         double soFar = travelled;
         runner = start;
@@ -368,13 +362,14 @@ class _PerspectiveRoute extends CustomPainter {
           final leg = (points[i] - points[i-1]).distance;
           final fraction = leg == 0 ? 1.0 : ((target - soFar) / leg).clamp(0.0, 1.0).toDouble();
           final partial = project(Offset.lerp(points[i-1], points[i], fraction)!, 12);
-          line.lineTo(partial.dx, partial.dy);
+          active.add(partial);
           runner = partial;
           soFar += leg;
           if (fraction < 1) break;
         }
-        canvas.drawPath(line, glow);
-        canvas.drawPath(line, front);
+        final trace = _softened(active);
+        canvas.drawPath(trace, glow);
+        canvas.drawPath(trace, front);
       }
       travelled += lengths[index];
     }
@@ -386,6 +381,26 @@ class _PerspectiveRoute extends CustomPainter {
       canvas.drawCircle(runner, 6, Paint()..color = const Color(0xFFDDD0FF));
       canvas.drawCircle(runner, 3, Paint()..color = Colors.white);
     }
+  }
+
+  Path _softened(List<Offset> points) {
+    final first = points.first;
+    final path = Path()..moveTo(first.dx, first.dy);
+    for (var i = 1; i < points.length - 1; i++) {
+      final corner = points[i];
+      final inward = points[i - 1] - corner;
+      final outward = points[i + 1] - corner;
+      final a = inward.distance;
+      final b = outward.distance;
+      if (a < .1 || b < .1) continue;
+      final radius = math.min(9.0, math.min(a, b) * .30);
+      final before = corner + inward * (radius / a);
+      final after = corner + outward * (radius / b);
+      path.lineTo(before.dx, before.dy);
+      path.quadraticBezierTo(corner.dx, corner.dy, after.dx, after.dy);
+    }
+    final last = points.last;
+    return path..lineTo(last.dx, last.dy);
   }
 
   @override

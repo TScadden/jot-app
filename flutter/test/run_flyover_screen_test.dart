@@ -7,7 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/run_file_parser.dart';
 import 'package:tabs_lab/src/features/tools/run_flyover_screen.dart';
-import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/theme/notel_theme.dart';
 
 final route = [
   <RunRoutePoint>[
@@ -23,9 +23,10 @@ final route = [
 Widget app({required Future<bool?> Function() entitlement, double progress = 0,
     GlobalKey? capture}) => MaterialApp(
   debugShowCheckedModeBanner: false,
-  theme: ThemeData(colorScheme: ColorScheme.fromSeed(
-    seedColor: NotelColors.primary, brightness: Brightness.dark),
-    fontFamily: capture == null ? null : 'Montserrat'),
+  theme: capture == null ? notelDarkTheme() : notelDarkTheme().copyWith(
+    textTheme: notelDarkTheme().textTheme.apply(fontFamily: 'Roboto'),
+    primaryTextTheme: notelDarkTheme().primaryTextTheme.apply(fontFamily: 'Roboto'),
+  ),
   home: RepaintBoundary(key: capture, child: RunFlyoverScreen(
     key: ValueKey(progress),
     route: route,
@@ -71,10 +72,13 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.runAsync(() async {
       await Directory(out).create(recursive: true);
-      await (FontLoader('Montserrat')
-        ..addFont(rootBundle.load('assets/fonts/Montserrat-Regular.ttf'))
-        ..addFont(rootBundle.load('assets/fonts/Montserrat-Bold.ttf'))
-        ..addFont(rootBundle.load('assets/fonts/Montserrat-ExtraBold.ttf'))).load();
+      await (FontLoader('Roboto')
+        ..addFont(rootBundle.load('assets/fonts/Roboto-Regular.ttf'))
+        ..addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf'))).load();
+      final iconPath = Platform.environment['MATERIAL_ICONS_OTF'];
+      if (iconPath == null) throw StateError('MaterialIcons font not configured');
+      final iconFont = ByteData.sublistView(await File(iconPath).readAsBytes());
+      await (FontLoader('MaterialIcons')..addFont(Future.value(iconFont))).load();
     });
     for (final t in [2, 7, 15]) {
       final key = GlobalKey();
