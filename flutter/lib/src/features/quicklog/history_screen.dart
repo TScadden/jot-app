@@ -696,7 +696,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
       );
       if (!mounted || confirmed != true) return;
       if (await _captureRepeatSession() != session || !mounted) return;
-      final id = await _outbox.allocateEntryId(ownerEmail: session.owner);
+      final id = await _outbox.allocateEntryId(
+        ownerEmail: session.owner,
+        requireOwnerMatch: true,
+      );
       if (await _captureRepeatSession() != session || !mounted) return;
       final dupe = QuickLogEntry(
         id: id,
