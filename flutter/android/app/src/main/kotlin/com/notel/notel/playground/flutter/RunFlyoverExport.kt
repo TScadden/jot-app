@@ -2,6 +2,7 @@ package com.notel.notel.playground.flutter
 
 import android.app.Activity
 import android.content.ClipData
+import android.content.Context
 import android.content.ContentValues
 import android.content.Intent
 import android.media.MediaCodec
@@ -9,6 +10,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
@@ -249,7 +251,8 @@ internal class RunFlyoverExportBridge(private val activity: Activity, messenger:
                 }
                 "save" -> withJob(id, result) { current ->
                     check(current.complete && Build.VERSION.SDK_INT >= 29)
-                    runCatching { save(current) }.getOrDefault(false)
+                    runCatching { saveFlyoverToMovies(app, current.file) { active(current) } != null }
+                        .getOrDefault(false)
                 }
                 "share" -> share(id, result)
                 else -> result.notImplemented()
@@ -334,39 +337,6 @@ internal class RunFlyoverExportBridge(private val activity: Activity, messenger:
         }
     }
 
-    @android.annotation.TargetApi(29)
-    private fun save(current: Job): Boolean {
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, "Tabs-route-animation-${UUID.randomUUID()}.mp4")
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Tabs")
-            put(MediaStore.Video.Media.IS_PENDING, 1)
-        }
-        val resolver = app.contentResolver
-        val media = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val uri = resolver.insert(media, values) ?: return false
-        var complete = false
-        try {
-            resolver.openOutputStream(uri, "w")?.use { out ->
-                current.file.inputStream().use { input ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (active(current)) {
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        out.write(buffer, 0, n)
-                    }
-                }
-            } ?: return false
-            check(active(current))
-            complete = resolver.update(uri, ContentValues().apply {
-                put(MediaStore.Video.Media.IS_PENDING, 0)
-            }, null, null) == 1
-            return complete
-        } finally {
-            if (!complete) runCatching { resolver.delete(uri, null, null) }
-        }
-    }
-
     private fun share(id: String?, result: MethodChannel.Result) {
         val current = job
         if (!foreground || current == null || current.id != id) {
@@ -378,16 +348,10 @@ internal class RunFlyoverExportBridge(private val activity: Activity, messenger:
             try {
                 check(active(current) && current.complete && folder.mkdirs())
                 val copy = current.file.copyTo(File(folder, "Tabs-route-animation.mp4"))
-                val uri = FileProvider.getUriForFile(app, "${app.packageName}.provider", copy)
+                val intent = createFlyoverShareIntent(app, copy)
                 main.post {
                     try {
                         check(active(current) && foreground && job === current)
-                        val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = "video/mp4"
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            clipData = ClipData.newRawUri("Tabs route animation", uri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
                         activity.startActivity(Intent.createChooser(intent, "Share route animation"))
                         main.postDelayed({ folder.deleteRecursively() }, SHARE_LIFETIME_MS)
                         result.success(true)
@@ -401,5 +365,51 @@ internal class RunFlyoverExportBridge(private val activity: Activity, messenger:
                 main.post { result.success(false) }
             }
         }
+    }
+}
+
+/** A MediaStore row is invisible until an explicit save has fully completed. */
+@android.annotation.TargetApi(29)
+internal fun saveFlyoverToMovies(context: Context, file: File, active: () -> Boolean): Uri? {
+    if (!active()) return null
+    val values = ContentValues().apply {
+        put(MediaStore.Video.Media.DISPLAY_NAME, "Tabs-route-animation-${UUID.randomUUID()}.mp4")
+        put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+        put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Tabs")
+        put(MediaStore.Video.Media.IS_PENDING, 1)
+    }
+    val resolver = context.contentResolver
+    val media = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    val uri = resolver.insert(media, values) ?: return null
+    var complete = false
+    try {
+        resolver.openOutputStream(uri, "w")?.use { out ->
+            file.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (active()) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                }
+            }
+        } ?: return null
+        if (!active()) return null
+        complete = resolver.update(uri, ContentValues().apply {
+            put(MediaStore.Video.Media.IS_PENDING, 0)
+        }, null, null) == 1
+        return if (complete) uri else null
+    } finally {
+        if (!complete) runCatching { resolver.delete(uri, null, null) }
+    }
+}
+
+/** The chooser gets a single temporary video URI, never route hierarchy data. */
+internal fun createFlyoverShareIntent(context: Context, file: File): Intent {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+    return Intent(Intent.ACTION_SEND).apply {
+        type = "video/mp4"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newRawUri("Tabs route animation", uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 }

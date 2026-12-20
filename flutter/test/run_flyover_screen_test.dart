@@ -71,6 +71,12 @@ Widget app({required Future<bool?> Function() entitlement, double progress = 0,
 );
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('tabs/run_flyover');
+  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  setUp(() => messenger.setMockMethodCallHandler(channel, (call) async =>
+      call.method == 'capability' ? {'encode': true, 'save': true} : null));
+  tearDown(() => messenger.setMockMethodCallHandler(channel, null));
   testWidgets('unknown or free cannot see the route; retry verifies membership', (tester) async {
     var calls = 0;
     await tester.pumpWidget(app(entitlement: () async => ++calls == 1 ? null : false));

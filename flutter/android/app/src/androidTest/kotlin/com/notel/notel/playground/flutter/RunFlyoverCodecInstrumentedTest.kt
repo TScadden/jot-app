@@ -1,11 +1,13 @@
 package com.notel.notel.playground.flutter
 
+import android.content.Intent
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import android.provider.MediaStore
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -61,6 +63,28 @@ class RunFlyoverCodecInstrumentedTest {
                 initial.recycle()
                 later.recycle()
             } finally { decoder.release() }
+
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val resolver = context.contentResolver
+            val gallery = saveFlyoverToMovies(context, file) { true }!!
+            try {
+                assertEquals("video/mp4", resolver.getType(gallery))
+                resolver.query(gallery, arrayOf(MediaStore.Video.Media.IS_PENDING), null, null, null)?.use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals(0, it.getInt(0))
+                }
+                assertArrayEquals(file.readBytes(), resolver.openInputStream(gallery)!!.use { it.readBytes() })
+            } finally {
+                resolver.delete(gallery, null, null)
+            }
+            val share = createFlyoverShareIntent(context, file)
+            assertEquals(Intent.ACTION_SEND, share.action)
+            assertEquals("video/mp4", share.type)
+            assertTrue(share.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+            val uri = share.clipData!!.getItemAt(0).uri
+            assertEquals("content", uri.scheme)
+            assertArrayEquals(file.readBytes(), resolver.openInputStream(uri)!!.use { it.readBytes() })
+            assertNull(saveFlyoverToMovies(context, file) { false });
         } finally {
             assertTrue(!file.exists() || file.delete())
         }

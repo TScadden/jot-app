@@ -379,7 +379,8 @@ class _RunFlyoverScreenState extends State<RunFlyoverScreen>
           ]),
         )),
         if (map) Padding(padding: const EdgeInsets.only(top: 4),
-          child: Text('${scene.attribution ?? ''} · ${scene.attributionUrl ?? ''}',
+          child: Text([scene.attribution, scene.attributionUrl]
+            .whereType<String>().where((part) => part.isNotEmpty).join(' · '),
             style: const TextStyle(color: _muted, fontSize: 10))),
         AnimatedBuilder(animation: _time, builder: (_, _) => Row(children: [
           IconButton.filled(
