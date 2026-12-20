@@ -13,13 +13,22 @@ LOCALE = "en-US"
 EXPECTED = {
     "Tabs-Wear-01-Today.png": "5f4aaf20dd65b8c8f05fc89930298e2c9e2e5db9c29b809e2d3ca584b2f6fc6c",
 }
-# These are the exact four approved reordered phone ribbon files already
-# delivered/published. Play reports eight phone assets; preserve ALL eight.
-PHONE_RIBBON = [
-    "766e6f3dd341a0a022cf5cbf0e2e7852f75789b341136ca971d35a8a9f36c3cc",
-    "b907b6de4582a798595a3b4aec8f1b1fb5cf2ef2f769e807d1f012415f6f6f4e",
-    "167ef7bf098d1411fea9d465aa63d826d816ce42cb3663c7a7ab372012a9afef",
-    "56cd5be3e2bc67f9c446a30fa4b4e35e8a82dcce43aedf88f97012af441b4012",
+# Inventory independently read from the authorized Play API and visually
+# reviewed. Preserve every phone asset, in order, regardless of artwork.
+PHONE_BEFORE = [
+    ("931039804754930587", "ae9372c2e312ba343f8c9831bebc96ccc0ef427f5f5fd4a86c08bb709e13e8cc"),
+    ("8582563281793739063", "d2e790760a184b47780e0959f794437acf4bdb0713dec1314fe4a876624d3685"),
+    ("4570529383176776400", "3d4bcea8f8707169bab00ac408feb7a40e05c59f946d89ceedff9df9bd5306f4"),
+    ("9027001232209221605", "00f7c5014f209a2350c62b4bc4cb5b36a4440f441ab730e26215fa77f61b49df"),
+    ("11974828985448124105", "5c9f6deb458174a946b659425c24fd4c64b8feec39f73bb47b51b2e2bf10ec95"),
+    ("6206334168052170888", "89cdaf0846b55f4a7f5e429298086f30b8f7e634af8116976eedfa2cbf1759af"),
+    ("4498290707166812149", "cb4321226fd822bfc724808fa31c93c54e416a159e1fa7990aafa9a0e30e6b3b"),
+    ("16164292250158262955", "8de796c7d78d98f4e8b9be812ef076e3331c3a249238cba095503d5a69760743"),
+]
+WEAR_BEFORE = [
+    ("13375278506244370108", "e784ca8dd038be31ea8167e3f2f90f2be5d0e641c459cc668f42ec8969b5098f"),
+    ("4292616362249771137", "8b3710d7cf74b8df339c69572c10dd67604261fc3e955208fda291caa0204403"),
+    ("5233162744433223362", "2d29f91756bed33af7fe0d8bd40f729237fb2c829a208a27d9cdfb5f19ec98b7"),
 ]
 files = []
 for name, digest in EXPECTED.items():
@@ -65,10 +74,9 @@ try:
     phone = images(edit, "phoneScreenshots")
     old = images(edit, "wearScreenshots")
     print(f"Readback: phone={len(phone)}, wear={len(old)}, phone SHA256 present={sum(bool(x[1]) for x in phone)}, wear SHA256 present={sum(bool(x[1]) for x in old)}", flush=True)
-    assert len(phone) == 8 and all(x[0] and x[1] for x in phone), "Unexpected phone asset inventory; stopping without commit."
-    assert [x[1].lower() for x in phone if x[1].lower() in PHONE_RIBBON] == PHONE_RIBBON, "Approved phone ribbon inventory/order not confirmed; stop without commit."
-    assert len(old) == 3, "Expected three existing Wear images; stopping without commit."
-    print("Before: 8 phone screenshots, approved four ribbon hashes/order verified; 3 old Wear screenshots.")
+    assert phone == PHONE_BEFORE, "Phone image inventory changed since review; no commit."
+    assert old == WEAR_BEFORE, "Wear image inventory changed since review; no commit."
+    print("Before: exact eight existing phone and three existing Wear IDs/hashes/order verified.")
     # Only the Wear screenshot image collection is replaced in this private edit.
     checked("DELETE", f"{root}/{edit}/listings/{LOCALE}/wearScreenshots", "clear Wear images")
     new = []
