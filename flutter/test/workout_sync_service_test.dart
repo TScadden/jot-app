@@ -323,6 +323,19 @@ class _ThrowingChannel extends MethodChannel {
 
 void main() {
   group('Runs connection and selected route', () {
+    test('a joined refresh has one completion notification', () async {
+      final h = _Harness();
+      await h.init();
+      final svc = h.service();
+      var notified = 0;
+      svc.changes.addListener(() => notified++);
+      final first = svc.syncAfterCapture();
+      final joined = svc.refreshRuns();
+      expect(joined, same(first));
+      expect(await joined, true);
+      expect(notified, 1);
+      expect(h.readCalls, 1);
+    });
     test('missing metrics stay absent and recorded zero ascent survives', () {
       final run = WorkoutSession.tryParse({
         'startMs': 0,

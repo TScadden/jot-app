@@ -206,6 +206,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
 
     companion object {
         private val captureClaims = HealthCaptureClaims()
+        private val workoutRefreshClaims = HealthCaptureClaims()
         const val HC_CHANNEL = "com.notel.notel.playground.flutter/health_connect"
         const val HC_PROVIDER_PACKAGE = "com.google.android.apps.healthdata"
         // Must stay in sync with DailyScoreBackgroundScheduler.uniqueName
@@ -337,6 +338,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         // engine scope is cancelled and every in-flight read with it.
         engineScope.cancel()
         captureClaims.detach(this)
+        workoutRefreshClaims.detach(this)
         releasePendingPermissionResult()
         clearRouteRequest()
     }
@@ -386,6 +388,11 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "acquireWorkoutRefreshClaim" -> workoutRefreshClaims.acquire(this) { result.success(it) }
+            "releaseWorkoutRefreshClaim" -> {
+                (call.arguments as? Number)?.let { workoutRefreshClaims.release(this, it.toLong()) }
+                result.success(null)
+            }
             "acquireHealthCaptureClaim" -> captureClaims.acquire(this) { result.success(it) }
             "releaseHealthCaptureClaim" -> {
                 (call.arguments as? Number)?.let { captureClaims.release(this, it.toLong()) }

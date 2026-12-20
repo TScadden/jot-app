@@ -42,6 +42,8 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/patterns_cache_session.dart';
@@ -168,6 +170,7 @@ class WorkoutSyncService {
       askWorkoutPermissions: hc.requestWorkoutPermissions,
       readRoute: hc.readExerciseRoute,
       captureAccount: backend.captureCoachActionSession,
+      withWorkoutClaim: hc.withWorkoutRefreshClaim,
       grantedPermissions: hc.getGrantedPermissions,
       readRich: hc.readExerciseSessionsRich,
       fetchEntries: backend.fetchLogEntryDtos,
@@ -222,6 +225,7 @@ class WorkoutSyncService {
     this._askWorkoutPermissions,
     this._readRoute,
     this._captureAccount,
+    this._withWorkoutClaim,
     List<({int startMs, int endMs})> Function()? runTombstoneWindows,
     int Function()? nowMs,
   })  : _runTombstoneWindows = runTombstoneWindows ?? (() => const []),
@@ -231,6 +235,13 @@ class WorkoutSyncService {
   final Future<void> Function()? _askWorkoutPermissions;
   final Future<List<List<double>>?> Function(String recordId)? _readRoute;
   final Future<_WorkoutAccount?> Function()? _captureAccount;
+  final Future<bool> Function(Future<bool> Function())? _withWorkoutClaim;
+
+  final ChangeNotifier _changes = ChangeNotifier();
+
+  /// One notification per completed flight; listeners only reread cached rows.
+  /// Separate Flutter engines share the secure blob, not this notifier.
+  Listenable get changes => _changes;
 
   final WorkoutSyncStore store;
   final LogEntryOutbox outbox;
@@ -333,6 +344,7 @@ class WorkoutSyncService {
     late final Future<bool> future;
     future = _startRun().whenComplete(() {
       if (identical(_inFlight, future)) _inFlight = null;
+      _changes.notifyListeners();
     });
     _inFlight = future;
     return future;
@@ -344,9 +356,16 @@ class WorkoutSyncService {
     try {
       final account = await capture();
       if (account == null) return false;
-      return await TabsBackend.forSession(
-        account.generation, () => _run(account),
+      Future<bool> runBound() => TabsBackend.forSession(
+        account.generation, () async {
+          // A claim can wait behind a different Flutter engine. Never
+          // warm or mutate caches for an account that left while waiting.
+          if (await capture() != account) return false;
+          return _run(account);
+        },
       );
+      final claim = _withWorkoutClaim;
+      return claim == null ? await runBound() : await claim(runBound);
     } catch (_) {
       return false;
     }
@@ -401,8 +420,13 @@ class WorkoutSyncService {
       // the warm is owner-bound wherever main.dart / the
       // background runner already performed it — this unbound
       // warm only loads the blob as-is.
-      await store.warmFromDisk(currentEmail: account?.owner);
+      if (account == null || !store.isWarmed) {
+        await store.warmFromDisk(currentEmail: account?.owner);
+      }
       if (!await isCurrent()) return false;
+      if (account != null && !await store.reloadBoundSnapshot(account.owner)) {
+        return false;
+      }
       // Owner-unverified state is read-only (H1-04): never write
       // links derived from data we cannot prove is this
       // account's — and never write the run record either.
@@ -410,11 +434,18 @@ class WorkoutSyncService {
 
       // ── Probe ────────────────────────────────────────────────
       stage = 'probe';
-      final probe = await _probe();
-      if (!probe.serviceAvailable) return await finish(false);
-      if (!probe.grantKnown) {
-        grantVerdict = 'unknown';
-        return await finish(false);
+      final available = _available;
+      if (available != null) {
+        if (!await available().timeout(const Duration(seconds: 8))) {
+          return await finish(false);
+        }
+      } else {
+        final probe = await _probe();
+        if (!probe.serviceAvailable) return await finish(false);
+        if (!probe.grantKnown) {
+          grantVerdict = 'unknown';
+          return await finish(false);
+        }
       }
 
       // ── Gate (badges pattern verbatim, DESIGN §3.2) ──────────
@@ -422,7 +453,8 @@ class WorkoutSyncService {
       bool? exerciseGranted;
       try {
         exerciseGranted =
-            (await _grantedPermissions()).contains(kReadExercisePermission);
+            (await _grantedPermissions().timeout(const Duration(seconds: 8)))
+                .contains(kReadExercisePermission);
       } catch (_) {
         exerciseGranted = null;
       }
@@ -474,6 +506,11 @@ class WorkoutSyncService {
         return await finish(false);
       }
       final pulled = await _fetchEntries();
+      if (!await isCurrent()) return false;
+      // Honor deletions and links committed during the device/backend reads.
+      if (account != null && !await store.reloadBoundSnapshot(account.owner)) {
+        return false;
+      }
       final merged = outbox.merge(pulled);
       final categoryId = workoutCategoryId(categories);
       // GAP-18: no serverMaxId high-water is computed — entry ids
