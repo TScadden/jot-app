@@ -52,6 +52,7 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
   bool _busy = false;
   int? _justFinishedId;
   String? _error;
+  GuidedMigraineDraftScope? _draftScope;
 
   MigraineController get _controller => widget.controller;
 
@@ -59,6 +60,7 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
   void initState() {
     super.initState();
     _controller.addListener(_changed);
+    _restoreDraft();
     _updateTick();
   }
 
@@ -68,13 +70,63 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
     if (oldWidget.controller == _controller) return;
     oldWidget.controller.removeListener(_changed);
     _controller.addListener(_changed);
+    _restoreDraft(force: true);
     _updateTick();
   }
 
   void _changed() {
     if (!mounted) return;
+    _restoreDraft();
     _updateTick();
     setState(() {});
+  }
+
+  void _restoreDraft({bool force = false}) {
+    final scope = _controller.guidedFinishDraftScope;
+    if (_draftScope == scope && !force) return;
+    _draftScope = scope;
+    _loadDraftFields(_controller.guidedFinishDraft);
+  }
+
+  void _loadDraftFields(GuidedMigraineFinishDraft? draft) {
+    _reliefRated = draft?.reliefScore != null;
+    _relief = draft?.reliefScore ?? 5;
+    _none = draft?.none ?? false;
+    _includeOther = draft?.includeOther ?? false;
+    _medications
+      ..clear()
+      ..addAll(draft?.selectedMedications ?? const <String>{});
+    _other.text = draft?.otherText ?? '';
+  }
+
+  void _changeDraft(VoidCallback update) {
+    final scope = _draftScope;
+    if (_busy || scope == null ||
+        scope != _controller.guidedFinishDraftScope) {
+      return;
+    }
+    setState(() {
+      update();
+      _controller.updateGuidedFinishDraft(scope, (
+        reliefScore: _reliefRated ? _relief : null,
+        selectedMedications: _medications,
+        none: _none,
+        includeOther: _includeOther,
+        otherText: _other.text,
+      ));
+    });
+  }
+
+  void _discardDraft() {
+    final scope = _draftScope;
+    if (_busy || scope == null ||
+        scope != _controller.guidedFinishDraftScope) {
+      return;
+    }
+    setState(() {
+      _controller.updateGuidedFinishDraft(scope, null);
+      _loadDraftFields(null);
+    });
   }
 
   void _updateTick() {
@@ -134,6 +186,8 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
       );
 
   Future<void> _save() async {
+    final scope = _draftScope;
+    if (scope == null || scope != _controller.guidedFinishDraftScope) return;
     final other = _other.text.trim();
     if (_includeOther && other.isEmpty) return;
     final id = _controller.activeAttack?.id;
@@ -148,12 +202,7 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
       'Could not save this attack. Your draft is still here.',
       onSuccess: () {
         _justFinishedId = id;
-        _reliefRated = false;
-        _relief = 5;
-        _none = false;
-        _includeOther = false;
-        _medications.clear();
-        _other.clear();
+        _loadDraftFields(null);
       },
     );
   }
@@ -163,6 +212,13 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
     required String low, required String high, required Key key,
     bool relief = false,
   }) {
+    void changeValue(double v) {
+      if (relief) {
+        _changeDraft(() => onChanged(v.round()));
+      } else {
+        setState(() => onChanged(v.round()));
+      }
+    }
     final reduced = animationsDisabled(context);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Semantics(header: true, child: Text(title, style: Theme.of(context).textTheme.headlineSmall)),
@@ -178,8 +234,8 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
       Semantics(label: title, child: Slider(
         key: key, value: value.toDouble(), min: 0, max: 10, divisions: 10,
         label: '$value', semanticFormatterCallback: (v) => '${v.round()} out of 10',
-        onChanged: _busy ? null : (v) => setState(() => onChanged(v.round())),
-        onChangeEnd: _busy ? null : (v) => setState(() => onChanged(v.round())),
+        onChanged: _busy ? null : changeValue,
+        onChangeEnd: _busy ? null : changeValue,
       )),
       Row(mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [Text(low), Text(high)]),
@@ -253,7 +309,7 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
             low: 'No relief', high: 'Fully relieved', relief: true,
             key: const ValueKey('guided_migraine_relief')),
         if (_reliefRated)
-          TextButton(onPressed: _busy ? null : () => setState(() => _reliefRated = false),
+          TextButton(onPressed: _busy ? null : () => _changeDraft(() => _reliefRated = false),
               child: const Text('Clear relief rating')),
         const SizedBox(height: 12),
         Text('What did you take?', style: title),
@@ -262,30 +318,33 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
         Wrap(spacing: 8, runSpacing: 6, children: [
           for (final name in _choices)
             FilterChip(label: Text(name), selected: _medications.contains(name),
-              onSelected: _busy ? null : (v) => setState(() {
+              onSelected: _busy ? null : (v) => _changeDraft(() {
                 _none = false;
                 if (v) { _medications.add(name); } else { _medications.remove(name); }
               })),
           FilterChip(label: const Text('None'), selected: _none,
-            onSelected: _busy ? null : (v) => setState(() {
+            onSelected: _busy ? null : (v) => _changeDraft(() {
               _none = v;
               if (v) { _medications.clear(); _includeOther = false; _other.clear(); }
             })),
           FilterChip(label: const Text('Other…'), selected: _includeOther,
-              onSelected: _busy ? null : (v) => setState(() {
+              onSelected: _busy ? null : (v) => _changeDraft(() {
                 _none = false; _includeOther = v;
               })),
         ]),
         if (_includeOther)
           TextField(controller: _other, enabled: !_busy, maxLength: 80,
             decoration: const InputDecoration(labelText: 'What did you take?'),
-            onChanged: (_) => setState(() {})),
+            onChanged: (_) => _changeDraft(() {})),
         const SizedBox(height: 16),
         Text('Duration: ${formatElapsedDuration(attack.elapsedMinutes(_controller.nowMs()))}'),
         const SizedBox(height: 12),
         FilledButton(
           onPressed: _busy || (_includeOther && _other.text.trim().isEmpty) ? null : _save,
           child: const Text('Finish & log')),
+        if (_controller.guidedFinishDraft != null)
+          TextButton(onPressed: _busy ? null : _discardDraft,
+              child: const Text('Clear draft')),
       ],
       if (_busy)
         Semantics(liveRegion: true, label: 'Updating attack',

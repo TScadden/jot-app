@@ -1,0 +1,20 @@
+name: Verify migraine finish draft (no upload)
+on:
+  push:
+    branches: [rusty/audit-migraine-finish-draft]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze lib/src/data/migraine_controller.dart lib/src/features/home/guided_migraine_flow.dart test/migraine_timer_test.dart
+          flutter test --reporter expanded test/migraine_timer_test.dart test/migraine_log_trio_test.dart test/migraine_store_failure_test.dart test/migraine_store_wipe_test.dart test/migraine_wipe_notification_test.dart
