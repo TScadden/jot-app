@@ -98,6 +98,8 @@ def create_pack(args):
         raise SystemExit("Choose a smaller area; pack exceeds 2 MiB")
     args.output.write_bytes(payload)
     print(f"{len(features)} features, {vertices} vertices, {len(payload)} bytes")
+    print("Layers:", {kind: sum(f["kind"] == kind for f in features) for kind in order})
+    print("Tagged building heights:", sum("heightMeters" in f for f in features))
     print("SHA256", hashlib.sha256(payload).hexdigest())
 
 

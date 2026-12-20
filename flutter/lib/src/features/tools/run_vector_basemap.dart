@@ -203,12 +203,45 @@ class LocalRunBasemapProvider implements RunBasemapProvider {
   Future<RunVectorBasemap?> load(RunMapViewport viewport) async {
     final pack = await _pack();
     if (pack == null || !pack.bounds.contains(viewport)) return null;
-    final candidates = pack.features.where((f) =>
-        f.bounds.intersects(viewport)).toList(growable: false);
-    // Null means route-only. Never invent strokes for empty source coverage.
-    if (candidates.isEmpty) return null;
-    return RunVectorBasemap(features: List.unmodifiable(
-        candidates.take(1200).map((f) => f.feature)));
+    // A single dense street layer must not crowd out buildings or water.
+    // Reserve budgets by kind; the draw list stays bounded and stable.
+    const budgets = {
+      RunVectorKind.park: 80,
+      RunVectorKind.water: 40,
+      RunVectorKind.mainRoad: 150,
+      RunVectorKind.street: 300,
+      RunVectorKind.path: 180,
+      RunVectorKind.building: 450,
+    };
+    final scenes = <RunVectorKind, List<_BoundFeature>>{};
+    for (final f in pack.features) {
+      if (!f.bounds.intersects(viewport)) continue;
+      scenes.putIfAbsent(f.feature.kind, () => []).add(f);
+    }
+    if (scenes.isEmpty) return null;
+    final centerX = (viewport.westUnwrapped + viewport.eastUnwrapped) / 2;
+    final centerY = (viewport.south + viewport.north) / 2;
+    double distance(_RunMapBounds b) {
+      final dx = centerX - (b.w + b.e) / 2;
+      final dy = centerY - (b.s + b.n) / 2;
+      return dx * dx + dy * dy;
+    }
+    final scene = <RunVectorFeature>[];
+    for (final item in budgets.entries) {
+      final features = scenes[item.key];
+      if (features == null) continue;
+      if (features.length > item.value) {
+        features.sort((a, b) {
+          // Keep a real tagged height visible when there is one.
+          if ((a.feature.heightMeters == null) != (b.feature.heightMeters == null)) {
+            return a.feature.heightMeters == null ? 1 : -1;
+          }
+          return distance(a.bounds).compareTo(distance(b.bounds));
+        });
+      }
+      scene.addAll(features.take(item.value).map((f) => f.feature));
+    }
+    return RunVectorBasemap(features: List.unmodifiable(scene));
   }
 }
 
