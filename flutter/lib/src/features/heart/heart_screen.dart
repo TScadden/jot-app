@@ -3406,7 +3406,7 @@ class _HeartPatternPainter extends CustomPainter {
       final clampedX = (x - labelSize.width / 2).clamp(
         leftPad,
         math.max(leftPad, size.width - rightPad - labelSize.width),
-      );
+      ).toDouble();
       drawLabel(
         label,
         Offset(clampedX, size.height - bottomPad + 6),
@@ -3468,7 +3468,7 @@ class _HeartPatternPainter extends CustomPainter {
       final clampedX = (px - labelSize.width / 2).clamp(
         leftPad,
         math.max(leftPad, size.width - rightPad - labelSize.width),
-      );
+      ).toDouble();
       drawLabel(
         label,
         Offset(clampedX, py - labelSize.height - 6),
