@@ -43,6 +43,7 @@ import io.flutter.plugin.common.MethodChannel
 /// - Stuck-request guard: an in-flight request older than the timeout is
 ///   superseded, never stacked; Dart can also explicitly cancel.
 class MainActivity : FlutterFragmentActivity() {
+    private var runFlyoverExport: RunFlyoverExportBridge? = null
 
     companion object {
         const val VOICE_CHANNEL = "com.notel.notel.playground.flutter/voice"
@@ -685,7 +686,19 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        runFlyoverExport?.resume()
+    }
+
+    override fun onPause() {
+        runFlyoverExport?.stop()
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        runFlyoverExport?.dispose()
+        runFlyoverExport = null
         // Unpublish the HC permission launcher so a background engine
         // in this process can never launch through a dead Activity's
         // launcher — it gets the plugin's NO_LAUNCHER error instead.
@@ -702,6 +715,8 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        runFlyoverExport?.dispose()
+        runFlyoverExport = RunFlyoverExportBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         // The wear channel (com.notel.notel.playground.flutter/wear)
         // is NOT wired here: it is registered by WearBridgePlugin, a
         // local FlutterPlugin (plugins/wear_bridge), so the generated
