@@ -54,44 +54,30 @@ class ToolLiveItem {
 /// Loads the live glances, keyed by tool id. Must never throw.
 typedef ToolsLiveLoader = Future<Map<String, ToolLive>> Function();
 
-/// The production loader: each tool's glance is read independently
-/// and fails soft (a failed read simply leaves that card static).
-/// Reads only cheap, already-cached sources: the shared habits and
-/// sync-pull caches, and the local Water and Runs stores. Labs is
-/// read only when [includeLabs] (its gate passed).
-Future<Map<String, ToolLive>> loadToolsLive({
-  bool includeLabs = false,
-  TabsBackend? backend,
-}) async {
-  final b = backend ?? TabsBackend();
-  final out = <String, ToolLive>{};
-  Future<void> put(String id, Future<ToolLive?> Function() read) async {
-    try {
-      final live = await read();
-      if (live != null) out[id] = live;
-    } catch (e) {
-      debugPrint('Tools live $id failed: $e');
-    }
-  }
+/// Independent readers used by the production screen. A slow network
+/// source must not delay local stores or hide a working card.
+typedef ToolsLiveRead = Future<ToolLive?> Function();
 
-  await Future.wait([
-    put('habits', () async {
+Map<String, ToolsLiveRead> toolsLiveReads({TabsBackend? backend}) {
+  final b = backend ?? TabsBackend();
+  return {
+    'habits': () async {
       final habits = await b.lastKnownHabits() ?? await b.fetchHabitsOrNull();
       return habits == null ? null : habitsLive(habits, todayDateString());
-    }),
-    put('water', () async {
+    },
+    'water': () async {
       final store = WaterStore.instance;
       await store.warmFromDisk();
       return waterLive(store.today, store.displayUnit);
-    }),
-    put('blood_pressure', () async {
+    },
+    'blood_pressure': () async {
       final profile = await b.fetchProfile();
       if (profile == null) return null;
-      final records = bpRecordsFromRaw(
-          decodeBpLogsRaw(profile['manualBloodPressureLogs']));
+      final records =
+          bpRecordsFromRaw(decodeBpLogsRaw(profile['manualBloodPressureLogs']));
       return bpLive(records, DateTime.now());
-    }),
-    put('runs', () async {
+    },
+    'runs': () async {
       await RunStore.instance.warmFromDisk();
       final sync = WorkoutSyncStore.instance;
       await sync.warmFromDisk();
@@ -101,9 +87,29 @@ Future<Map<String, ToolLive>> loadToolsLive({
         summaries: sync.summaries,
       );
       return runsLive(rows, DateTime.now());
-    }),
-    if (includeLabs)
-      put('labs', () async => labsLive(await LabsApi(backend: b).listReports())),
+    },
+    'labs': () async => labsLive(await LabsApi(backend: b).listReports()),
+  };
+}
+
+/// Batch reads for callers that need a completed map. The Tools UI uses
+/// [toolsLiveReads] directly so it can display each completed glance.
+Future<Map<String, ToolLive>> loadToolsLive({
+  bool includeLabs = false,
+  TabsBackend? backend,
+}) async {
+  final out = <String, ToolLive>{};
+  await Future.wait([
+    for (final entry in toolsLiveReads(backend: backend).entries)
+      if (entry.key != 'labs' || includeLabs)
+        () async {
+          try {
+            final live = await entry.value();
+            if (live != null) out[entry.key] = live;
+          } catch (e) {
+            debugPrint('Tools live ${entry.key} failed: $e');
+          }
+        }(),
   ]);
   return out;
 }
