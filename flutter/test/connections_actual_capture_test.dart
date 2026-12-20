@@ -28,6 +28,12 @@ void main() {
    });
    final key=GlobalKey();
    await tester.pumpWidget(RepaintBoundary(key:key,child:MaterialApp(debugShowCheckedModeBanner:false,theme:notelDarkTheme().copyWith(textTheme:notelDarkTheme().textTheme.apply(fontFamily:'Roboto')),home:ConnectionsScreen(healthConnectService:FakeHCService(persisted:true,statusResult:HealthConnectStatus.connected)))));
+   await tester.runAsync(() async {
+     for(final asset in ['assets/images/ic_health_connect.png','assets/health_providers/health_connect.png','assets/health_providers/apple_health.png','assets/health_providers/oura.png','assets/health_providers/google_health.png','assets/health_providers/garmin_connect.png','assets/health_providers/samsung_health.png']) {
+       await precacheImage(AssetImage(asset), tester.element(find.byType(ConnectionsScreen)));
+     }
+   });
+   await tester.pumpAndSettle();
    Future<void> shot(String name) async {
      await tester.pumpAndSettle();
      final b=key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
