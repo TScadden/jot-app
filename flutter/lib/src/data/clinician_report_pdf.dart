@@ -252,7 +252,7 @@ List<ClinicianLine> clinicianPageLines(ClinicianReportData data) {
   lines.add((
     zone: 'Z10',
     text: s.hrvMethod == 'SDNN'
-        ? '$clinicianHeadingHrv (SDNN)'
+        ? 'HRV (SDNN)'
         : clinicianHeadingHrv,
   ));
   lines.add((
@@ -260,9 +260,11 @@ List<ClinicianLine> clinicianPageLines(ClinicianReportData data) {
     text: resolveMetricLine(
       status: s.sectionMetadata['hrv']?.status,
       summary: deriveClinicianMetricSummaryD(s.hrvSeries),
-      lineBuilder: clinicianHrvLine,
-      noDataText: clinicianHrvNoData,
-      unavailableText: clinicianHrvUnavailable,
+      lineBuilder: (summary) => clinicianHrvLine(summary)
+          .replaceFirst('RMSSD', s.hrvMethod),
+      noDataText: clinicianHrvNoData.replaceFirst('RMSSD', s.hrvMethod),
+      unavailableText:
+          clinicianHrvUnavailable.replaceFirst('RMSSD', s.hrvMethod),
     ),
   ));
 
