@@ -1,10 +1,11 @@
 import 'dart:async';
 import 'dart:convert' show utf8;
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, debugPrint, defaultTargetPlatform;
+    show TargetPlatform, debugPrint, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
@@ -223,6 +224,11 @@ class HealthConnectService {
   /// construction. Tests inject the constructor's `isIOSOverride`
   /// to drive the iOS paths on a non-iOS host.
   bool get isIOS => _isIOS;
+
+  /// The exact Home record methods exist only on the native Android bridge.
+  /// Flutter's target platform can be themed or simulated; it doesn't
+  /// guarantee that the Android channel is present on this host.
+  bool get supportsExactHomeHealth => !_isIOS && !kIsWeb && Platform.isAndroid;
 
   /// Only the app lifecycle owner installs a callback. Ordinary service
   /// instances share this channel and must leave its handler alone.
@@ -1371,6 +1377,21 @@ class HealthConnectService {
   Future<int?> readActiveCalories(String dateStr) =>
       _readInt('readActiveCalories', {'dateStr': dateStr});
 
+  /// Exact Android reads for the Home rings. A null means a clean
+  /// read with no record, or verified access denial; transient failures
+  /// stay distinct so Home can keep a reading it already displayed.
+  /// The request owner bounds this call and cancels its deadline on disposal.
+  Future<int?> readHomeHealthValue(String dateStr,
+      {required bool totalCalories}) async {
+    final method = totalCalories ? 'readTotalCalories' : 'readRestingHeartRate';
+    try {
+      return await _channel.invokeMethod<int>(method, {'dateStr': dateStr});
+    } on PlatformException catch (e) {
+      if (_detailsOf(e) == 'SecurityException') return null;
+      rethrow;
+    }
+  }
+
   /// Sleep minutes for the day (duration − merged awake stages).
   /// Null when no session.
   Future<int?> readSleepMinutes(String dateStr) =>
@@ -1583,32 +1604,45 @@ class HealthConnectService {
 
   /// Blood pressure records `[{t, sys, dia}]` over `[now - days, now)`,
   /// sorted desc. Empty when unreadable.
-  Future<List<BpRecord>> readBloodPressure(int days) async {
+  Future<List<BpRecord>> readBloodPressure(int days) async =>
+      await _readBloodPressure(days, strict: false) ?? const [];
+
+  /// A clean empty response is different from a failed or missing read.
+  Future<List<BpRecord>?> readConfirmedBloodPressure(int days) =>
+      _readBloodPressure(days, strict: true);
+
+  Future<List<BpRecord>?> _readBloodPressure(int days,
+      {required bool strict}) async {
     try {
       final raw = await _channel
-          .invokeMethod<List>('readBloodPressure', {'days': days});
+          .invokeMethod<List>('readBloodPressure', {'days': days})
+          .timeout(readTimeout);
+      if (raw == null) return null;
       final out = <BpRecord>[];
-      for (final item in raw ?? const []) {
-        if (item is Map) {
-          final t = item['t'];
-          final sys = item['sys'];
-          final dia = item['dia'];
-          if (t is num && sys is num && dia is num) {
-            out.add(BpRecord(
-              systolic: sys.toInt(),
-              diastolic: dia.toInt(),
-              timeEpochMs: t.toInt(),
-            ));
-          }
+      for (final item in raw) {
+        final t = item is Map ? item['t'] : null;
+        final sys = item is Map ? item['sys'] : null;
+        final dia = item is Map ? item['dia'] : null;
+        if (t is num && t.isFinite && sys is num && sys.isFinite &&
+            dia is num && dia.isFinite) {
+          out.add(BpRecord(
+            systolic: sys.toInt(),
+            diastolic: dia.toInt(),
+            timeEpochMs: t.toInt(),
+          ));
+        } else if (strict) {
+          return null;
         }
       }
       return out;
     } on PlatformException catch (e) {
       _notePlatformError(e);
-      return const [];
+      return null;
     } on MissingPluginException {
       _noteReadError('NO_CHANNEL');
-      return const [];
+      return null;
+    } on TimeoutException {
+      return null;
     }
   }
 

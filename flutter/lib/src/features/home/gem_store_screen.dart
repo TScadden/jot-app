@@ -42,6 +42,8 @@ class GemStoreScreen extends StatefulWidget {
   final StreakState? streakState;
   final String? nickname;
   final GemsSheetStreakPush? streakPush;
+  final bool _legacyListings;
+  final bool _collectionOnly;
 
   const GemStoreScreen({
     super.key,
@@ -51,7 +53,20 @@ class GemStoreScreen extends StatefulWidget {
     this.streakState,
     this.nickname,
     this.streakPush,
-  });
+    // Only the legacy catalog contract tests opt back into the old shelf.
+    bool showLegacyListingsForTest = false,
+  }) : _legacyListings = showLegacyListingsForTest,
+       _collectionOnly = false;
+
+  const GemStoreScreen._collection({
+    required this.gemService,
+    required this.cosmeticsService,
+  }) : chestService = null,
+       streakState = null,
+       nickname = null,
+       streakPush = null,
+       _legacyListings = false,
+       _collectionOnly = true;
 
   static Future<void> show(
     BuildContext context, {
@@ -128,7 +143,7 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
     setState(() => _loadFailed = false);
     final ok = await _cosmetics.refreshFromProfile();
     unawaited(_gems.refreshBalance());
-    unawaited(_chests.syncInventory());
+    if (widget._legacyListings) unawaited(_chests.syncInventory());
     if (!mounted) return;
     setState(() {
       // §9 #47: a failed load with NO server payload yet shows
@@ -263,6 +278,7 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
       gemService: _gems,
       cosmeticsService: _cosmetics,
       previewSelection: _previewSelection,
+      allowPurchase: widget._legacyListings,
     );
     if (!mounted) return;
     // A purchase/equip inside the detail moves the equipped
@@ -279,7 +295,7 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
       appBar: AppBar(
         backgroundColor: NotelColors.palette.background,
         title: Text(
-          StoreCopy.storeTitle,
+          widget._collectionOnly ? 'Your collection' : StoreCopy.storeTitle,
           style: TextStyle(
             fontSize: 19,
             fontWeight: FontWeight.w800,
@@ -287,7 +303,7 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
           ),
         ),
         actions: [
-          if (balance != null)
+          if (!widget._collectionOnly && balance != null)
             Padding(
               padding: const EdgeInsets.only(right: 16),
               child: Center(
@@ -332,7 +348,85 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
             ),
         ],
       ),
-      body: _loadFailed ? _loadError() : _body(balance),
+      body: widget._legacyListings
+          ? (_loadFailed ? _loadError() : _body(balance))
+          : widget._collectionOnly
+              ? _collectionBody()
+              : _emptyStore(),
+    );
+  }
+
+  Widget _emptyStore() {
+    final hasOwnedItems = CosmeticCatalog.purchasables.any(_cosmetics.owns);
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          key: const Key('gemStoreEmpty'),
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Image.asset(GemCopy.iconAsset, width: 44, height: 44,
+                excludeFromSemantics: true),
+            const SizedBox(height: 14),
+            Text(
+              'Nothing for sale right now',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800,
+                  color: NotelColors.textPrimary),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Your gems are still yours.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: NotelColors.textSecondary),
+            ),
+            if (hasOwnedItems) ...[
+              const SizedBox(height: 16),
+              TextButton(
+                key: const Key('gemStoreOpenCollection'),
+                onPressed: () => unawaited(Navigator.of(context).push<void>(
+                  MaterialPageRoute<void>(
+                    builder: (_) => GemStoreScreen._collection(
+                      gemService: _gems,
+                      cosmeticsService: _cosmetics,
+                    ),
+                  ),
+                )),
+                child: const Text('Your collection'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _collectionBody() {
+    List<CosmeticItem> owned(CosmeticSlot slot) => [
+      for (final item in CosmeticCatalog.itemsFor(slot))
+        if (_cosmetics.owns(item)) item,
+    ];
+
+    return ListView(
+      key: const Key('gemStoreCollection'),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+      children: [
+        if (_equipErrorSlot != null) _equipErrorBanner(),
+        _section(
+          slot: CosmeticSlot.bandit, title: StoreCopy.banditSection,
+          sub: '', items: owned(CosmeticSlot.bandit), balance: null,
+        ),
+        _section(
+          slot: CosmeticSlot.chair, title: StoreCopy.chairsSection,
+          sub: '', items: owned(CosmeticSlot.chair), balance: null,
+        ),
+        _section(
+          slot: CosmeticSlot.book, title: StoreCopy.booksSection,
+          sub: '', items: owned(CosmeticSlot.book), balance: null,
+        ),
+        if (owned(CosmeticSlot.shades).isNotEmpty)
+          _shadesSection(null, items: owned(CosmeticSlot.shades)),
+      ],
     );
   }
 
@@ -687,14 +781,13 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
             color: NotelColors.textPrimary,
           ),
         ),
-        const SizedBox(height: 4),
-        Text(
-          sub,
-          style: TextStyle(
-            fontSize: 12.5,
-            color: NotelColors.textSecondary,
+        if (sub.isNotEmpty) ...[
+          const SizedBox(height: 4),
+          Text(
+            sub,
+            style: TextStyle(fontSize: 12.5, color: NotelColors.textSecondary),
           ),
-        ),
+        ],
         const SizedBox(height: 12),
         GridView.count(
           crossAxisCount: 2,
@@ -714,7 +807,7 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
   /// Sunglasses (§5 + §12): FOUR cards — None first (the owned
   /// default / unequip path), then the purchasables in ascending
   /// price order.
-  Widget _shadesSection(int? balance) {
+  Widget _shadesSection(int? balance, {List<CosmeticItem>? items}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -743,7 +836,7 @@ class _GemStoreScreenState extends State<GemStoreScreen> {
           childAspectRatio: 0.78,
           children: [
             _noneCard(),
-            for (final item in CosmeticCatalog.shades)
+            for (final item in items ?? CosmeticCatalog.shades)
               _itemCard(item, balance),
           ],
         ),
@@ -1027,6 +1120,7 @@ Future<void> showGemStoreItemDetail({
   required GemService gemService,
   required CosmeticsService cosmeticsService,
   required BanditSelection previewSelection,
+  bool allowPurchase = true,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -1038,6 +1132,7 @@ Future<void> showGemStoreItemDetail({
       gemService: gemService,
       cosmeticsService: cosmeticsService,
       previewSelection: previewSelection,
+      allowPurchase: allowPurchase,
     ),
   );
 }
@@ -1049,6 +1144,7 @@ class GemStoreItemDetail extends StatefulWidget {
   final GemService gemService;
   final CosmeticsService cosmeticsService;
   final BanditSelection previewSelection;
+  final bool allowPurchase;
 
   const GemStoreItemDetail({
     super.key,
@@ -1057,6 +1153,7 @@ class GemStoreItemDetail extends StatefulWidget {
     required this.gemService,
     required this.cosmeticsService,
     required this.previewSelection,
+    this.allowPurchase = true,
   });
 
   @override
@@ -1099,7 +1196,7 @@ class _GemStoreItemDetailState extends State<GemStoreItemDetail> {
 
   Future<void> _buy() async {
     final item = widget.item;
-    if (item == null || _busy) return;
+    if (!widget.allowPurchase || item == null || _busy) return;
     setState(() {
       _busy = true;
       _purchaseFailed = false;
@@ -1405,6 +1502,7 @@ class _GemStoreItemDetailState extends State<GemStoreItemDetail> {
         ),
       );
     }
+    if (!widget.allowPurchase) return const SizedBox.shrink();
     // Unowned: Buy & Equip (#25), disabled while the balance is
     // short (§7), with the after-buying line (#26) or the
     // insufficient line (§7) under the bar.

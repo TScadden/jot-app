@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_repository.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot.dart';
 import 'package:tabs_lab/src/features/home/energy_battery_stack.dart';
@@ -189,15 +190,16 @@ String homeRingText(SnapshotMetric m, HomeRingValue v) {
 }
 
 /// The three rings under the header. Calories, Sleep and Logs read
-/// Home's live [vitals]; every other metric reads today's point from
-/// the same Weekly Snapshot loaders the snapshot card uses (local
-/// store first, then the Health Connect load). Tapping a ring opens a
-/// picker to swap that ring's metric.
+/// Home's live [TodayVitals] unless Android supplies exact Health
+/// Connect reads for Calories and RHR. Other metrics use today's
+/// Weekly Snapshot point. Tapping a ring opens the metric picker.
 class HomeVitalsRings extends StatefulWidget {
   final List<SnapshotMetric> metrics;
   final TodayVitals? vitals;
   final Future<WeeklySnapshotMetricData> Function(SnapshotMetric)? loadData;
   final WeeklySnapshotMetricData? Function(SnapshotMetric)? localData;
+  // Android's exact per-day Health Connect records, not chart estimates.
+  final Future<int?> Function(SnapshotMetric, String)? readTodayHealth;
   final void Function(int index, SnapshotMetric metric) onMetricChanged;
 
   const HomeVitalsRings({
@@ -207,14 +209,28 @@ class HomeVitalsRings extends StatefulWidget {
     required this.onMetricChanged,
     this.loadData,
     this.localData,
+    this.readTodayHealth,
   });
 
   @override
   State<HomeVitalsRings> createState() => _HomeVitalsRingsState();
 }
 
-class _HomeVitalsRingsState extends State<HomeVitalsRings> {
+class _HomeVitalsRingsState extends State<HomeVitalsRings>
+    with WidgetsBindingObserver {
   final Map<SnapshotMetric, HomeRingValue> _snapshotToday = {};
+  final Map<SnapshotMetric, ({String date, HomeRingValue value})>
+      _exactToday = {};
+  final Set<SnapshotMetric> _reloadAfterFlight = {};
+  final _exactReads = <SnapshotMetric, ({Timer deadline, Completer<int?> result})>{};
+
+  bool _usesExactHealth(SnapshotMetric m) => widget.readTodayHealth != null &&
+      (m == SnapshotMetric.calories || m == SnapshotMetric.restingHeartRate);
+
+  String get _todayDate => DateUtils.dateOnly(DateTime.now())
+      .toIso8601String()
+      .split('T')
+      .first;
   /// Metrics with a load in flight. A metric is re-read whenever it
   /// joins the rings and whenever Home hands over a new [TodayVitals]
   /// (Home replaces it on every refresh: Health Connect reconnect,
@@ -230,7 +246,26 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _reload(widget.metrics);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _reload(widget.metrics.where(_usesExactHealth));
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    for (final request in _exactReads.values) {
+      request.deadline.cancel();
+      if (!request.result.isCompleted) request.result.complete(null);
+    }
+    _exactReads.clear();
+    super.dispose();
   }
 
   @override
@@ -251,9 +286,51 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
     for (final m in metrics.toSet()) {
       // Home's live vitals already cover this ring: no snapshot read.
       if (_vitalsValue(m) != null) continue;
-      if (_inFlight.contains(m)) continue;
-      _inFlight.add(m);
-      unawaited(_load(m).whenComplete(() => _inFlight.remove(m)));
+      if (!_inFlight.add(m)) {
+        if (_usesExactHealth(m)) _reloadAfterFlight.add(m);
+        continue;
+      }
+      final load = _usesExactHealth(m) ? _loadExactHealth(m) : _load(m);
+      unawaited(load.whenComplete(() {
+        _inFlight.remove(m);
+        if (_reloadAfterFlight.remove(m) && mounted &&
+            widget.metrics.contains(m)) {
+          _reload([m]);
+        }
+      }));
+    }
+  }
+
+  Future<void> _loadExactHealth(SnapshotMetric m) async {
+    final date = _todayDate;
+    final reader = widget.readTodayHealth;
+    if (reader == null) return;
+    final result = Completer<int?>();
+    final deadline = Timer(HealthConnectService.readTimeout, () {
+      result.completeError(TimeoutException('Home health read expired'));
+    });
+    _exactReads[m] = (deadline: deadline, result: result);
+    unawaited(Future<int?>.sync(() => reader(m, date)).then<void>((value) {
+      if (!result.isCompleted) result.complete(value);
+    }, onError: (Object error, StackTrace stack) {
+      if (!result.isCompleted) result.completeError(error, stack);
+    }));
+    try {
+      final value = await result.future;
+      if (!mounted || date != _todayDate || !widget.metrics.contains(m)) return;
+      setState(() {
+        if (value == null || value <= 0) {
+          _exactToday.remove(m);
+        } else {
+          _exactToday[m] = (date: date, value: HomeRingValue(value.toDouble()));
+        }
+      });
+    } catch (_) {
+      // A timeout or provider error isn't evidence that the reading vanished.
+      // Only display a last-known reading if it still belongs to today.
+    } finally {
+      deadline.cancel();
+      _exactReads.remove(m);
     }
   }
 
@@ -293,7 +370,7 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
   /// vitals don't cover it (then the snapshot loaders do).
   HomeRingValue? _vitalsValue(SnapshotMetric m) {
     final v = widget.vitals;
-    if (!_fromVitals(m) || v == null) return null;
+    if (_usesExactHealth(m) || !_fromVitals(m) || v == null) return null;
     switch (m) {
       case SnapshotMetric.calories:
         final c = v.activeCalories;
@@ -308,8 +385,20 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
     }
   }
 
-  HomeRingValue _valueFor(SnapshotMetric m) =>
-      _vitalsValue(m) ?? _snapshotToday[m] ?? const HomeRingValue(null);
+  HomeRingValue _valueFor(SnapshotMetric m) {
+    if (_usesExactHealth(m)) {
+      final reading = _exactToday[m];
+      return reading != null && reading.date == _todayDate
+          ? reading.value
+          : const HomeRingValue(null);
+    }
+    return _vitalsValue(m) ?? _snapshotToday[m] ?? const HomeRingValue(null);
+  }
+
+  String _metricName(SnapshotMetric m) =>
+      m == SnapshotMetric.calories && _usesExactHealth(m)
+          ? 'Total Calories Burned'
+          : m.displayName;
 
   Future<void> _pick(int index) async {
     final current = widget.metrics[index];
@@ -338,7 +427,7 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
                 ListTile(
                   key: ValueKey('home_ring_option_${m.stableKey}'),
                   leading: Icon(Icons.circle, size: 12, color: homeRingColor(m)),
-                  title: Text(m.displayName,
+                  title: Text(_metricName(m),
                       style: TextStyle(color: NotelColors.textPrimary)),
                   trailing: m == current
                       ? Icon(Icons.check, color: NotelColors.primaryText)
@@ -366,6 +455,9 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
               child: _Ring(
                 key: ValueKey('home_ring_$i'),
                 metric: widget.metrics[i],
+                metricName: _metricName(widget.metrics[i]),
+                totalEnergy: widget.metrics[i] == SnapshotMetric.calories &&
+                    _usesExactHealth(widget.metrics[i]),
                 value: _valueFor(widget.metrics[i]),
                 onTap: () => unawaited(_pick(i)),
               ),
@@ -378,12 +470,16 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
 
 class _Ring extends StatelessWidget {
   final SnapshotMetric metric;
+  final String metricName;
+  final bool totalEnergy;
   final HomeRingValue value;
   final VoidCallback onTap;
 
   const _Ring({
     super.key,
     required this.metric,
+    required this.metricName,
+    required this.totalEnergy,
     required this.value,
     required this.onTap,
   });
@@ -391,13 +487,15 @@ class _Ring extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final text = homeRingText(metric, value);
-    final label = homeRingLabel(metric);
+    final label = totalEnergy ? 'TOTAL CAL' : homeRingLabel(metric);
     final x = value.value;
-    final fraction =
-        x == null ? 0.0 : (x / homeRingReference(metric)).clamp(0.0, 1.0);
+    // Health Connect provides total burn, not the user's Google Health goal.
+    final fraction = x == null || totalEnergy
+        ? 0.0
+        : (x / homeRingReference(metric)).clamp(0.0, 1.0);
     return Semantics(
       button: true,
-      label: '${metric.displayName}, $text. Tap to change',
+      label: '$metricName, $text. Tap to change',
       excludeSemantics: true,
       child: InkWell(
         onTap: onTap,

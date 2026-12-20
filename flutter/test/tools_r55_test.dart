@@ -694,7 +694,7 @@ void main() {
   group('Step 2 — REMEMBER in the send path', () {
     testWidgets(
         'reply REMEMBER line is stripped from display AND the '
-        'persisted message, and stored as a fact', (tester) async {
+        'persisted message, and cannot write a fact', (tester) async {
       final log = <http.BaseRequest>[];
       final mem = <String, String>{};
       final store = memoryStore(mem);
@@ -702,11 +702,11 @@ void main() {
         tester,
         backend: backendWith(serverClient(log,
             coachReply:
-                'Good plan.\nREMEMBER: User started creatine on Oct 13.')),
+                'Good plan.\nREMEMBER: Sample project note.')),
         messages: const [],
         memory: store,
       );
-      await tester.enterText(find.byType(TextField), 'I started creatine');
+      await tester.enterText(find.byType(TextField), 'Show my notes from this week');
       await tester.tap(find.byIcon(Icons.send));
       await tester.pumpAndSettle();
 
@@ -720,8 +720,7 @@ void main() {
         }
       }
       final facts = await store.load('user@example.com');
-      expect(facts.map((f) => f.text),
-          contains('User started creatine on Oct 13.'));
+      expect(facts, isEmpty);
       // The request itself carried the enriched context + body load.
       final coachReq = requestsTo(log, '/api/ai/coach').single;
       final sent = jsonDecode(coachReq.body) as Map<String, dynamic>;
@@ -1053,10 +1052,9 @@ void main() {
           contains('Name|Dose|Frequency|StartDate|EndDate|isPresent'));
       expect(ctx, contains('[PROPOSE_LOG_ENTRY:CategoryName|Entry text]'));
       expect(ctx, contains('[PROPOSE_COUNTER:Counter name|yyyy-MM-dd]'));
-      // Juno B2: the MEMORY instruction's exact wording.
-      expect(ctx, contains('what they decided to start'));
-      expect(ctx, contains("starting with 'User reported', and not "
-          'as an established result'));
+      // Untrusted model replies no longer carry a memory-write instruction.
+      expect(ctx, isNot(contains('what they decided to start')));
+      expect(ctx, isNot(contains('REMEMBER:')));
     });
 
     test('name-with-pipe and non-literal-flag tags fail safe', () {

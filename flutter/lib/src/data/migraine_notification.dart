@@ -147,7 +147,14 @@ class LocalMigraineNotifier implements MigraineNotifier {
   }
 
   @override
-  Future<bool> showAttack(int elapsedMin) async {
+  Future<bool> showAttack(int elapsedMin) => _showAttack(elapsedMin);
+
+  /// Android can remove the ongoing card at the chosen deadline even
+  /// while Dart is suspended. Store reconciliation handles the draft.
+  Future<bool> showAttackWithTimeout(int elapsedMin, int remainingMs) =>
+      _showAttack(elapsedMin, timeoutAfter: remainingMs);
+
+  Future<bool> _showAttack(int elapsedMin, {int? timeoutAfter}) async {
     try {
       await initialize();
       final enabled = await _android?.areNotificationsEnabled() ?? false;
@@ -156,7 +163,7 @@ class LocalMigraineNotifier implements MigraineNotifier {
         id: notificationId,
         title: title,
         body: bodyForElapsed(elapsedMin),
-        notificationDetails: const NotificationDetails(
+        notificationDetails: NotificationDetails(
           android: AndroidNotificationDetails(
             channelId,
             channelName,
@@ -167,6 +174,7 @@ class LocalMigraineNotifier implements MigraineNotifier {
             // lock screen.
             visibility: NotificationVisibility.private,
             ongoing: true,
+            timeoutAfter: timeoutAfter,
             autoCancel: false,
             playSound: false,
             enableVibration: false,

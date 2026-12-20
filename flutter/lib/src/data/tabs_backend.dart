@@ -450,6 +450,23 @@ class TabsBackend {
   /// session store so callers never construct a second one.
   Future<String?> readEmail() => _sessionStore.readEmail();
 
+  /// Captures the owner and auth epoch under the same credentials lock.
+  /// Coach uses it with [forSession] to pin every approval read and write
+  /// to the session that presented the draft.
+  Future<({String owner, int generation})?> captureCoachActionSession() =>
+      _sessionStore.withCredentials((generation) async {
+        if (generation == null || !_matchesExpectedGeneration(generation)) {
+          return null;
+        }
+        final token = await _sessionStore.readToken();
+        final owner = (await _sessionStore.readEmail())?.trim().toLowerCase();
+        if (token == null || token.trim().isEmpty ||
+            owner == null || owner.isEmpty) {
+          return null;
+        }
+        return (owner: owner, generation: generation);
+      });
+
   // ── Round 31 — 401 → refresh → retry-once (native AuthInterceptor
   // parity) ────────────────────────────────────────────────────────
   //
@@ -2729,6 +2746,12 @@ class TabsBackend {
   Future<List<BpRecord>> fetchManualBpLogs() async {
     final parsed = await _manualBpSource();
     return parsed.records;
+  }
+
+  /// Snapshot reads must distinguish a failed pull from a confirmed empty list.
+  Future<List<BpRecord>?> fetchConfirmedManualBpLogs() async {
+    final parsed = await _manualBpSource();
+    return parsed.sourceParsed ? parsed.records : null;
   }
 
   /// VC 100132 (Problem 3) — Juno Round 4 Ruling 2's approved

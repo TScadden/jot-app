@@ -763,63 +763,68 @@ class DailyScoreSync {
     _track(enqueueRecord(record));
   }
 
-  /// Pushes the whole queue as ONE batched POST. Single-flight:
-  /// concurrent triggers join the same run. On success the sent
-  /// records leave the queue (a record re-queued mid-flight with
-  /// a newer payload stays — only the exact sent version is
-  /// removed); on failure everything stays for the next trigger.
-  /// Before sending, the queue is re-checked against the CURRENT
-  /// session owner: a queue stamped to a different account is
-  /// dropped unsent. Never throws; returns true when the queue is
-  /// fully flushed.
+  /// Pushes a snapshot of the queue in one batched POST. Concurrent
+  /// triggers join the same run. After an accepted batch, drain any
+  /// new records that arrived during that POST without waiting for
+  /// another app event. A failed batch never retries in this run.
+  /// An accepted batch is not a claim that every row replaced the
+  /// server's canonical copy: the server's write policy can ignore
+  /// rows, and hydration is how that copy is learned.
   Future<bool> flush() {
     final existing = _flushFuture;
     if (existing != null) return existing;
-    late final Future<bool> future;
-    future = _flushInternal().whenComplete(() {
-      if (identical(_flushFuture, future)) _flushFuture = null;
-    });
+    final completed = Completer<bool>();
+    final future = completed.future;
     _flushFuture = future;
     _track(future);
+    unawaited(_flushInternal(future).then<void>(completed.complete));
     return future;
   }
 
-  Future<bool> _flushInternal() async {
+  Future<bool> _flushInternal(Future<bool> flight) async {
     try {
       final owner = await _resolveOwner();
       await _ensureLoaded(owner);
-      // C-03 — an unloaded queue cannot be pronounced flushed:
-      // the disk may still hold queued records this isolate
-      // never read. Report false so the records stay queued for
-      // the next trigger, when the load retries.
+      // An unloaded queue may still have pending records on disk.
       if (!_loaded) return false;
       await _enforceLoadedOwner(owner);
-      if (_queue.isEmpty) return true;
-      // After enforcement, a non-empty queue is either stamped to
-      // the current owner or to no known owner with no session to
-      // check against (tests / pre-login): the latter still goes
-      // through the backend, whose missing token fails the POST
-      // honestly and keeps the queue.
-      final sent = _queue.values.toList()
-        ..sort((a, b) => a.date.compareTo(b.date));
-      var ok = false;
-      try {
-        ok = await _poster(sent);
-      } catch (_) {
-        ok = false;
-      }
-      if (!ok) return false;
-      var removedAny = false;
-      for (final record in sent) {
-        if (_queue[record.date] == record) {
-          _queue.remove(record.date);
-          removedAny = true;
+      final generation = _generation;
+      final queueOwner = _boundOwner;
+      bool hasSameQueue() =>
+          _loaded && _generation == generation && _boundOwner == queueOwner;
+
+      while (_queue.isNotEmpty) {
+        // Not only the first dispatch: every follow-up must still
+        // belong to the session that started this drain.
+        final ownerBeforePost = await _resolveOwner();
+        if (ownerBeforePost != owner || !hasSameQueue()) return false;
+
+        final sent = _queue.values.toList()
+          ..sort((a, b) => a.date.compareTo(b.date));
+        if (sent.isEmpty) return true;
+        if (!await _poster(sent)) return false;
+
+        final ownerAfterPost = await _resolveOwner();
+        if (ownerAfterPost != owner || !hasSameQueue()) return false;
+        var removedAny = false;
+        for (final record in sent) {
+          // Replacements arriving during POST are not acknowledged by
+          // the reply for this snapshot. They get a fresh snapshot.
+          if (_queue[record.date] == record) {
+            _queue.remove(record.date);
+            removedAny = true;
+          }
         }
+        if (removedAny) await _persistQueue();
+        if (!hasSameQueue()) return false;
       }
-      if (removedAny) await _persistQueue();
-      return _queue.isEmpty;
+      return true;
     } catch (_) {
       return false;
+    } finally {
+      // Clear synchronously on exit, before the future settles.
+      // An enqueue after the final empty check starts its own run.
+      if (identical(_flushFuture, flight)) _flushFuture = null;
     }
   }
 

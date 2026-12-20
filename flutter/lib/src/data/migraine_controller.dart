@@ -258,6 +258,9 @@ class MigraineController extends ChangeNotifier {
   /// once. Checked-and-set synchronously before the funnel's first
   /// await, which is atomic in Dart's single-threaded isolate.
   bool _ending = false;
+  static const guidedAutoEndDelay = Duration(minutes: 90);
+  Timer? _guidedDeadlineTimer;
+  bool _disposed = false;
   bool _guidedBusy = false;
   int _guidedOperation = 0;
   int? _guidedOwnerRevision;
@@ -274,6 +277,54 @@ class MigraineController extends ChangeNotifier {
     }
     _active = active;
     _guidedOwnerRevision = active?.isGuided == true ? owner : null;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _guidedDeadlineTimer?.cancel();
+    super.dispose();
+  }
+
+  void _scheduleGuidedDeadline({bool retry = false}) {
+    _guidedDeadlineTimer?.cancel();
+    _guidedDeadlineTimer = null;
+    final active = _active;
+    final deadline = active?.guidedAutoEndAtMs;
+    if (_disposed || active == null || deadline == null ||
+        active.guidedEndTimestamp != null ||
+        _guidedOwnerRevision != _store.ownerRevision) {
+      return;
+    }
+    final remaining = deadline - nowMs();
+    _guidedDeadlineTimer = Timer(
+      remaining > 0
+          ? Duration(milliseconds: remaining)
+          : retry
+              ? const Duration(seconds: 5)
+              : Duration.zero,
+      () => unawaited(_reconcileGuidedDeadline()),
+    );
+  }
+
+  // The stored deadline wins over the callback time. When the OS suspends
+  // or kills the app, initialization/resume still closes at exactly 90 min.
+  Future<void> _reconcileGuidedDeadline() async {
+    final active = _active;
+    final deadline = active?.guidedAutoEndAtMs;
+    if (_disposed || active == null || deadline == null ||
+        active.guidedEndTimestamp != null ||
+        _guidedOwnerRevision != _store.ownerRevision) {
+      _scheduleGuidedDeadline();
+      return;
+    }
+    if (nowMs() < deadline) {
+      _scheduleGuidedDeadline();
+      return;
+    }
+    if (!await finishGuidedTimer()) {
+      _scheduleGuidedDeadline(retry: true);
+    }
   }
 
   MigraineAttack? get activeAttack => _active;
@@ -323,6 +374,7 @@ class MigraineController extends ChangeNotifier {
       _active = null;
     }
     _initialized = true;
+    await _reconcileGuidedDeadline();
     if (_active != null) {
       await _syncNotification();
     } else {
@@ -348,6 +400,7 @@ class MigraineController extends ChangeNotifier {
     try {
       await _reloadActive();
     } catch (_) {}
+    await _reconcileGuidedDeadline();
     if (_active != null) {
       await _syncNotification();
     }
@@ -404,24 +457,30 @@ class MigraineController extends ChangeNotifier {
   }
 
   Future<bool> startGuidedAttack({
-    required int pain, required bool autoTimer, DateTime? startedAt,
+    required int pain, required bool autoTimer,
   }) async {
     if (_active != null || _guidedBusy || _ending || pain < 0 || pain > 10) {
       return false;
     }
     final now = nowMs();
-    final start = startedAt?.millisecondsSinceEpoch ?? now;
-    if (start <= 0 || start > now || (autoTimer && startedAt != null)) return false;
+    if (now <= 0) return false;
     final revision = _store.ownerRevision;
     _guidedBusy = true;
     _guidedOperation++;
     try {
-      final attack = MigraineAttack(id: now, startTimestamp: start, updatedAt: now,
-          guidedInitialPain: pain, guidedAutoTimer: autoTimer);
+      final attack = MigraineAttack(
+        id: now,
+        startTimestamp: now,
+        updatedAt: now,
+        guidedInitialPain: pain,
+        guidedAutoTimer: autoTimer,
+        guidedAutoEndAtMs: autoTimer ? now + guidedAutoEndDelay.inMilliseconds : null,
+      );
       await _store.save(attack, ownerRevision: revision);
       if (revision != _store.ownerRevision) return false;
       _active = attack;
       _guidedOwnerRevision = revision;
+      _scheduleGuidedDeadline();
       _startError = null;
       notifyListeners();
       await _syncNotification();
@@ -436,7 +495,7 @@ class MigraineController extends ChangeNotifier {
 
   /// Freeze time before collecting relief or medication so the form
   /// does not count toward duration. A frozen draft survives restart.
-  Future<bool> finishGuidedTimer({DateTime? startedAt, DateTime? endedAt}) async {
+  Future<bool> finishGuidedTimer({DateTime? endedAt}) async {
     final active = _active;
     final revision = _guidedOwnerRevision;
     if (active == null || !active.isGuided || revision == null ||
@@ -444,25 +503,23 @@ class MigraineController extends ChangeNotifier {
       return false;
     }
     if (active.guidedEndTimestamp != null) return true;
-    if ((!active.guidedAutoTimer && endedAt == null) ||
-        (active.guidedAutoTimer && startedAt != null)) {
-      return false;
-    }
     final now = nowMs();
-    final start = startedAt?.millisecondsSinceEpoch ?? active.startTimestamp;
-    final end = endedAt?.millisecondsSinceEpoch ?? now;
-    if (start <= 0 || end < start || end > now) return false;
+    final requestedEnd = endedAt?.millisecondsSinceEpoch ?? now;
+    final deadline = active.guidedAutoEndAtMs;
+    final end = deadline != null && deadline < requestedEnd ? deadline : requestedEnd;
+    if (requestedEnd > now || end < active.startTimestamp) return false;
     _guidedBusy = true;
     _guidedOperation++;
     try {
-      final frozen = active.copyWith(startTimestamp: start,
-          guidedEndTimestamp: end, updatedAt: now);
+      final frozen = active.copyWith(guidedEndTimestamp: end, updatedAt: now);
       await _store.save(frozen, ownerRevision: revision);
       if (revision != _store.ownerRevision) return false;
       _active = frozen;
+      _guidedDeadlineTimer?.cancel();
+      _guidedDeadlineTimer = null;
       _notificationPosted = false;
       await _notifier.cancel();
-      notifyListeners();
+      if (!_disposed) notifyListeners();
       return true;
     } catch (_) {
       return false;
@@ -776,6 +833,7 @@ class MigraineController extends ChangeNotifier {
   /// [notificationPosted] truthful for the note line.
   Future<void> refreshNotification() async {
     if (_active == null) return;
+    await _reconcileGuidedDeadline();
     await _syncNotification();
     notifyListeners();
   }
@@ -792,7 +850,18 @@ class MigraineController extends ChangeNotifier {
       await _notifier.cancel();
       return;
     }
-    final posted = await _notifier.showAttack(active.elapsedMinutes(nowMs()));
+    final now = nowMs();
+    final elapsed = active.elapsedMinutes(now);
+    final expiry = active.guidedAutoEndAtMs;
+    if (expiry != null && expiry <= now) {
+      _notificationPosted = false;
+      await _notifier.cancel();
+      return;
+    }
+    final notifier = _notifier;
+    final posted = expiry != null && notifier is LocalMigraineNotifier
+        ? await notifier.showAttackWithTimeout(elapsed, expiry - now)
+        : await notifier.showAttack(elapsed);
     final current = _active;
     if (identical(current, active)) {
       _notificationPosted = posted;

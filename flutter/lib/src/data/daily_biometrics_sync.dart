@@ -56,6 +56,7 @@ library;
 
 import 'device_diagnostics_upload.dart';
 import 'dart:async';
+import 'dart:convert';
 import 'dart:developer' as developer;
 
 import 'package:tabs_lab/src/data/health_data.dart'
@@ -65,11 +66,14 @@ import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/spike_input.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 
+typedef DailyBiometricsPostOutcome = ({bool ok, String code, String? reason});
+
 class DailyBiometricsSync {
   static final DailyBiometricsSync instance = DailyBiometricsSync._internal();
   DailyBiometricsSync._internal()
       : store = HealthHistoryStore.instance,
-        _backend = TabsBackend();
+        _backend = TabsBackend(),
+        _outcomePoster = null;
 
   /// Injectable for tests: [poster] / [fetcher] replace the
   /// backend calls, [ownerProvider] replaces the session-email
@@ -85,6 +89,7 @@ class DailyBiometricsSync {
     required this.store,
     this._poster,
     this._rowPoster,
+    this._outcomePoster,
     required Future<List<DailyBiometrics>> Function() this._fetcher,
     required Future<String?> Function() this._ownerProvider,
   }) : _backend = null;
@@ -93,6 +98,8 @@ class DailyBiometricsSync {
   final TabsBackend? _backend;
   Future<bool> Function(List<DailyBiometrics> days)? _poster;
   Future<bool> Function(List<Map<String, dynamic>> rows)? _rowPoster;
+  final Future<DailyBiometricsPostOutcome> Function(
+      List<Map<String, dynamic>> rows)? _outcomePoster;
   Future<List<DailyBiometrics>> Function()? _fetcher;
   Future<String?> Function()? _ownerProvider;
 
@@ -117,9 +124,25 @@ class DailyBiometricsSync {
   /// release-bundle verification marker.
   static const String watchSyncPostMarker = 'watch_sync_post_v2';
 
-  Future<bool> _postRows(List<Map<String, dynamic>> rows) async {
+  // A conservative wire-size budget, not an assertion about the proxy limit.
+  // Leave margin below 1 MiB. A smaller upstream cap may still return 413.
+  static const int maxPostBytes = 900 * 1024;
+  static const int _emptyPayloadBytes = 11; // {"days":[]}
+  static int payloadBytes(List<Map<String, dynamic>> rows) =>
+      utf8.encode(jsonEncode({'days': rows})).length;
+
+  Future<bool> _postRows(List<Map<String, dynamic>> rows) async =>
+      (await _postRowsOutcome(rows)).ok;
+
+  Future<DailyBiometricsPostOutcome> _postRowsOutcome(
+      List<Map<String, dynamic>> rows) async {
+    final outcomePoster = _outcomePoster;
+    if (outcomePoster != null) return outcomePoster(rows);
     final poster = _rowPoster;
-    if (poster != null) return poster(rows);
+    if (poster != null) {
+      final ok = await poster(rows);
+      return (ok: ok, code: ok ? 'sent' : 'failed', reason: null);
+    }
     final outcome = await _backend!.postDailyBiometricsRowsWithOutcome(rows);
     // Watch freeze diagnosis (Dec 19, 2026): every production send
     // leaves its outcome on the Heart read diagnostics card.
@@ -130,13 +153,14 @@ class DailyBiometricsSync {
       atMs: DateTime.now().millisecondsSinceEpoch,
     );
     unawaited(DeviceDiagnosticsUpload.instance.send('biometrics-${outcome.code}'));
-    return outcome.ok;
+    return outcome;
   }
 
   /// Whether this instance's POST carries Spikes inputs: always in
   /// production (the backend row POST) and with a [rowPoster];
   /// never through a test's typed-row [poster].
-  bool get _sendsInputs => _rowPoster != null || _poster == null;
+  bool get _sendsInputs =>
+      _outcomePoster != null || _rowPoster != null || _poster == null;
 
   Future<List<DailyBiometrics>> _fetch() =>
       _fetcher?.call() ?? _backend!.fetchDailyBiometrics();
@@ -216,12 +240,14 @@ class DailyBiometricsSync {
       await _inFlight;
       if (await _ownerGate() == null) return false;
       if (!store.stampIsCurrent(stamp)) return false;
-      return await _postRows([
+      final rows = [
         dailyBiometricsPayloadRow(
           DailyBiometrics(date: date, spikeCount: spikeCount),
           spikeHighMs: highMs,
         ),
-      ]);
+      ];
+      if (payloadBytes(rows) > maxPostBytes) return false;
+      return await _postRows(rows);
     } catch (_) {
       return false;
     }
@@ -297,11 +323,14 @@ class DailyBiometricsSync {
       // change), which [postBatch] reports as an ordinary
       // not-landed batch plus this flag.
       var ownerMoved = false;
+      var priorityFallbackAttempted = false;
+      var splitBudget = 8; // Bound extra attempts if an upstream cap is lower.
 
       // One batch of the series POST: builds the batch's
       // payload exactly as the shipped loop did and posts it.
       // Returns true only when the batch landed.
-      Future<bool> postBatch(List<DailyBiometrics> batch) async {
+      Future<bool> postBatch(List<DailyBiometrics> batch,
+          {bool priority = false}) async {
         if (!_sendsInputs) return _poster!(batch);
         final recorded = {
           for (final row in batch)
@@ -331,13 +360,89 @@ class DailyBiometricsSync {
             );
           }
         }
-        if (await _resolveOwner() != owner || !store.stampIsCurrent(stamp)) {
-          ownerMoved = true;
+        Future<bool> stillCurrent() async {
+          if (await _resolveOwner() != owner || !store.stampIsCurrent(stamp)) {
+            ownerMoved = true;
+            return false;
+          }
+          return true;
+        }
+
+        Future<bool> sendChunk(List<Map<String, dynamic>> chunk) async {
+          if (!await stillCurrent()) return false;
+          final outcome = payloadBytes(chunk) <= maxPostBytes
+              ? await _postRowsOutcome(chunk)
+              : (ok: false, code: 'local_oversize', reason: null);
+          if (outcome.ok) {
+            if (!await stillCurrent()) return false;
+            spikeInputs.releaseSent({
+              for (final row in chunk)
+                if (inputs.containsKey(row['date']))
+                  (row['date'] as String): inputs[row['date']]!,
+            });
+            return true;
+          }
+          final overflow = outcome.code == 'http_413' ||
+              outcome.code == 'local_oversize';
+          if (!overflow || repair != null) return false;
+          if (chunk.length > 1 && splitBudget > 0) {
+            splitBudget--;
+            final mid = chunk.length ~/ 2;
+            final first = await sendChunk(chunk.sublist(0, mid));
+            if (ownerMoved) return false;
+            final second = await sendChunk(chunk.sublist(mid));
+            return first && second;
+          }
+          if (!priority || chunk.length != 1) return false;
+          priorityFallbackAttempted = true; // Do not repeat this row in bulk.
+          if (!chunk.single.containsKey('spikeHighMs') ||
+              owner == null ||
+              owner != storeOwner ||
+              !await stillCurrent()) {
+            return false;
+          }
+          final candidate = batch.single;
+          final current = store.peekDay(candidate.date);
+          if (current == null ||
+              jsonEncode(current.toJson()) != jsonEncode(candidate.toJson())) {
+            return false; // A newer local capture already replaced the row.
+          }
+          final source = chunk.single;
+          final compact = <String, dynamic>{
+            'date': candidate.date,
+            for (final key in const [
+              'restingHrBpm', 'sleepMinutes', 'deepSleepMinutes',
+              'caloriesKcal', 'hrvRmssdMs',
+            ])
+              if (source[key] is num && (source[key] as num) > 0)
+                key: source[key],
+          };
+          // Omit spikeHighMs altogether: [] would replace the stored series.
+          // Never ack the full row, release its inputs, or certify a repair.
+          if (compact.length > 1) await _postRows([compact]);
           return false;
         }
-        if (!await _postRows(payload)) return false;
-        spikeInputs.releaseSent(inputs);
-        return true;
+
+        if (repair != null) {
+          // Preserve the repair certificate's exact all-or-nothing result.
+          return sendChunk(payload);
+        }
+        var complete = true;
+        var chunk = <Map<String, dynamic>>[];
+        var bytes = _emptyPayloadBytes;
+        for (final row in payload) {
+          final rowBytes = utf8.encode(jsonEncode(row)).length;
+          if (chunk.isNotEmpty && bytes + 1 + rowBytes > maxPostBytes) {
+            if (!await sendChunk(chunk)) complete = false;
+            if (ownerMoved) return false;
+            chunk = <Map<String, dynamic>>[];
+            bytes = _emptyPayloadBytes;
+          }
+          bytes += rowBytes + (chunk.isEmpty ? 0 : 1);
+          chunk.add(row);
+        }
+        if (chunk.isNotEmpty && !await sendChunk(chunk)) complete = false;
+        return complete;
       }
 
       var allLanded = true;
@@ -361,13 +466,15 @@ class DailyBiometricsSync {
         // and gets its second chance there.
         var priorityLanded = false;
         if (rows.isNotEmpty) {
-          priorityLanded = await postBatch([rows.first]);
+          priorityLanded = await postBatch([rows.first], priority: true);
           if (!priorityLanded) {
             if (ownerMoved) return false;
             allLanded = false;
           }
         }
-        final bulkRows = priorityLanded ? rows.skip(1).toList() : rows;
+        final bulkRows = priorityLanded || priorityFallbackAttempted
+            ? rows.skip(1).toList()
+            : rows;
         for (var i = 0; i < bulkRows.length; i += postChunkSize) {
           final end = i + postChunkSize > bulkRows.length
               ? bulkRows.length

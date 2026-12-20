@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/coach_memory_store.dart';
+import 'package:tabs_lab/src/data/coach_chat_metadata_store.dart';
 import 'package:tabs_lab/src/data/daily_score_refresh_owner.dart';
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
 import 'package:tabs_lab/src/data/energy_battery_store.dart';
@@ -322,6 +323,7 @@ class AccountActions {
     try {
       WeeklySnapshotCache.instance.clear();
     } catch (_) {}
+    await _bounded(CoachChatMetadataStore.instance.clear(), cacheStepTimeout);
     // Round 65: cached extracted document text is account-bound
     // device-local medical text — the same wipe covers it.
     await _bounded(

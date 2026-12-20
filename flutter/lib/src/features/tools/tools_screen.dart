@@ -432,7 +432,10 @@ class _ToolsScreenState extends State<ToolsScreen>
       'project_focus' => const ProjectFocusScreen(),
       'body_info' => const BodyInfoScreen(),
       'tips_and_tricks' => const TipsTricksScreen(),
-      'health_coach' => const HealthCoachScreen(),
+      'health_coach' => HealthCoachScreen(
+          billingService: widget.billingService,
+          revenueCatService: widget.revenueCatService,
+        ),
       'key_metrics' => const KeyMetricsScreen(),
       'trends' => const TrendsScreen(),
       'blood_pressure' => const BloodPressureToolScreen(),

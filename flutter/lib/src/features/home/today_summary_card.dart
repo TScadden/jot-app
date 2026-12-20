@@ -616,7 +616,6 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     final attack = _migraine.activeAttack;
     if (attack == null) return _data?.plan.summaryText ?? '';
     if (attack.guidedEndTimestamp != null) return 'Finish migraine log';
-    if (attack.isGuided && !attack.guidedAutoTimer) return 'Migraine attack · timer off';
     return 'Migraine attack · ${formatElapsedDuration(_migraine.elapsedMinutes())}';
   }
 

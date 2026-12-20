@@ -40,6 +40,8 @@ class MigraineAttack {
   final int? guidedEndTimestamp;
   final int? guidedReliefScore;
   final bool guidedAutoTimer;
+  /// Only attacks started with the new auto-end option have a deadline.
+  final int? guidedAutoEndAtMs;
   final bool guidedMedsReported;
   bool get isGuided => guidedInitialPain != null;
 
@@ -73,6 +75,7 @@ class MigraineAttack {
     this.guidedEndTimestamp,
     this.guidedReliefScore,
     this.guidedAutoTimer = true,
+    this.guidedAutoEndAtMs,
     this.guidedMedsReported = false,
     this.pressureAtStartHpa = 0.0,
     required this.updatedAt,
@@ -85,7 +88,9 @@ class MigraineAttack {
   /// Elapsed whole minutes at [nowMs] (or at the end, when ended).
   /// Always derived from timestamps — never accumulated ticks.
   int elapsedMinutes(int nowMs) {
-    final end = endTimestamp ?? guidedEndTimestamp ?? nowMs;
+    final deadline = guidedAutoEndAtMs;
+    final liveEnd = deadline != null && deadline < nowMs ? deadline : nowMs;
+    final end = endTimestamp ?? guidedEndTimestamp ?? liveEnd;
     final mins = (end - startTimestamp) ~/ 60000;
     return mins < 0 ? 0 : mins;
   }
@@ -117,6 +122,7 @@ class MigraineAttack {
       reliefRating: reliefRating ?? this.reliefRating,
       guidedInitialPain: guidedInitialPain,
       guidedAutoTimer: guidedAutoTimer,
+      guidedAutoEndAtMs: guidedAutoEndAtMs,
       guidedMedsReported: guidedMedsReported ?? this.guidedMedsReported,
       guidedEndTimestamp: guidedEndTimestamp ?? this.guidedEndTimestamp,
       guidedReliefScore: guidedReliefScore ?? this.guidedReliefScore,
@@ -138,6 +144,7 @@ class MigraineAttack {
         if (isGuided) ...{
           'guidedInitialPain': guidedInitialPain,
           'guidedAutoTimer': guidedAutoTimer,
+          if (guidedAutoEndAtMs != null) 'guidedAutoEndAtMs': guidedAutoEndAtMs,
           'guidedMedsReported': guidedMedsReported,
           'guidedEndTimestamp': guidedEndTimestamp,
           'guidedReliefScore': guidedReliefScore,
@@ -161,6 +168,7 @@ class MigraineAttack {
       final id = asInt(j['id']);
       final start = asInt(j['startTimestamp']);
       if (id == 0 || start == 0) return null;
+      final deadline = asIntOrNull(j['guidedAutoEndAtMs']);
       return MigraineAttack(
         id: id,
         startTimestamp: start,
@@ -171,6 +179,7 @@ class MigraineAttack {
         reliefRating: asInt(j['reliefRating']),
         guidedInitialPain: asIntOrNull(j['guidedInitialPain']),
         guidedAutoTimer: j['guidedAutoTimer'] != false,
+        guidedAutoEndAtMs: deadline != null && deadline > start ? deadline : null,
         guidedMedsReported: j['guidedMedsReported'] == true,
         guidedEndTimestamp: asIntOrNull(j['guidedEndTimestamp']),
         guidedReliefScore: asIntOrNull(j['guidedReliefScore']),
