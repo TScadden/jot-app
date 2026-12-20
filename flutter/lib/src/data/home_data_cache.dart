@@ -6,9 +6,9 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/health_repository.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot.dart';
 import 'package:tabs_lab/src/data/widget_sync.dart';
+import 'package:tabs_lab/src/features/settings/settings_profile.dart';
 
 typedef HomeRingReading = ({int? value, bool canonical});
-import 'package:tabs_lab/src/features/settings/settings_profile.dart';
 
 /// Round 16 — stale-while-revalidate cache for the home screen's numbers
 /// (vitals strip + streak pills).
