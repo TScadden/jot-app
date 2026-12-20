@@ -112,6 +112,7 @@ extension _HomeDailyScore on _HomeScreenState {
     );
     if (mounted && batteryStore.stampIsCurrent(boundStamp)) {
       _update(() => _batteryToday = resolved);
+      _scheduleBatteryHistoryRetry();
     }
   }
 
@@ -287,10 +288,8 @@ extension _HomeDailyScore on _HomeScreenState {
                 ? EnergyBatteryStore.instance
                 : null),
       );
-      // A retry may join the running pass, but never stacks a second walk.
-      capture = sync.captureInFlight
-          ? sync.captureOnAppOpen()
-          : sync.capture(force: true);
+      // Uses the existing account-safe flight and reads only due history.
+      capture = sync.captureForBatteryHistory();
     }
     final finished = await capture;
     if (mounted) await _refreshEnergyBattery();
