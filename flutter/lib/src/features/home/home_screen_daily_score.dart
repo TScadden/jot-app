@@ -273,7 +273,7 @@ extension _HomeDailyScore on _HomeScreenState {
     await scalarPaint;
   }
 
-  Future<void> _retryBatteryHistory() async {
+  Future<bool> _retryBatteryHistory() async {
     final injectedCapture = widget.dailyScoreSnapshotCapture;
     final Future<bool> capture;
     if (injectedCapture != null) {
@@ -288,10 +288,13 @@ extension _HomeDailyScore on _HomeScreenState {
                 : null),
       );
       // A retry may join the running pass, but never stacks a second walk.
-      capture = sync.inFlightCapture ?? sync.capture(force: true);
+      capture = sync.captureInFlight
+          ? sync.captureOnAppOpen()
+          : sync.capture(force: true);
     }
-    await capture;
+    final finished = await capture;
     if (mounted) await _refreshEnergyBattery();
+    return finished;
   }
 
   Future<void> _openEnergyBattery() async {
@@ -312,7 +315,12 @@ extension _HomeDailyScore on _HomeScreenState {
               updateRoute(() => retrying = true);
               String? message;
               try {
-                await _retryBatteryHistory().timeout(const Duration(seconds: 30));
+                final finished = await _retryBatteryHistory().timeout(
+                  const Duration(seconds: 30),
+                );
+                if (!finished) {
+                  message = 'Could not finish checking history. Try again later.';
+                }
               } on TimeoutException {
                 message = 'History is still syncing. Check Battery again shortly.';
               } catch (_) {
