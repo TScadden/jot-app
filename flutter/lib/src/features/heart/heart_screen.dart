@@ -2686,6 +2686,7 @@ class _HeartScreenState extends State<HeartScreen> {
           SizedBox(
             height: 210,
             child: CustomPaint(
+              key: const ValueKey('heart_pattern_plot'),
               size: Size.infinite,
               painter: _HeartPatternPainter(
                 // Perf package: the painter draws a bucketed
@@ -3274,7 +3275,7 @@ class _GlassyButton extends StatelessWidget {
 }
 
 /// Port of native `HeartPatternGraph` (FitbitScreen.kt):
-/// - plot paddings: left 36, right 16, top 24, bottom 28 (dp);
+/// - plot paddings: 38dp axis gutter, 12dp right, 24dp top, 28dp bottom;
 /// - y range 20–180, ticks 180/140/100/60/20, dashed grid #222F4C,
 ///   10sp labels;
 /// - resting band 45–70 bpm: fill #1B2847 @60% (hardcoded in native —
@@ -3299,11 +3300,11 @@ class _HeartPatternPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    // Heart polish (Dec 2026): the plot runs flush to the card's
-    // edges; y labels sit inside it, just above their gridlines.
-    const leftPad = 0.0;
-    const rightPad = 0.0;
-    const labelInset = 12.0;
+    // The BPM labels and plot use separate horizontal space.
+    const leftPad = 38.0;
+    const rightPad = 12.0;
+    const labelGap = 8.0;
+    if (size.width < 90 || size.height < 60) return;
     const topPad = 24.0;
     const bottomPad = 28.0;
     final graphW = size.width - leftPad - rightPad;
@@ -3374,7 +3375,8 @@ class _HeartPatternPainter extends CustomPainter {
       );
       if (tick == 20) continue; // the floor needs no label
       final labelSize = measureLabel('$tick');
-      drawLabel('$tick', Offset(labelInset, y - labelSize.height - 1));
+      drawLabel('$tick', Offset(leftPad - labelGap - labelSize.width,
+          y - labelSize.height - 1));
     }
 
     // 2. Resting band 45–70.
@@ -3402,9 +3404,9 @@ class _HeartPatternPainter extends CustomPainter {
       }
       final labelSize = measureLabel(label, weight: FontWeight.w500);
       final clampedX = (x - labelSize.width / 2).clamp(
-        labelInset,
-        size.width - labelInset - labelSize.width,
-      );
+        leftPad,
+        math.max(leftPad, size.width - rightPad - labelSize.width),
+      ).toDouble();
       drawLabel(
         label,
         Offset(clampedX, size.height - bottomPad + 6),
@@ -3425,6 +3427,8 @@ class _HeartPatternPainter extends CustomPainter {
           path.lineTo(x, y);
         }
       }
+      canvas.save();
+      canvas.clipRect(Rect.fromLTRB(leftPad, 0, size.width - rightPad, size.height));
       canvas.drawPath(
         path,
         Paint()
@@ -3434,6 +3438,7 @@ class _HeartPatternPainter extends CustomPainter {
           ..strokeCap = StrokeCap.round
           ..strokeJoin = StrokeJoin.round,
       );
+      canvas.restore();
     }
 
     // 5. Peak marker + value.
@@ -3442,7 +3447,7 @@ class _HeartPatternPainter extends CustomPainter {
       if (peak == null || s.bpm > peak.bpm) peak = s;
     }
     if (peak != null && peak.bpm > 0) {
-      final px = xToPx(peak.timeMs);
+      final px = xToPx(peak.timeMs).clamp(leftPad + 6, size.width - rightPad - 6);
       final py = yToPx(peak.bpm.toDouble());
       canvas.drawCircle(
         Offset(px, py),
@@ -3461,9 +3466,9 @@ class _HeartPatternPainter extends CustomPainter {
         weight: FontWeight.bold,
       );
       final clampedX = (px - labelSize.width / 2).clamp(
-        labelInset,
-        size.width - labelInset - labelSize.width,
-      );
+        leftPad,
+        math.max(leftPad, size.width - rightPad - labelSize.width),
+      ).toDouble();
       drawLabel(
         label,
         Offset(clampedX, py - labelSize.height - 6),

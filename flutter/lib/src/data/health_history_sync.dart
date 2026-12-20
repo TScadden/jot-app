@@ -1315,7 +1315,8 @@ class HealthHistorySync {
         }
       }
 
-      Future<void> markCoverage(String type, Iterable<String> dates) async {
+      Future<void> markCoverage(String type, Iterable<String> dates,
+          {bool receivedData = false}) async {
         if (!canMarkCoverage()) return;
         try {
           await _coverage.markRead(
@@ -1323,15 +1324,21 @@ class HealthHistorySync {
             type: type,
             readAtMs: nowMs,
             now: now,
+            importedAtMs: receivedData && historyOwner != null
+                ? _now().millisecondsSinceEpoch
+                : null,
           );
         } catch (_) {}
       }
 
-      Future<void> markLeg(String type, int windowDays) =>
-          markCoverage(type, hcWindowDates(windowDays: windowDays, now: now));
+      Future<void> markLeg(String type, int windowDays,
+              {bool receivedData = false}) =>
+          markCoverage(type, hcWindowDates(windowDays: windowDays, now: now),
+              receivedData: receivedData);
 
-      Future<void> markSpikeCoverage(Iterable<String> dates) async {
-        await markCoverage('spikeSummary', dates);
+      Future<void> markSpikeCoverage(Iterable<String> dates,
+          {bool receivedData = false}) async {
+        await markCoverage('spikeSummary', dates, receivedData: receivedData);
         await markCoverage('spikeCounts', dates);
       }
 
@@ -1439,7 +1446,17 @@ class HealthHistorySync {
         if (clean &&
             await _store.mergeCaptureLeg(byDate.values,
                 stamp: stamp, obtainedAtMs: nowMs)) {
-          await markLeg(type, windowDays);
+          final receivedData = byDate.values.any((raw) {
+            final row = raw.sanitized();
+            return switch (type) {
+              'sleep' => row.sleepMinutes != null || row.deepSleepMinutes != null,
+              'restingHr' => row.restingHrBpm != null,
+              'hrv' => row.hrvRmssdMs != null || row.hrvSdnnMs != null,
+              'calories' => row.caloriesKcal != null,
+              _ => false,
+            };
+          });
+          await markLeg(type, windowDays, receivedData: receivedData);
         }
         byDate.clear();
       }
@@ -2116,7 +2133,7 @@ class HealthHistorySync {
             obtainedAtMs: nowMs,
           )) {
             spikeSummaryDurableDates.add(dateStr);
-            await markSpikeCoverage({dateStr});
+            await markSpikeCoverage({dateStr}, receivedData: summary != null);
           }
           if (!_store.stampIsCurrent(stamp)) return false;
           _biometricsSync?.spikeInputs.record(

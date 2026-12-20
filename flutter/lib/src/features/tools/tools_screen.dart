@@ -780,7 +780,11 @@ class _ToolsScreenState extends State<ToolsScreen>
         ],
       ),
       const SizedBox(height: gap),
-      _WrappedCard(onTap: _editMode ? null : _onWrappedTap),
+      _WrappedCard(
+        controller: widget.migraineController,
+        onTap: _editMode ? null : _onWrappedTap,
+        onMigraineTap: _editMode ? null : () => _onTileTap(_migraineAttackTile),
+      ),
       const SizedBox(height: gap),
       Row(
         children: [
@@ -1089,16 +1093,120 @@ class _EditHint extends StatelessWidget {
   }
 }
 
-class _WrappedCard extends StatelessWidget {
+class _WrappedCard extends StatefulWidget {
+  final MigraineController? controller;
   final VoidCallback? onTap;
+  final VoidCallback? onMigraineTap;
 
-  const _WrappedCard({this.onTap});
+  const _WrappedCard({this.controller, this.onTap, this.onMigraineTap});
+
+  @override
+  State<_WrappedCard> createState() => _WrappedCardState();
+}
+
+class _WrappedCardState extends State<_WrappedCard> {
+  Timer? _tick;
+
+  bool get _running {
+    final attack = widget.controller?.activeAttack;
+    return attack != null && attack.guidedEndTimestamp == null;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller?.addListener(_onAttackChanged);
+    _scheduleMinute();
+  }
+
+  @override
+  void didUpdateWidget(covariant _WrappedCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?.removeListener(_onAttackChanged);
+      widget.controller?.addListener(_onAttackChanged);
+      _scheduleMinute();
+    }
+  }
+
+  void _onAttackChanged() {
+    if (!mounted) return;
+    setState(() {});
+    _scheduleMinute();
+  }
+
+  void _scheduleMinute() {
+    _tick?.cancel();
+    _tick = null;
+    final controller = widget.controller;
+    final attack = controller?.activeAttack;
+    if (controller == null || attack == null ||
+        attack.guidedEndTimestamp != null) {
+      return;
+    }
+    const minuteMs = Duration.millisecondsPerMinute;
+    final elapsedMs = controller.nowMs() - attack.startTimestamp;
+    final delay = elapsedMs < 0 ? minuteMs : minuteMs - elapsedMs % minuteMs;
+    _tick = Timer(Duration(milliseconds: delay), _onAttackChanged);
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    widget.controller?.removeListener(_onAttackChanged);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
+    final running = _running;
+    final minutes = controller == null
+        ? 0
+        : controller.activeAttack?.elapsedMinutes(controller.nowMs()) ?? 0;
+    final onTap = running ? widget.onMigraineTap : widget.onTap;
+    final face = Row(
+      key: ValueKey(running),
+      children: [
+        Icon(running ? Icons.timer_outlined : Icons.celebration,
+            size: 40, color: Colors.white),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                running ? '$minutes MIN ELAPSED' : 'YEAR IN REVIEW',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.6,
+                  color: Color(0xFFC8C0FF),
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                running ? 'Migraine in progress' : 'Wrapped 2026',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                  color: Colors.white,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
     return Semantics(
       button: onTap != null,
-      label: 'Wrapped 2026, year in review. Coming soon.',
+      label: running
+          ? 'Migraine in progress. $minutes minutes elapsed. Open attack.'
+          : 'Wrapped 2026, year in review. Coming soon.',
       excludeSemantics: true,
       child: Material(
         color: Colors.transparent,
@@ -1123,32 +1231,22 @@ class _WrappedCard extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
             child: Row(
               children: [
-                const Icon(Icons.celebration, size: 40, color: Colors.white),
-                const SizedBox(width: 14),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'YEAR IN REVIEW',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 1.6,
-                          color: Color(0xFFC8C0FF),
+                  child: animationsDisabled(context)
+                      ? face
+                      : AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 240),
+                          transitionBuilder: (child, animation) => FadeTransition(
+                            opacity: animation,
+                            child: ScaleTransition(
+                              scale: Tween<double>(begin: 0.98, end: 1)
+                                  .animate(animation),
+                              alignment: Alignment.centerLeft,
+                              child: child,
+                            ),
+                          ),
+                          child: face,
                         ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Wrapped 2026',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ],
-                  ),
                 ),
                 const Icon(Icons.chevron_right, color: Colors.white, size: 24),
               ],
