@@ -4715,6 +4715,19 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// fallback line for unpreviewable types plus the extracted
   /// panel (see the round report's STOPPED item).
   Future<void> _openDocument(KnowledgeDocumentMeta doc) async {
+    // One preview fetch/decode for this dialog. Editing or retrying
+    // extraction rebuilds the panel, not the original file request.
+    final previewBytes = doc.mimeType == 'text/plain' ||
+            doc.mimeType.startsWith('image/')
+        ? _backend.fetchDocumentData(doc.id).then((raw) {
+            if (raw == null) return null;
+            try {
+              return base64Decode(raw);
+            } on FormatException {
+              return null;
+            }
+          })
+        : null;
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -4747,14 +4760,14 @@ class _SettingsScreenState extends State<SettingsScreen>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (doc.mimeType == 'text/plain')
-                    FutureBuilder<String?>(
-                      future: _backend.fetchDocumentData(doc.id),
+                    FutureBuilder(
+                      future: previewBytes,
                       builder: (ctx2, snap) {
                         final raw = snap.data;
                         String shown;
                         if (raw != null) {
                           try {
-                            shown = utf8.decode(base64Decode(raw));
+                            shown = utf8.decode(raw);
                           } catch (_) {
                             shown = 'Could not read file.';
                           }
@@ -4772,8 +4785,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                       },
                     )
                   else if (doc.mimeType.startsWith('image/'))
-                    FutureBuilder<String?>(
-                      future: _backend.fetchDocumentData(doc.id),
+                    FutureBuilder(
+                      future: previewBytes,
                       builder: (ctx2, snap) {
                         final raw = snap.data;
                         if (raw == null) {
@@ -4782,7 +4795,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                                   color: NotelColors.textSecondary));
                         }
                         try {
-                          return Image.memory(base64Decode(raw),
+                          return Image.memory(raw,
                               fit: BoxFit.contain);
                         } catch (_) {
                           return Text('Preview not available for this file type.',
@@ -4867,7 +4880,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                       key: ValueKey('doc_extract_now_${doc.id}'),
                       onPressed: () async {
                         await _retryExtraction(doc);
-                        setLocal(() {});
+                        if (ctx.mounted) setLocal(() {});
                       },
                       child: const Text('Extract now',
                           style: TextStyle(color: NotelColors.primary)),
@@ -4882,7 +4895,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                       key: ValueKey('doc_retry_extract_${doc.id}'),
                       onPressed: () async {
                         await _retryExtraction(doc);
-                        setLocal(() {});
+                        if (ctx.mounted) setLocal(() {});
                       },
                       child: const Text('Retry extraction',
                           style: TextStyle(color: NotelColors.primary)),
@@ -4899,7 +4912,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                       key: ValueKey('doc_retry_extract_${doc.id}'),
                       onPressed: () async {
                         await _retryExtraction(doc);
-                        setLocal(() {});
+                        if (ctx.mounted) setLocal(() {});
                       },
                       child: const Text('Retry extraction',
                           style: TextStyle(color: NotelColors.primary)),
@@ -4959,7 +4972,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                     );
                     if (saved == true) {
                       await _kStore.saveEditedText(doc.id, editC.text);
-                      setLocal(() {});
+                      if (ctx.mounted) setLocal(() {});
                       if (mounted) setState(() {});
                     }
                     // Controller intentionally not disposed (exit
