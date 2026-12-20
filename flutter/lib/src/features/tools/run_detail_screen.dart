@@ -6,6 +6,7 @@ import 'package:tabs_lab/src/data/run_import_service.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/features/tools/run_hr_chart.dart';
 import 'package:tabs_lab/src/features/tools/run_route_card.dart';
+import 'package:tabs_lab/src/features/tools/run_flyover_screen.dart';
 import 'package:tabs_lab/src/features/tools/run_share_card.dart';
 import 'package:tabs_lab/src/features/tools/run_health_context.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -165,6 +166,9 @@ class RunDetailScreen extends StatelessWidget {
           const SizedBox(height: 16),
           if (run.routeSegments.any((segment) => segment.length > 1)) ...[
             RunRouteCard(segments: run.routeSegments),
+            RunFlyoverButton(route: run.routeSegments,
+              title: run.title ?? 'Workout replay',
+              stats: stats, verifyOwner: verifyOwner),
             Align(alignment: Alignment.centerRight, child: TextButton(
               onPressed: () => unawaited(_removeRoute(context)), child: const Text('Remove GPS route'))),
             const SizedBox(height: 8),

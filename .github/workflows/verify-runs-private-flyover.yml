@@ -1,0 +1,26 @@
+name: Verify and capture Runs route animation (no upload)
+on:
+  push:
+    branches: [rusty/runs-private-flyover]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - run: flutter pub get
+      - run: RUN_FLYOVER_CAPTURE_OUT="$PWD/build/route-animation" flutter test --reporter expanded test/run_flyover_screen_test.dart
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tabs-route-animation-synthetic
+          path: flutter/build/route-animation/*.png
+          if-no-files-found: error
+      - run: flutter analyze
