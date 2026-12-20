@@ -1,59 +1,72 @@
 import 'dart:async';
-import 'dart:math' as math;
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/run_file_parser.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
-import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/features/tools/run_flyover_export.dart';
+import 'package:tabs_lab/src/features/tools/run_flyover_scene.dart';
+import 'package:tabs_lab/src/features/tools/run_vector_basemap.dart';
+import 'package:video_player/video_player.dart';
 
-const _clipSeconds = 15;
+const _paper = Color(0xFFF9F9FC);
+const _ink = Color(0xFF221C2C);
+const _muted = Color(0xFF625A70);
+const _accent = Color(0xFF7546D6);
+const _rule = Color(0xFFE4E2EE);
 
 class RunFlyoverButton extends StatelessWidget {
   const RunFlyoverButton({super.key, required this.route, required this.title,
       required this.stats, required this.verifyOwner});
   final List<List<RunRoutePoint>> route;
   final String title;
-  final List<(String, String)> stats;
-  final Future<bool> Function()? verifyOwner;
+  final List<RunFlyoverStat> stats;
+  final FlyoverOwnerGuard? verifyOwner;
 
   @override
   Widget build(BuildContext context) {
     final guard = verifyOwner;
-    if (guard == null || !route.any((s) => s.length > 1)) {
-      return const SizedBox.shrink();
-    }
+    if (guard == null || !route.any((s) => s.length > 1)) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: OutlinedButton.icon(
         icon: const Icon(Icons.view_in_ar_outlined),
         label: const Text('3D route animation'),
         onPressed: () async {
-          if (!await guard() || !context.mounted) return;
-          await Navigator.of(context).push<void>(MaterialPageRoute(
-            builder: (_) => RunFlyoverScreen(
-              route: route, title: title, stats: stats, verifyOwner: guard,
-            ),
-          ));
+          try {
+            if (!await guard() || !context.mounted) return;
+            await Navigator.of(context).push<void>(MaterialPageRoute(
+              builder: (_) => RunFlyoverScreen(
+                route: route, title: title, stats: stats, verifyOwner: guard,
+              ),
+            ));
+          } catch (_) {
+            // An owner change never opens another account's route.
+          }
         },
       ),
     );
   }
 }
 
-/// No map imagery, made-up elevation, tile SDK, or network route access.
-/// Only entitlement verification uses the existing account backend.
+/// Private, authenticated route replay. Basemap sources are offline-only.
+/// Export is an anonymous local codec job containing pixels, never GPS data.
 class RunFlyoverScreen extends StatefulWidget {
   const RunFlyoverScreen({super.key, required this.route,
       required this.title, required this.stats, required this.verifyOwner,
-      this.initialProgress = 0, this.entitlementLoader});
+      this.initialProgress = 0, this.entitlementLoader, this.basemapProvider,
+      this.platform = const FlyoverExportPlatform()});
   final List<List<RunRoutePoint>> route;
   final String title;
-  final List<(String, String)> stats;
-  final Future<bool> Function() verifyOwner;
+  final List<RunFlyoverStat> stats;
+  final FlyoverOwnerGuard verifyOwner;
 
-  /// Test seams; the activity entry point always uses the authenticated read.
+  // Test seams. The production entry point always uses authenticated checks
+  // and the installed offline map provider.
   final double initialProgress;
   final Future<bool?> Function()? entitlementLoader;
+  final RunBasemapProvider? basemapProvider;
+  final FlyoverExportPlatform platform;
 
   @override
   State<RunFlyoverScreen> createState() => _RunFlyoverScreenState();
@@ -62,21 +75,42 @@ class RunFlyoverScreen extends StatefulWidget {
 class _RunFlyoverScreenState extends State<RunFlyoverScreen>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _time = AnimationController(
-    vsync: this, duration: const Duration(seconds: _clipSeconds),
+    vsync: this, duration: const Duration(seconds: runFlyoverVideoSeconds),
     value: widget.initialProgress.clamp(0.0, 1.0).toDouble(),
   );
   final TabsBackend _backend = TabsBackend();
-  List<List<Offset>> _trace = const [];
+  RunFlyoverScene? _scene;
+  RunFlyoverExport? _job;
+  VideoPlayerController? _video;
   bool? _premium;
   bool _pending = true;
   bool _foreground = true;
+  bool _showMap = true;
+  bool _rendering = false;
+  bool _delivering = false;
+  bool? _canEncode;
+  bool _canSave = false;
+  int _doneFrames = 0;
+  Duration _renderElapsed = Duration.zero;
+  String? _exportMessage;
   int _request = 0;
+  Timer? _ownerFence;
+  bool _checkingOwner = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(_verify());
+    unawaited(_capability());
+    _ownerFence = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_scene != null && !_checkingOwner) unawaited(_checkVisibleOwner());
+    });
+  }
+
+  Future<void> _capability() async {
+    final capability = await widget.platform.capability();
+    if (mounted) setState(() { _canEncode = capability.encode; _canSave = capability.save; });
   }
 
   Future<bool?> _resolve() async {
@@ -84,16 +118,16 @@ class _RunFlyoverScreenState extends State<RunFlyoverScreen>
     if (widget.entitlementLoader != null) return widget.entitlementLoader!();
     final session = await _backend.captureCoachActionSession();
     if (session == null) return null;
-    final membership = await TabsBackend.forSession(
-      session.generation, _backend.fetchMembershipOrNull,
-    );
+    final membership = await TabsBackend.forSession(session.generation, _backend.fetchMembershipOrNull);
     if (await _backend.captureCoachActionSession() != session) return null;
     return membership?.isUnlimited;
   }
 
+  bool _valid(int request) => mounted && _foreground && request == _request;
+
   Future<void> _verify() async {
     final request = ++_request;
-    if (!_pending) setState(() { _pending = true; _trace = const []; });
+    if (!_pending) setState(() { _pending = true; _scene = null; });
     bool? entitled;
     try {
       entitled = await _resolve().timeout(const Duration(seconds: 8));
@@ -101,12 +135,22 @@ class _RunFlyoverScreenState extends State<RunFlyoverScreen>
     } catch (_) {
       entitled = null;
     }
-    if (!mounted || !_foreground || request != _request) return;
+    if (!_valid(request)) return;
+    final viewport = entitled == true ? RunFlyoverScene.viewport(widget.route) : null;
     setState(() {
       _pending = false;
       _premium = entitled;
-      _trace = entitled == true ? _normalizeRoute(widget.route) : const [];
+      _scene = entitled == true ? RunFlyoverScene.prepare(widget.route, viewport: viewport) : null;
     });
+    if (entitled != true || viewport == null) return;
+    try {
+      final provider = widget.basemapProvider ?? LocalRunBasemapProvider.instance;
+      final map = await provider.load(viewport).timeout(const Duration(seconds: 6));
+      if (!_valid(request) || map == null || !await widget.verifyOwner() || !_valid(request)) return;
+      setState(() => _scene = RunFlyoverScene.prepare(widget.route, viewport: viewport, basemap: map));
+    } catch (_) {
+      // Missing, unreadable or out-of-area vector data stays route-only.
+    }
   }
 
   @override
@@ -118,292 +162,292 @@ class _RunFlyoverScreenState extends State<RunFlyoverScreen>
       _foreground = false;
       _request++;
       _time.stop();
-      if (mounted) setState(() { _trace = const []; _pending = true; });
+      _discard();
+      if (mounted) setState(() { _scene = null; _pending = true; });
+    }
+  }
+
+  Future<bool> _owner() async {
+    try {
+      return mounted && _foreground && _premium == true &&
+          await widget.verifyOwner() && mounted && _foreground && _premium == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _checkVisibleOwner() async {
+    _checkingOwner = true;
+    try {
+      if (await _owner() || !mounted || !_foreground || _scene == null) return;
+      _request++;
+      _time.stop();
+      _discard();
+      setState(() { _scene = null; _premium = null; _pending = false; });
+    } finally {
+      _checkingOwner = false;
     }
   }
 
   Future<void> _toggle() async {
     if (_time.isAnimating) { _time.stop(); setState(() {}); return; }
-    try {
-      if (!await widget.verifyOwner()) {
-        if (mounted) unawaited(_verify());
-        return;
-      }
-    } catch (_) {
-      if (mounted) unawaited(_verify());
-      return;
-    }
-    if (!mounted || !_foreground || _premium != true || _trace.isEmpty) return;
+    if (!await _owner() || _scene == null || _rendering || _video != null) return;
     if (_time.value == 1) _time.reset();
     unawaited(_time.forward().orCancel.catchError((Object _) {}));
     setState(() {});
   }
 
+  void _discard() {
+    final video = _video;
+    _video = null;
+    if (video != null) unawaited(video.dispose());
+    final job = _job;
+    _job = null;
+    if (job != null) unawaited(job.cancel());
+    _rendering = false;
+    _delivering = false;
+  }
+
+  Future<void> _createVideo() async {
+    if (_job != null || _rendering || _canEncode != true || !await _owner()) return;
+    final scene = _scene;
+    if (scene == null || !mounted || _job != null) return;
+    final useMap = _showMap && scene.hasVectorMap;
+    final stats = _displayStats();
+    _time.stop();
+    final job = RunFlyoverExport(verifyOwner: _owner, platform: widget.platform);
+    setState(() {
+      _job = job; _rendering = true; _doneFrames = 0;
+      _renderElapsed = Duration.zero; _exportMessage = null;
+    });
+    VideoPlayerController? video;
+    try {
+      final file = await job.render((progress) => renderRunFlyoverVideoFrame(
+          scene: scene, showMap: useMap, stats: stats, progress: progress),
+        (done, elapsed) {
+          if (mounted && identical(_job, job) && (done % 3 == 0 || done == runFlyoverVideoFrames)) {
+            setState(() { _doneFrames = done; _renderElapsed = elapsed; });
+          }
+        });
+      await job.ensureCurrent();
+      if (!mounted || !identical(_job, job)) throw const FlyoverExportCancelled();
+      video = VideoPlayerController.file(File(file));
+      await video.initialize().timeout(const Duration(seconds: 10));
+      await job.ensureCurrent();
+      if (!mounted || !identical(_job, job)) throw const FlyoverExportCancelled();
+      final duration = video.value.duration.inMilliseconds;
+      if (duration < 14900 || duration > 15100) throw StateError('Invalid video duration');
+      setState(() { _video = video; _rendering = false; });
+    } catch (error) {
+      if (video != null) await video.dispose();
+      await job.cancel();
+      if (!mounted || !identical(_job, job)) return;
+      setState(() {
+        _job = null; _rendering = false;
+        _exportMessage = error is FlyoverExportCancelled
+            ? 'Video cancelled.' : 'Couldn’t create the video. Try again.';
+      });
+      if (!await _owner() && mounted && _foreground) unawaited(_verify());
+    }
+  }
+
+  Future<void> _deliver({required bool save}) async {
+    final job = _job;
+    if (job == null || _video == null || _delivering || !await _owner()) return;
+    if (!mounted || !identical(_job, job)) return;
+    setState(() { _delivering = true; _exportMessage = null; });
+    try {
+      final ok = save ? await job.save() : await job.share();
+      if (mounted && identical(_job, job)) setState(() {
+        _exportMessage = ok ? (save ? 'Saved to Movies/Tabs.' : null)
+            : (save ? 'Couldn’t save the video. Try again.' : 'Couldn’t open Share. Try again.');
+      });
+    } catch (_) {
+      if (mounted && identical(_job, job)) setState(() => _exportMessage = 'Video is unavailable. Try again.');
+    } finally {
+      if (mounted && identical(_job, job)) setState(() => _delivering = false);
+    }
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _ownerFence?.cancel();
+    _discard();
     _time.dispose();
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: NotelColors.palette.background,
-    appBar: AppBar(
-      title: const Text('Route animation', style: TextStyle(fontWeight: FontWeight.w800)),
-      backgroundColor: NotelColors.palette.background,
-    ),
-    body: _pending
-      ? const Center(child: CircularProgressIndicator())
-      : _premium == null
-        ? _notice('Couldn’t verify Premium', 'Check your connection and try again.',
-            trailing: OutlinedButton(onPressed: _verify, child: const Text('Retry')))
-        : _premium == false
-          ? _notice('A Tabs Premium feature',
-              'Your route outline and run stats are still available in Run details.')
-          : _trace.isEmpty
-            ? _notice('No route to play', 'This workout doesn’t include a usable GPS path.')
-            : ListView(padding: const EdgeInsets.fromLTRB(16, 6, 16, 28), children: [
-                Row(children: [
-                  Icon(Icons.auto_awesome, size: 16, color: NotelColors.primaryText),
-                  const SizedBox(width: 7), Text('TABS PREMIUM',
-                    style: TextStyle(color: NotelColors.primaryText, letterSpacing: 1.6,
-                      fontSize: 11, fontWeight: FontWeight.w800)),
-                ]),
-                const SizedBox(height: 10),
-                Text(widget.title, style: TextStyle(color: NotelColors.textPrimary,
-                  fontSize: 28, height: 1.15, fontWeight: FontWeight.w800)),
-                const SizedBox(height: 6),
-                Text('On-device route replay', style: TextStyle(
-                  color: NotelColors.textSecondary, fontSize: 14)),
-                const SizedBox(height: 18),
-                AnimatedBuilder(animation: _time, builder: (_, _) => Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(22),
-                      child: SizedBox(height: 325, child: Stack(fit: StackFit.expand, children: [
-                        CustomPaint(painter: _PerspectiveRoute(_trace, _time.value)),
-                        const Positioned(top: 16, left: 16, child: _ScenePill(Icons.view_in_ar, 'PERSPECTIVE')),
-                        const Positioned(bottom: 16, right: 16, child: _ScenePill(Icons.location_off_outlined, 'NO MAP IMAGERY')),
-                      ])),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(children: [
-                      IconButton.filled(
-                        onPressed: () => unawaited(_toggle()),
-                        tooltip: _time.isAnimating ? 'Pause' : 'Play',
-                        icon: Icon(_time.isAnimating ? Icons.pause_rounded : Icons.play_arrow_rounded),
-                      ),
-                      Expanded(child: Slider(value: _time.value, onChanged: (v) {
-                        _time.stop();
-                        _time.value = v;
-                      }, semanticFormatterCallback: (v) => '${(v * _clipSeconds).round()} seconds')),
-                      Text('0:${(_time.value * _clipSeconds).round().toString().padLeft(2, '0')} / 0:15',
-                        style: TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
-                    ]),
-                  ],
-                )),
-                const SizedBox(height: 13),
-                Container(
-                  padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
-                  decoration: BoxDecoration(color: NotelColors.surface,
-                    border: Border.all(color: NotelColors.cardBorder),
-                    borderRadius: BorderRadius.circular(17)),
-                  child: Row(children: [
-                    for (final (label, value) in _displayStats())
-                      Expanded(child: Column(children: [
-                        Text(value, textAlign: TextAlign.center, style: TextStyle(
-                          color: NotelColors.textPrimary, fontSize: 15, fontWeight: FontWeight.w800)),
-                        const SizedBox(height: 4),
-                        Text(label, textAlign: TextAlign.center, style: TextStyle(
-                          color: NotelColors.textSecondary, fontSize: 11)),
-                      ])),
-                  ]),
-                ),
-                const SizedBox(height: 18),
-                Row(children: [
-                  Icon(Icons.lock_outline_rounded, size: 15, color: NotelColors.textSecondary),
-                  const SizedBox(width: 8),
-                  Expanded(child: Text('Private preview · GPS stays on this device.',
-                    style: TextStyle(color: NotelColors.textSecondary, fontSize: 12))),
-                ]),
-              ]),
-  );
-
-  List<(String, String)> _displayStats() {
-    final primary = widget.stats.where((stat) =>
-      const {'Distance', 'Duration', 'Estimated elapsed', 'Avg pace', 'Elapsed pace'}
-        .contains(stat.$1)).toList();
-    return [...primary, ...widget.stats.where((stat) => !primary.contains(stat))].take(3).toList();
+  List<RunFlyoverStat> _displayStats() {
+    const wanted = {'Distance', 'Duration', 'Estimated elapsed', 'Avg pace', 'Elapsed pace'};
+    final preferred = widget.stats.where((s) => wanted.contains(s.$1)).toList();
+    return [...preferred, ...widget.stats.where((s) => !preferred.contains(s))].take(3).toList();
   }
 
-  Widget _notice(String title, String subtitle, {Widget? trailing}) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(28),
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        Icon(Icons.lock_outline, color: NotelColors.primaryText, size: 32),
-        const SizedBox(height: 12),
-        Text(title, style: TextStyle(color: NotelColors.textPrimary,
-          fontWeight: FontWeight.w800, fontSize: 20)),
+  @override
+  Widget build(BuildContext context) {
+    final scene = _scene;
+    final light = ThemeData(colorScheme: ColorScheme.fromSeed(
+      seedColor: _accent, brightness: Brightness.light),
+      scaffoldBackgroundColor: _paper,
+      textTheme: ThemeData.light().textTheme.apply(bodyColor: _ink, displayColor: _ink),
+      useMaterial3: true);
+    return Theme(data: light, child: Scaffold(
+      backgroundColor: _paper,
+      appBar: AppBar(title: const Text('Route animation', style: TextStyle(fontWeight: FontWeight.w800)),
+        backgroundColor: _paper, foregroundColor: _ink),
+      body: _pending
+        ? const Center(child: CircularProgressIndicator())
+        : _premium == null
+          ? _notice('Couldn’t verify Premium', 'Check your connection and try again.',
+              trailing: OutlinedButton(onPressed: _verify, child: const Text('Retry')))
+          : _premium == false
+            ? _notice('A Tabs Premium feature',
+                'Your route outline and run stats are still available in Run details.')
+            : scene == null
+              ? _notice('No route to play', 'This workout doesn’t include a usable GPS path.')
+              : ListView(padding: const EdgeInsets.fromLTRB(16, 6, 16, 32),
+                  children: _body(scene)),
+    ));
+  }
+
+  List<Widget> _body(RunFlyoverScene scene) {
+    final video = _video;
+    final map = _showMap && scene.hasVectorMap;
+    return [
+      const Row(children: [
+        Icon(Icons.auto_awesome, size: 16, color: _accent), SizedBox(width: 7),
+        Text('TABS PREMIUM', style: TextStyle(color: _accent, letterSpacing: 1.6,
+          fontSize: 11, fontWeight: FontWeight.w800)),
+      ]),
+      const SizedBox(height: 10),
+      Text(widget.title, maxLines: 2, overflow: TextOverflow.ellipsis,
+        style: const TextStyle(color: _ink, fontSize: 28, height: 1.15, fontWeight: FontWeight.w800)),
+      const SizedBox(height: 6),
+      Text(video == null ? 'On-device route replay' : 'Video preview · 15 seconds',
+        style: const TextStyle(color: _muted, fontSize: 14)),
+      const SizedBox(height: 16),
+      if (video != null) ...[
+        Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 270),
+          child: ClipRRect(borderRadius: BorderRadius.circular(20),
+            child: AspectRatio(aspectRatio: 9 / 16, child: VideoPlayer(video))))),
+        ValueListenableBuilder<VideoPlayerValue>(valueListenable: video,
+          builder: (_, state, _) => TextButton.icon(
+            onPressed: () async {
+              if (!await _owner() || !identical(video, _video)) return;
+              if (state.isPlaying) {
+                await video.pause();
+              } else {
+                if (state.position >= state.duration) await video.seekTo(Duration.zero);
+                if (identical(_video, video)) await video.play();
+              }
+            },
+            icon: Icon(state.isPlaying ? Icons.pause : Icons.play_arrow),
+            label: Text(state.isPlaying ? 'Pause video' : 'Play video'))),
+        const Text('The video contains the visible route and these workout stats. It adds no GPS metadata.',
+          style: TextStyle(color: _muted, fontSize: 12)),
+        const SizedBox(height: 10),
+        FilledButton.icon(onPressed: _delivering ? null : () => unawaited(_deliver(save: false)),
+          icon: const Icon(Icons.share_outlined), label: const Text('Share video')),
+        if (_canSave) OutlinedButton.icon(
+          onPressed: _delivering ? null : () => unawaited(_deliver(save: true)),
+          icon: const Icon(Icons.save_alt), label: const Text('Save video')),
+        TextButton(onPressed: _delivering ? null : () => setState(_discard),
+          child: const Text('Discard preview')),
+      ] else ...[
+        if (scene.hasVectorMap)
+          Align(alignment: Alignment.centerLeft,
+            child: FilterChip(label: const Text('Show offline map'), selected: _showMap,
+              onSelected: _rendering ? null : (value) => setState(() => _showMap = value))),
+        ClipRRect(borderRadius: BorderRadius.circular(20), child: SizedBox(
+          height: 325, child: Stack(fit: StackFit.expand, children: [
+            AnimatedBuilder(animation: _time, builder: (_, _) => CustomPaint(
+              painter: RunFlyoverScenePainter(scene, _time.value, showMap: _showMap))),
+            Positioned(left: 13, top: 13,
+              child: _SceneLabel(map ? 'OFFLINE VECTOR MAP' : 'ROUTE ONLY · NO MAP IMAGERY')),
+          ]),
+        )),
+        if (map) Padding(padding: const EdgeInsets.only(top: 4),
+          child: Text('${scene.attribution ?? ''} · ${scene.attributionUrl ?? ''}',
+            style: const TextStyle(color: _muted, fontSize: 10))),
+        AnimatedBuilder(animation: _time, builder: (_, _) => Row(children: [
+          IconButton.filled(
+            onPressed: _rendering ? null : () => unawaited(_toggle()),
+            tooltip: _time.isAnimating ? 'Pause' : 'Play',
+            icon: Icon(_time.isAnimating ? Icons.pause_rounded : Icons.play_arrow_rounded)),
+          Expanded(child: Slider(value: _time.value, onChanged: _rendering ? null : (v) {
+            _time.stop(); _time.value = v;
+          }, semanticFormatterCallback: (v) => '${(v * runFlyoverVideoSeconds).round()} seconds')),
+          Text('0:${(_time.value * runFlyoverVideoSeconds).round().toString().padLeft(2, '0')} / 0:15',
+            style: const TextStyle(color: _muted, fontSize: 12)),
+        ])),
         const SizedBox(height: 8),
-        Text(subtitle, textAlign: TextAlign.center,
-          style: TextStyle(color: NotelColors.textSecondary)),
+        _stats(),
+        const SizedBox(height: 15),
+        if (_rendering) ...[
+          LinearProgressIndicator(value: _doneFrames / runFlyoverVideoFrames),
+          const SizedBox(height: 8),
+          Text('${(_doneFrames / runFlyoverVideoFrames * 100).round()}% · ${_renderElapsed.inSeconds}s elapsed',
+            style: const TextStyle(color: _muted, fontSize: 12)),
+          OutlinedButton(onPressed: () => setState(() {
+            _discard(); _exportMessage = 'Video cancelled.';
+          }), child: const Text('Cancel video')),
+        ] else if (_canEncode == true)
+          FilledButton.icon(onPressed: () => unawaited(_createVideo()),
+            icon: const Icon(Icons.movie_creation_outlined), label: const Text('Create video'))
+        else if (_canEncode == false)
+          const Text('Video export isn’t available on this device.',
+            style: TextStyle(color: _muted, fontSize: 12)),
+        const SizedBox(height: 8),
+        const Row(children: [
+          Icon(Icons.lock_outline, size: 15, color: _muted), SizedBox(width: 8),
+          Expanded(child: Text('Rendered on this device. Nothing is shared automatically.',
+            style: TextStyle(color: _muted, fontSize: 12))),
+        ]),
+      ],
+      if (_exportMessage != null) Padding(padding: const EdgeInsets.only(top: 10),
+        child: Text(_exportMessage!, style: const TextStyle(color: _muted))),
+    ];
+  }
+
+  Widget _stats() => Container(
+    padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
+    decoration: BoxDecoration(color: Colors.white, border: Border.all(color: _rule),
+      borderRadius: BorderRadius.circular(16)),
+    child: Row(children: [
+      for (final (label, value) in _displayStats())
+        Expanded(child: Column(children: [
+          Text(value, textAlign: TextAlign.center,
+            style: const TextStyle(color: _ink, fontSize: 16, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 4),
+          Text(label, textAlign: TextAlign.center, style: const TextStyle(color: _muted, fontSize: 12)),
+        ])),
+    ]),
+  );
+
+  Widget _notice(String title, String subtitle, {Widget? trailing}) => Center(
+    child: Padding(padding: const EdgeInsets.all(28),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Icon(Icons.lock_outline, color: _accent, size: 32),
+        const SizedBox(height: 12),
+        Text(title, style: const TextStyle(color: _ink, fontWeight: FontWeight.w800, fontSize: 20)),
+        const SizedBox(height: 8),
+        Text(subtitle, textAlign: TextAlign.center, style: const TextStyle(color: _muted)),
         if (trailing != null) ...[const SizedBox(height: 12), trailing],
       ]),
     ),
   );
 }
 
-class _ScenePill extends StatelessWidget {
-  const _ScenePill(this.icon, this.label);
-  final IconData icon;
-  final String label;
-
+class _SceneLabel extends StatelessWidget {
+  const _SceneLabel(this.text);
+  final String text;
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-    decoration: BoxDecoration(color: const Color(0xCC161328),
-      border: Border.all(color: const Color(0xFF494168)),
-      borderRadius: BorderRadius.circular(9)),
-    child: Row(mainAxisSize: MainAxisSize.min, children: [
-      Icon(icon, color: const Color(0xFFD6CAFF), size: 13),
-      const SizedBox(width: 5),
-      Text(label, style: const TextStyle(color: Color(0xFFD6CAFF),
-        letterSpacing: .8, fontSize: 8, fontWeight: FontWeight.w800)),
-    ]),
+    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+    decoration: BoxDecoration(color: Colors.white, border: Border.all(color: _rule),
+      borderRadius: BorderRadius.circular(7)),
+    child: Text(text, style: const TextStyle(color: _muted, fontSize: 9,
+      letterSpacing: .6, fontWeight: FontWeight.w800)),
   );
-}
-
-List<List<Offset>> _normalizeRoute(List<List<RunRoutePoint>> route) {
-  final clean = route.take(512).map((s) => s.take(512).where((p) =>
-    p.latitude.isFinite && p.longitude.isFinite &&
-    p.latitude.abs() <= 90 && p.longitude.abs() <= 180).toList())
-    .where((s) => s.length > 1).toList();
-  if (clean.isEmpty) return const [];
-  final anchor = clean.first.first;
-  final lonScale = math.max(.0001, math.cos(anchor.latitude * math.pi / 180));
-  final paths = clean.map((s) => s.map((p) => Offset(
-    (((p.longitude - anchor.longitude + 540) % 360) - 180) * lonScale,
-    -(p.latitude - anchor.latitude),
-  )).toList()).toList();
-  final points = paths.expand((s) => s);
-  final loX = points.map((p) => p.dx).reduce(math.min);
-  final loY = points.map((p) => p.dy).reduce(math.min);
-  final hiX = points.map((p) => p.dx).reduce(math.max);
-  final hiY = points.map((p) => p.dy).reduce(math.max);
-  final scale = math.max(hiX - loX, hiY - loY);
-  if (scale <= 0) return const [];
-  final center = Offset((hiX + loX) / 2, (hiY + loY) / 2);
-  return paths.map((s) => s.map((p) => (p - center) / scale).toList()).toList();
-}
-
-class _PerspectiveRoute extends CustomPainter {
-  const _PerspectiveRoute(this.paths, this.progress);
-  final List<List<Offset>> paths;
-  final double progress;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final rect = Offset.zero & size;
-    canvas.drawRect(rect, Paint()..shader = const RadialGradient(
-      center: Alignment(0, -.15), radius: .75,
-      colors: [Color(0xFF2B1B56), Color(0xFF100C20), Color(0xFF090714)],
-    ).createShader(rect));
-    final yaw = -.62 + progress * .98;
-    final c = math.cos(yaw), s = math.sin(yaw);
-    Offset project(Offset v, [double lift = 0]) {
-      final rx = c * v.dx - s * v.dy;
-      final ry = s * v.dx + c * v.dy;
-      final zoom = 1 / (1 + (ry * .39));
-      return Offset(
-        size.width * .5 + rx * size.width * .62 * zoom,
-        size.height * .53 + (ry * size.height * .53 - lift) * zoom,
-      );
-    }
-
-    // A visibly illustrative reference plane, never geographic information.
-    final grid = Paint()..color = const Color(0xFF7864AC).withValues(alpha: .24)
-      ..strokeWidth = .8;
-    for (var i = -5; i <= 5; i++) {
-      final v = i / 7;
-      canvas.drawLine(project(Offset(v, -.72)), project(Offset(v, .72)), grid);
-      canvas.drawLine(project(Offset(-.72, v)), project(Offset(.72, v)), grid);
-    }
-    final base = Paint()..color = const Color(0xFF7760BC)..strokeWidth = 3
-      ..strokeCap = StrokeCap.round..strokeJoin = StrokeJoin.round
-      ..style = PaintingStyle.stroke;
-    final glow = Paint()..color = const Color(0xFF9A6EFF)..strokeWidth = 10
-      ..strokeCap = StrokeCap.round..style = PaintingStyle.stroke
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6);
-    final front = Paint()..color = const Color(0xFFC6ADFF)..strokeWidth = 4
-      ..strokeCap = StrokeCap.round..strokeJoin = StrokeJoin.round
-      ..style = PaintingStyle.stroke;
-    final lengths = <double>[];
-    double total = 0;
-    for (final path in paths) {
-      double length = 0;
-      for (var i = 1; i < path.length; i++) { length += (path[i] - path[i-1]).distance; }
-      lengths.add(length);
-      total += length;
-    }
-    final target = total * progress;
-    double travelled = 0;
-    Offset? runner;
-    for (var index = 0; index < paths.length; index++) {
-      final points = paths[index];
-      final start = project(points.first, 12);
-      final active = <Offset>[start];
-      canvas.drawPath(_softened(points.map((p) => project(p, 12)).toList()), base);
-      if (travelled <= target) {
-        double soFar = travelled;
-        runner = start;
-        for (var i = 1; i < points.length; i++) {
-          final leg = (points[i] - points[i-1]).distance;
-          final fraction = leg == 0 ? 1.0 : ((target - soFar) / leg).clamp(0.0, 1.0).toDouble();
-          final partial = project(Offset.lerp(points[i-1], points[i], fraction)!, 12);
-          active.add(partial);
-          runner = partial;
-          soFar += leg;
-          if (fraction < 1) break;
-        }
-        final trace = _softened(active);
-        canvas.drawPath(trace, glow);
-        canvas.drawPath(trace, front);
-      }
-      travelled += lengths[index];
-    }
-    canvas.drawCircle(project(paths.first.first, 12), 4,
-      Paint()..color = const Color(0xFF5DE6B7));
-    if (runner != null) {
-      canvas.drawCircle(runner, 13, Paint()..color = const Color(0x669C6AFF)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7));
-      canvas.drawCircle(runner, 6, Paint()..color = const Color(0xFFDDD0FF));
-      canvas.drawCircle(runner, 3, Paint()..color = Colors.white);
-    }
-  }
-
-  Path _softened(List<Offset> points) {
-    final first = points.first;
-    final path = Path()..moveTo(first.dx, first.dy);
-    for (var i = 1; i < points.length - 1; i++) {
-      final corner = points[i];
-      final inward = points[i - 1] - corner;
-      final outward = points[i + 1] - corner;
-      final a = inward.distance;
-      final b = outward.distance;
-      if (a < .1 || b < .1) continue;
-      final radius = math.min(9.0, math.min(a, b) * .30);
-      final before = corner + inward * (radius / a);
-      final after = corner + outward * (radius / b);
-      path.lineTo(before.dx, before.dy);
-      path.quadraticBezierTo(corner.dx, corner.dy, after.dx, after.dy);
-    }
-    final last = points.last;
-    return path..lineTo(last.dx, last.dy);
-  }
-
-  @override
-  bool shouldRepaint(_PerspectiveRoute oldDelegate) =>
-      oldDelegate.progress != progress || !identical(oldDelegate.paths, paths);
 }

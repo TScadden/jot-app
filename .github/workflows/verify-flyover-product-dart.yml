@@ -1,0 +1,29 @@
+name: Verify private light flyover and local export UX (no release)
+on:
+  push:
+    branches: [rusty/runs-flyover-product]
+permissions:
+  contents: read
+jobs:
+  dart:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - run: flutter pub get
+      - name: Verify route, entitlement, map fallback and export lifecycle
+        run: |
+          export MATERIAL_ICONS_OTF="$(dirname "$(command -v flutter)")/cache/artifacts/material_fonts/MaterialIcons-Regular.otf"
+          RUN_FLYOVER_CAPTURE_OUT="$PWD/build/route-animation" flutter test --reporter expanded test/run_flyover_screen_test.dart test/run_flyover_export_test.dart
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tabs-light-vector-route-synthetic
+          path: flutter/build/route-animation/*.png
+          if-no-files-found: error
+      - run: flutter analyze
