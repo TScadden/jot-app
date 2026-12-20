@@ -10,7 +10,7 @@ import 'package:tabs_lab/src/features/onboarding/membership_onboarding_screen.da
 /// feature rows on the onboarding paywall and the six-tile
 /// access grid on Settings → Membership. The rows are the TRUE
 /// entitlement split per the Dec 9, 2026 free-tier audit
-/// (FREE-TIER.md): eight headline free pillars (both tiers) and
+/// (FREE-TIER.md): seven headline free pillars (both tiers) and
 /// nine Premium-only rows. Juno removed the 'Clinician report'
 /// row on Dec 11, 2026 (no tier can reach the artifact).
 class _FakeBackend extends TabsBackend {
@@ -23,7 +23,6 @@ const _expectedRows = <(String, bool, bool)>[
   ('Daily Score', true, true),
   ('Health Tracking', true, true),
   ('Labs records', true, true),
-  ('Streaks, gems & Badges', true, true),
   ('Medications & Med Scan', true, true),
   ('Progress reports', true, true),
   ('Wrapped', true, true),
@@ -45,7 +44,7 @@ void main() {
 
   testWidgets('table renders a check or a dash in every cell',
       (tester) async {
-    // Test harness only: 17 rows outgrow the default 800x600
+    // Test harness only: 16 rows outgrow the default 800x600
     // surface, so the table sits in a scroll view here (the real
     // paywall surfaces scroll).
     await tester.pumpWidget(
@@ -68,13 +67,14 @@ void main() {
         );
       }
     }
-    // 25 checks total: each of the eight both-tiers rows twice,
+    // 23 checks total: each of the seven both-tiers rows twice,
     // plus one in the Premium column of each of the nine Premium
-    // rows (8 x 2 + 9 x 1).
-    expect(find.byIcon(Icons.check), findsNWidgets(25));
+    // rows (7 x 2 + 9 x 1).
+    expect(find.byIcon(Icons.check), findsNWidgets(23));
     expect(find.text('Daily tracking'), findsNothing);
     expect(find.text('Heart tracking'), findsNothing);
     expect(find.text('Sleep tracking'), findsNothing);
+    expect(find.text('Streaks, gems & Badges'), findsNothing);
     // Juno, Dec 11, 2026: the 'Clinician report' row is out.
     expect(find.text('Clinician report'), findsNothing);
   });
