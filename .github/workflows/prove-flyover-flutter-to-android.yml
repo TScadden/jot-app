@@ -1,0 +1,85 @@
+name: Prove actual Flutter-to-Android private flyover MP4 (no release)
+on:
+  push:
+    branches: [rusty/runs-flyover-android-e2e-proof]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - name: Add Flutter SDK's integration harness only inside this worker
+        working-directory: flutter
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('pubspec.yaml')
+          s = p.read_text()
+          assert 'dev_dependencies:\n' in s
+          p.write_text(s.replace('dev_dependencies:\n', 'dev_dependencies:\n  integration_test:\n    sdk: flutter\n', 1))
+          PY
+          flutter pub get
+          flutter build apk --debug --flavor lab
+      - name: Install decoder and allow Android emulator acceleration
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Use the actual Flutter replay, preview, Movies save, and revoked-owner cleanup
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          disable-animations: true
+          script: |
+            cd flutter
+            flutter test integration_test/run_flyover_android_proof_test.dart -d emulator-5554 --flavor lab --reporter expanded
+            mkdir -p build/flyover-e2e
+            adb exec-out run-as com.notel.notel.playground.flutter cat files/flyover-proof.mp4 > build/flyover-e2e/Tabs-Light-Route-Animation.mp4
+            adb shell run-as com.notel.notel.playground.flutter rm files/flyover-proof.mp4
+      - name: Verify all actual video frames contain the map attribution and inspect samples
+        working-directory: flutter
+        run: |
+          video=build/flyover-e2e/Tabs-Light-Route-Animation.mp4
+          ffprobe -v error -show_streams -show_format -of json "$video" > build/flyover-e2e/validation.json
+          ffmpeg -hide_banner -loglevel error -i "$video" -vf 'crop=620:44:42:907,format=gray' -pix_fmt gray -f rawvideo build/flyover-e2e/attribution.raw
+          for t in 2 7 13; do ffmpeg -hide_banner -loglevel error -ss "$t" -i "$video" -frames:v 1 "build/flyover-e2e/frame-$t.png"; done
+          python3 - <<'PY'
+          from pathlib import Path
+          import json, hashlib
+          p = Path('build/flyover-e2e')
+          meta = json.loads((p/'validation.json').read_text())
+          assert len(meta['streams']) == 1, meta
+          stream = meta['streams'][0]
+          assert (stream['codec_name'], stream['width'], stream['height']) == ('h264', 720, 1280), stream
+          assert stream['nb_frames'] == '225' and abs(float(meta['format']['duration']) - 15) <= .1, meta
+          assert not any('location' in tag.lower() or 'gps' in tag.lower() for tag in meta['format'].get('tags', {})), meta
+          raw = p/'attribution.raw'
+          data = raw.read_bytes()
+          pixels = 620 * 44
+          assert len(data) == 225 * pixels, len(data)
+          darkest = [sum(pixel < 145 for pixel in data[i:i + pixels]) for i in range(0, len(data), pixels)]
+          assert min(darkest) >= 100, min(darkest)
+          assert len({hashlib.sha256((p/f'frame-{t}.png').read_bytes()).digest() for t in (2,7,13)}) == 3
+          raw.unlink()
+          print(f'225/225 decoded frames show attribution, minimum {min(darkest)} dark text pixels; 15-second 720×1280 H.264; no audio or location tags.')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tabs-native-light-map-export-proof
+          path: flutter/build/flyover-e2e/*
+          if-no-files-found: error
