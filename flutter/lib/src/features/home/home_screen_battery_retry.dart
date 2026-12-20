@@ -49,8 +49,10 @@ extension _HomeBatteryRetry on _HomeScreenState {
         _batteryToday?.breakdownData.canRetryHistory != true ||
         _batteryRetryPermissionBlocked ||
         defaultTargetPlatform != TargetPlatform.android ||
-        (widget.dailyScoreSnapshotCapture != null &&
-            widget.healthConnectService == null)) {
+        (!widget.debugEnableBatteryAutoRetry &&
+            (widget.dailyScoreSnapshotCapture != null ||
+                widget.healthHistoryStore != null ||
+                widget.energyBatteryStore != null))) {
       return null;
     }
     final expectedOwner = widget.email?.trim().toLowerCase();

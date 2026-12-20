@@ -242,6 +242,10 @@ class HomeScreen extends StatefulWidget {
   /// before the score load computes anything.
   final ScoreCapture? dailyScoreSnapshotCapture;
 
+  /// Lets widget tests exercise the real backoff without starting a timer
+  /// in unrelated tests that inject a snapshot or synthetic health store.
+  final bool debugEnableBatteryAutoRetry;
+
   /// Daily Score server sync (Oct 28, 2026) — injectable for
   /// tests; forwarded to Home's engine run, its snapshot sync,
   /// and the pushed Daily Score screen. When null, production
@@ -326,6 +330,7 @@ class HomeScreen extends StatefulWidget {
       this.healthHistoryStore,
       this.energyBatteryStore,
       this.dailyScoreSnapshotCapture,
+      this.debugEnableBatteryAutoRetry = false,
       this.dailyScoreSync,
       this.billingService,
       this.revenueCatService,
