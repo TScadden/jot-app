@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/features/tools/habits_screen.dart';
 import 'package:tabs_lab/src/features/tools/tool_placeholder_screen.dart';
 import 'package:tabs_lab/src/features/tools/tools_live.dart';
@@ -349,12 +350,14 @@ void main() {
 
     testWidgets('Tools Wrapped opens the saved deck when available',
         (tester) async {
+      FlutterSecureStorage.setMockInitialValues(const {});
       final wrapped = _FixtureWrapped(_readyWrapped);
       await _pumpTools(tester, _memoryStore(), wrapped: wrapped);
       await tester.tap(find.byKey(const ValueKey('tools_wrapped_entry')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 600));
-      await tester.pump(const Duration(milliseconds: 600));
+      for (var frame = 0; frame < 20; frame++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        if (find.byType(WrappedViewerScreen).evaluate().isNotEmpty) break;
+      }
       expect(wrapped.reads, 1);
       expect(find.byType(WrappedViewerScreen), findsOneWidget);
     });
