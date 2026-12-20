@@ -101,11 +101,46 @@ Set<String> activeMedicationNamesFromProfile(Map<String, dynamic>? profile) {
 const String TODO_JUNO_QUICKLOG_LOAD_ERROR =
     'Something went wrong loading Quick Log. Please try again.';
 
+typedef _DraftContent = ({
+  String text,
+  String? categoryId,
+  List<String> chips,
+  bool started,
+  bool usedVoice,
+});
+
+/// Kept by the signed-in shell, not stored on disk or shared across owners.
+class QuickLogTabDraft extends ChangeNotifier {
+  QuickLogTabDraft({required this.owner});
+
+  final String? owner;
+  _DraftContent? _content;
+  bool _saving = false;
+  bool _active = true;
+
+  void invalidate() {
+    _active = false;
+    _content = null;
+  }
+
+  void _setSaving(bool value) {
+    _saving = value;
+    if (_active) notifyListeners();
+  }
+
+  void _clearIfUnchanged(_DraftContent? snapshot) {
+    if (!_active || !identical(_content, snapshot)) return;
+    _content = null;
+    notifyListeners();
+  }
+}
+
 class QuickLogScreen extends StatefulWidget {
   final TabsBackend? backend;
   final WeatherApiClient? weatherApi;
   final VoiceInput? voiceInput;
   final LogEntryOutbox? outbox;
+  final QuickLogTabDraft? tabDraft;
 
   const QuickLogScreen({
     super.key,
@@ -113,6 +148,7 @@ class QuickLogScreen extends StatefulWidget {
     this.weatherApi,
     this.voiceInput,
     this.outbox,
+    this.tabDraft,
   });
 
   @override
@@ -152,6 +188,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
 
   final TextEditingController _manualController = TextEditingController();
   bool _hasTypedText = false;
+  String? _draftCategoryId;
 
   // Let the preview update independently while typing or dictating.
   final _previewText = ValueNotifier<String>('');
@@ -207,6 +244,17 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   void initState() {
     super.initState();
     _outbox.addListener(_onOutboxChanged);
+    final draft = widget.tabDraft?._content;
+    if (draft != null) {
+      _manualController.text = draft.text;
+      _previewText.value = draft.text;
+      _hasTypedText = draft.text.trim().isNotEmpty;
+      _draftCategoryId = draft.categoryId;
+      _selectedChips = draft.chips;
+      _quickLogStarted = draft.started;
+      _usedVoice = draft.usedVoice;
+    }
+    widget.tabDraft?.addListener(_onTabDraftChanged);
     _manualController.addListener(() {
       final text = _manualController.text;
       if (_previewText.value == text) return;
@@ -215,6 +263,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       if (hasText && !_usedVoice) {
         _trackQuickLogStarted(AnalyticsQuickLogMethod.typed);
       }
+      _rememberTabDraft();
       // The rest of the form only uses the empty/non-empty boundary
       // for the preview, clear button, and Log action availability.
       if (_hasTypedText != hasText) {
@@ -227,7 +276,9 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     final cached = QuickLogCache.instance.snapshot;
     if (cached.categoriesLoaded) {
       _categories = cached.categories;
-      _selectedCategory = cached.categories.firstOrNull;
+      _selectedCategory = _draftCategoryId == null
+          ? cached.categories.firstOrNull
+          : cached.categories.where((c) => c.id == _draftCategoryId).firstOrNull;
     }
     if (cached.recentsLoaded) _recentSuggestions = cached.recentSuggestions;
     if (cached.todayCountLoaded) _todayCount = cached.todayCount;
@@ -240,8 +291,44 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     _refresh();
   }
 
+  void _rememberTabDraft() {
+    final holder = widget.tabDraft;
+    if (holder == null || !holder._active) return;
+    final previous = holder._content;
+    final categoryId = _draftCategoryId ?? _selectedCategory?.id;
+    if (previous != null &&
+        previous.text == _manualController.text &&
+        previous.categoryId == categoryId &&
+        identical(previous.chips, _selectedChips) &&
+        previous.started == _quickLogStarted &&
+        previous.usedVoice == _usedVoice) {
+      return;
+    }
+    holder._content = (
+      text: _manualController.text,
+      categoryId: categoryId,
+      chips: _selectedChips,
+      started: _quickLogStarted,
+      usedVoice: _usedVoice,
+    );
+  }
+
+  void _onTabDraftChanged() {
+    final holder = widget.tabDraft;
+    if (!mounted || holder == null) return;
+    if (holder._content == null && holder._saving) {
+      // A staged save from a previous tab mount cleared the exact draft.
+      _quickLogStarted = false;
+      _usedVoice = false;
+      _selectedChips = const [];
+      _manualController.clear();
+    }
+    setState(() {});
+  }
+
   @override
   void dispose() {
+    widget.tabDraft?.removeListener(_onTabDraftChanged);
     _outbox.removeListener(_onOutboxChanged);
     _manualController.dispose();
     _previewText.dispose();
@@ -354,19 +441,29 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       final auto = profile?['autoAiSuggestions'] == true;
       final userContext = '${profile?['userContext'] ?? ''}'.trim();
 
-      final selected = _selectedCategory == null
-          ? ranked.firstOrNull
-          : ranked.where((c) => c.id == _selectedCategory!.id).firstOrNull ??
-              ranked.firstOrNull;
+      final wantedCategoryId = _draftCategoryId ?? _selectedCategory?.id;
+      final selected = ranked.where((c) => c.id == wantedCategoryId).firstOrNull ??
+          ranked.firstOrNull;
+      final categoryChanged = wantedCategoryId != null &&
+          selected?.id != wantedCategoryId;
+      // Never attach a removed subject's saved chips to a different subject.
+      final categoryPayload = pull['categories'];
+      if (wantedCategoryId != null && categoryChanged && categoryPayload is! List) {
+        return;
+      }
 
       if (!mounted) return;
       setState(() {
         _entries = entries;
         _categories = ranked;
-        final categoryPayload = pull['categories'];
         _confirmedEmptyCategories =
             ranked.isEmpty && categoryPayload is List && categoryPayload.isEmpty;
         _selectedCategory = selected;
+        if (categoryChanged) {
+          _draftCategoryId = selected?.id;
+          _selectedChips = const [];
+          _chips = const [];
+        }
         _isUnlimited = membership.isUnlimited;
         _isAdmin = membership.isAdmin;
         _membershipKnown = true;
@@ -385,6 +482,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         _everHadCategories = true;
         _loadError = null;
       });
+      if (categoryChanged) _rememberTabDraft();
       // Round 19c: this completed load becomes the next open's seed.
       final cache = QuickLogCache.instance;
       cache.applyLoad(
@@ -551,6 +649,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     final cached = _chipCache[cat.id];
     setState(() {
       _selectedCategory = cat;
+      _draftCategoryId = cat.id;
       _selectedChips = const [];
       _chips = cached ?? const [];
       // Vera BLOCKING 2: no AI fetch (and no fetch spinner) from a
@@ -559,6 +658,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
           cached == null && _autoAiSuggestions && _freshMembershipVerified;
       _chipsError = null;
     });
+    _rememberTabDraft();
     if (cached != null) return;
     if (!_autoAiSuggestions) return;
     if (!_freshMembershipVerified) return;
@@ -576,12 +676,15 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       current.add(chip);
     }
     setState(() => _selectedChips = current);
+    _rememberTabDraft();
   }
 
   // ── Save ──────────────────────────────────────────────────────────
 
   bool get _isLogEnabled =>
-      !_saveInFlight && (_selectedChips.isNotEmpty || _hasTypedText);
+      !_saveInFlight &&
+      !(widget.tabDraft?._saving ?? false) &&
+      (_selectedChips.isNotEmpty || _hasTypedText);
 
   String _composedText() {
     final parts = <String>[];
@@ -646,7 +749,10 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     final usedVoice = _usedVoice;
     final body = _composedText();
     if (body.isEmpty) return;
+    final tabDraft = widget.tabDraft;
+    final snapshot = tabDraft?._content;
     _saveInFlight = true;
+    tabDraft?._setSaving(true);
     setState(() => _saveError = null);
     final categoryId = draftChips.isEmpty
         ? _categories
@@ -671,12 +777,26 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       // Local persistence FIRST. The form completes as soon as the
       // entry is durable on device; the server POST follows in the
       // background through the outbox.
+      if (tabDraft != null) {
+        if (!tabDraft._active) return;
+        final owner = tabDraft.owner;
+        if (owner != null) {
+          final email = await _backend.readEmail();
+          if (!tabDraft._active || email?.trim().toLowerCase() != owner) return;
+        }
+      }
       final staged = await _outbox.stageForBackend(
         entry,
         backend: _backend,
         serverKnown: false,
       );
-      if (!mounted) return;
+      if (staged) {
+        if (!mounted && (tabDraft?._active ?? false)) {
+          unawaited(_outbox.flush(_backend));
+        }
+        tabDraft?._clearIfUnchanged(snapshot);
+      }
+      if (!mounted || !(tabDraft?._active ?? true)) return;
       if (!staged) {
         setState(() {
           _saveError = "Couldn't save that entry on this device. "
@@ -715,6 +835,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       setState(() => _saveError =
           "Couldn't save that entry on this device. Try again.");
     } finally {
+      tabDraft?._setSaving(false);
       if (mounted) setState(() => _saveInFlight = false);
     }
   }
@@ -1610,7 +1731,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
           ),
         ],
       );
-    } else if (!_autoAiSuggestions && _chips.isEmpty) {
+    } else if (!_autoAiSuggestions && _chips.isEmpty && _selectedChips.isEmpty) {
       body = Column(
         children: [
           Text(
@@ -1646,10 +1767,11 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
 
   Widget _buildChipGrid(Color activeCatColor) {
     final rows = <Widget>[];
-    for (var i = 0; i < _chips.length; i += 2) {
-      final rowChips = _chips.sublist(
+    final visibleChips = <String>{..._chips, ..._selectedChips}.toList();
+    for (var i = 0; i < visibleChips.length; i += 2) {
+      final rowChips = visibleChips.sublist(
         i,
-        i + 2 > _chips.length ? _chips.length : i + 2,
+        i + 2 > visibleChips.length ? visibleChips.length : i + 2,
       );
       rows.add(
         Row(

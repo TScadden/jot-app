@@ -1,0 +1,20 @@
+name: Verify Quick Log tab draft (no upload)
+on:
+  push:
+    branches: [rusty/audit-quicklog-tab-draft]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze lib/src/features/quicklog/quick_log_screen.dart lib/src/features/shell/main_shell.dart test/quicklog_tab_draft_test.dart
+          flutter test --reporter expanded test/quicklog_tab_draft_test.dart test/quick_log_dictation_test.dart test/quick_log_test.dart test/tools_tab_restore_test.dart
