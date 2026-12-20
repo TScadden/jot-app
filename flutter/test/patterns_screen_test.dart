@@ -306,8 +306,15 @@ void main() {
     final bar = tester.widget<LinearProgressIndicator>(
        find.byKey(const ValueKey('patterns_progress_F3_F3')));
     expect(bar.value, 1.0);
+    // A larger type scale puts the second count below the first viewport.
+    // Scroll the Daily Score list rather than forcing all cards to build.
+    expect(find.text(correlationCollectingData), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('12 / 14 days'), 180,
+      scrollable: find.descendant(
+        of: find.byType(ListView), matching: find.byType(Scrollable),
+      ).first);
     expect(find.text('12 / 14 days'), findsOneWidget);
-    expect(find.text(correlationCollectingData), findsNWidgets(2));
+    expect(find.text(correlationCollectingData), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 
