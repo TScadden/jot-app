@@ -764,6 +764,7 @@ class WorkoutSyncStore {
   /// memory.
   Future<void> persist() async {
     if (!_warmed || _deletion.blocked) return;
+    final generation = _ownerEpoch;
     _mutationEpoch++;
     _pendingWrites++;
     try {
@@ -783,10 +784,10 @@ class WorkoutSyncStore {
           if (liveSummaries.isNotEmpty) 'summaries': liveSummaries,
         }),
       ));
-      _failedWrite = false;
+      if (generation == _ownerEpoch) _failedWrite = false;
     } catch (_) {
       // Memory stays; a reload must not undo a failed-write tombstone.
-      _failedWrite = true;
+      if (generation == _ownerEpoch) _failedWrite = true;
     } finally {
       _pendingWrites--;
     }

@@ -595,8 +595,8 @@ class AccountActions {
     } catch (_) {
       return false;
     }
-    if (owner == null || owner.trim().isEmpty ||
-        await _departingGeneration() != generation) return false;
+    if (await _departingGeneration() != generation) return false;
+    final deletionOwner = owner?.trim();
     var ok = false;
     try {
       ok = await _backend.deleteAccount();
@@ -618,8 +618,13 @@ class AccountActions {
       }
     }
     final results = await Future.wait([
-      complete(_runStore.eraseDeletedAccount(owner)),
-      complete(_workoutSyncStore.eraseDeletedAccount(owner)),
+      // A partially completed credential teardown may already have removed
+      // the email. That retry can finish clearing its remaining credentials,
+      // but it must never select a local store for erasure without an owner.
+      if (deletionOwner != null && deletionOwner.isNotEmpty) ...[
+        complete(_runStore.eraseDeletedAccount(deletionOwner)),
+        complete(_workoutSyncStore.eraseDeletedAccount(deletionOwner)),
+      ],
       _clearEverything(generation),
     ]);
     return results.every((result) => result);

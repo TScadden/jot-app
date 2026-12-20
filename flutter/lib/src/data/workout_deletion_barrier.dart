@@ -13,7 +13,9 @@ class WorkoutDeletionBarrier {
   Future<void> trackWrite(Future<void> Function() write) {
     final pending = Future.sync(write);
     _writes.add(pending);
-    return pending.whenComplete(() => _writes.remove(pending));
+    return pending.whenComplete(() {
+      _writes.remove(pending);
+    });
   }
 
   Future<bool> ready() async {
@@ -41,13 +43,13 @@ class WorkoutDeletionBarrier {
       read: read,
       delete: delete,
       writeEmpty: writeEmpty,
-    );
-    _erasure = future;
-    return future.then((ok) {
+    ).then((ok) {
       _blocked = !ok;
       _erasure = null;
       return ok;
     });
+    _erasure = future;
+    return future;
   }
 
   Future<bool> _eraseDisk({
