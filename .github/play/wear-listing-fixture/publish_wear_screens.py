@@ -12,8 +12,15 @@ PACKAGE = "com.notel.notel"
 LOCALE = "en-US"
 EXPECTED = {
     "Tabs-Wear-01-Today.png": "5f4aaf20dd65b8c8f05fc89930298e2c9e2e5db9c29b809e2d3ca584b2f6fc6c",
-    "Tabs-Wear-03-Quick-Log.png": "b63e84ac8c5af470ef4326f1a79b2028bccd5debece9aaada5064df1bca40063",
 }
+# These are the exact four approved reordered phone ribbon files already
+# delivered/published. Play reports eight phone assets; preserve ALL eight.
+PHONE_RIBBON = [
+    "766e6f3dd341a0a022cf5cbf0e2e7852f75789b341136ca971d35a8a9f36c3cc",
+    "b907b6de4582a798595a3b4aec8f1b1fb5cf2ef2f769e807d1f012415f6f6f4e",
+    "167ef7bf098d1411fea9d465aa63d826d816ce42cb3663c7a7ab372012a9afef",
+    "56cd5be3e2bc67f9c446a30fa4b4e35e8a82dcce43aedf88f97012af441b4012",
+]
 files = []
 for name, digest in EXPECTED.items():
     p = Path("wear-listing") / name
@@ -58,11 +65,10 @@ try:
     phone = images(edit, "phoneScreenshots")
     old = images(edit, "wearScreenshots")
     print(f"Readback: phone={len(phone)}, wear={len(old)}, phone SHA256 present={sum(bool(x[1]) for x in phone)}, wear SHA256 present={sum(bool(x[1]) for x in old)}", flush=True)
-    # Some Play responses omit the optional image digest; stable image IDs
-    # still let us verify the untouched phone collection in the same edit.
-    assert len(phone) == 4 and all(x[0] for x in phone), "Expected four existing phone ribbon images; stopping without commit."
+    assert len(phone) == 8 and all(x[0] and x[1] for x in phone), "Unexpected phone asset inventory; stopping without commit."
+    assert [x[1].lower() for x in phone if x[1].lower() in PHONE_RIBBON] == PHONE_RIBBON, "Approved phone ribbon inventory/order not confirmed; stop without commit."
     assert len(old) == 3, "Expected three existing Wear images; stopping without commit."
-    print("Before: 4 phone screenshots; 3 old Wear screenshots.")
+    print("Before: 8 phone screenshots, approved four ribbon hashes/order verified; 3 old Wear screenshots.")
     # Only the Wear screenshot image collection is replaced in this private edit.
     checked("DELETE", f"{root}/{edit}/listings/{LOCALE}/wearScreenshots", "clear Wear images")
     new = []
@@ -89,6 +95,6 @@ verification = begin()
 try:
     assert images(verification, "phoneScreenshots") == phone
     assert [x[1].lower() for x in images(verification, "wearScreenshots")] == list(EXPECTED.values())
-    print("Verified after commit: four unchanged phone images and two expected Wear screenshots.")
+    print("Verified after commit: eight unchanged phone images and only the approved Today Wear screenshot.")
 finally:
     remove_edit(verification)
