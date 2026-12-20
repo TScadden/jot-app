@@ -40,7 +40,7 @@ Do not use openstreetmap.org public tile servers for offline bulk downloads.
   exact reusable converted map database under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/).
   Keep the offline map database under ODbL; routes are collected independently
   and never written into or snapped to that database. Put the attribution and
-  credit link or printed URL on any map view or exported image/video that uses
+  credit link or printed URL on any map view or exported image that uses
   real map data. A route-only view needs no map-source attribution.
 - The geometry is real, not a prediction. Buildings with an explicit valid
   height may be extruded; absent heights stay flat, not fabricated. The pack
@@ -54,7 +54,7 @@ Do not use openstreetmap.org public tile servers for offline bulk downloads.
   for a larger catalog after separately validating device/offline rendering,
   offline fonts/assets, appropriate layer and license provenance, acquisition
   and no automatic route-derived networking. This compact renderer avoids
-  new SDK/dependencies and keeps the same projected geometry for exports.
+  new SDK/dependencies. Existing transparent activity PNG sharing is unchanged; it does not include offline map imagery.
 
 ## Maintainer conversion from a local extract
 
@@ -110,5 +110,5 @@ The first ring is a polyline or polygon exterior, later rings are holes for
 closed polygons. Supported kinds: park, water, street, mainRoad, path, building.
 Height is optional, only copied from an explicit numeric metre source tag.
 The region bbox is west, south, east, north without antimeridian wrapping.
-Rendering or exporting does not modify the map data or merge user tracks
-with OpenStreetMap records. Keep attribution in the view/export safe area.
+Rendering does not modify the map data or merge user tracks
+with OpenStreetMap records. Keep attribution in the map view.
