@@ -612,7 +612,7 @@ class WorkoutSyncStore {
       _ownerEmail = expected;
       try {
         await _writeTail;
-      await _delete(storageKey);
+        await _delete(storageKey);
       } catch (_) {}
       return;
     }
@@ -760,6 +760,7 @@ class WorkoutSyncStore {
     _resetMemory();
     _warmed = true; // memory is authoritative-empty until next write
     try {
+      await _writeTail;
       await _delete(storageKey);
     } catch (_) {}
   }
