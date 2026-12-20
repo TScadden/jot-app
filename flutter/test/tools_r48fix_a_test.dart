@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
@@ -306,6 +307,43 @@ void main() {
       await tester.pumpAndSettle();
       expect((backend.profilePosts.last['activeTests'] as List).single['logs'],
           {yesterday: false, earlier: true});
+    });
+
+    testWidgets('saved check-in reconciles project alarms without touching others', (tester) async {
+      final now = DateTime.now();
+      final t = focusTestJson(id: 'a', title: 'Experiment',
+          start: now.subtract(const Duration(days: 2)));
+      final backend = _FocusServerBackend(
+          serverBlob: {'activeTests': [t], 'selectedTestId': 'a'});
+      final notifications = FakeReminderNotificationService();
+      final todayId = projectReminderIdForDate(now);
+      final tomorrowId = projectReminderIdForDate(DateTime(now.year, now.month, now.day + 1));
+      notifications.once[todayId] = DateTime(now.year, now.month, now.day, 20);
+      notifications.daily[ReminderIds.habit] = '19:00';
+      await tester.pumpWidget(MaterialApp(home: ProjectFocusScreen(
+          backend: backend, notificationService: notifications)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Yes, I did it'));
+      await tester.pumpAndSettle();
+      expect(find.text('Response logged for today!'), findsOneWidget);
+      expect(notifications.once.containsKey(todayId), isFalse);
+      expect(notifications.once.containsKey(tomorrowId), isTrue);
+      expect(notifications.daily[ReminderIds.habit], '19:00');
+    });
+
+    testWidgets('completed project reports recorded log counts without a causal claim', (tester) async {
+      final start = DateTime.now().subtract(const Duration(days: 12));
+      final t = focusTestJson(id: 'finished', title: 'Finished experiment',
+          start: start, logs: {_dateStr(start): true,
+              _dateStr(start.add(const Duration(days: 1))): false});
+      await pumpFocus(tester, {'activeTests': [t], 'selectedTestId': 'finished'});
+      await tester.tap(find.text('Finished experiment'));
+      await tester.pumpAndSettle();
+      expect(find.text('Your check-in summary'), findsOneWidget);
+      expect(find.text('2 of 7 days logged'), findsOneWidget);
+      expect(find.text('1 completed · 1 not today · 5 not logged'), findsOneWidget);
+      expect(find.textContaining('not proof'), findsOneWidget);
+      expect(find.text('View Your Results'), findsOneWidget);
     });
 
     testWidgets('owner switch refuses a stale project mutation', (tester) async {
