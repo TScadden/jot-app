@@ -133,7 +133,8 @@ jobs:
             test/home_rings_reload_test.dart test/weekly_snapshot_reopen_performance_test.dart \
             test/settings_customize_groups_test.dart test/settings_opening_sound_test.dart \
             test/gem_store_test.dart test/bandit_action_approval_guard_test.dart \
-            test/tools_team_c_test.dart test/daily_score_sync_test.dart test/watch_sync_post_test.dart
+            test/tools_team_c_test.dart test/daily_score_sync_test.dart test/watch_sync_post_test.dart \
+            test/home_mock_redesign_test.dart test/tools_r54_coachcal_test.dart test/tools_r55_test.dart
 
       - name: Test
         working-directory: flutter
