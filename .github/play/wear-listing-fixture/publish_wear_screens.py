@@ -57,7 +57,10 @@ committed = False
 try:
     phone = images(edit, "phoneScreenshots")
     old = images(edit, "wearScreenshots")
-    assert len(phone) == 4 and all(x[1] for x in phone), "Expected four existing phone ribbon images; stopping without commit."
+    print(f"Readback: phone={len(phone)}, wear={len(old)}, phone SHA256 present={sum(bool(x[1]) for x in phone)}, wear SHA256 present={sum(bool(x[1]) for x in old)}", flush=True)
+    # Some Play responses omit the optional image digest; stable image IDs
+    # still let us verify the untouched phone collection in the same edit.
+    assert len(phone) == 4 and all(x[0] for x in phone), "Expected four existing phone ribbon images; stopping without commit."
     assert len(old) == 3, "Expected three existing Wear images; stopping without commit."
     print("Before: 4 phone screenshots; 3 old Wear screenshots.")
     # Only the Wear screenshot image collection is replaced in this private edit.
@@ -84,7 +87,7 @@ finally:
 # There are no writes to the listing on this read-back.
 verification = begin()
 try:
-    assert [x[1] for x in images(verification, "phoneScreenshots")] == [x[1] for x in phone]
+    assert images(verification, "phoneScreenshots") == phone
     assert [x[1].lower() for x in images(verification, "wearScreenshots")] == list(EXPECTED.values())
     print("Verified after commit: four unchanged phone images and two expected Wear screenshots.")
 finally:
