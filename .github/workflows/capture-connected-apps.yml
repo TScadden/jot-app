@@ -1,0 +1,29 @@
+name: Capture current Connected Apps chooser
+on:
+  push:
+    branches: [rusty/connected-apps-capture]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: |
+          export CONNECTION_CAPTURE_OUT="$RUNNER_TEMP/connections"
+          export MATERIAL_ICONS_OTF="$(dirname "$(readlink -f "$(which flutter)")")/cache/artifacts/material_fonts/MaterialIcons-Regular.otf"
+          flutter test --reporter expanded test/connections_actual_capture_test.dart
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: connected-apps-screens
+          path: ${{ runner.temp }}/connections/*.png
+          if-no-files-found: error
