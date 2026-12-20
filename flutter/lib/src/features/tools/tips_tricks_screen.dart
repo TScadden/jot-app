@@ -315,7 +315,9 @@ class _TipsTricksScreenState extends State<TipsTricksScreen> {
     final topics = await _cacheStore.loadTopics();
     final answers = await _cacheStore.loadAnswers();
     if (!mounted || _unlocked != true || _loadingTopics ||
-        _topics.isNotEmpty) return;
+        _topics.isNotEmpty) {
+      return;
+    }
     setState(() {
       _topics = topics;
       _tips.addAll(answers);
@@ -650,9 +652,7 @@ class _ErrorView extends StatelessWidget {
   final String message;
   final VoidCallback onRetry;
 
-  final String title;
-
-  const _ErrorView({this.title = 'Could not load your data', required this.message, required this.onRetry});
+  const _ErrorView({required this.message, required this.onRetry});
 
   @override
   Widget build(BuildContext context) {
@@ -666,7 +666,7 @@ class _ErrorView extends StatelessWidget {
                 size: 56, color: NotelColors.textSecondary),
             const SizedBox(height: 16),
             Text(
-              title,
+              'Could not load your data',
               style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
