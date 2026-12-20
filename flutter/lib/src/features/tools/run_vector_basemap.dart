@@ -60,7 +60,9 @@ class RunMapViewport {
   /// across the date line does not zoom the entire planet. The installed
   /// map pack may nevertheless not cover such a view.
   factory RunMapViewport.fit(
-    Iterable<RunMapCoordinate> coordinates, {double padding = .13}
+    Iterable<RunMapCoordinate> coordinates, {
+      double padding = .13, double? aspectRatio,
+    }
   ) {
     var west = double.infinity;
     var south = double.infinity;
@@ -81,9 +83,32 @@ class RunMapViewport {
     final pad = padding.isFinite ? padding.clamp(0.0, 1.0) : .13;
     final dx = math.max(.0001, (east - west) * pad);
     final dy = math.max(.0001, (north - south) * pad);
-    final clampedSouth = (south - dy).clamp(-_mercatorLatitude, _mercatorLatitude - .0001).toDouble();
-    final clampedNorth = (north + dy).clamp(-_mercatorLatitude + .0001, _mercatorLatitude).toDouble();
-    return RunMapViewport._(clampedSouth, clampedNorth, west - dx, east + dx);
+    south = (south - dy).clamp(-_mercatorLatitude, _mercatorLatitude - .0001).toDouble();
+    north = (north + dy).clamp(-_mercatorLatitude + .0001, _mercatorLatitude).toDouble();
+    west -= dx;
+    east += dx;
+    if (aspectRatio != null && aspectRatio.isFinite && aspectRatio > 0) {
+      const radians = math.pi / 180;
+      final ratio = aspectRatio.clamp(.1, 10.0);
+      final width = (east - west) * radians;
+      final low = _mercator(south);
+      final high = _mercator(north);
+      final height = high - low;
+      if (width < height * ratio) {
+        final extraDegrees = (height * ratio - width) / (2 * radians);
+        west -= extraDegrees;
+        east += extraDegrees;
+      } else if (width > height * ratio) {
+        final middle = (high + low) / 2;
+        final half = width / (ratio * 2);
+        double latAt(double m) => ((2 * math.atan(math.exp(m)) -
+                math.pi / 2) / radians)
+            .clamp(-_mercatorLatitude, _mercatorLatitude).toDouble();
+        south = latAt(middle - half);
+        north = latAt(middle + half);
+      }
+    }
+    return RunMapViewport._(south, north, west, east);
   }
 
   final double south;
@@ -121,7 +146,7 @@ class LocalRunBasemapProvider implements RunBasemapProvider {
   Future<void> _writes = Future.value();
 
   Future<File> _file() async =>
-      File('${(await _directory()).path}/run-offline-vector-pack-v1.json');
+      File('${(await _directory()).path}/offline-run-maps/region-v1.json');
 
   Future<_RunMapPack?> _read() async {
     try {

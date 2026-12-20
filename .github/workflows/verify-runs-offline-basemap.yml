@@ -1,0 +1,46 @@
+name: Verify Runs offline vector map
+on:
+  push:
+    branches: ['rusty/runs-offline-vector-basemap']
+permissions:
+  contents: read
+jobs:
+  map-proof:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - name: Verify Flutter app and local-only behavior
+        working-directory: flutter
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze lib/src/features/tools/run_vector_basemap.dart lib/src/features/tools/run_offline_map_dialog.dart test/run_vector_basemap_test.dart
+          flutter test --reporter expanded test/run_vector_basemap_test.dart
+      - name: Build a public Monaco demo from the official Geofabrik extract
+        run: |
+          set -euo pipefail
+          sudo apt-get -qq update
+          sudo apt-get -qq install osmium-tool
+          mkdir -p "$RUNNER_TEMP/tabs-monaco-demo" "$RUNNER_TEMP/osm-source"
+          base=https://download.geofabrik.de/europe/monaco-latest.osm.pbf
+          curl -fL --retry 3 "$base" -o "$RUNNER_TEMP/osm-source/monaco.osm.pbf"
+          osmium fileinfo "$RUNNER_TEMP/osm-source/monaco.osm.pbf"
+          sha256sum "$RUNNER_TEMP/osm-source/monaco.osm.pbf"
+          osmium tags-filter "$RUNNER_TEMP/osm-source/monaco.osm.pbf" w/highway w/building r/building w/leisure r/leisure w/landuse r/landuse w/natural r/natural w/waterway -o "$RUNNER_TEMP/osm-source/filter.osm.pbf"
+          osmium export "$RUNNER_TEMP/osm-source/filter.osm.pbf" -o "$RUNNER_TEMP/osm-source/monaco.geojson"
+          python3 tools/build_run_map_pack.py "$RUNNER_TEMP/osm-source/monaco.geojson" "$RUNNER_TEMP/tabs-monaco-demo/Tabs-Monaco.offline-map.json" --region Monaco --bbox 7.403 43.718 7.452 43.758
+          cp tools/build_run_map_pack.py "$RUNNER_TEMP/tabs-monaco-demo"
+          cp docs/runs-offline-maps.md "$RUNNER_TEMP/tabs-monaco-demo"
+          printf '%s\n' '© OpenStreetMap contributors' 'https://www.openstreetmap.org/copyright' 'Open Data Commons Open Database License 1.0' 'https://opendatacommons.org/licenses/odbl/1-0/' "Extract: $base" > "$RUNNER_TEMP/tabs-monaco-demo/ATTRIBUTION.txt"
+          sha256sum "$RUNNER_TEMP/osm-source/monaco.osm.pbf" >> "$RUNNER_TEMP/tabs-monaco-demo/ATTRIBUTION.txt"
+      - name: Verify the same app loader against real public geography
+        working-directory: flutter
+        run: TABS_REAL_OFFLINE_MAP_PACK="$RUNNER_TEMP/tabs-monaco-demo/Tabs-Monaco.offline-map.json" flutter test --reporter expanded test/run_vector_basemap_test.dart
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tabs-licensed-monaco-offline-map
+          path: ${{ runner.temp }}/tabs-monaco-demo
+          if-no-files-found: error
