@@ -129,6 +129,14 @@ class _RunRoutePainter extends CustomPainter {
         final p = project(point);
         path.lineTo(p.dx, p.dy);
       }
+      if (!showEndpoints) {
+        canvas.drawPath(path, Paint()
+          ..color = Colors.black38
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 6
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round);
+      }
       canvas.drawPath(path, line);
     }
     if (showEndpoints) {

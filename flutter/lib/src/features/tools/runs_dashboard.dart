@@ -28,7 +28,7 @@ class RunsWeekSummary {
       if (row.startMs < first.millisecondsSinceEpoch || row.startMs >= end.millisecondsSinceEpoch) continue;
       final (isWalk, meters, seconds) = switch (row) {
         FileRunsRow(:final record) => (
-          record.typeLabel.toLowerCase().contains('walk'), record.distanceMeters, record.elapsedSec),
+          !record.typeLabel.toLowerCase().contains('run'), record.distanceMeters, record.elapsedSec),
         AutoRunsRow(:final summary) => (
           summary.exerciseType == 79, summary.distanceMeters, ((summary.endMs - summary.startMs) / 1000).round()),
         _ => (true, null, 0),

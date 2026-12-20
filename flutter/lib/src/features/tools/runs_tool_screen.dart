@@ -103,13 +103,19 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
     _service = widget.service ?? RunImportService.instance;
     _picker = widget.picker ?? RunFilePicker();
     _syncStore = widget.syncStore ?? WorkoutSyncStore.instance;
+    if (!_fixture) WorkoutSyncService.instance.changes.addListener(_workoutsChanged);
     unawaited(_start());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (!_fixture) WorkoutSyncService.instance.changes.removeListener(_workoutsChanged);
     super.dispose();
+  }
+
+  void _workoutsChanged() {
+    if (mounted && !_refreshing) unawaited(_load());
   }
 
   @override
@@ -194,6 +200,15 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
   Future<void> _refresh({bool force = false, bool request = false}) async {
     if (_refreshing || !await _isCurrentOwner() || !mounted) return;
     final epoch = _epoch;
+    if (request) {
+      final consent = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+        title: const Text('Connect workout data?'),
+        content: const Text('Tabs can read exercise sessions, recorded distance and elevation when you allow access in Health Connect. Activity summaries may appear in synced History logs; GPS routes are separate and only opened when you choose a workout. You can revoke access at any time.'),
+        actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not now')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Continue'))],
+      ));
+      if (consent != true || !await _isCurrentOwner(epoch) || !mounted) return;
+    }
     final now = widget.now?.call() ?? DateTime.now();
     // Reopening the screen paints the saved data and refreshes only when due.
     if (!force && !request && _lastAttempt != null &&
@@ -247,7 +262,9 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
         case RunParseFailure(:final title, :final body):
           await _showInfoDialog(title: title, body: body);
         case RunParseSuccess(:final run):
-          if (await _isCurrentOwner(epoch)) await _previewAndImport(run, epoch);
+          if (await _isCurrentOwner(epoch)) {
+            await _previewAndImport(run, epoch);
+          }
       }
     } finally {
       if (mounted) setState(() => _picking = false);
@@ -368,7 +385,7 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
   }
 
   bool _walk(RunsListRow row) => switch (row) {
-    FileRunsRow(:final record) => record.typeLabel.toLowerCase().contains('walk'),
+    FileRunsRow(:final record) => !record.typeLabel.toLowerCase().contains('run'),
     AutoRunsRow(:final summary) => summary.exerciseType == 79,
     _ => false,
   };
@@ -429,7 +446,8 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
           itemCount: visible.length + 1,
           itemBuilder: (context, i) {
-            if (i == 0) return Column(
+            if (i == 0) {
+              return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _connectionCard(),
@@ -466,7 +484,8 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
                   ),
                 const SizedBox(height: 8),
               ],
-            );
+              );
+            }
             return Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: switch (visible[i - 1]) {

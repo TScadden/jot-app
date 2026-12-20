@@ -151,7 +151,7 @@ class _RunAutoDetailScreenState extends State<RunAutoDetailScreen> {
               label: Text(_loadingRoute ? 'Checking GPS route…' : 'View GPS route'),
             ),
             Text(_routeUnavailable ? 'No route available or permission was not granted.' :
-              'You may be asked to allow access to this workout’s recorded route.',
+              'Health Connect may ask you for this workout’s route. The path is shown only on this screen; it is never synced or stored.',
               style: TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
             const SizedBox(height: 16),
           ],

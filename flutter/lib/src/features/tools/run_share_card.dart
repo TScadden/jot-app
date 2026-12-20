@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:ui' as ui;
+import 'package:flutter/services.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -34,9 +36,28 @@ class _RunSharePreviewState extends State<RunSharePreview> {
   final _boundary = GlobalKey();
   bool _route = false;
   bool _heart = false;
+  bool _extra = false;
+  bool _darkText = false;
+  bool _stacked = true;
+  bool _canSave = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_checkSaveSupport());
+  }
+
+  Future<void> _checkSaveSupport() async {
+    try {
+      final supported = await const MethodChannel('tabs/run_share').invokeMethod<bool>('supportsSavePng');
+      if (mounted) setState(() => _canSave = supported == true);
+    } catch (_) {
+      // System sharing remains available on unsupported platforms.
+    }
+  }
   bool _busy = false;
 
-  Future<void> _share() async {
+  Future<void> _share({bool save = false}) async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
@@ -52,13 +73,23 @@ class _RunSharePreviewState extends State<RunSharePreview> {
       if (!mounted || bytes == null) return;
       if (widget.verifyOwner != null && !await widget.verifyOwner!()) return;
       if (!mounted) return;
-      await SharePlus.instance.share(ShareParams(
-        files: [XFile.fromData(bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes), mimeType: 'image/png', name: 'tabs-run.png')],
-        fileNameOverrides: const ['tabs-run.png'],
-      ));
+      final png = bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes);
+      if (save) {
+        final ok = await const MethodChannel('tabs/run_share').invokeMethod<bool>('savePng', {'bytes': png});
+        if (!mounted) return;
+        if (ok != true) throw StateError('Save failed');
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Transparent image saved to Photos.')));
+      } else {
+        await SharePlus.instance.share(ShareParams(
+          files: [XFile.fromData(png, mimeType: 'image/png', name: 'tabs-run.png')],
+          fileNameOverrides: const ['tabs-run.png'],
+        ));
+      }
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not share this card. Please try again.')));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(save ?
+          'Could not save this image. Try Share instead.' : 'Could not share this card. Please try again.')));
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -66,19 +97,39 @@ class _RunSharePreviewState extends State<RunSharePreview> {
 
   @override
   Widget build(BuildContext context) {
-    final stats = widget.stats.where((s) => _heart || !s.$1.contains('HR')).toList();
-    final hasHeart = widget.stats.any((s) => s.$1.contains('HR'));
+    final core = <(String, String)>[
+      for (final stat in widget.stats)
+        if (stat.$1 == 'Distance') stat,
+      for (final stat in widget.stats)
+        if (stat.$1 == 'Avg pace' || stat.$1 == 'Elapsed pace') stat,
+      if (widget.stats.any((s) => s.$1 == 'Moving time'))
+        widget.stats.firstWhere((s) => s.$1 == 'Moving time')
+      else
+        for (final stat in widget.stats)
+          if (stat.$1 == 'Duration' || stat.$1 == 'Estimated elapsed')
+            (stat.$1 == 'Duration' ? 'Elapsed time' : stat.$1, stat.$2),
+    ];
+    final optional = widget.stats.where((s) => s.$1 == 'Elevation gain' || s.$1 == 'Calories').toList();
+    final heart = widget.stats.where((s) => s.$1.contains('HR')).toList();
+    final stats = [...core, if (_extra) ...optional, if (_heart) ...heart];
     return Scaffold(
       backgroundColor: NotelColors.palette.background,
       appBar: AppBar(title: const Text('Share activity')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          RepaintBoundary(
+          const Text('Transparent PNG', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          CustomPaint(painter: _TransparencyGrid(light: _darkText), child: RepaintBoundary(
             key: _boundary,
-            child: RunShareCard(stats: stats, route: _route ? widget.route : const []),
-          ),
+            child: RunShareCard(stats: stats, route: _route ? widget.route : const [],
+              darkText: _darkText, stacked: _stacked),
+          )),
           const SizedBox(height: 12),
+          SegmentedButton<bool>(segments: const [
+            ButtonSegment(value: true, label: Text('Stacked')),
+            ButtonSegment(value: false, label: Text('Compact')),
+          ], selected: {_stacked}, onSelectionChanged: _busy ? null : (value) => setState(() => _stacked = value.first)),
           if (widget.route.any((segment) => segment.length > 1))
             SwitchListTile(
               title: const Text('Include GPS route'),
@@ -86,72 +137,110 @@ class _RunSharePreviewState extends State<RunSharePreview> {
               value: _route,
               onChanged: _busy ? null : (value) => setState(() => _route = value),
             ),
-          if (hasHeart)
+          if (optional.isNotEmpty)
+            SwitchListTile(title: const Text('Include elevation and calories'), value: _extra,
+              onChanged: _busy ? null : (value) => setState(() => _extra = value)),
+          if (heart.isNotEmpty)
             SwitchListTile(
               title: const Text('Include heart rate'),
               value: _heart,
               onChanged: _busy ? null : (value) => setState(() => _heart = value),
             ),
+          SwitchListTile(title: const Text('Dark text'), value: _darkText,
+            onChanged: _busy ? null : (value) => setState(() => _darkText = value)),
           const SizedBox(height: 12),
           FilledButton.icon(
-            onPressed: _busy ? null : _share,
+            onPressed: _busy ? null : () => _share(),
             label: Text(_busy ? 'Preparing…' : 'Share image'),
             icon: const Icon(Icons.share),
           ),
+          if (_canSave)
+            OutlinedButton.icon(onPressed: _busy ? null : () => _share(save: true),
+              icon: const Icon(Icons.download), label: const Text('Save transparent PNG')),
         ],
       ),
     );
   }
 }
 
+/// The transparent export boundary: no Canvas/Container fill or image
+/// background. Checkerboard exists outside this widget in the preview.
 class RunShareCard extends StatelessWidget {
   final List<(String, String)> stats;
   final List<List<RunRoutePoint>> route;
-  const RunShareCard({super.key, required this.stats, this.route = const []});
+  final bool darkText;
+  final bool stacked;
+  const RunShareCard({super.key, required this.stats, this.route = const [], this.darkText = false, this.stacked = true});
+
+  Color get ink => darkText ? const Color(0xFF11111A) : Colors.white;
+  List<Shadow> get shadows => [Shadow(color: darkText ? Colors.white54 : Colors.black54,
+    blurRadius: 3, offset: const Offset(0, 1))];
 
   @override
-  Widget build(BuildContext context) => Container(
-    width: double.infinity,
-    decoration: const BoxDecoration(
-      gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight,
-        colors: [Color(0xFF292051), Color(0xFF101326), Color(0xFF151129)]),
-    ),
-    padding: const EdgeInsets.all(24),
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 20, 12, 16),
     child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        const Text('tabs', style: TextStyle(color: Color(0xFFA89DFF), fontSize: 23, fontWeight: FontWeight.w900)),
-        const SizedBox(height: 30),
-        const Text('ACTIVITY SUMMARY', style: TextStyle(fontSize: 13, letterSpacing: 2,
-          fontWeight: FontWeight.bold, color: Color(0xFFC5BBFF))),
-        const SizedBox(height: 18),
-        if (route.isNotEmpty) ...[
-          SizedBox(height: 180, width: double.infinity, child: RunRouteTrace(segments: route, share: true)),
-          const SizedBox(height: 20),
+        if (!stacked && route.isNotEmpty) ...[
+          _routeWidget(),
+          const SizedBox(height: 8),
         ],
-        for (var i = 0; i < stats.length; i += 2) ...[
+        if (stacked)
+          for (final stat in stats) ...[
+            _stat(stat),
+            const SizedBox(height: 12),
+          ]
+        else for (var i = 0; i < stats.length; i += 3) ...[
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(child: _stat(stats[i])),
-              const SizedBox(width: 12),
-              Expanded(child: i + 1 < stats.length ? _stat(stats[i + 1]) : const SizedBox.shrink()),
+              for (final stat in stats.skip(i).take(3))
+                Expanded(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 2), child: _stat(stat))),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
         ],
-        const Text('TRACKED WITH TABS', style: TextStyle(
-          letterSpacing: 1.2, fontWeight: FontWeight.bold, color: Color(0xFFA89DFF), fontSize: 11)),
+        if (stacked && route.isNotEmpty) ...[_routeWidget(), const SizedBox(height: 8)],
+        Text('tabs', style: TextStyle(color: ink, fontSize: 23, fontWeight: FontWeight.w900, shadows: shadows)),
       ],
     ),
   );
 
+  Widget _routeWidget() => SizedBox(height: stacked ? 112 : 142,
+    width: double.infinity, child: RunRouteTrace(segments: route, share: true));
+
   Widget _stat((String, String) stat) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
+    crossAxisAlignment: CrossAxisAlignment.center,
     children: [
-      Text(stat.$2, style: const TextStyle(color: Colors.white,
-        fontWeight: FontWeight.w800, fontSize: 22)),
-      Text(stat.$1, style: const TextStyle(color: Color(0xFFC6C3D5), fontSize: 12)),
+      Text(stat.$1, textAlign: TextAlign.center, style: TextStyle(color: ink,
+        fontWeight: FontWeight.w500, fontSize: stacked ? 16 : 12, shadows: shadows)),
+      const SizedBox(height: 3),
+      FittedBox(fit: BoxFit.scaleDown, child: Text(stat.$2,
+        textAlign: TextAlign.center, style: TextStyle(color: ink,
+          fontWeight: FontWeight.w800, fontSize: stacked ? 30 : 21, shadows: shadows))),
     ],
   );
+}
+
+class _TransparencyGrid extends CustomPainter {
+  final bool light;
+  _TransparencyGrid({required this.light});
+  @override
+  void paint(Canvas canvas, Size size) {
+    const cell = 16.0;
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    for (var x = 0; x < size.width / cell; x++) {
+      for (var y = 0; y < size.height / cell; y++) {
+        canvas.drawRect(Rect.fromLTWH(x * cell, y * cell, cell, cell),
+          Paint()..color = light
+            ? ((x + y).isEven ? const Color(0xFFD4D4DB) : const Color(0xFFEEEEF2))
+            : ((x + y).isEven ? const Color(0xFF33333B) : const Color(0xFF24242C)));
+      }
+    }
+    canvas.restore();
+  }
+  @override
+  bool shouldRepaint(covariant _TransparencyGrid oldDelegate) => oldDelegate.light != light;
 }

@@ -323,6 +323,66 @@ class _ThrowingChannel extends MethodChannel {
 
 void main() {
   group('Runs connection and selected route', () {
+    test('a joined refresh has one completion notification', () async {
+      final h = _Harness();
+      await h.init();
+      final svc = h.service();
+      var notified = 0;
+      svc.changes.addListener(() => notified++);
+      final first = svc.syncAfterCapture();
+      final joined = svc.refreshRuns();
+      expect(joined, same(first));
+      expect(await joined, true);
+      expect(notified, 1);
+      expect(h.readCalls, 1);
+    });
+    test('missing metrics stay absent and recorded zero ascent survives', () {
+      final run = WorkoutSession.tryParse({
+        'startMs': 0,
+        'endMs': 600000,
+        'distanceMeters': double.nan,
+        'elevationGainM': 0,
+      })!;
+      final summary = WorkoutSessionSummary.fromSession(
+        run, entryId: 'run1', origin: WorkoutLinkOrigin.synced,
+      );
+      final roundTrip = WorkoutSessionSummary.fromJson(summary.toJson())!;
+      expect(roundTrip.distanceMeters, isNull);
+      expect(roundTrip.paceSecPerMile, isNull);
+      expect(roundTrip.elevationGainM, 0);
+      expect(summary.toJson(), isNot(contains('route')));
+    });
+
+    test('bridge only sends a selected record ID and filters invalid points', () async {
+      final calls = <MethodCall>[];
+      const channel = MethodChannel(HealthConnectService.channelName);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        if (call.method == 'requestWorkoutPermissions') return <String>[];
+        return [
+          [1.0, 2.0],
+          [double.infinity, 90.0],
+          [4.0, 280.0],
+          [5.0, 6.0],
+        ];
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+      final service = HealthConnectService();
+      await service.requestWorkoutPermissions();
+      expect(await service.readExerciseRoute('chosen-id'), [
+        [1.0, 2.0],
+        [5.0, 6.0],
+      ]);
+      expect(calls.map((call) => call.method), [
+        'requestWorkoutPermissions',
+        'readExerciseRoute',
+      ]);
+      expect(calls.last.arguments, {'recordId': 'chosen-id'});
+    });
     test('permission status is based on live grants, not launcher result', () async {
       final h = _Harness();
       await h.init();

@@ -1,5 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
+import 'package:flutter/rendering.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -387,10 +389,25 @@ void main() {
     final initial = tester.widget<RunShareCard>(find.byType(RunShareCard));
     expect(initial.route, isEmpty);
     expect(initial.stats, [('Distance', '5.00 mi')]);
+    await tester.ensureVisible(find.text('Include GPS route'));
     await tester.tap(find.text('Include GPS route'));
     await tester.pumpAndSettle();
     expect(tester.widget<RunShareCard>(find.byType(RunShareCard)).route, hasLength(1));
     expect(tester.widget<RunShareCard>(find.byType(RunShareCard)).stats, [('Distance', '5.00 mi')]);
+  });
+
+  testWidgets('export card boundary has genuinely transparent pixels', (tester) async {
+    final key = GlobalKey();
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: RepaintBoundary(
+      key: key, child: const RunShareCard(stats: [('Distance', '5.00 mi')])))));
+    final boundary = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+    final result = await tester.runAsync(() async {
+      final image = await boundary.toImage(pixelRatio: 1);
+      final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      image.dispose();
+      return data!.getUint8(3);
+    });
+    expect(result, 0);
   });
 
   testWidgets('delete in Runs: D5 confirmation, snackbar Undo restores '

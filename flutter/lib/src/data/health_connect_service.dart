@@ -303,6 +303,18 @@ class HealthConnectService {
     }
   }
 
+  /// Android foreground and WorkManager engines serialize workout sync
+  /// independently of the larger Health History capture claim.
+  Future<bool> withWorkoutRefreshClaim(Future<bool> Function() run) async {
+    final lease = await _channel.invokeMethod<int>('acquireWorkoutRefreshClaim');
+    if (lease == null) return false;
+    try {
+      return await run();
+    } finally {
+      await _channel.invokeMethod<void>('releaseWorkoutRefreshClaim', lease);
+    }
+  }
+
   /// A Runs-only prompt; never changes the required Health Connect grant set.
   Future<void> requestWorkoutPermissions() async {
     await _channel.invokeMethod<List>('requestWorkoutPermissions').timeout(

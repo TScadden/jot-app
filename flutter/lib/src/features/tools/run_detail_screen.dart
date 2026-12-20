@@ -81,6 +81,23 @@ class RunDetailScreen extends StatelessWidget {
     Navigator.of(context).pop(snapshot);
   }
 
+  Future<void> _removeRoute(BuildContext context) async {
+    final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+      title: const Text('Remove GPS route?'),
+      content: const Text('The saved location points will be removed from this device. The activity and its History entry will remain.'),
+      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+        TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Remove'))],
+    ));
+    if (confirmed != true || !context.mounted) return;
+    if (verifyOwner != null && !await verifyOwner!()) return;
+    if (!context.mounted) return;
+    final ok = await (store ?? RunStore.instance).removeRoute(run.id);
+    if (!context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    if (ok) Navigator.of(context).pop();
+    messenger.showSnackBar(SnackBar(content: Text(ok ? 'GPS route removed' : 'Could not remove the route. Try again.')));
+  }
+
   @override
   Widget build(BuildContext context) {
     final stats = <(String, String)>[
@@ -147,7 +164,9 @@ class RunDetailScreen extends StatelessWidget {
           const SizedBox(height: 16),
           if (run.routeSegments.any((segment) => segment.length > 1)) ...[
             RunRouteCard(segments: run.routeSegments),
-            const SizedBox(height: 16),
+            Align(alignment: Alignment.centerRight, child: TextButton(
+              onPressed: () => unawaited(_removeRoute(context)), child: const Text('Remove GPS route'))),
+            const SizedBox(height: 8),
           ],
           Container(
             decoration: BoxDecoration(

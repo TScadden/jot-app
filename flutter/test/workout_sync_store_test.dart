@@ -22,6 +22,23 @@ void main() {
       jsonDecode(disk[WorkoutSyncStore.storageKey]!)
           as Map<String, dynamic>;
 
+  test('owner-bound refresh picks up another engine\'s tombstone', () async {
+    final disk = <String, String>{};
+    final first = makeStore(disk), second = makeStore(disk);
+    await first.warmFromDisk(currentEmail: 'a@example.com');
+    await first.recordLink(
+      key: 'hc:session', entryId: 'linked', state: WorkoutLinkState.linked,
+      origin: WorkoutLinkOrigin.synced,
+    );
+    await second.warmFromDisk(currentEmail: 'a@example.com');
+    expect(second.linkForEntry('linked'), isNotNull);
+    await first.tombstoneForEntry('linked');
+    expect(await second.reloadBoundSnapshot('other@example.com'), isFalse);
+    expect(await second.reloadBoundSnapshot('a@example.com'), isTrue);
+    expect(second.linkForEntry('linked'), isNull);
+    expect(second.linkForKey('hc:session')!.isTombstoned, isTrue);
+  });
+
   group('links', () {
     test('link write/read round-trip across a fresh instance', () async {
       final disk = <String, String>{};

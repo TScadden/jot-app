@@ -408,6 +408,8 @@ class WorkoutSyncStore {
   void debugReset() => _resetMemory();
 
   void _resetMemory() {
+    _mutationEpoch++;
+    _failedWrite = false;
     _links.clear();
     _summaries.clear();
     _reverse.clear();
@@ -419,6 +421,9 @@ class WorkoutSyncStore {
   }
 
   final Map<String, WorkoutLink> _links = {};
+  int _mutationEpoch = 0;
+  int _pendingWrites = 0;
+  bool _failedWrite = false;
 
   /// Session summaries keyed by dedup key. Exposed and persisted
   /// only for keys whose link in [_links] is live (not tombstoned).
@@ -623,6 +628,73 @@ class WorkoutSyncStore {
     _warmed = true;
   }
 
+  /// Reload the latest same-owner blob after a different Flutter engine
+  /// may have committed. No delete, no writes, and no stale adoption over
+  /// a local mutation during the storage read.
+  Future<bool> reloadBoundSnapshot(String owner) async {
+    if (_ownerEmail != owner || !_warmed || _pendingWrites != 0 || _failedWrite) {
+      return false;
+    }
+    final epoch = _mutationEpoch;
+    try {
+      final raw = await _read(storageKey);
+      if (_ownerEmail != owner || epoch != _mutationEpoch ||
+          _pendingWrites != 0) {
+        return false;
+      }
+      if (raw == null || raw.isEmpty) return _links.isEmpty;
+      final map = jsonDecode(raw);
+      if (map is! Map || _normalizeEmail(map['ownerEmail']?.toString()) != owner) {
+        return false;
+      }
+      final linked = <String, WorkoutLink>{};
+      final reverse = <String, String>{};
+      final rawLinks = map['links'];
+      if (rawLinks is! Map) return false;
+      for (final item in rawLinks.entries) {
+        final key = item.key.toString();
+        final link = WorkoutLink.fromJson(item.value);
+        if (link == null) continue;
+        linked[key] = link;
+        final id = link.entryId;
+        if (id != null) reverse[id] = key;
+      }
+      final summaries = <String, WorkoutSessionSummary>{};
+      final rawSummaries = map['summaries'];
+      if (rawSummaries is Map) {
+        for (final item in rawSummaries.entries) {
+          final key = item.key.toString();
+          final link = linked[key];
+          if (link == null || link.isTombstoned) continue;
+          final summary = WorkoutSessionSummary.fromJson(item.value);
+          if (summary != null && summary.entryId == link.entryId) {
+            final prior = _summaries[key];
+            summaries[key] = prior != null &&
+                    jsonEncode(prior.toJson()) == jsonEncode(summary.toJson())
+                ? prior
+                : summary;
+          }
+        }
+      }
+      _links
+        ..clear()
+        ..addAll(linked);
+      _reverse
+        ..clear()
+        ..addAll(reverse);
+      _summaries
+        ..clear()
+        ..addAll(summaries);
+      final lastSync = map['lastSyncMs'];
+      _lastSyncMs = lastSync is int ? lastSync : null;
+      _lastRun = WorkoutSyncRunRecord.fromJson(map['lastRun']);
+      _mutationEpoch++;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> _ensureWarmed() async {
     if (!_warmed) await warmFromDisk();
   }
@@ -667,6 +739,8 @@ class WorkoutSyncStore {
   /// memory.
   Future<void> persist() async {
     if (!_warmed) return;
+    _mutationEpoch++;
+    _pendingWrites++;
     try {
       final liveSummaries = <String, dynamic>{
         for (final e in _summaries.entries)
@@ -684,8 +758,12 @@ class WorkoutSyncStore {
           if (liveSummaries.isNotEmpty) 'summaries': liveSummaries,
         }),
       );
+      _failedWrite = false;
     } catch (_) {
-      // Memory stays; disk just won't have this refresh.
+      // Memory stays; a reload must not undo a failed-write tombstone.
+      _failedWrite = true;
+    } finally {
+      _pendingWrites--;
     }
   }
 
