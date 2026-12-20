@@ -25,6 +25,7 @@ ParsedRun _run({
   int? calories = 612,
   int? avgHr = 152,
   int? maxHr = 178,
+  List<List<RunRoutePoint>> route = const [],
 }) =>
     ParsedRun(
       format: format,
@@ -41,6 +42,7 @@ ParsedRun _run({
       calories: calories,
       elevationGainM: 40,
       hrSeries: const [],
+      routeSegments: route,
       fileSha256: sha,
       fingerprint: fingerprint,
     );
@@ -257,7 +259,7 @@ void main() {
       expect((await h.freshStore()).runs, hasLength(1));
     });
 
-    test('tier 3: a Workout entry in the window is adopted, 0 created',
+    test('tier 3: matching sport, early start and duration are adopted',
         () async {
       final h = _Harness();
       await h.init();
@@ -265,10 +267,10 @@ void main() {
         QuickLogEntry(
           id: '900',
           categoryId: '7',
-          body: 'Legs workout',
+          body: 'Running · 47 min',
           chips: 'Workout',
           manualText: '',
-          timestamp: _startMs + 5 * 60000,
+          timestamp: _startMs + 60000,
         ),
       ];
       final outcome = await h.service().importParsed(_run());
@@ -339,6 +341,54 @@ void main() {
   });
 
   group('streak boundary', () {
+    test('nearby unrelated workouts never adopt the run', () async {
+      final h = _Harness();
+      await h.init();
+      h.pulled = [
+        QuickLogEntry(
+          id: '901', categoryId: '7', body: 'Walking · 47 min',
+          chips: 'Workout', manualText: '', timestamp: _startMs,
+        ),
+        QuickLogEntry(
+          id: '902', categoryId: '7', body: 'Running · 8 min',
+          chips: 'Workout', manualText: '', timestamp: _startMs,
+        ),
+      ];
+      expect(await h.service().importParsed(_run()), isA<RunImportCreated>());
+    });
+
+    test('GPS requires explicit retention and never reaches History', () async {
+      final h = _Harness();
+      await h.init();
+      const route = [[RunRoutePoint(latitude: 45.12345, longitude: 10), RunRoutePoint(latitude: 45.1245, longitude: 10)]];
+      final service = h.service();
+      final defaultRun = (await service.importParsed(_run(route: route)))
+          as RunImportCreated;
+      expect(defaultRun.record.routeSegments, isEmpty);
+      expect(h.storeDisk.values.join(), isNot(contains('routeSegments')));
+      final optedIn = (await service.importParsed(
+        _run(sha: 'sha-b', fingerprint: 'fp-b', route: route),
+        keepRoute: true,
+      )) as RunImportCreated;
+      expect(optedIn.record.routeSegments, hasLength(1));
+      final reloaded = await h.freshStore();
+      expect(reloaded.runById(optedIn.record.id)!.routeSegments.single.first.latitude,
+          closeTo(45.12345, 0.00001));
+      expect(h.outboxDisk.values.join(), isNot(contains('45.12345')));
+      expect(h.outboxDisk.values.join(), isNot(contains('routeSegments')));
+      final unidentified = RunStore.testInstance();
+      unidentified.debugSetStore(read: (key) async => h.storeDisk[key],
+          write: (key, value) async => h.storeDisk[key] = value);
+      await unidentified.warmFromDisk();
+      expect(unidentified.runById(optedIn.record.id)!.routeSegments, isEmpty);
+      await unidentified.clearIfOwnerMismatch(_owner);
+      final authorized = unidentified.runById(optedIn.record.id)!;
+      expect(authorized.routeSegments, isNotEmpty);
+      await unidentified.clearIfOwnerMismatch('different@example.com');
+      expect(await unidentified.restoreRun(authorized), isFalse);
+      expect(unidentified.runById(optedIn.record.id), isNull);
+    });
+
     test('an import stages exactly one ordinary log entry, nothing else',
         () async {
       final h = _Harness();

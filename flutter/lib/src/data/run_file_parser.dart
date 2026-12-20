@@ -1,30 +1,12 @@
-/// Runs tool (Nov 29, 2026) — pure parser layer for imported run
-/// files (SPEC.md / RECON.md proposal; Juno privacy pass
-/// JUNO-PRIVACY.md §A/§D/§F).
-///
-/// Bytes in, one [ParsedRun] out, for every format: GPX and TCX
-/// parse in v1; FIT is RECOGNISED but unsupported in v1 (Juno §D4
-/// copy, never a generic error). The interface is bytes-in from
-/// day one so the v1.1 FIT parser is additive only.
-///
-/// Privacy by construction (Juno §A): the parser computes
-/// distance / elevation gain from the file's track points IN
-/// MEMORY and discards the trace. [ParsedRun] carries no
-/// latitude/longitude, no trackpoints, no raw file content — only
-/// summaries plus the HR series (filtered to bpm > 0 and
-/// downsampled to at most [kRunHrSeriesCap] points through the
-/// existing Heart path). Parse failures may surface a format name
-/// and a failure code only — never file content (Juno §F.5).
-///
-/// The parser never throws across the UI boundary: every outcome
-/// is a sealed [RunParseResult] with user-facing copy constants
-/// (Juno §D3/§D4 verbatim).
+/// Parses local fitness files. Only summaries, capped HR samples, and a
+/// bounded shape-only route are returned; callers decide whether to keep GPS.
 library;
 
 import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:xml/xml.dart';
 
 import 'package:tabs_lab/src/data/health_data.dart';
@@ -50,9 +32,54 @@ const String kRunUnsupportedBody =
 enum RunFileFormat { gpx, tcx, fit }
 
 /// Why a parse failed. Codes only — safe to log (Juno §F.5).
-enum RunParseFailureCode { malformed, unsupported, tooLarge }
+enum RunParseFailureCode { malformed, unsupported, tooLarge, multipleActivities }
 
-/// One parsed run: summaries + the capped HR series. No trace.
+/// Local GPS geometry only: no per-point timestamp, HR or altitude.
+class RunRoutePoint {
+  const RunRoutePoint({required this.latitude, required this.longitude});
+
+  final double latitude;
+  final double longitude;
+
+  bool get isValid => latitude.isFinite &&
+      longitude.isFinite &&
+      latitude.abs() <= 90 &&
+      longitude.abs() <= 180;
+}
+
+const int kRunRoutePointCap = 512;
+const int _runRouteSegmentCap = 64;
+
+/// Keeps at most 512 points and preserves route breaks. Only geometry is
+/// kept, rounded to about one metre; this is still sensitive location data.
+List<List<RunRoutePoint>> compactRunRoute(
+  Iterable<Iterable<RunRoutePoint>> input,
+) {
+  final segments = <List<RunRoutePoint>>[];
+  for (final segment in input) {
+    final valid = segment.where((p) => p.isValid).toList();
+    if (valid.length >= 2) segments.add(valid);
+    if (segments.length == _runRouteSegmentCap) break;
+  }
+  if (segments.isEmpty) return const [];
+  final extraBudget = kRunRoutePointCap - segments.length * 2;
+  final extras = segments.fold<int>(0, (count, s) => count + s.length - 2);
+  double round(double value) => (value * 100000).round() / 100000;
+  return List.unmodifiable(segments.map((segment) {
+    final count = extras <= extraBudget
+        ? segment.length
+        : 2 + (extraBudget * (segment.length - 2) ~/ extras);
+    return List<RunRoutePoint>.unmodifiable([
+      for (var i = 0; i < count; i++)
+        (() {
+          final point = segment[(i * (segment.length - 1) / (count - 1)).round()];
+          return RunRoutePoint(latitude: round(point.latitude), longitude: round(point.longitude));
+        })(),
+    ]);
+  }));
+}
+
+/// One parsed run. GPS is transient until the user chooses to keep it.
 class ParsedRun {
   final RunFileFormat format;
 
@@ -84,6 +111,10 @@ class ParsedRun {
 
   /// bpm > 0 only, downsampled to ≤ [kRunHrSeriesCap].
   final List<HrSample> hrSeries;
+  final List<List<RunRoutePoint>> routeSegments;
+
+  /// True if elapsed could only be inferred from the file's reported duration.
+  final bool elapsedEstimated;
 
   /// SHA-256 hex of the raw file bytes (dedupe tier 1).
   final String fileSha256;
@@ -108,9 +139,32 @@ class ParsedRun {
     required this.calories,
     required this.elevationGainM,
     required this.hrSeries,
+    this.routeSegments = const [],
+    this.elapsedEstimated = false,
     required this.fileSha256,
     required this.fingerprint,
   });
+
+  /// Strips the route while preserving every workout metric.
+  ParsedRun withoutRoute() => routeSegments.isEmpty ? this : ParsedRun(
+    format: format,
+    fileName: fileName,
+    title: title,
+    sportLabel: sportLabel,
+    startMs: startMs,
+    endMs: endMs,
+    elapsedSec: elapsedSec,
+    movingSec: movingSec,
+    distanceMeters: distanceMeters,
+    avgHrBpm: avgHrBpm,
+    maxHrBpm: maxHrBpm,
+    calories: calories,
+    elevationGainM: elevationGainM,
+    hrSeries: hrSeries,
+    elapsedEstimated: elapsedEstimated,
+    fileSha256: fileSha256,
+    fingerprint: fingerprint,
+  );
 
   /// The label the History entry body uses: the file's sport
   /// when present, otherwise `Running` (Juno §B).
@@ -156,8 +210,13 @@ class RunParseFailure extends RunParseResult {
       RunParseFailureCode.unsupported,
       kRunUnsupportedTitle,
       kRunUnsupportedBody);
+  factory RunParseFailure.multipleActivities() => const RunParseFailure(
+      RunParseFailureCode.multipleActivities,
+      'This file contains more than one activity',
+      'Export each activity separately and try again. No runs were imported.');
   factory RunParseFailure.tooLarge() => const RunParseFailure(
-      RunParseFailureCode.tooLarge, kRunMalformedTitle, kRunMalformedBody);
+      RunParseFailureCode.tooLarge, 'This file is too large',
+      'Import a file up to 25 MB. No run was imported.');
 }
 
 // ── Display formatting (imperial at render, per house rule) ────
@@ -204,6 +263,15 @@ String runFileBasename(String fileName) {
 }
 
 // ── Entry point ─────────────────────────────────────────────────
+
+/// Native Flutter isolates keep XML parsing and route processing off the UI.
+Future<RunParseResult> parseRunFileInBackground({
+  required List<int> bytes,
+  required String fileName,
+}) => compute(_parseRunPayload, (bytes, fileName));
+
+RunParseResult _parseRunPayload((List<int>, String) payload) =>
+    parseRunFile(bytes: payload.$1, fileName: payload.$2);
 
 /// Parses [bytes] as a run file. Dispatch: FIT signature →
 /// unsupported (Juno §D4); extension, then content sniff, for
@@ -298,9 +366,11 @@ RunParseResult _finish({
   required int? calories,
   required double? elevationGainM,
   required List<HrSample> rawHrSeries,
+  List<List<RunRoutePoint>> route = const [],
+  bool elapsedEstimated = false,
 }) {
   final elapsedSec = ((endMs - startMs) / 1000).round();
-  if (startMs <= 0 || endMs <= startMs || distanceMeters < 0) {
+  if (startMs <= 0 || endMs <= startMs || !distanceMeters.isFinite || distanceMeters < 0) {
     return RunParseFailure.malformed();
   }
   // Zero rule + cap through the existing Heart path (Juno §A):
@@ -327,7 +397,11 @@ RunParseResult _finish({
     startMs: startMs,
     endMs: endMs,
     elapsedSec: elapsedSec,
-    movingSec: (movingSec != null && movingSec > 0) ? movingSec : null,
+    movingSec: (movingSec != null && movingSec > 0)
+        ? math.min(movingSec, elapsedSec)
+        : null,
+    routeSegments: compactRunRoute(route),
+    elapsedEstimated: elapsedEstimated,
     distanceMeters: distanceMeters,
     avgHrBpm: avg,
     maxHrBpm: max,
@@ -367,7 +441,8 @@ String? _childText(XmlElement parent, String local) {
 
 double? _childDouble(XmlElement parent, String local) {
   final t = _childText(parent, local);
-  return t == null ? null : double.tryParse(t);
+  final value = t == null ? null : double.tryParse(t);
+  return value != null && value.isFinite ? value : null;
 }
 
 int? _parseTimeMs(String? raw) {
@@ -424,13 +499,23 @@ class _GpxPoint {
 
 RunParseResult _parseGpx(XmlDocument doc, String fileName, String fileSha) {
   final root = doc.rootElement;
+  final tracks = root.childElements.where((e) => e.name.local == 'trk').toList();
+  if (tracks.length > 1) return RunParseFailure.multipleActivities();
+  if (tracks.isEmpty) return RunParseFailure.malformed();
+  final trk = tracks.single;
   final segments = <List<_GpxPoint>>[];
-  for (final seg in _byLocal(root, 'trkseg')) {
+  for (final seg in _byLocal(trk, 'trkseg')) {
     final points = <_GpxPoint>[];
     for (final pt in seg.childElements.where((e) => e.name.local == 'trkpt')) {
       final lat = double.tryParse(pt.getAttribute('lat') ?? '');
       final lon = double.tryParse(pt.getAttribute('lon') ?? '');
-      if (lat == null || lon == null) continue;
+      if (lat == null || lon == null || !RunRoutePoint(latitude: lat, longitude: lon).isValid) {
+        if (points.isNotEmpty) {
+          segments.add(List.of(points));
+          points.clear();
+        }
+        continue;
+      }
       int? hr;
       for (final d in pt.descendants.whereType<XmlElement>()) {
         if (d.name.local == 'hr') {
@@ -455,12 +540,17 @@ RunParseResult _parseGpx(XmlDocument doc, String fileName, String fileSha) {
 
   var distance = 0.0;
   var movingSec = 0.0;
-  final elevations = <double?>[];
+  var gain = 0.0;
+  var hasElevation = false;
   for (final seg in segments) {
     final segTimed = seg.where((p) => p.timeMs != null).toList()
       ..sort((a, b) => a.timeMs!.compareTo(b.timeMs!));
+    final segmentGain = _elevationGain([for (final point in segTimed) point.ele]);
+    if (segmentGain != null) {
+      gain += segmentGain;
+      hasElevation = true;
+    }
     for (var i = 0; i < segTimed.length; i++) {
-      elevations.add(segTimed[i].ele);
       if (i == 0) continue;
       final prev = segTimed[i - 1];
       final cur = segTimed[i];
@@ -475,11 +565,8 @@ RunParseResult _parseGpx(XmlDocument doc, String fileName, String fileSha) {
 
   String? title;
   String? sport;
-  final trk = _byLocal(root, 'trk').firstOrNull;
-  if (trk != null) {
-    title = _childText(trk, 'name');
-    sport = _childText(trk, 'type');
-  }
+  title = _childText(trk, 'name');
+  sport = _childText(trk, 'type');
   title ??= _childText(root, 'name');
   final metadata = _child(root, 'metadata');
   if (title == null && metadata != null) title = _childText(metadata, 'name');
@@ -497,7 +584,8 @@ RunParseResult _parseGpx(XmlDocument doc, String fileName, String fileSha) {
     avgHrBpm: null,
     maxHrBpm: null,
     calories: null,
-    elevationGainM: _elevationGain(elevations),
+    elevationGainM: hasElevation ? gain : null,
+    route: [for (final segment in segments) [for (final p in segment) RunRoutePoint(latitude: p.lat, longitude: p.lon)]],
     rawHrSeries: [
       for (final p in timed)
         if (p.hr != null) HrSample(timeMs: p.timeMs!, bpm: p.hr!),
@@ -511,34 +599,42 @@ RunParseResult _parseTcx(XmlDocument doc, String fileName, String fileSha) {
   final root = doc.rootElement;
   final activities = _byLocal(root, 'Activity').toList();
   if (activities.isEmpty) return RunParseFailure.malformed();
-  // Prefer a Running activity; accept any sport and label from it.
-  final activity = activities.firstWhere(
-    (a) =>
-        (a.getAttribute('Sport') ?? '').trim().toLowerCase() == 'running',
-    orElse: () => activities.first,
-  );
+  if (activities.length > 1) return RunParseFailure.multipleActivities();
+  final activity = activities.single;
   final sport = activity.getAttribute('Sport');
 
   final laps = _byLocal(activity, 'Lap').toList();
   var lapTimeSec = 0.0;
   var lapDistance = 0.0;
-  var hasLapDistance = false;
   int? calories;
   var weightedHrSum = 0.0;
   var weightedHrTime = 0.0;
   int? maxHr;
   int? firstLapStartMs;
+  int? lastLapEndMs;
+  var timedLapCount = 0;
+  var distanceLapCount = 0;
   for (final lap in laps) {
-    firstLapStartMs ??= _parseTimeMs(lap.getAttribute('StartTime'));
+    final lapStart = _parseTimeMs(lap.getAttribute('StartTime'));
+    if (lapStart != null && (firstLapStartMs == null || lapStart < firstLapStartMs)) {
+      firstLapStartMs = lapStart;
+    }
     final t = _childDouble(lap, 'TotalTimeSeconds');
-    if (t != null) lapTimeSec += t;
+    if (t != null && t > 0) {
+      lapTimeSec += t;
+      timedLapCount++;
+      if (lapStart != null) {
+        final lapEnd = lapStart + (t * 1000).round();
+        if (lastLapEndMs == null || lapEnd > lastLapEndMs) lastLapEndMs = lapEnd;
+      }
+    }
     final d = _childDouble(lap, 'DistanceMeters');
-    if (d != null) {
+    if (d != null && d >= 0) {
       lapDistance += d;
-      hasLapDistance = true;
+      distanceLapCount++;
     }
     final cal = _childDouble(lap, 'Calories');
-    if (cal != null) calories = (calories ?? 0) + cal.round();
+    if (cal != null && cal >= 0) calories = (calories ?? 0) + cal.round();
     final avgEl = _child(lap, 'AverageHeartRateBpm');
     final avg = avgEl == null ? null : _childDouble(avgEl, 'Value');
     if (avg != null && avg > 0 && t != null && t > 0) {
@@ -554,70 +650,117 @@ RunParseResult _parseTcx(XmlDocument doc, String fileName, String fileSha) {
 
   // Trackpoints: HR series + fallbacks. Distance must NOT depend
   // on Position (treadmill files carry none — RECON §Parser).
-  final trackpoints = _byLocal(activity, 'Trackpoint').toList();
   final hrRaw = <HrSample>[];
-  final elevations = <double?>[];
+  final route = <List<RunRoutePoint>>[];
   int? firstTpMs;
   int? lastTpMs;
-  double? lastTpDistance;
   var tpDistance = 0.0;
+  var hasTpDistance = false;
   var movingSec = 0.0;
-  int? prevTpMs;
-  double? prevTpDist;
-  double? prevLat;
-  double? prevLon;
   var haversine = 0.0;
-  for (final tp in trackpoints) {
-    final tMs = _parseTimeMs(_childText(tp, 'Time'));
-    if (tMs != null) {
-      firstTpMs ??= tMs;
-      lastTpMs = tMs;
+  var gain = 0.0;
+  var hasElevation = false;
+  int? prevTime;
+  double? prevDistance;
+  RunRoutePoint? prevPoint;
+  double? prevElevation;
+  final tracks = [
+    for (final lap in laps)
+      for (final (index, track) in _byLocal(lap, 'Track').indexed)
+        (track, index == 0 ? _parseTimeMs(lap.getAttribute('StartTime')) : null),
+  ];
+  for (final (track, lapStart) in tracks) {
+    // A new lap is often a separate Track even though the run is continuous.
+    // Join only if the previous point actually reached the next lap start.
+    final joinsPrevious = lapStart != null && lapStart == prevTime;
+    var segment = joinsPrevious && route.isNotEmpty && prevPoint != null
+        ? route.removeLast()
+        : <RunRoutePoint>[];
+    if (!joinsPrevious) {
+      prevTime = null;
+      prevDistance = null;
+      prevPoint = null;
+      prevElevation = null;
     }
-    final hrEl = _child(tp, 'HeartRateBpm');
-    final hr = hrEl == null ? null : _childDouble(hrEl, 'Value');
-    if (tMs != null && hr != null) {
-      hrRaw.add(HrSample(timeMs: tMs, bpm: hr.round()));
+    for (final tp in _byLocal(track, 'Trackpoint')) {
+      final time = _parseTimeMs(_childText(tp, 'Time'));
+      if (time != null) {
+        if (firstTpMs == null || time < firstTpMs) firstTpMs = time;
+        if (lastTpMs == null || time > lastTpMs) lastTpMs = time;
+      }
+      final hrEl = _child(tp, 'HeartRateBpm');
+      final hr = hrEl == null ? null : _childDouble(hrEl, 'Value');
+      if (time != null && hr != null && hr > 0) {
+        hrRaw.add(HrSample(timeMs: time, bpm: hr.round()));
+      }
+      final elevation = _childDouble(tp, 'AltitudeMeters');
+      if (elevation != null) {
+        hasElevation = true;
+        final previous = prevElevation;
+        if (previous != null && elevation - previous >= 1) {
+          gain += elevation - previous;
+        }
+      }
+      prevElevation = elevation;
+      final distance = _childDouble(tp, 'DistanceMeters');
+      final dist = distance != null && distance >= 0 ? distance : null;
+      if (dist != null) {
+        hasTpDistance = true;
+        tpDistance = math.max(tpDistance, dist);
+      }
+      final pos = _child(tp, 'Position');
+      final lat = pos == null ? null : _childDouble(pos, 'LatitudeDegrees');
+      final lon = pos == null ? null : _childDouble(pos, 'LongitudeDegrees');
+      final rawPoint = lat != null && lon != null ? RunRoutePoint(latitude: lat, longitude: lon) : null;
+      final point = rawPoint != null && rawPoint.isValid ? rawPoint : null;
+      double? gpsDelta;
+      if (point != null) {
+        segment.add(point);
+        if (prevPoint != null) {
+          gpsDelta = _haversineMeters(
+            prevPoint.latitude, prevPoint.longitude, point.latitude, point.longitude,
+          );
+          haversine += gpsDelta;
+        }
+      } else if (segment.isNotEmpty) {
+        route.add(segment);
+        segment = [];
+      }
+      if (time != null && prevTime != null) {
+        final dt = (time - prevTime) / 1000.0;
+        final delta = dist != null && prevDistance != null && dist >= prevDistance
+            ? dist - prevDistance
+            : gpsDelta;
+        if (delta != null && dt > 0 && delta / dt >= 0.5) movingSec += dt;
+      }
+      prevTime = time;
+      prevDistance = dist;
+      prevPoint = point;
     }
-    elevations.add(_childDouble(tp, 'AltitudeMeters'));
-    final dist = _childDouble(tp, 'DistanceMeters');
-    if (dist != null) {
-      lastTpDistance = dist;
-      if (dist > tpDistance) tpDistance = dist;
-    }
-    final pos = _child(tp, 'Position');
-    final lat = pos == null ? null : _childDouble(pos, 'LatitudeDegrees');
-    final lon = pos == null ? null : _childDouble(pos, 'LongitudeDegrees');
-    if (lat != null && lon != null && prevLat != null && prevLon != null) {
-      haversine += _haversineMeters(prevLat, prevLon, lat, lon);
-    }
-    if (lat != null && lon != null) {
-      prevLat = lat;
-      prevLon = lon;
-    }
-    if (tMs != null && prevTpMs != null && prevTpDist != null && dist != null) {
-      final dt = (tMs - prevTpMs) / 1000.0;
-      if (dt > 0 && dist - prevTpDist >= 0.5) movingSec += dt;
-    }
-    if (tMs != null) prevTpMs = tMs;
-    if (dist != null) prevTpDist = dist;
+    if (segment.isNotEmpty) route.add(segment);
   }
 
-  final startMs = firstTpMs ?? firstLapStartMs;
-  if (startMs == null) return RunParseFailure.malformed();
-  final int endMs;
-  if (lapTimeSec > 0) {
-    endMs = startMs + (lapTimeSec * 1000).round();
-  } else if (lastTpMs != null && lastTpMs > startMs) {
-    endMs = lastTpMs;
-  } else {
-    return RunParseFailure.malformed();
-  }
+  // Standard TCX Activity Id is the start timestamp. Lap metadata also lets
+  // us keep elapsed time distinct from paused timer time.
+  final idStart = _parseTimeMs(_childText(activity, 'Id'));
+  final starts = [idStart, firstLapStartMs, firstTpMs].whereType<int>();
+  if (starts.isEmpty) return RunParseFailure.malformed();
+  final startMs = starts.reduce(math.min);
+  final observedEnd = lastTpMs ?? startMs;
+  final reportedEnd = lastLapEndMs ??
+      (timedLapCount == laps.length && lapTimeSec > 0
+          ? startMs + (lapTimeSec * 1000).round()
+          : startMs);
+  final endMs = math.max(observedEnd, reportedEnd);
+  if (endMs <= startMs) return RunParseFailure.malformed();
 
-  // Lap aggregates are authoritative when present; trackpoint
-  // distance next; position-derived haversine last (RECON).
-  final distance = hasLapDistance
+  // Fully supplied lap distance is authoritative. Do not treat one missing
+  // lap as a zero; fall back to a session cumulative reading or GPS.
+  final distance = distanceLapCount == laps.length && distanceLapCount > 0
       ? lapDistance
-      : (lastTpDistance != null ? tpDistance : haversine);
+      : hasTpDistance && tpDistance > 0
+          ? tpDistance
+          : haversine;
 
   return _finish(
     format: RunFileFormat.tcx,
@@ -627,18 +770,19 @@ RunParseResult _parseTcx(XmlDocument doc, String fileName, String fileSha) {
     sportLabel: sport,
     startMs: startMs,
     endMs: endMs,
-    movingSec: movingSec.round(),
+    movingSec: timedLapCount == laps.length && lapTimeSec > 0
+        ? math.min(movingSec, lapTimeSec).round()
+        : movingSec.round(),
     distanceMeters: distance,
     avgHrBpm: weightedHrTime > 0
         ? (weightedHrSum / weightedHrTime).round()
         : null,
     maxHrBpm: maxHr,
     calories: calories,
-    elevationGainM: _elevationGain(elevations),
+    elevationGainM: hasElevation ? gain : null,
+    route: route,
+    elapsedEstimated: observedEnd < reportedEnd,
     rawHrSeries: hrRaw,
   );
 }
 
-extension<T> on Iterable<T> {
-  T? get firstOrNull => isEmpty ? null : first;
-}

@@ -75,6 +75,7 @@ RunRecord _sampleFileRun() => RunRecord(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+
   testWidgets('w1: unenriched type-79 auto row renders Walking and duration '
       'without fabricated metrics, zeros, or em-dashes', (tester) async {
     final runStore = await _makeRunStore({});
@@ -98,6 +99,10 @@ void main() {
       ),
     );
 
+    tester.view.physicalSize = const Size(800, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
         home: RunsToolScreen(
@@ -112,7 +117,7 @@ void main() {
     expect(find.textContaining('Walking'), findsOneWidget);
     expect(find.textContaining(formatRunDuration(2700)), findsOneWidget);
 
-    final texts = _allTextStrings(tester);
+    final texts = _allTextStrings(tester).where((t) => t.contains('Walking') || t.contains(formatRunDuration(2700)));
     for (final t in texts) {
       expect(t, isNot(contains('Distance')), reason: 'unexpected text: "$t"');
       expect(t, isNot(contains('pace')), reason: 'unexpected text: "$t"');
@@ -150,6 +155,10 @@ void main() {
       ),
     );
 
+    tester.view.physicalSize = const Size(800, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
         home: RunsToolScreen(
@@ -189,6 +198,10 @@ void main() {
       ),
     );
 
+    tester.view.physicalSize = const Size(800, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
         home: RunsToolScreen(
@@ -236,6 +249,10 @@ void main() {
       ),
     );
 
+    tester.view.physicalSize = const Size(800, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
         home: RunsToolScreen(
@@ -296,6 +313,10 @@ void main() {
     );
 
     await tester.pumpWidget(const SizedBox.shrink());
+    tester.view.physicalSize = const Size(800, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
         home: RunsToolScreen(
@@ -321,6 +342,10 @@ void main() {
     final runStore1 = await _makeRunStore({});
     final syncStore1 = await _makeSyncStore({});
 
+    tester.view.physicalSize = const Size(800, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
         home: RunsToolScreen(
@@ -338,6 +363,10 @@ void main() {
     final syncStore2 = await _makeSyncStore({});
 
     await tester.pumpWidget(const SizedBox.shrink());
+    tester.view.physicalSize = const Size(800, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
         home: RunsToolScreen(

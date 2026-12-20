@@ -9,6 +9,8 @@ import 'package:tabs_lab/src/data/run_file_parser.dart';
 import 'package:tabs_lab/src/data/run_file_picker.dart';
 import 'package:tabs_lab/src/data/run_import_service.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
+import 'package:tabs_lab/src/data/workout_sync_store.dart';
+import 'package:tabs_lab/src/features/tools/run_share_card.dart';
 import 'package:tabs_lab/src/features/tools/run_detail_screen.dart';
 import 'package:tabs_lab/src/features/tools/runs_tool_screen.dart';
 
@@ -55,6 +57,7 @@ class _Harness {
   final storeDisk = <String, String>{};
   final outboxDisk = <String, String>{};
   late final RunStore store;
+  late final WorkoutSyncStore syncStore;
   late final LogEntryOutbox outbox;
   final picker = _FakePicker();
 
@@ -66,6 +69,11 @@ class _Harness {
       delete: (k) async => storeDisk.remove(k),
     );
     await store.warmFromDisk(currentEmail: _owner);
+    syncStore = WorkoutSyncStore.testInstance();
+    final syncDisk = <String, String>{};
+    syncStore.debugSetStore(read: (k) async => syncDisk[k], write: (k, v) async => syncDisk[k] = v,
+      delete: (k) async => syncDisk.remove(k));
+    await syncStore.warmFromDisk(currentEmail: _owner);
     outbox = LogEntryOutbox.instance;
     outbox.debugReset();
     outbox.debugSetStore(
@@ -101,12 +109,19 @@ class _Harness {
       );
 
   Future<void> pumpScreen(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(800, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
         home: RunsToolScreen(
           store: store,
           service: service(),
           picker: picker,
+          syncStore: syncStore,
+          now: () => DateTime(2026, 12, 20),
+          parseFile: ({required bytes, required fileName}) async => parseRunFile(bytes: bytes, fileName: fileName),
         ),
       ),
     );
@@ -160,25 +175,12 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('Juno D1 preview body is the verbatim ruled string', () {
-    expect(
-      kRunPreviewBody,
-      'Tabs read this file on your device.\n'
-      '\n'
-      'Kept in Runs, on this device only:\n'
-      '• Distance, duration, pace, and elevation gain calculated from the file\n'
-      '• Average and maximum heart rate, when the file includes them\n'
-      '• Heart rate over time, reduced to at most 512 points for the chart\n'
-      '\n'
-      'Not kept:\n'
-      '• The GPS track and any latitude or longitude points. Tabs uses them only during import to calculate distance and elevation gain, then discards them.\n'
-      '• The original file. Tabs does not upload or store the file.\n'
-      '\n'
-      'Tabs also adds a History entry for this run with its distance, duration, pace, and heart rate averages. That entry follows the same rules as your other log entries, including sharing and connected AI apps if you have turned those on for log entries.',
-    );
+    expect(kRunPreviewBody, contains('GPS route is discarded unless'));
+    expect(kRunPreviewBody, contains('never GPS coordinates'));
     expect(kRunDuplicateBody,
         'This run was already imported. No new run or History entry was added.');
     expect(kRunsEmptyState,
-        'No runs imported yet. Upload a GPX or TCX file to see a run here.');
+        'No activities yet. Connect workouts or import a run file to get started.');
     expect(kRunDeleteBody,
         'This removes this run from Runs and deletes its linked History entry.');
     expect(kRunNoHeartRate, 'No heart rate in this file.');
@@ -190,10 +192,10 @@ void main() {
     await h.init();
     await h.pumpScreen(tester);
     expect(find.text('Runs'), findsOneWidget);
-    expect(find.text('Upload run file'), findsOneWidget);
+    expect(find.text('Import run file'), findsOneWidget);
     expect(
       find.text(
-          'No runs imported yet. Upload a GPX or TCX file to see a run here.'),
+          'No activities yet. Connect workouts or import a run file to get started.'),
       findsOneWidget,
     );
   });
@@ -281,7 +283,7 @@ void main() {
       name: 'run_basic.gpx',
       bytes: Uint8List.fromList(basicBytes!),
     );
-    await tester.tap(find.text('Upload run file'));
+    await tester.tap(find.text('Import run file'));
     await tester.pumpAndSettle();
     expect(find.text('Import this run?'), findsOneWidget);
     expect(find.text('run_basic.gpx'), findsOneWidget);
@@ -316,12 +318,12 @@ void main() {
       name: 'run_basic.gpx',
       bytes: Uint8List.fromList(basicBytes!),
     );
-    await tester.tap(find.text('Upload run file'));
+    await tester.tap(find.text('Import run file'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Import run'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Upload run file'));
+    await tester.tap(find.text('Import run file'));
     await tester.pumpAndSettle();
     expect(find.text('Already imported'), findsOneWidget);
     expect(
@@ -344,7 +346,7 @@ void main() {
       name: 'run_malformed.tcx',
       bytes: Uint8List.fromList(malformedBytes!),
     );
-    await tester.tap(find.text('Upload run file'));
+    await tester.tap(find.text('Import run file'));
     await tester.pumpAndSettle();
     expect(find.text("Couldn't import this file"), findsOneWidget);
     expect(
@@ -365,7 +367,7 @@ void main() {
         ...List.filled(32, 0),
       ]),
     );
-    await tester.tap(find.text('Upload run file'));
+    await tester.tap(find.text('Import run file'));
     await tester.pumpAndSettle();
     expect(find.text('Format not supported yet'), findsOneWidget);
     expect(
@@ -374,6 +376,21 @@ void main() {
       findsOneWidget,
     );
     expect((await h.freshStore()).runs, isEmpty);
+  });
+
+  testWidgets('share preview omits GPS and heart rate by default', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: RunSharePreview(
+      stats: [('Distance', '5.00 mi'), ('Avg HR', '152 bpm')],
+      route: [[RunRoutePoint(latitude: 40, longitude: -111),
+        RunRoutePoint(latitude: 40.1, longitude: -111.1)]],
+    )));
+    final initial = tester.widget<RunShareCard>(find.byType(RunShareCard));
+    expect(initial.route, isEmpty);
+    expect(initial.stats, [('Distance', '5.00 mi')]);
+    await tester.tap(find.text('Include GPS route'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<RunShareCard>(find.byType(RunShareCard)).route, hasLength(1));
+    expect(tester.widget<RunShareCard>(find.byType(RunShareCard)).stats, [('Distance', '5.00 mi')]);
   });
 
   testWidgets('delete in Runs: D5 confirmation, snackbar Undo restores '

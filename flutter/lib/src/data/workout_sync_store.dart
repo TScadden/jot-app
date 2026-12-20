@@ -121,6 +121,16 @@ class WorkoutSessionSummary {
   final int? kcalTotal;
   final int? hrAvg;
   final int? hrMax;
+  final double? distanceMeters;
+  final double? elevationGainM;
+
+  /// Elapsed pace (includes stops); Health Connect's session window is
+  /// wall-clock and must not be labelled as moving pace.
+  double? get paceSecPerMile {
+    final distance = distanceMeters;
+    if (distance == null || distance <= 0 || endMs <= startMs) return null;
+    return (endMs - startMs) * 1.609344 / distance;
+  }
   final String entryId;
   final WorkoutLinkOrigin origin;
 
@@ -133,9 +143,19 @@ class WorkoutSessionSummary {
     this.kcalTotal,
     this.hrAvg,
     this.hrMax,
+    this.distanceMeters,
+    this.elevationGainM,
     required this.entryId,
     required this.origin,
   });
+
+  static double? _metric(dynamic raw, {bool allowZero = false}) {
+    if (raw is! num || !raw.isFinite ||
+        raw < 0 || (!allowZero && raw == 0)) {
+      return null;
+    }
+    return raw.toDouble();
+  }
 
   static int? _positiveInt(int? value) =>
       value != null && value > 0 ? value : null;
@@ -169,6 +189,8 @@ class WorkoutSessionSummary {
         kcalTotal: _positiveInt(session.kcalTotal),
         hrAvg: _positiveInt(session.hrAvg),
         hrMax: _positiveInt(session.hrMax),
+        distanceMeters: _metric(session.distanceMeters),
+        elevationGainM: _metric(session.elevationGainM, allowZero: true),
         entryId: entryId,
         origin: origin,
       );
@@ -182,11 +204,14 @@ class WorkoutSessionSummary {
         exerciseType: exerciseType,
         startMs: startMs,
         endMs: endMs,
-        title: _cleanTitle(session.title),
-        kcalActive: _positiveInt(session.kcalActive),
-        kcalTotal: _positiveInt(session.kcalTotal),
-        hrAvg: _positiveInt(session.hrAvg),
-        hrMax: _positiveInt(session.hrMax),
+        title: _cleanTitle(session.title) ?? title,
+        kcalActive: _positiveInt(session.kcalActive) ?? kcalActive,
+        kcalTotal: _positiveInt(session.kcalTotal) ?? kcalTotal,
+        hrAvg: _positiveInt(session.hrAvg) ?? hrAvg,
+        hrMax: _positiveInt(session.hrMax) ?? hrMax,
+        distanceMeters: _metric(session.distanceMeters) ?? distanceMeters,
+        elevationGainM:
+            _metric(session.elevationGainM, allowZero: true) ?? elevationGainM,
         entryId: entryId,
         origin: origin,
       );
@@ -200,6 +225,8 @@ class WorkoutSessionSummary {
         if (kcalTotal != null) 'kcalTotal': kcalTotal,
         if (hrAvg != null) 'hrAvg': hrAvg,
         if (hrMax != null) 'hrMax': hrMax,
+        if (distanceMeters != null) 'distanceMeters': distanceMeters,
+        if (elevationGainM != null) 'elevationGainM': elevationGainM,
         'entryId': entryId,
         'origin': origin.name,
       };
@@ -235,6 +262,8 @@ class WorkoutSessionSummary {
       kcalTotal: _parsePositiveInt(raw['kcalTotal']),
       hrAvg: _parsePositiveInt(raw['hrAvg']),
       hrMax: _parsePositiveInt(raw['hrMax']),
+      distanceMeters: _metric(raw['distanceMeters']),
+      elevationGainM: _metric(raw['elevationGainM'], allowZero: true),
       entryId: entryId,
       origin: origin,
     );
@@ -739,6 +768,41 @@ class WorkoutSyncStore {
     if (existing == null) return;
     _summaries[key] = existing.withSessionEnrichment(session);
     await persist();
+  }
+
+  /// Refresh metric caches for already-linked sessions in one disk write.
+  /// A missing metric in this read does not erase a previously recorded value.
+  Future<void> refreshSessionSummaries(Iterable<WorkoutSession> sessions) async {
+    if (!_warmed || warmLoadedUnownedData) return;
+    var changed = false;
+    for (final session in sessions) {
+      final key = session.dedupKey;
+      final link = _links[key];
+      final entryId = link?.entryId;
+      final origin = link?.origin;
+      if (link == null || link.isTombstoned ||
+          entryId == null || origin == null) {
+        continue;
+      }
+      final existing = _summaries[key];
+      final next = existing?.withSessionEnrichment(session) ??
+          WorkoutSessionSummary.fromSession(
+            session, entryId: entryId, origin: origin,
+          );
+      if (existing != null &&
+          existing.title == next.title &&
+          existing.kcalActive == next.kcalActive &&
+          existing.kcalTotal == next.kcalTotal &&
+          existing.hrAvg == next.hrAvg &&
+          existing.hrMax == next.hrMax &&
+          existing.distanceMeters == next.distanceMeters &&
+          existing.elevationGainM == next.elevationGainM) {
+        continue;
+      }
+      _summaries[key] = next;
+      changed = true;
+    }
+    if (changed) await persist();
   }
 
   /// Records the diagnostics for a finished sync run and

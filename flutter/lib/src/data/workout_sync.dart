@@ -53,9 +53,8 @@ import 'package:tabs_lab/src/features/tools/body_workout.dart';
 /// The optional, badges-scoped exercise permission (Juno
 /// B-ruling, Nov 20, 2026): declared in the manifest, granted by
 /// the user in Health Connect settings, NEVER in
-/// [HealthConnectService.requiredPermissions] and never requested
-/// by this feature — the gate below only READS the live granted
-/// set, exactly like `loadBadgeInputs` in badge_store.dart.
+/// [HealthConnectService.requiredPermissions]. The Runs screen can
+/// request it explicitly without changing the core onboarding grant set.
 const String kReadExercisePermission =
     'android.permission.health.READ_EXERCISE';
 
@@ -149,6 +148,10 @@ QuickLogEntry buildSyncedWorkoutEntry({
   );
 }
 
+enum WorkoutConnectionStatus { unavailable, unknown, permissionNeeded, connected }
+
+typedef _WorkoutAccount = ({String owner, int generation});
+
 class WorkoutSyncService {
   static final WorkoutSyncService instance = WorkoutSyncService._production();
 
@@ -160,6 +163,10 @@ class WorkoutSyncService {
       store: WorkoutSyncStore.instance,
       outbox: outbox,
       probe: hc.probeAvailability,
+      available: hc.isAvailable,
+      askWorkoutPermissions: hc.requestWorkoutPermissions,
+      readRoute: hc.readExerciseRoute,
+      captureAccount: backend.captureCoachActionSession,
       grantedPermissions: hc.getGrantedPermissions,
       readRich: hc.readExerciseSessionsRich,
       fetchEntries: backend.fetchLogEntryDtos,
@@ -195,10 +202,19 @@ class WorkoutSyncService {
     required this._allocateId,
     required this._stageEntry,
     required this._flushOutbox,
+    this._available,
+    this._askWorkoutPermissions,
+    this._readRoute,
+    this._captureAccount,
     List<({int startMs, int endMs})> Function()? runTombstoneWindows,
     int Function()? nowMs,
   })  : _runTombstoneWindows = runTombstoneWindows ?? (() => const []),
         _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
+
+  final Future<bool> Function()? _available;
+  final Future<void> Function()? _askWorkoutPermissions;
+  final Future<List<List<double>>?> Function(String recordId)? _readRoute;
+  final Future<_WorkoutAccount?> Function()? _captureAccount;
 
   final WorkoutSyncStore store;
   final LogEntryOutbox outbox;
@@ -225,6 +241,69 @@ class WorkoutSyncService {
   /// gap recovery, and re-installs the same code path.
   static const int readWindowDays = 400;
 
+  Future<WorkoutConnectionStatus> connectionStatus() async {
+    try {
+      final available = _available;
+      if (available != null) {
+        if (!await available().timeout(const Duration(seconds: 8))) {
+          return WorkoutConnectionStatus.unavailable;
+        }
+      } else {
+        final snapshot = await _probe().timeout(const Duration(seconds: 8));
+        if (!snapshot.serviceAvailable) return WorkoutConnectionStatus.unavailable;
+        if (!snapshot.grantKnown) return WorkoutConnectionStatus.unknown;
+      }
+      final granted = await _grantedPermissions().timeout(
+        const Duration(seconds: 8),
+      );
+      return granted.contains(kReadExercisePermission)
+          ? WorkoutConnectionStatus.connected
+          : WorkoutConnectionStatus.permissionNeeded;
+    } catch (_) {
+      return WorkoutConnectionStatus.unknown;
+    }
+  }
+
+  Future<WorkoutConnectionStatus> requestWorkoutPermissions() async {
+    try {
+      await _askWorkoutPermissions?.call();
+    } catch (_) {
+      // The live read, not the permission-launcher receipt, is authoritative.
+    }
+    return connectionStatus();
+  }
+
+  Future<bool> refreshRuns() => syncAfterCapture();
+
+  /// Resolve only a still-live link for the same owner and auth epoch.
+  /// The caller must invoke from a deliberate tap on this run's detail.
+  Future<List<List<double>>?> readRunRoute(WorkoutSessionSummary summary) async {
+    final captureAccount = _captureAccount;
+    final readRoute = _readRoute;
+    if (captureAccount == null || readRoute == null) return null;
+    try {
+      final account = await captureAccount();
+      if (account == null || store.ownerEmail != account.owner) return null;
+      final key = store.keyForEntry(summary.entryId);
+      if (key == null || !identical(store.summaryForKey(key), summary)) {
+        return null;
+      }
+      final link = store.linkForKey(key);
+      final id = link?.hcId;
+      if (id == null || id.isEmpty || link == null || link.isTombstoned) {
+        return null;
+      }
+      final points = await readRoute(id);
+      return await captureAccount() == account &&
+              store.ownerEmail == account.owner &&
+              identical(store.linkForKey(key), link)
+          ? points
+          : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<bool>? _inFlight;
 
   /// One sync run. Concurrent calls join the in-flight run.
@@ -236,14 +315,33 @@ class WorkoutSyncService {
     final existing = _inFlight;
     if (existing != null) return existing;
     late final Future<bool> future;
-    future = _run().whenComplete(() {
+    future = _startRun().whenComplete(() {
       if (identical(_inFlight, future)) _inFlight = null;
     });
     _inFlight = future;
     return future;
   }
 
-  Future<bool> _run() async {
+  Future<bool> _startRun() async {
+    final capture = _captureAccount;
+    if (capture == null) return _run(null);
+    try {
+      final account = await capture();
+      if (account == null) return false;
+      return await TabsBackend.forSession(
+        account.generation, () => _run(account),
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> _run(_WorkoutAccount? account) async {
+    Future<bool> isCurrent() async =>
+        account == null ||
+        (store.ownerEmail == account.owner && await _captureAccount?.call() == account);
+
+
     // ── Run-record state (ROUND 3) ─────────────────────────────
     // Tracked as the run advances; EVERY exit path below records
     // it via [finish] — except the owner-unverified early return,
@@ -264,6 +362,7 @@ class WorkoutSyncService {
       // Recording must never throw into the run (the store's
       // persist already never throws; this is belt and braces).
       try {
+        if (!await isCurrent()) return false;
         await store.recordRun(WorkoutSyncRunRecord(
           startedAtMs: startedAtMs,
           finishedAtMs: _nowMs(),
@@ -286,7 +385,8 @@ class WorkoutSyncService {
       // the warm is owner-bound wherever main.dart / the
       // background runner already performed it — this unbound
       // warm only loads the blob as-is.
-      await store.warmFromDisk();
+      await store.warmFromDisk(currentEmail: account?.owner);
+      if (!await isCurrent()) return false;
       // Owner-unverified state is read-only (H1-04): never write
       // links derived from data we cannot prove is this
       // account's — and never write the run record either.
@@ -351,6 +451,7 @@ class WorkoutSyncService {
       // categories = no honest filing, and the merge candidates
       // would be fiction. Next capture retries.
       stage = 'pull';
+      if (!await isCurrent()) return false;
       final categories = await _fetchCategories();
       if (categories == null) {
         abortCode = 'CATEGORIES_UNAVAILABLE';
@@ -375,6 +476,7 @@ class WorkoutSyncService {
       var createdAny = false;
       var repairedAny = false;
       for (final session in sessions) {
+        if (!await isCurrent()) return false;
         final key = session.dedupKey;
         try {
           // 1. Any link state → never create. This alone makes
@@ -427,13 +529,13 @@ class WorkoutSyncService {
                   final staged = await _stageEntry(
                     linkedEntry.copyWith(manualText: targetLine),
                   );
+                  if (!await isCurrent()) return false;
                   if (!staged) {
                     sessionsSkipped++;
                     abortCode ??= 'STAGE_FAILED';
                   } else {
                     entriesRepaired++;
                     repairedAny = true;
-                    await store.updateSummaryFromSession(key, session);
                   }
                 }
               }
@@ -462,6 +564,7 @@ class WorkoutSyncService {
               origin: origin,
               hcId: session.hcId.isEmpty ? null : session.hcId,
             );
+            if (!await isCurrent()) return false;
             await store.recordSummary(
               key,
               WorkoutSessionSummary.fromSession(
@@ -485,7 +588,9 @@ class WorkoutSyncService {
             id: id,
             categoryId: categoryId,
           );
+          if (!await isCurrent()) return false;
           final staged = await _stageEntry(entry);
+          if (!await isCurrent()) return false;
           if (!staged) {
             // FM-6: a quiet false is retry-correct (no link
             // written) but is now a counted skip with a reason.
@@ -500,6 +605,7 @@ class WorkoutSyncService {
             origin: WorkoutLinkOrigin.synced,
             hcId: session.hcId.isEmpty ? null : session.hcId,
           );
+          if (!await isCurrent()) return false;
           await store.recordSummary(
             key,
             WorkoutSessionSummary.fromSession(
@@ -516,6 +622,9 @@ class WorkoutSyncService {
           continue;
         }
       }
+      if (!await isCurrent()) return false;
+      await store.refreshSessionSummaries(sessions);
+      if (!await isCurrent()) return false;
       if (createdAny || repairedAny) {
         // Exactly like a manual save (Quick Log's
         // _applyLocalEntry): fire-and-forget; failures stay

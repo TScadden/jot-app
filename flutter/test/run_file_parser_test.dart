@@ -21,6 +21,37 @@ ParsedRun _ok(RunParseResult r) {
 
 void main() {
   group('GPX', () {
+    test('route stays segmented and can be explicitly stripped', () async {
+      final run = _ok(await parseRunFileInBackground(
+        bytes: await _fixture('run_hr.gpx'),
+        fileName: 'run_hr.gpx',
+      ));
+      expect(run.routeSegments.map((segment) => segment.length), [3, 2]);
+      final stripped = run.withoutRoute();
+      expect(stripped.routeSegments, isEmpty);
+      expect(stripped.distanceMeters, run.distanceMeters);
+      expect(stripped.fingerprint, run.fingerprint);
+    });
+
+    test('route bounds are enforced and retain both endpoints', () {
+      final compact = compactRunRoute([
+        List.generate(1000, (i) => RunRoutePoint(latitude: 42 + i / 10000, longitude: 14)),
+      ]);
+      expect(compact.single.length, kRunRoutePointCap);
+      expect(compact.single.first.latitude, 42);
+      expect(compact.single.last.latitude, closeTo(42.0999, 0.00001));
+      expect(const RunRoutePoint(latitude: 91, longitude: 14).isValid, isFalse);
+      expect(const RunRoutePoint(latitude: 42, longitude: double.nan).isValid, isFalse);
+    });
+
+    test('multiple tracks fail clearly instead of becoming one fake run', () {
+      final result = parseRunFile(
+        bytes: utf8.encode('<gpx><trk/><trk/></gpx>'),
+        fileName: 'multi.gpx',
+      ) as RunParseFailure;
+      expect(result.code, RunParseFailureCode.multipleActivities);
+    });
+
     test('run_basic.gpx: haversine distance, elapsed, moving, gain',
         () async {
       final run = _ok(parseRunFile(
@@ -90,6 +121,28 @@ void main() {
   });
 
   group('TCX', () {
+    test('elapsed spans a pause, not just the lap timer total', () async {
+      final source = utf8.decode(await _fixture('run_treadmill.tcx'));
+      final run = _ok(parseRunFile(
+        bytes: utf8.encode(source.replaceAll('T12:20:00Z', 'T12:25:00Z')),
+        fileName: 'paused.tcx',
+      ));
+      expect(run.elapsedSec, 1500);
+      expect(run.movingSec, 1200);
+      expect(run.elapsedEstimated, isFalse);
+      expect(run.routeSegments, isEmpty);
+    });
+
+    test('multiple activities are not silently dropped', () {
+      final result = parseRunFile(
+        bytes: utf8.encode('<TrainingCenterDatabase><Activities>'
+            '<Activity Sport="Running"/><Activity Sport="Biking"/>'
+            '</Activities></TrainingCenterDatabase>'),
+        fileName: 'multi.tcx',
+      ) as RunParseFailure;
+      expect(result.code, RunParseFailureCode.multipleActivities);
+    });
+
     test('run_basic.tcx: lap aggregates are authoritative', () async {
       final run = _ok(parseRunFile(
         bytes: await _fixture('run_basic.tcx'),

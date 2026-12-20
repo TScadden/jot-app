@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/patterns_cache_session.dart';
+import 'package:tabs_lab/src/features/tools/runs_dashboard.dart';
 import 'package:tabs_lab/src/data/run_file_parser.dart';
 import 'package:tabs_lab/src/data/run_file_picker.dart';
 import 'package:tabs_lab/src/data/run_import_service.dart';
@@ -14,33 +16,17 @@ import 'package:tabs_lab/src/features/tools/run_detail_screen.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
-/// Runs tool (Nov 29, 2026) — imported runs list + upload
-/// (SPEC.md; copy is Juno JUNO-PRIVACY.md §D/§E VERBATIM).
-///
-/// Flow: pick (bytes) → parse → duplicate check → preview
-/// (§D1) → confirm → import. Duplicate (§D2), malformed (§D3)
-/// and unsupported (§D4) results are dialogs with Juno's exact
-/// strings. No route/map surface exists anywhere in this tool
-/// (Juno §F.1).
+/// Runs dashboard: cached activity history, optional connected workout sync,
+/// device-only file imports and explicitly retained GPS routes.
 
-/// Juno §D1 — import preview title (verbatim).
 const String kRunPreviewTitle = 'Import this run?';
 
-/// Juno §D1 — import preview fixed body (verbatim; the file
-/// name and summary lines render above it in the dialog).
+/// Import summary and privacy disclosure before the user confirms.
 const String kRunPreviewBody =
-    'Tabs read this file on your device.\n'
-    '\n'
-    'Kept in Runs, on this device only:\n'
-    '• Distance, duration, pace, and elevation gain calculated from the file\n'
-    '• Average and maximum heart rate, when the file includes them\n'
-    '• Heart rate over time, reduced to at most 512 points for the chart\n'
-    '\n'
-    'Not kept:\n'
-    '• The GPS track and any latitude or longitude points. Tabs uses them only during import to calculate distance and elevation gain, then discards them.\n'
-    '• The original file. Tabs does not upload or store the file.\n'
-    '\n'
-    'Tabs also adds a History entry for this run with its distance, duration, pace, and heart rate averages. That entry follows the same rules as your other log entries, including sharing and connected AI apps if you have turned those on for log entries.';
+    'Tabs reads the file on this device. The original file is not uploaded or stored.\n\n'
+    'Runs keeps recorded distance, time, pace, elevation and available heart-rate readings on this device. '
+    'The GPS route is discarded unless you choose to keep it privately below.\n\n'
+    'A linked History entry includes activity metrics but never GPS coordinates. Your existing History sharing and connected AI settings apply to that entry.';
 
 /// Juno §D2 — duplicate dialog copy (verbatim).
 const String kRunDuplicateTitle = 'Already imported';
@@ -49,15 +35,15 @@ const String kRunDuplicateBody =
 
 /// Juno §E — empty state (verbatim).
 const String kRunsEmptyState =
-    'No runs imported yet. Upload a GPX or TCX file to see a run here.';
+    'No activities yet. Connect workouts or import a run file to get started.';
 
 /// Runs Auto — empty state when Health Connect exercise read is granted.
 /// PROPOSED copy — Juno rules finally before the sign.
 const String kRunsEmptyStateWithAuto =
-    'No runs yet. Upload a GPX or TCX file to see a run here. Runs and walks from Health Connect appear here on their own.';
+    'No activities found yet. Connected runs and walks will appear after syncing.';
 
 /// Juno §E — upload action label (verbatim).
-const String kRunUploadLabel = 'Upload run file';
+const String kRunUploadLabel = 'Import run file';
 
 class RunsToolScreen extends StatefulWidget {
   final RunStore? store;
@@ -65,6 +51,11 @@ class RunsToolScreen extends StatefulWidget {
   final RunFilePicker? picker;
   final WorkoutSyncStore? syncStore;
   final Future<bool> Function()? exerciseGrantedProbe;
+  final Future<WorkoutConnectionStatus> Function()? connectionProbe;
+  final Future<WorkoutConnectionStatus> Function()? requestConnection;
+  final Future<bool> Function()? refreshWorkouts;
+  final DateTime Function()? now;
+  final Future<RunParseResult> Function({required List<int> bytes, required String fileName})? parseFile;
 
   const RunsToolScreen({
     super.key,
@@ -73,103 +64,168 @@ class RunsToolScreen extends StatefulWidget {
     this.picker,
     this.syncStore,
     this.exerciseGrantedProbe,
+    this.connectionProbe,
+    this.requestConnection,
+    this.refreshWorkouts,
+    this.now,
+    this.parseFile,
   });
 
   @override
   State<RunsToolScreen> createState() => _RunsToolScreenState();
 }
 
-Future<bool> _defaultExerciseGranted() async {
-  try {
-    final hc = HealthConnectService();
-    final probe = await hc.probeAvailability();
-    if (!probe.serviceAvailable || !probe.grantKnown) return false;
-    return (await hc.getGrantedPermissions()).contains(kReadExercisePermission);
-  } catch (_) {
-    return false;
-  }
-}
-
-class _RunsToolScreenState extends State<RunsToolScreen> {
+class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObserver {
   late final RunStore _store;
   late final RunImportService _service;
   late final RunFilePicker _picker;
   late final WorkoutSyncStore _syncStore;
   List<RunsListRow> _rows = const [];
-  bool _autoPossible = false;
+  WorkoutConnectionStatus _connection = WorkoutConnectionStatus.unknown;
   bool _loaded = false;
   bool _picking = false;
+  bool _refreshing = false;
+  bool _refreshFailed = false;
+  bool _filterWalks = false;
+  String? _owner;
+  PatternsCacheEpoch? _epoch;
+  DateTime? _lastAttempt;
+
+  // Injected stores are deterministic widget fixtures; production always
+  // verifies the signed-in owner before warming or displaying private data.
+  bool get _fixture => widget.store != null || widget.syncStore != null;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _store = widget.store ?? RunStore.instance;
     _service = widget.service ?? RunImportService.instance;
     _picker = widget.picker ?? RunFilePicker();
     _syncStore = widget.syncStore ?? WorkoutSyncStore.instance;
-    unawaited(_load());
+    unawaited(_start());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !_fixture && !_picking) {
+      unawaited(_start());
+    }
+  }
+
+  Future<PatternsCacheEpoch?> _currentEpoch() async {
+    if (_fixture) {
+      final owner = _store.ownerEmail ?? _syncStore.ownerEmail;
+      return owner == null ? null : (owner: owner, generation: 0);
+    }
+    try {
+      return await PatternsCacheSession.capture();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> _isCurrentOwner([PatternsCacheEpoch? expected]) async {
+    final epoch = await _currentEpoch();
+    return mounted && epoch != null && epoch == (expected ?? _epoch);
+  }
+
+  Future<void> _start() async {
+    final epoch = await _currentEpoch();
+    if (!mounted) return;
+    if (epoch != _epoch) {
+      setState(() {
+        _epoch = epoch;
+        _owner = epoch?.owner;
+        _rows = const [];
+        _loaded = false;
+        _connection = WorkoutConnectionStatus.unknown;
+        _lastAttempt = null;
+      });
+    }
+    await _load();
+    if (!mounted) return;
+    await _refresh();
   }
 
   Future<void> _load() async {
-    await _store.warmFromDisk();
-    if (_syncStore.isWarmed) {
-      await _syncStore.warmFromDisk();
-    } else {
-      unawaited(_warmSyncStoreAndRefresh());
+    final owner = _owner;
+    final epoch = _epoch;
+    if (owner == null) {
+      if (mounted) setState(() { _rows = const []; _loaded = true; });
+      return;
     }
-    final rows = mergeRunsList(
-      records: _store.runs,
-      links: _syncStore.links,
-      summaries: _syncStore.summaries,
-    );
-    var autoPossible = false;
-    if (rows.isEmpty) {
-      if (widget.exerciseGrantedProbe != null) {
-        try {
-          autoPossible = await widget.exerciseGrantedProbe!();
-        } catch (_) {
-          autoPossible = false;
-        }
-      } else {
-        unawaited(_probeExerciseGrantedAndRefresh());
+    await _store.warmFromDisk(currentEmail: owner);
+    if (!await _isCurrentOwner(epoch)) return;
+    if (_store.ownerEmail == owner && !_loaded && mounted) {
+      setState(() {
+        _rows = mergeRunsList(records: _store.runs, links: const {}, summaries: const {});
+        _loaded = true;
+      });
+    }
+    await _syncStore.warmFromDisk(currentEmail: owner);
+    if (!await _isCurrentOwner(epoch)) return;
+    if (_store.ownerEmail != owner) {
+      if (mounted) setState(() { _rows = const []; _loaded = true; });
+      return;
+    }
+    final rows = mergeRunsList(records: _store.runs,
+      links: _syncStore.ownerEmail == owner ? _syncStore.links : const {},
+      summaries: _syncStore.ownerEmail == owner ? _syncStore.summaries : const {});
+    if (mounted) setState(() { _rows = rows; _loaded = true; });
+  }
+
+  Future<WorkoutConnectionStatus> _probe() async {
+    if (widget.connectionProbe != null) return widget.connectionProbe!();
+    if (widget.exerciseGrantedProbe != null) {
+      return await widget.exerciseGrantedProbe!()
+          ? WorkoutConnectionStatus.connected : WorkoutConnectionStatus.permissionNeeded;
+    }
+    if (_fixture) return WorkoutConnectionStatus.unavailable;
+    return WorkoutSyncService.instance.connectionStatus();
+  }
+
+  Future<void> _refresh({bool force = false, bool request = false}) async {
+    if (_refreshing || !await _isCurrentOwner() || !mounted) return;
+    final epoch = _epoch;
+    final now = widget.now?.call() ?? DateTime.now();
+    // Reopening the screen paints the saved data and refreshes only when due.
+    if (!force && !request && _lastAttempt != null &&
+        now.difference(_lastAttempt!) < const Duration(minutes: 2)) return;
+    if (_refreshing || !mounted) return;
+    setState(() { _refreshing = true; _refreshFailed = false; });
+    _lastAttempt = now;
+    try {
+      final status = request
+          ? await (widget.requestConnection?.call() ?? WorkoutSyncService.instance.requestWorkoutPermissions())
+          : await _probe();
+      if (!await _isCurrentOwner(epoch)) return;
+      setState(() => _connection = status);
+      if (status == WorkoutConnectionStatus.connected) {
+        final ok = widget.refreshWorkouts != null
+          ? await widget.refreshWorkouts!()
+          : _fixture ? true : await WorkoutSyncService.instance.refreshRuns();
+        if (!await _isCurrentOwner(epoch)) return;
+        await _load();
+        if (mounted) setState(() => _refreshFailed = !ok);
       }
+    } catch (_) {
+      if (mounted) setState(() => _refreshFailed = true);
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
     }
-    if (!mounted) return;
-    setState(() {
-      _rows = rows;
-      _autoPossible = autoPossible;
-      _loaded = true;
-    });
-  }
-
-  Future<void> _warmSyncStoreAndRefresh() async {
-    await _syncStore.warmFromDisk();
-    if (!mounted) return;
-    final rows = mergeRunsList(
-      records: _store.runs,
-      links: _syncStore.links,
-      summaries: _syncStore.summaries,
-    );
-    setState(() {
-      _rows = rows;
-      _loaded = true;
-    });
-    if (rows.isEmpty) {
-      unawaited(_probeExerciseGrantedAndRefresh());
-    }
-  }
-
-  Future<void> _probeExerciseGrantedAndRefresh() async {
-    final granted = await _defaultExerciseGranted();
-    if (!mounted || _rows.isNotEmpty || _autoPossible == granted) return;
-    setState(() {
-      _autoPossible = granted;
-    });
   }
 
   Future<void> _onUpload() async {
-    if (_picking) return;
-    _picking = true;
+    if (_picking || !await _isCurrentOwner() || !mounted) return;
+    final epoch = _epoch;
+    setState(() => _picking = true);
     try {
       final PickedRunFile? picked;
       try {
@@ -185,20 +241,20 @@ class _RunsToolScreenState extends State<RunsToolScreen> {
         return;
       }
       if (picked == null || !mounted) return;
-      final result = parseRunFile(bytes: picked.bytes, fileName: picked.name);
+      final result = await (widget.parseFile ?? parseRunFileInBackground)(bytes: picked.bytes, fileName: picked.name);
       if (!mounted) return;
       switch (result) {
         case RunParseFailure(:final title, :final body):
           await _showInfoDialog(title: title, body: body);
         case RunParseSuccess(:final run):
-          await _previewAndImport(run);
+          if (await _isCurrentOwner(epoch)) await _previewAndImport(run, epoch);
       }
     } finally {
-      _picking = false;
+      if (mounted) setState(() => _picking = false);
     }
   }
 
-  Future<void> _previewAndImport(ParsedRun run) async {
+  Future<void> _previewAndImport(ParsedRun run, PatternsCacheEpoch? epoch) async {
     if (_service.findDuplicate(run) != null) {
       await _showInfoDialog(
           title: kRunDuplicateTitle, body: kRunDuplicateBody);
@@ -208,8 +264,9 @@ class _RunsToolScreenState extends State<RunsToolScreen> {
       context: context,
       builder: (_) => RunImportPreviewDialog(run: run),
     );
-    if (confirmed != true || !mounted) return;
-    final outcome = await _service.importParsed(run);
+    // null = cancel, false = import without GPS, true = explicitly retain GPS.
+    if (confirmed == null || !await _isCurrentOwner(epoch)) return;
+    final outcome = await _service.importParsed(run, keepRoute: confirmed);
     if (!mounted) return;
     switch (outcome) {
       case RunImportDuplicate():
@@ -251,16 +308,20 @@ class _RunsToolScreenState extends State<RunsToolScreen> {
   }
 
   Future<void> _openDetail(RunRecord record) async {
+    final epoch = _epoch;
+    if (!await _isCurrentOwner(epoch) || !mounted) return;
     final snapshot = await Navigator.of(context).push<RunDeleteSnapshot>(
       MaterialPageRoute(
         builder: (_) => RunDetailScreen(
           run: record,
           store: _store,
           service: _service,
+          verifyOwner: () => _isCurrentOwner(epoch),
+          healthOwner: _fixture ? null : epoch?.owner,
         ),
       ),
     );
-    if (!mounted) return;
+    if (!await _isCurrentOwner(epoch)) return;
     await _load();
     if (!mounted || snapshot == null) return;
     // Juno §D5 — post-delete snackbar; Undo restores BOTH the
@@ -272,23 +333,29 @@ class _RunsToolScreenState extends State<RunsToolScreen> {
         content: const Text('Run deleted'),
         action: SnackBarAction(
           label: 'Undo',
-          onPressed: () => unawaited(_undoDelete(snapshot)),
+          onPressed: () => unawaited(_undoDelete(snapshot, epoch)),
         ),
       ),
     );
   }
 
   Future<void> _openAutoDetail(WorkoutSessionSummary summary) async {
+    final epoch = _epoch;
+    if (!await _isCurrentOwner(epoch) || !mounted) return;
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
-        builder: (_) => RunAutoDetailScreen(summary: summary),
+        builder: (_) => RunAutoDetailScreen(summary: summary,
+          verifyOwner: () => _isCurrentOwner(epoch),
+          healthOwner: _fixture ? null : epoch?.owner,
+          canRequestRoute: _connection == WorkoutConnectionStatus.connected && !_fixture),
       ),
     );
     if (!mounted) return;
     await _load();
   }
 
-  Future<void> _undoDelete(RunDeleteSnapshot snapshot) async {
+  Future<void> _undoDelete(RunDeleteSnapshot snapshot, PatternsCacheEpoch? epoch) async {
+    if (!await _isCurrentOwner(epoch)) return;
     final ok = await _service.undoDelete(snapshot);
     if (!mounted) return;
     if (ok) {
@@ -300,84 +367,117 @@ class _RunsToolScreenState extends State<RunsToolScreen> {
     }
   }
 
+  bool _walk(RunsListRow row) => switch (row) {
+    FileRunsRow(:final record) => record.typeLabel.toLowerCase().contains('walk'),
+    AutoRunsRow(:final summary) => summary.exerciseType == 79,
+    _ => false,
+  };
+
+  Widget _connectionCard() {
+    final (icon, title, subtitle, action) = switch (_connection) {
+      WorkoutConnectionStatus.connected => (
+        Icons.check_circle_outline, 'Workouts connected',
+        _refreshFailed ? 'Couldn’t refresh. Showing saved activities.' : 'Runs and walks from Health Connect',
+        'Refresh'),
+      WorkoutConnectionStatus.permissionNeeded => (
+        Icons.link, 'Connect workouts', 'Allow exercise access to sync runs and walks.', 'Connect'),
+      WorkoutConnectionStatus.unavailable => (
+        Icons.link_off, 'Workout connection unavailable', 'You can still import run files.', 'Retry'),
+      WorkoutConnectionStatus.unknown => (
+        Icons.sync, 'Workout connection', _refreshing ? 'Checking connection…' : 'Check connection status.', 'Retry'),
+    };
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: NotelColors.surface,
+        borderRadius: BorderRadius.circular(16), border: Border.all(color: NotelColors.cardBorder)),
+      child: Row(children: [
+        Icon(icon, size: 22, color: NotelColors.primary),
+        const SizedBox(width: 12),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(title, style: TextStyle(color: NotelColors.textPrimary, fontWeight: FontWeight.bold)),
+          Text(subtitle, style: TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
+        ])),
+        if (_refreshing)
+          const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+        else TextButton(onPressed: () => unawaited(_refresh(force: true,
+          request: _connection == WorkoutConnectionStatus.permissionNeeded)), child: Text(action)),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final visible = _filterWalks ? _rows.where((row) => !_walk(row)).toList() : _rows;
     return Scaffold(
       backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
         backgroundColor: NotelColors.palette.background,
         elevation: 0,
-        title: Text(
-          'Runs',
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.bold,
-            color: NotelColors.textPrimary,
-          ),
-        ),
-      ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-            child: SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                onPressed: _picking ? null : () => unawaited(_onUpload()),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: NotelColors.primary,
-                  foregroundColor: NotelColors.onPrimary,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                ),
-                icon: const Icon(Icons.upload_file, size: 20),
-                label: const Text(
-                  kRunUploadLabel,
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ),
-          ),
-          Expanded(
-            child: !_loaded
-                ? const SizedBox.shrink()
-                : _rows.isEmpty
-                    ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 32),
-                          child: Text(
-                            _autoPossible
-                                ? kRunsEmptyStateWithAuto
-                                : kRunsEmptyState,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 14,
-                              color: NotelColors.textSecondary,
-                            ),
-                          ),
-                        ),
-                      )
-                    : ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                        itemCount: _rows.length,
-                        separatorBuilder: (_, _) =>
-                            const SizedBox(height: 10),
-                        itemBuilder: (context, i) => switch (_rows[i]) {
-                          FileRunsRow(:final record) =>
-                            _RunRow(record: record, onTap: _openDetail),
-                          AutoRunsRow(
-                            :final format,
-                            :final dedupKey,
-                            :final summary,
-                          ) => _AutoRunRow(
-                              key: ValueKey((format, dedupKey)),
-                              summary: summary,
-                              onTap: _openAutoDetail,
-                            ),
-                          _ => const SizedBox.shrink(),
-                        },
-                      ),
-          ),
+        title: Text('Runs', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: NotelColors.textPrimary)),
+        actions: [
+          if (_connection == WorkoutConnectionStatus.connected)
+            IconButton(onPressed: _refreshing ? null : () => unawaited(_refresh(force: true, request: true)),
+              tooltip: 'Manage workout permissions', icon: const Icon(Icons.settings_outlined)),
+          IconButton(onPressed: _refreshing ? null : () => unawaited(_refresh(force: true)),
+            tooltip: 'Refresh workouts', icon: const Icon(Icons.refresh)),
         ],
+      ),
+      body: RefreshIndicator(
+        onRefresh: () => _refresh(force: true),
+        child: ListView.builder(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+          itemCount: visible.length + 1,
+          itemBuilder: (context, i) {
+            if (i == 0) return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _connectionCard(),
+                const SizedBox(height: 12),
+                if (_loaded && _rows.isNotEmpty) ...[
+                  RunsDashboard(summary: RunsWeekSummary.fromRows(_rows, widget.now?.call() ?? DateTime.now())),
+                  const SizedBox(height: 12),
+                ],
+                OutlinedButton.icon(
+                  onPressed: _picking ? null : () => unawaited(_onUpload()),
+                  icon: const Icon(Icons.upload_file),
+                  label: Text(_picking ? 'Reading run file…' : kRunUploadLabel),
+                ),
+                const SizedBox(height: 16),
+                if (_loaded && _rows.isNotEmpty)
+                  Row(children: [
+                    Expanded(child: Text('Recent activities', style: TextStyle(color: NotelColors.textPrimary,
+                      fontSize: 17, fontWeight: FontWeight.bold))),
+                    FilterChip(label: const Text('Runs only'), selected: _filterWalks,
+                      onSelected: (value) => setState(() => _filterWalks = value)),
+                  ]),
+                if (!_loaded)
+                  const Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator()))
+                else if (visible.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 16),
+                    child: Column(children: [
+                      Icon(Icons.directions_run, size: 40, color: NotelColors.textSecondary),
+                      const SizedBox(height: 12),
+                      Text(_rows.isNotEmpty ? 'No running activities within this filter.' :
+                        _connection == WorkoutConnectionStatus.connected ? kRunsEmptyStateWithAuto : kRunsEmptyState,
+                        textAlign: TextAlign.center, style: TextStyle(color: NotelColors.textSecondary, fontSize: 14)),
+                    ]),
+                  ),
+                const SizedBox(height: 8),
+              ],
+            );
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: switch (visible[i - 1]) {
+                FileRunsRow(:final record) => _RunRow(record: record, onTap: _openDetail),
+                AutoRunsRow(:final format, :final dedupKey, :final summary) =>
+                  _AutoRunRow(key: ValueKey((format, dedupKey)), summary: summary, onTap: _openAutoDetail),
+                _ => const SizedBox.shrink(),
+              },
+            );
+          },
+        ),
       ),
     );
   }
@@ -399,7 +499,7 @@ class _RunRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final parts = <String>[
       formatRunDate(record.startMs),
-      formatRunDuration(record.elapsedSec),
+      record.elapsedEstimated ? 'Est. ${formatRunDuration(record.elapsedSec)}' : formatRunDuration(record.elapsedSec),
       if (record.paceSecPerMile != null)
         formatRunPace(record.paceSecPerMile!),
       if (record.avgHrBpm != null) 'avg HR ${record.avgHrBpm}',
@@ -470,6 +570,8 @@ class _AutoRunRow extends StatelessWidget {
     final parts = <String>[
       formatRunDate(summary.startMs),
       formatRunDuration(durationSec),
+      if (summary.distanceMeters != null) workoutExerciseTypeLabel(summary.exerciseType),
+      if (summary.paceSecPerMile != null) '${formatRunPace(summary.paceSecPerMile!)} elapsed',
       if (summary.hrAvg != null) 'avg HR ${summary.hrAvg}',
     ];
     return Material(
@@ -499,7 +601,7 @@ class _AutoRunRow extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      workoutExerciseTypeLabel(summary.exerciseType),
+                      summary.distanceMeters != null ? formatRunDistance(summary.distanceMeters!) : workoutExerciseTypeLabel(summary.exerciseType),
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.bold,
@@ -555,15 +657,20 @@ class _SourceChip extends StatelessWidget {
   }
 }
 
-/// Juno §D1 — the import preview dialog (verbatim copy; the
-/// summary line is built from the parsed run).
-class RunImportPreviewDialog extends StatelessWidget {
+/// Private route retention is opt-in for each file.
+class RunImportPreviewDialog extends StatefulWidget {
   final ParsedRun run;
-
   const RunImportPreviewDialog({super.key, required this.run});
 
   @override
+  State<RunImportPreviewDialog> createState() => _RunImportPreviewDialogState();
+}
+
+class _RunImportPreviewDialogState extends State<RunImportPreviewDialog> {
+  bool _keepRoute = false;
+  @override
   Widget build(BuildContext context) {
+    final run = widget.run;
     final summary =
         '${formatRunDate(run.startMs)} · ${formatRunDistance(run.distanceMeters)} · ${formatRunDuration(run.elapsedSec)}';
     return AlertDialog(
@@ -601,16 +708,24 @@ class RunImportPreviewDialog extends StatelessWidget {
                 color: NotelColors.textSecondary,
               ),
             ),
+            if (run.routeSegments.any((segment) => segment.length > 1))
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _keepRoute,
+                title: const Text('Keep GPS route on this device'),
+                subtitle: const Text('Location is never synced or automatically shared.'),
+                onChanged: (value) => setState(() => _keepRoute = value == true),
+              ),
           ],
         ),
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.of(context).pop(false),
+          onPressed: () => Navigator.of(context).pop(),
           child: const Text('Cancel'),
         ),
         TextButton(
-          onPressed: () => Navigator.of(context).pop(true),
+          onPressed: () => Navigator.of(context).pop(_keepRoute),
           child: const Text('Import run'),
         ),
       ],

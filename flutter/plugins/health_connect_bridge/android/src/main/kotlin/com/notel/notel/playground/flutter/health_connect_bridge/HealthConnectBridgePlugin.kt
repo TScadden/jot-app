@@ -28,6 +28,9 @@ import kotlin.reflect.KClass
 import androidx.health.connect.client.records.RespiratoryRateRecord
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ExerciseRoute
+import androidx.health.connect.client.records.ExerciseRouteResult
+import androidx.health.connect.client.records.ElevationGainedRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
@@ -53,6 +56,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -246,6 +250,14 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             pendingPermissionPlugin?.onPermissionResult(granted)
         }
 
+        @Volatile
+        var activityRouteLauncher: ActivityResultLauncher<String>? = null
+        private var pendingRoutePlugin: HealthConnectBridgePlugin? = null
+
+        fun deliverRouteResult(owner: Activity, route: ExerciseRoute?) {
+            pendingRoutePlugin?.onExerciseRouteResult(owner, route)
+        }
+
         // ── Refresh keep-alive tap bridge (Oct 20, 2026) ─────────
         // Namespaced intent-extra key carrying the refresh date on
         // the keep-alive notification's tap intent (built by
@@ -326,6 +338,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         engineScope.cancel()
         captureClaims.detach(this)
         releasePendingPermissionResult()
+        clearRouteRequest()
     }
 
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
@@ -333,6 +346,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     }
 
     override fun onDetachedFromActivityForConfigChanges() {
+        clearRouteRequest()
         activity = null
     }
 
@@ -341,6 +355,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     }
 
     override fun onDetachedFromActivity() {
+        clearRouteRequest()
         activity = null
     }
 
@@ -389,6 +404,18 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             "getDailyScoreWorkState" -> getDailyScoreWorkState(result)
             "isAvailable" -> checkAvailability(result)
             "requestPermissions" -> requestHcPermissions(result)
+            "requestWorkoutPermissions" -> {
+                if (activity == null) {
+                    result.error("NO_ACTIVITY", "Open Tabs to connect workouts.", null)
+                } else {
+                    requestHcPermissions(result, setOf(
+                        HealthPermission.getReadPermission(ExerciseSessionRecord::class),
+                        HealthPermission.getReadPermission(DistanceRecord::class),
+                        HealthPermission.getReadPermission(ElevationGainedRecord::class),
+                    ))
+                }
+            }
+            "readExerciseRoute" -> readExerciseRoute(call.argument<String>("recordId"), result)
             "cancelRequest" -> cancelPendingRequest(result)
             "getGrantedPermissions" -> getGrantedPermissions(result)
             "probeReadAccess" -> probeReadAccess(result)
@@ -570,7 +597,10 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         }
     }
 
-    private fun requestHcPermissions(result: MethodChannel.Result) {
+    private fun requestHcPermissions(
+        result: MethodChannel.Result,
+        permissions: Set<String> = hcPermissions
+    ) {
         val now = SystemClock.elapsedRealtime()
         val pending = pendingResult
         if (pending != null) {
@@ -601,7 +631,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         // Round 12b: never launch with an empty set — Health Connect closes
         // immediately with an empty result, which is indistinguishable from a
         // user deny. Fail visibly instead.
-        if (hcPermissions.isEmpty()) {
+        if (permissions.isEmpty()) {
             result.error(
                 "EMPTY_PERMISSION_SET",
                 "No Health Connect permissions configured to request.",
@@ -627,11 +657,99 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         pendingSince = now
         claimPendingPermissionResult()
         try {
-            launcher.launch(hcPermissions)
+            launcher.launch(permissions)
         } catch (e: Exception) {
             pendingResult = null
             releasePendingPermissionResult()
             result.error("LAUNCH_FAILED", e.message, null)
+        }
+    }
+
+    private data class PendingRoute(val owner: Activity, val result: MethodChannel.Result)
+    private var pendingRoute: PendingRoute? = null
+
+    private fun clearRouteRequest() {
+        val pending = pendingRoute
+        pendingRoute = null
+        if (pendingRoutePlugin === this) pendingRoutePlugin = null
+        pending?.result?.success(null)
+    }
+
+    private fun onExerciseRouteResult(owner: Activity, route: ExerciseRoute?) {
+        val pending = pendingRoute ?: return
+        if (owner !== pending.owner) return
+        pendingRoute = null
+        if (pendingRoutePlugin === this) pendingRoutePlugin = null
+        finishRoute(owner, route, pending.result)
+    }
+
+    private fun finishRoute(
+        owner: Activity,
+        route: ExerciseRoute?,
+        result: MethodChannel.Result
+    ) {
+        engineScope.launch {
+            val points = withContext(Dispatchers.Default) {
+                val locations = route?.route.orEmpty()
+                    .asSequence()
+                    .filter { it.latitude in -90.0..90.0 && it.longitude in -180.0..180.0 }
+                    .sortedBy { it.time }
+                    .toList()
+                val count = minOf(512, locations.size)
+                if (count < 2) null else (0 until count).map { index ->
+                    val location = locations[index.toLong().times(locations.lastIndex)
+                        .div(count - 1).toInt()]
+                    listOf(location.latitude, location.longitude)
+                }
+            }
+            result.success(if (activity === owner) points else null)
+        }
+    }
+
+    /// Invoked only by an explicit tap on the selected activity's detail.
+    /// Third-party routes needing consent use the OS one-time contract, not
+    /// a persistent grant or a background location read.
+    private fun readExerciseRoute(recordId: String?, result: MethodChannel.Result) {
+        val owner = activity
+        if (recordId.isNullOrBlank() || owner == null || !owner.hasWindowFocus() ||
+            pendingRoutePlugin != null
+        ) {
+            result.success(null)
+            return
+        }
+        val client = hcClientOrError(result) ?: return
+        engineScope.launch {
+            try {
+                val granted = client.permissionController.getGrantedPermissions()
+                if (!granted.contains(HealthPermission.getReadPermission(ExerciseSessionRecord::class))) {
+                    result.success(null)
+                    return@launch
+                }
+                val session = client.readRecord(ExerciseSessionRecord::class, recordId).record
+                if (activity !== owner || !owner.hasWindowFocus()) {
+                    result.success(null)
+                    return@launch
+                }
+                when (val route = session.exerciseRouteResult) {
+                    is ExerciseRouteResult.Data -> finishRoute(owner, route.exerciseRoute, result)
+                    is ExerciseRouteResult.ConsentRequired -> {
+                        val launcher = activityRouteLauncher
+                        if (launcher == null || pendingRoutePlugin != null) {
+                            result.success(null)
+                            return@launch
+                        }
+                        pendingRoute = PendingRoute(owner, result)
+                        pendingRoutePlugin = this@HealthConnectBridgePlugin
+                        launcher.launch(recordId)
+                    }
+                    else -> result.success(null)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (pendingRoute?.result === result) clearRouteRequest()
+                else result.success(null)
+            }
         }
     }
 
@@ -1537,6 +1655,26 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         }
     }
 
+    private data class RunMetrics(val distanceMeters: Double?, val elevationGainM: Double?)
+
+    /// Exercise laps are explicitly part of the session. Use their distance
+    /// only when they span the session without overlaps or substantial gaps.
+    private fun completeLapDistance(session: ExerciseSessionRecord): Double? {
+        val laps = session.laps.sortedBy { it.startTime }
+        if (laps.isEmpty()) return null
+        var cursor = session.startTime
+        var total = 0.0
+        for (lap in laps) {
+            val distance = lap.length?.inMeters ?: return null
+            if (!distance.isFinite() || distance <= 0 ||
+                lap.startTime != cursor || !lap.endTime.isAfter(lap.startTime)
+            ) return null
+            total += distance
+            cursor = lap.endTime
+        }
+        return total.takeIf { cursor == session.endTime && it.isFinite() && it > 0 }
+    }
+
     /// Rich exercise sessions over [tomorrowStart - days,
     /// tomorrowStart) — the workout-sync sibling of
     /// [readExerciseSessions] (WORKOUT SYNC package, NATIVE.md §5).
@@ -1693,7 +1831,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 }
 
                 val spanStart = sessions.first().startTime
-                val spanEnd = sessions.last().endTime
+                val spanEnd = sessions.maxOf { it.endTime }
                 val spanValid = spanEnd.isAfter(spanStart)
 
                 // Heart-rate samples ONCE over the span, flattened
@@ -1878,7 +2016,58 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         )
                 }
 
+                // Only Runs-supported types. Same-source time-window reads
+                // avoid adding a different device's workouts on top of this
+                // session. No route is read here, even when route access exists.
+                val runTypes = setOf(56, 57, 79)
+                val recentRunSessions = sessions.asReversed().asSequence()
+                    .filter { it.exerciseType in runTypes }
+                    .take(120).toList()
+                val distanceGranted = granted.contains(
+                    HealthPermission.getReadPermission(DistanceRecord::class)
+                )
+                val elevationGranted = granted.contains(
+                    HealthPermission.getReadPermission(ElevationGainedRecord::class)
+                )
+                val runMetrics = mutableMapOf<String, RunMetrics>()
+                val completedRunMetrics = withTimeoutOrNull(12_000L) {
+                    for (session in recentRunSessions) {
+                        val lapDistance = completeLapDistance(session)
+                        runMetrics[session.metadata.id] = RunMetrics(lapDistance, null)
+                        val aggregateMetrics = buildSet<AggregateMetric<*>> {
+                            if (distanceGranted && lapDistance == null) add(DistanceRecord.DISTANCE_TOTAL)
+                            if (elevationGranted) add(ElevationGainedRecord.ELEVATION_GAINED_TOTAL)
+                        }
+                        if (aggregateMetrics.isEmpty() || !session.endTime.isAfter(session.startTime)) {
+                            continue
+                        }
+                        try {
+                            val rows = client.aggregate(AggregateRequest(
+                                metrics = aggregateMetrics,
+                                timeRangeFilter = TimeRangeFilter.between(
+                                    session.startTime, session.endTime
+                                ),
+                                dataOriginFilter = setOf(session.metadata.dataOrigin)
+                            ))
+                            val distance = rows[DistanceRecord.DISTANCE_TOTAL]?.inMeters
+                                ?.takeIf { it.isFinite() && it > 0 }
+                            val elevation = rows[ElevationGainedRecord.ELEVATION_GAINED_TOTAL]?.inMeters
+                                ?.takeIf { it.isFinite() && it >= 0 }
+                            runMetrics[session.metadata.id] = RunMetrics(lapDistance ?: distance, elevation)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // No provider diagnostics or workout identifiers here.
+                            partialError = partialError ?: "RUN_METRICS_UNAVAILABLE"
+                        }
+                    }
+                    true
+                }
+                if (completedRunMetrics == null) {
+                    partialError = partialError ?: "RUN_METRICS_DEADLINE"
+                }
                 val items = sessions.map { session ->
+                    val run = runMetrics[session.metadata.id]
                     val enrichment = enrichmentByWindow[
                         session.startTime to session.endTime
                     ] ?: noEnrichment
@@ -1899,7 +2088,9 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         "kcalActive" to enrichment.kcalActive,
                         "kcalTotal" to enrichment.kcalTotal,
                         "hrAvg" to enrichment.hrAvg,
-                        "hrMax" to enrichment.hrMax
+                        "hrMax" to enrichment.hrMax,
+                        "distanceMeters" to run?.distanceMeters,
+                        "elevationGainM" to run?.elevationGainM
                     )
                 }
                 val partial = partialError

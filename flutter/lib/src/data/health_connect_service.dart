@@ -303,6 +303,34 @@ class HealthConnectService {
     }
   }
 
+  /// A Runs-only prompt; never changes the required Health Connect grant set.
+  Future<void> requestWorkoutPermissions() async {
+    await _channel.invokeMethod<List>('requestWorkoutPermissions').timeout(
+      const Duration(minutes: 4),
+    );
+  }
+
+  /// A foreground, per-workout Health Connect consent flow. Coordinate pairs
+  /// never pass through storage or upload APIs.
+  Future<List<List<double>>?> readExerciseRoute(String recordId) async {
+    final raw = await _channel.invokeMethod<List>('readExerciseRoute', {
+      'recordId': recordId,
+    }).timeout(const Duration(minutes: 4));
+    if (raw == null || raw.length > 512) return null;
+    final points = <List<double>>[];
+    for (final pair in raw) {
+      if (pair is! List || pair.length != 2) continue;
+      final lat = pair[0], lon = pair[1];
+      if (lat is! num || lon is! num ||
+          !lat.isFinite || !lon.isFinite ||
+          lat.abs() > 90 || lon.abs() > 180) {
+        continue;
+      }
+      points.add(List.unmodifiable([lat.toDouble(), lon.toDouble()]));
+    }
+    return points.length < 2 ? null : List.unmodifiable(points);
+  }
+
   /// The permissions currently granted to this app (empty when HC is
   /// unavailable or nothing was granted).
   Future<Set<String>> getGrantedPermissions() async {
@@ -3739,6 +3767,12 @@ class WorkoutSession {
   final int? hrAvg;
   final int? hrMax;
 
+  /// Distance from recorded laps or same-source Health Connect metrics.
+  final double? distanceMeters;
+
+  /// Measured ascent. A reported zero is valid; absence is null.
+  final double? elevationGainM;
+
   const WorkoutSession({
     required this.startMs,
     required this.endMs,
@@ -3757,6 +3791,8 @@ class WorkoutSession {
     this.kcalTotal,
     this.hrAvg,
     this.hrMax,
+    this.distanceMeters,
+    this.elevationGainM,
   });
 
   /// Parses one bridge map (NATIVE.md §5 return shape — all keys
@@ -3771,6 +3807,14 @@ class WorkoutSession {
       return (n == null || n <= 0) ? null : n;
     }
 
+    double? metric(String key, {bool allowZero = false}) {
+      final value = item[key];
+      if (value is! num || !value.isFinite ||
+          value < 0 || (!allowZero && value == 0)) {
+        return null;
+      }
+      return value.toDouble();
+    }
     final startMs = asInt(item['startMs']);
     final endMs = asInt(item['endMs']);
     if (startMs == null || endMs == null) return null;
@@ -3798,6 +3842,8 @@ class WorkoutSession {
       kcalTotal: positiveOrNull(item['kcalTotal']),
       hrAvg: positiveOrNull(item['hrAvg']),
       hrMax: positiveOrNull(item['hrMax']),
+      distanceMeters: metric('distanceMeters'),
+      elevationGainM: metric('elevationGainM', allowZero: true),
     );
   }
 

@@ -5,15 +5,13 @@ import 'package:tabs_lab/src/data/run_file_parser.dart';
 import 'package:tabs_lab/src/data/run_import_service.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/features/tools/run_hr_chart.dart';
+import 'package:tabs_lab/src/features/tools/run_route_card.dart';
+import 'package:tabs_lab/src/features/tools/run_share_card.dart';
+import 'package:tabs_lab/src/features/tools/run_health_context.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
-/// Runs tool (Nov 29, 2026) — run detail: Juno-labelled stats +
-/// the HR chart (SPEC.md; Juno §E labels verbatim, §F truthful
-/// labelling). NO map, no placeholder, no "Route" anything
-/// (Juno §F.1). `Duration` is always wall-clock; `Moving time`
-/// appears only when the parser derived one, labelled
-/// separately (§F.2). Calories are file-only (§F.3).
+/// Imported activity details. GPS is local and only retained with permission.
 
 /// Juno §D5 — delete confirmation copy (verbatim).
 const String kRunDeleteTitle = 'Delete this run?';
@@ -27,15 +25,21 @@ class RunDetailScreen extends StatelessWidget {
   final RunRecord run;
   final RunStore? store;
   final RunImportService? service;
+  final Future<bool> Function()? verifyOwner;
+  final String? healthOwner;
 
   const RunDetailScreen({
     super.key,
     required this.run,
     this.store,
     this.service,
+    this.verifyOwner,
+    this.healthOwner,
   });
 
   Future<void> _onDelete(BuildContext context) async {
+    if (verifyOwner != null && !await verifyOwner!()) return;
+    if (!context.mounted) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -61,6 +65,8 @@ class RunDetailScreen extends StatelessWidget {
       ),
     );
     if (confirmed != true || !context.mounted) return;
+    if (verifyOwner != null && !await verifyOwner!()) return;
+    if (!context.mounted) return;
     final svc = service ?? RunImportService.instance;
     final snapshot = await svc.deleteRun(run.id);
     if (!context.mounted) return;
@@ -79,7 +85,7 @@ class RunDetailScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final stats = <(String, String)>[
       ('Distance', formatRunDistance(run.distanceMeters)),
-      ('Duration', formatRunDuration(run.elapsedSec)),
+      (run.elapsedEstimated ? 'Estimated elapsed' : 'Duration', formatRunDuration(run.elapsedSec)),
       if (run.movingSec != null)
         ('Moving time', formatRunDuration(run.movingSec!)),
       if (run.paceSecPerMile != null)
@@ -104,6 +110,12 @@ class RunDetailScreen extends StatelessWidget {
           ),
         ),
         actions: [
+          IconButton(
+            onPressed: () => unawaited(showRunSharePreview(context,
+              stats: stats, route: run.routeSegments, verifyOwner: verifyOwner)),
+            icon: Icon(Icons.share, color: NotelColors.primary),
+            tooltip: 'Share activity',
+          ),
           IconButton(
             onPressed: () => unawaited(_onDelete(context)),
             icon: Icon(Icons.delete, color: NotelColors.textSecondary),
@@ -133,6 +145,10 @@ class RunDetailScreen extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 16),
+          if (run.routeSegments.any((segment) => segment.length > 1)) ...[
+            RunRouteCard(segments: run.routeSegments),
+            const SizedBox(height: 16),
+          ],
           Container(
             decoration: BoxDecoration(
               color: NotelColors.surface,
@@ -187,6 +203,7 @@ class RunDetailScreen extends StatelessWidget {
               startMs: run.startMs,
               endMs: run.endMs,
             ),
+          if (healthOwner != null) RunHealthContext(startMs: run.startMs, owner: healthOwner!),
         ],
       ),
     );
