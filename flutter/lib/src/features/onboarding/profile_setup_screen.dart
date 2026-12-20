@@ -53,6 +53,7 @@ class ProfileSetupScreen extends StatefulWidget {
   /// fetch and no profile push may carry the user's text anywhere
   /// before an account exists. Default false = today's behavior.
   final bool deferServerSync;
+  final bool flexibleTrackingProfile;
 
   const ProfileSetupScreen({
     super.key,
@@ -62,6 +63,7 @@ class ProfileSetupScreen extends StatefulWidget {
     this.backend,
     this.voiceInput,
     this.deferServerSync = false,
+    this.flexibleTrackingProfile = false,
   });
 
   @override
@@ -154,10 +156,19 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
         .length;
   }
 
-  bool get _isReady => _wordCount >= 10 && !_saving;
+  bool get _isReady => !_saving &&
+      (widget.flexibleTrackingProfile || _wordCount >= 10);
 
   (String, Color) get _feedback {
     final count = _wordCount;
+    if (widget.flexibleTrackingProfile) {
+      return (
+        count < 50
+            ? 'Aim for 50–100 words. A shorter answer is okay.'
+            : 'Thanks. You can keep writing if you want.',
+        NotelColors.textSecondary,
+      );
+    }
     return switch (count) {
       0 => ('Provide more context for better AI.', NotelColors.textSecondary),
       < 10 => (
@@ -228,6 +239,7 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
     setState(() => _listening = true);
     try {
       final text = await _voice.startVoiceInput();
+      if (!mounted) return;
       final current = _controller.text.trim();
       _controller.text = current.isEmpty ? text : '$current $text';
     } on VoiceInputException catch (e) {
@@ -245,7 +257,16 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
     final text = _controller.text;
     try {
       await _store.setUserContext(text);
-    } catch (_) {}
+    } catch (_) {
+      if (widget.flexibleTrackingProfile) {
+        if (!mounted) return;
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Could not save your details. Try again.'),
+        ));
+        return;
+      }
+    }
     // Pre-account: local write only — no push (Juno ruling 3).
     if (!widget.deferServerSync) {
       try {
@@ -311,7 +332,9 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                 // the trailing slot (non-interactive).
                 child: OnboardingHeader(
                   onBack: widget.onBack,
-                  trailingLabel: "Can't skip",
+                  trailingLabel: widget.flexibleTrackingProfile
+                      ? 'YOUR PROFILE'
+                      : "Can't skip",
                 ),
               ),
               const SizedBox(height: 12),
@@ -345,7 +368,9 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        "Let's get you set up!",
+                        widget.flexibleTrackingProfile
+                            ? 'Tell Bandit about you'
+                            : "Let's get you set up!",
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 26,
@@ -355,9 +380,12 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        'Start by sharing your goals and why you are '
-                        'using this app, so we can make sure the AI '
-                        'knows how to best help you.',
+                        widget.flexibleTrackingProfile
+                            ? 'Share your goals, symptoms, routines, and what a '
+                                'good or difficult day looks like.'
+                            : 'Start by sharing your goals and why you are '
+                                'using this app, so we can make sure the AI '
+                                'knows how to best help you.',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 14,
@@ -366,6 +394,7 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                         ),
                       ),
                       const SizedBox(height: 20),
+                      if (!widget.flexibleTrackingProfile) ...[
                       // Wave D (D3): Juno's signed prompt, the five
                       // picks, and the signed microcopy — above the
                       // free-text box, never instead of it.
@@ -412,11 +441,14 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                           ),
                         ),
                       ),
+                      ],
                       const SizedBox(height: 20),
                       Align(
                         alignment: Alignment.centerLeft,
                         child: Text(
-                          'Tell it like you would tell a new doctor.',
+                          widget.flexibleTrackingProfile
+                              ? 'In your own words'
+                              : 'Tell it like you would tell a new doctor.',
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.bold,
@@ -478,7 +510,9 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                                     ),
                                     Expanded(
                                       child: Text(
-                                        'Tap the mic to talk',
+                                        widget.flexibleTrackingProfile
+                                            ? 'Use the mic (optional)'
+                                            : 'Tap the mic to talk',
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
                                           color: NotelColors.textSecondary,
@@ -488,7 +522,9 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                                     ),
                                   ],
                                   Text(
-                                    '$count / $denominator words',
+                                    widget.flexibleTrackingProfile
+                                        ? '$count words'
+                                        : '$count / $denominator words',
                                     style: TextStyle(
                                       color: NotelColors.textSecondary,
                                       fontSize: 12,
@@ -514,7 +550,7 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                         ),
                       ),
                       const SizedBox(height: 8),
-                      TextButton(
+                      if (!widget.flexibleTrackingProfile) TextButton(
                         onPressed: _showDocumentsUnavailable,
                         child: const Text(
                           'You can also add documents from your doctors',
@@ -527,9 +563,12 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Tabs builds your tracking categories from '
-                        'what you write here, and your coach uses it '
-                        'from day one.',
+                        widget.flexibleTrackingProfile
+                            ? 'Bandit only uses this to personalize AI responses '
+                                'if you opt into AI.'
+                            : 'Tabs builds your tracking categories from '
+                                'what you write here, and your coach uses it '
+                                'from day one.',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 13,
@@ -569,7 +608,7 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                             ),
                           )
                         : Text(
-                            'Next Step',
+                            widget.flexibleTrackingProfile ? 'Continue' : 'Next Step',
                             style: TextStyle(
                               color: _isReady
                                   ? Colors.white

@@ -47,6 +47,7 @@ class OnboardingStore {
   static const hasConsentedKey = 'has_consented';
   static const introConsultationSeenKey = 'intro_consultation_seen';
   static const userContextKey = 'user_context';
+  static const trackingGoalsKey = 'onboarding_tracking_goals';
   static const userConditionsKey = 'user_conditions';
   static const ownerEmailKey = 'onboarding_owner_email';
 
@@ -151,6 +152,18 @@ class OnboardingStore {
     }
   }
 
+  /// Keep signed-out setup for the same account through verification escape.
+  /// Login still owner-claims before any of these fields can be shown.
+  Future<bool> hasOwnedStepMarkerAtOrAfter(int stepIndex) async {
+    try {
+      final owner = _normalizeEmail(await _read(ownerEmailKey));
+      final marker = await getStepMarker();
+      return owner != null && marker != null && marker >= stepIndex;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> setStepMarker(int stepIndex) =>
       _write(stepMarkerKey, '$stepIndex');
 
@@ -207,6 +220,7 @@ class OnboardingStore {
   Future<void> clearPreAccountState() async {
     for (final k in const [
       userContextKey,
+      trackingGoalsKey,
       userConditionsKey,
       stepMarkerKey,
       hasConsentedKey,
@@ -247,6 +261,7 @@ class OnboardingStore {
       hasConsentedKey,
       introConsultationSeenKey,
       userContextKey,
+      trackingGoalsKey,
       userConditionsKey,
       ownerEmailKey,
       stepMarkerKey,
@@ -272,6 +287,17 @@ class OnboardingStore {
   }
 
   Future<void> setUserContext(String v) => _write(userContextKey, v);
+
+  Future<List<String>> getTrackingGoals() async {
+    try {
+      final values = jsonDecode(await _read(trackingGoalsKey) ?? '[]');
+      if (values is List) return values.whereType<String>().toList();
+    } catch (_) {}
+    return const [];
+  }
+
+  Future<void> setTrackingGoals(List<String> goals) =>
+      _write(trackingGoalsKey, jsonEncode(goals));
 
   /// The raw stored JSON (native default "[]").
   Future<String> getUserConditionsRaw() async {
@@ -312,6 +338,7 @@ class OnboardingStore {
       hasConsentedKey,
       introConsultationSeenKey,
       userContextKey,
+      trackingGoalsKey,
       userConditionsKey,
       ownerEmailKey,
       stepMarkerKey,

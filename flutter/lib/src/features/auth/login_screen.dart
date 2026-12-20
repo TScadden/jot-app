@@ -128,6 +128,8 @@ typedef AuthSuccess = ({String email, bool emailVerified});
 
 class LoginScreen extends StatefulWidget {
   final bool initialRegisterMode;
+  final bool registrationTermsGate;
+  final ValueChanged<AuthSuccess>? onProviderSignupSuccess;
   final VoidCallback? onBack;
   final ValueChanged<AuthSuccess>? onLoginSuccess;
 
@@ -166,6 +168,8 @@ class LoginScreen extends StatefulWidget {
   const LoginScreen({
     super.key,
     this.initialRegisterMode = true,
+    this.registrationTermsGate = false,
+    this.onProviderSignupSuccess,
     this.onBack,
     this.onLoginSuccess,
     this.onRegisterSuccess,
@@ -198,6 +202,7 @@ class _LoginScreenState extends State<LoginScreen> {
   /// round-trip at submit. Submit-time checks stay as the backstop.
   final _emailFocusNode = FocusNode();
   bool _isLoading = false;
+  bool _termsOpening = false;
   String? _errorMessage;
 
   /// Audit GAP-2 fix — true once a reset request has been accepted
@@ -387,6 +392,29 @@ class _LoginScreenState extends State<LoginScreen> {
   /// register call. Success stores the session exactly like login,
   /// then fires [LoginScreen.onRegisterSuccess] (onboarding entry —
   /// see the class doc).
+  Future<bool> _confirmRegistrationTerms() async {
+    if (!widget.registrationTermsGate) return true;
+    if (_termsOpening) return false;
+    _termsOpening = true;
+    FocusManager.instance.primaryFocus?.unfocus();
+    try {
+      final agreed = await Navigator.of(context).push<bool>(
+        MaterialPageRoute<bool>(
+          fullscreenDialog: true,
+          builder: (routeContext) => _RegistrationTermsScreen(
+            openTerms: () => _openLegalPage(
+              'https://api.jottracker.com/terms.html'),
+            openPrivacy: () => _openLegalPage(
+              'https://api.jottracker.com/privacy.html'),
+          ),
+        ),
+      );
+      return agreed == true && mounted;
+    } finally {
+      _termsOpening = false;
+    }
+  }
+
   Future<void> _onRegisterPressed() async {
     // SCORECARD-3 #1 prerequisite for #5: entry guard (see
     // _onLoginPressed) — the keyboard-submit caller needs it here.
@@ -402,6 +430,8 @@ class _LoginScreenState extends State<LoginScreen> {
           'Tabs is for people 13 and older. You cannot create an account yet.');
       return;
     }
+    if (!await _confirmRegistrationTerms()) return;
+    if (!mounted || _isLoading) return;
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -485,6 +515,8 @@ class _LoginScreenState extends State<LoginScreen> {
           'Tabs is for people 13 and older. You cannot create an account yet.');
       return;
     }
+    if (_isRegisterMode && !await _confirmRegistrationTerms()) return;
+    if (!mounted || _isLoading) return;
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -545,8 +577,10 @@ class _LoginScreenState extends State<LoginScreen> {
           Analytics.capture(AnalyticsEvent.loginCompleted, properties: {
             'method': AnalyticsAuthMethod.google.wireName,
           });
-          widget.onLoginSuccess
-              ?.call((email: result.email, emailVerified: true));
+          final callback = _isRegisterMode
+              ? widget.onProviderSignupSuccess ?? widget.onLoginSuccess
+              : widget.onLoginSuccess;
+          callback?.call((email: result.email, emailVerified: true));
         case LoginFailure(:final message):
           setState(() {
             _isLoading = false;
@@ -599,6 +633,8 @@ class _LoginScreenState extends State<LoginScreen> {
           'Tabs is for people 13 and older. You cannot create an account yet.');
       return;
     }
+    if (_isRegisterMode && !await _confirmRegistrationTerms()) return;
+    if (!mounted || _isLoading) return;
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -647,8 +683,10 @@ class _LoginScreenState extends State<LoginScreen> {
           }());
           if (!mounted) return;
           setState(() => _isLoading = false);
-          widget.onLoginSuccess
-              ?.call((email: result.email, emailVerified: true));
+          final callback = _isRegisterMode
+              ? widget.onProviderSignupSuccess ?? widget.onLoginSuccess
+              : widget.onLoginSuccess;
+          callback?.call((email: result.email, emailVerified: true));
         case LoginFailure(:final message):
           setState(() {
             _isLoading = false;
@@ -893,11 +931,13 @@ class _LoginScreenState extends State<LoginScreen> {
                         MaterialTapTargetSize.shrinkWrap,
                     visualDensity: VisualDensity.compact,
                   ),
-                  Text(
-                    'I confirm I am 13 or older.',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: NotelColors.textPrimary,
+                  Expanded(
+                    child: Text(
+                      'I confirm I am 13 or older.',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: NotelColors.textPrimary,
+                      ),
                     ),
                   ),
                 ],
@@ -1265,6 +1305,93 @@ class _LoginScreenState extends State<LoginScreen> {
         ),
         Text('.', style: base),
       ],
+    );
+  }
+}
+
+
+/// This route is only entered after local form validation and before
+/// starting the signup API or asking a federated provider to sign in.
+class _RegistrationTermsScreen extends StatefulWidget {
+  final VoidCallback openTerms;
+  final VoidCallback openPrivacy;
+
+  const _RegistrationTermsScreen({
+    required this.openTerms,
+    required this.openPrivacy,
+  });
+
+  @override
+  State<_RegistrationTermsScreen> createState() => _RegistrationTermsScreenState();
+}
+
+class _RegistrationTermsScreenState extends State<_RegistrationTermsScreen> {
+  bool _accepted = false;
+  bool _dataConsent = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: NotelColors.palette.background,
+      appBar: AppBar(title: const Text('Terms and privacy')),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            const Text(
+              'Your notes can include personal health data. Here is what '
+              'you are agreeing to before you create an account.',
+            ),
+            const SizedBox(height: 24),
+            ListTile(
+              title: const Text('Terms of Service'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: widget.openTerms,
+            ),
+            ListTile(
+              title: const Text('Privacy Policy'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: widget.openPrivacy,
+            ),
+            const ListTile(
+              title: Text('Health data and AI controls'),
+              subtitle: Text('Tabs only receives wearable data if you connect '
+                  'a source and grant access. Bandit asks separately before '
+                  'using AI.'),
+            ),
+            const SizedBox(height: 24),
+            CheckboxListTile(
+              key: const ValueKey('registration_terms_accept_checkbox'),
+              value: _accepted,
+              onChanged: (value) => setState(() => _accepted = value ?? false),
+              title: const Text('I accept the Terms and Privacy Policy.'),
+              controlAffinity: ListTileControlAffinity.leading,
+            ),
+            CheckboxListTile(
+              key: const ValueKey('registration_manual_data_consent'),
+              value: _dataConsent,
+              onChanged: (value) => setState(() => _dataConsent = value ?? false),
+              title: const Text(
+                'I agree that Tabs may store and process the health details '
+                'I choose to enter for tracking and sync.',
+              ),
+              controlAffinity: ListTileControlAffinity.leading,
+            ),
+            const SizedBox(height: 24),
+            FilledButton(
+              key: const ValueKey('registration_terms_continue'),
+              onPressed: _accepted && _dataConsent
+                  ? () => Navigator.pop(context, true)
+                  : null,
+              child: const Text('Agree and continue'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Decline'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

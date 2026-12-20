@@ -27,6 +27,8 @@ import 'package:tabs_lab/src/data/health_data.dart';
 /// - [hasPersistedConnection]: fast storage-only read for first paint.
 ///
 /// Scope: connection + permissions ONLY. No health data is read here.
+enum RecentTrackerEvidence { unverified, noData, detected }
+
 class HealthConnectService {
   static const String channelName =
       'com.notel.notel.playground.flutter/health_connect';
@@ -866,6 +868,32 @@ class HealthConnectService {
       // could not run — never a stale-grant verdict on its own.
       lastProbeErrorDetails = 'Probe read could not run.';
       return HcReadProbeOutcome.failed;
+    }
+  }
+
+  /// Checks a recent window for readable data attributable to [sourceKey].
+  /// Call only in the signed-in, consented connection screen. This check
+  /// does not request access, persist values, or imply complete sync.
+  Future<RecentTrackerEvidence> readRecentTrackerEvidence(
+    String sourceKey,
+  ) async {
+    if (!const {'phone', 'oura', 'googleHealth', 'garmin', 'galaxy'}
+        .contains(sourceKey)) {
+      return RecentTrackerEvidence.unverified;
+    }
+    try {
+      final status = await _channel
+          .invokeMethod<String>('readRecentTrackerEvidence', {
+            'source': sourceKey,
+          })
+          .timeout(_probeTimeout);
+      return switch (status) {
+        'detected' => RecentTrackerEvidence.detected,
+        'noData' => RecentTrackerEvidence.noData,
+        _ => RecentTrackerEvidence.unverified,
+      };
+    } catch (_) {
+      return RecentTrackerEvidence.unverified;
     }
   }
 

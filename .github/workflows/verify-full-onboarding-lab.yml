@@ -1,0 +1,49 @@
+name: Verify full onboarding and capture real Android UI (no upload)
+on:
+  push:
+    branches: [rusty/onboarding-full-lab]
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - name: Install dependencies and analyze onboarding
+        working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze
+      - name: Drive the real onboarding screens and capture rendered frames
+        working-directory: flutter
+        run: |
+          ONBOARDING_CAPTURE_OUT="$PWD/build/onboarding-preview" flutter test --dart-define=TABS_UNIVERSAL_ONBOARDING=true --reporter expanded test/universal_onboarding_actual_capture_test.dart
+      - name: Archive actual Flutter captures (synthetic account)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tabs-full-onboarding-real-ui-preview
+          path: flutter/build/onboarding-preview/*.png
+          if-no-files-found: warn
+      - name: Run focused auth, onboarding and connection regressions
+        working-directory: flutter
+        run: flutter test --dart-define=TABS_UNIVERSAL_ONBOARDING=true test/login_screen_test.dart test/universal_onboarding_flow_test.dart test/tracker_setup_button_test.dart test/recent_tracker_evidence_test.dart
+      - name: Verify default non-Lab routing and compile Lab APK
+        working-directory: flutter
+        run: |
+          flutter test --reporter expanded
+          flutter build apk --debug --flavor lab --dart-define=TABS_UNIVERSAL_ONBOARDING=true
+      - name: Archive isolated Tabs Lab Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: tabs-full-onboarding-lab
+          path: flutter/build/app/outputs/flutter-apk/app-lab-debug.apk
+          if-no-files-found: error
