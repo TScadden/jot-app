@@ -18,7 +18,7 @@ android {
         applicationId = "com.notel.notel"
         minSdk = 30
         targetSdk = 36
-        versionCode = 1100279
+        versionCode = 1100280
         versionName = "1.0"
     }
 
