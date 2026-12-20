@@ -79,11 +79,11 @@ class RunRecord {
     required this.hrSeries,
     this.routeSegments = const [],
     this.elapsedEstimated = false,
-    String? routeOwner,
+    this._routeOwner,
     required this.entryId,
     required this.entryLinkState,
     required this.importedAtMs,
-  }) : _routeOwner = routeOwner;
+  });
 
   factory RunRecord.fromParsed(
     ParsedRun run, {
@@ -157,6 +157,9 @@ class RunRecord {
             clearEntry ? entryLinkState : (entryLinkState ?? this.entryLinkState),
         importedAtMs: importedAtMs,
       );
+
+  RunRecord withoutRoute() =>
+      routeSegments.isEmpty ? this : copyWith(routeSegments: const []);
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -568,6 +571,23 @@ class RunStore {
     }
     if (entryId != null) _reverse.remove(entryId);
     if (prior?.entryId != null) _reverse[prior!.entryId!] = capped.id;
+    return false;
+  }
+
+  /// Permanently removes only GPS from this workout. History, metrics,
+  /// and heart-rate data are unchanged, and there is no GPS undo snapshot.
+  Future<bool> removeRoute(String id) async {
+    await _ensureWarmed();
+    if (!canAccessRoutes) return false;
+    final prior = _runs[id];
+    if (prior == null || prior.routeSegments.isEmpty) return false;
+    final generation = _ownerGeneration;
+    final updated = prior.withoutRoute();
+    _runs[id] = updated;
+    final saved = await persist();
+    if (generation != _ownerGeneration) return false;
+    if (saved) return true;
+    if (identical(_runs[id], updated)) _runs[id] = prior;
     return false;
   }
 

@@ -389,6 +389,30 @@ void main() {
       expect(unidentified.runById(optedIn.record.id), isNull);
     });
 
+    test('removing a route retains workout and History and rolls back on failure',
+        () async {
+      final h = _Harness();
+      await h.init();
+      const route = [[
+        RunRoutePoint(latitude: 50.12345, longitude: 11),
+        RunRoutePoint(latitude: 50.1245, longitude: 11),
+      ]];
+      final outcome = await h.service().importParsed(_run(route: route), keepRoute: true);
+      final record = (outcome as RunImportCreated).record;
+      h.failStoreWrites = true;
+      expect(await h.store.removeRoute(record.id), isFalse);
+      expect(h.store.runById(record.id)!.routeSegments, isNotEmpty);
+      h.failStoreWrites = false;
+      expect(await h.store.removeRoute(record.id), isTrue);
+      expect(h.storeDisk.values.join(), isNot(contains('routeSegments')));
+      final reloaded = await h.freshStore();
+      final current = reloaded.runById(record.id)!;
+      expect(current.routeSegments, isEmpty);
+      expect(current.distanceMeters, record.distanceMeters);
+      expect(current.entryId, record.entryId);
+      expect(h.staged, hasLength(1));
+    });
+
     test('an import stages exactly one ordinary log entry, nothing else',
         () async {
       final h = _Harness();
