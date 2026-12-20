@@ -1118,7 +1118,9 @@ void main() {
     const date = '2026-10-16';
     final original = _record(date, restingHrScore: null);
     final replacement = _record(date,
-        source: dailyScoreSourceManualRefresh, computedAt: 2000);
+        source: dailyScoreSourceManualRefresh,
+        computedAt: 2000,
+        hrvSeries: dailyScoreHrvSeriesRmssd);
 
     Future<void> run({
       required bool firstAccepted,
