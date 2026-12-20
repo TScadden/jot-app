@@ -1,0 +1,20 @@
+name: Verify Notes edit retry (no upload)
+on:
+  push:
+    branches: [rusty/audit-notes-edit-retry]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze lib/src/features/tools/notes_screen.dart test/tools_r48a_test.dart
+          flutter test --reporter expanded test/tools_r48a_test.dart
