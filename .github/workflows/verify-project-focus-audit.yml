@@ -1,0 +1,22 @@
+name: Audit and verify Project Focus end to end (no release)
+on:
+  push:
+    branches: [rusty/project-focus-audit]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - run: flutter test test/tools_team_b_test.dart test/tools_r48c_test.dart test/tools_r48fix_a_test.dart test/project_reminder_gate_test.dart test/tools_r18b_test.dart test/project_focus_redesign_capture_test.dart --reporter expanded

@@ -1463,6 +1463,52 @@ class ReminderSync {
     await _armEveningProjection(n, checkedInDayLabels, streakState);
   }
 
+  /// Reconcile only Project Focus's reserved IDs after a successful
+  /// project mutation. The app's full resync still handles time-zone
+  /// changes; this fast path never touches unrelated notifications.
+  Future<void> syncProjectOnly({
+    required bool projectEnabled,
+    required List<FocusTest> focusTests,
+    DateTime? now,
+    Future<bool> Function()? stillCurrent,
+  }) async {
+    Future<bool> current() async => stillCurrent == null || await stillCurrent();
+    if (!await current()) return;
+    final n = now ?? DateTime.now();
+    await service.initialize();
+    final enabled = await service.areNotificationsEnabled();
+    final pending = (await service.pendingRequests()).toSet();
+    final desired = <int, DateTime>{
+      if (enabled && projectEnabled)
+        for (final fire in projectReminderFireTimes(now: n, tests: focusTests))
+          projectReminderIdForDate(fire): fire,
+    };
+    if (!await current()) return;
+    // Only cancel IDs owned by this feature, even if stale dates
+    // fell outside this week's projection window.
+    for (final id in pending) {
+      if (id == ReminderIds.project ||
+          (id >= projectReminderIdBase && id < projectReminderIdBase + projectReminderIdSpan &&
+              !desired.containsKey(id))) {
+        if (!await current()) return;
+        await service.cancel(id);
+      }
+    }
+    for (final entry in desired.entries) {
+      if (pending.contains(entry.key)) continue;
+      if (!await current()) return;
+      await service.scheduleOnce(
+        id: entry.key,
+        title: 'Project Focus Nudge ⏳',
+        body: "Don't forget to complete your project task for the day.",
+        channelId: 'project_reminders',
+        channelName: 'Project Reminders',
+        when: entry.value,
+        highImportance: false,
+      );
+    }
+  }
+
   Future<void> syncAll({
     required bool habitEnabled,
     required bool projectEnabled,
