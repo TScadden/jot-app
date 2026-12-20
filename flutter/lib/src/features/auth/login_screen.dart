@@ -931,11 +931,13 @@ class _LoginScreenState extends State<LoginScreen> {
                         MaterialTapTargetSize.shrinkWrap,
                     visualDensity: VisualDensity.compact,
                   ),
-                  Text(
-                    'I confirm I am 13 or older.',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: NotelColors.textPrimary,
+                  Expanded(
+                    child: Text(
+                      'I confirm I am 13 or older.',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: NotelColors.textPrimary,
+                      ),
                     ),
                   ),
                 ],
