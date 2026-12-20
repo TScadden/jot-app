@@ -14,6 +14,7 @@ import 'package:tabs_lab/src/data/workout_sync_store.dart';
 import 'package:tabs_lab/src/features/tools/run_auto_detail_screen.dart';
 import 'package:tabs_lab/src/features/tools/run_detail_screen.dart';
 import 'package:tabs_lab/src/features/tools/run_heat_map_screen.dart';
+import 'package:tabs_lab/src/features/tools/run_vector_basemap.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
@@ -48,6 +49,7 @@ const String kRunUploadLabel = 'Import run file';
 
 class RunsToolScreen extends StatefulWidget {
   final RunStore? store;
+  final RunBasemapProvider? basemapProvider;
   final RunImportService? service;
   final RunFilePicker? picker;
   final WorkoutSyncStore? syncStore;
@@ -61,6 +63,7 @@ class RunsToolScreen extends StatefulWidget {
   const RunsToolScreen({
     super.key,
     this.store,
+    this.basemapProvider,
     this.service,
     this.picker,
     this.syncStore,
@@ -338,6 +341,7 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
         owner: owner,
         verifyOwner: () => _isCurrentOwner(epoch),
         now: widget.now ?? DateTime.now,
+        basemapProvider: widget.basemapProvider,
       )),
     );
   }

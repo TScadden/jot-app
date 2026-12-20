@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -11,6 +12,7 @@ import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/data/workout_sync_store.dart';
 import 'package:tabs_lab/src/features/tools/run_heat_map_geometry.dart';
 import 'package:tabs_lab/src/features/tools/run_heat_map_screen.dart';
+import 'package:tabs_lab/src/features/tools/run_vector_basemap.dart';
 import 'package:tabs_lab/src/features/tools/runs_tool_screen.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/notel_theme.dart';
@@ -63,10 +65,66 @@ RunRecord fixture(String id, {int daysAgo = 4, int variant = 0}) {
   })!;
 }
 
+
+// Fictional geography only. Never used by a production consumer.
+class _DemoBasemap implements RunBasemapProvider {
+  int requests = 0;
+
+  @override
+  Future<RunVectorBasemap?> load(RunMapViewport viewport) async {
+    requests++;
+    RunMapCoordinate point(double x, double y) => (
+      latitude: viewport.north + (viewport.south - viewport.north) * y,
+      longitude: viewport.westUnwrapped +
+          (viewport.eastUnwrapped - viewport.westUnwrapped) * x,
+    );
+    RunVectorFeature feature(RunVectorKind kind, List<(double, double)> xy,
+      {bool closed = false}) => RunVectorFeature(kind: kind,
+        points: xy.map((p) => point(p.$1, p.$2)).toList(), closed: closed);
+    final features = <RunVectorFeature>[
+      feature(RunVectorKind.park, const [(.04,.04), (.23,.02), (.25,.15), (.18,.26), (.04,.24)], closed: true),
+      feature(RunVectorKind.park, const [(.72,.55), (.98,.52), (.97,.77), (.90,.83), (.78,.76)], closed: true),
+      feature(RunVectorKind.water, const [(.71,.95), (.76,.87), (.85,.85),
+        (.86,.71), (.94,.59), (1.04,.55), (1.05,.68), (.99,.70), (.91,.80),
+        (.91,.91), (.82,.94), (.78,1.02)], closed: true),
+      feature(RunVectorKind.mainRoad, const [(-.02,.35), (.22,.35), (.38,.33),
+        (.49,.34), (.66,.36), (.80,.32), (1.03,.34)]),
+      feature(RunVectorKind.mainRoad, const [(.52,-.06), (.49,.16), (.50,.34),
+        (.56,.50), (.60,.69), (.66,.86), (.65,1.04)]),
+      feature(RunVectorKind.mainRoad, const [(-.02,.80), (.20,.75), (.40,.76),
+        (.60,.69), (.72,.69), (.84,.66), (.93,.57), (1.02,.53)]),
+      for (final y in [.08,.17,.26,.44,.53,.62,.91])
+        feature(RunVectorKind.street, [(-.02,y), (.22,y-.02),
+          (.39,y+.01), (.56,y-.02), (.74,y), (1.04,y-.03)]),
+      for (final x in [.08,.18,.26,.35,.43,.68,.77,.88,.98])
+        feature(RunVectorKind.street, [(x,-.03), (x-.012,.25), (x+.018,.48),
+          (x+.028,.68), (x+.016,.84), (x+.012,1.04)]),
+      for (var row = 2; row < 8; row++)
+        for (var col = 2; col < 10; col++)
+          if ((row * 7 + col) % 5 != 0)
+            feature(RunVectorKind.building, [
+              (col*.087+.016, row*.104 + .012), (col*.087+.049, row*.104+.009),
+              (col*.087+.050, row*.104+.031), (col*.087+.011, row*.104+.033),
+            ], closed: true),
+      feature(RunVectorKind.path, const [(.06,.20), (.09,.15), (.11,.10), (.17,.12), (.21,.17)]),
+    ];
+    return RunVectorBasemap(features: features,
+      attribution: 'Demo basemap · fictional streets', attributionUrl: '');
+  }
+}
+
+class _DelayedBasemap implements RunBasemapProvider {
+  final result = Completer<RunVectorBasemap?>();
+
+  @override
+  Future<RunVectorBasemap?> load(RunMapViewport viewport) => result.future;
+}
+
 Future<void> pumpMap(WidgetTester tester, RunStore store, {
   GlobalKey? captureKey,
   Future<bool> Function()? verify,
   Future<RunHeatMapGeometry> Function(List<HeatRoute>)? calculate,
+  RunBasemapProvider? basemapProvider,
 }) async {
   tester.view.devicePixelRatio = 2;
   tester.view.physicalSize = const Size(824, 1780);
@@ -85,6 +143,7 @@ Future<void> pumpMap(WidgetTester tester, RunStore store, {
         verifyOwner: verify ?? () async => true,
         now: () => now,
         calculate: calculate ?? (routes) async => buildRunHeatMap(routes),
+        basemapProvider: basemapProvider,
       ),
     ),
   ));
@@ -131,6 +190,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(chart), findsOneWidget);
     expect(find.text('1 saved route'), findsOneWidget);
+    expect(find.text('Route only · no offline street map here'), findsOneWidget);
   });
 
   testWidgets('removed route redacts an already open map', (tester) async {
@@ -164,6 +224,64 @@ void main() {
     expect(find.text('Heat map unavailable'), findsOneWidget);
   });
 
+  testWidgets('reads an installed offline street-pack file through the real provider',
+      (tester) async {
+    final store = newStore();
+    await store.warmFromDisk(currentEmail: owner);
+    await store.addRun(fixture('run'));
+    final directory = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('tabs-heatmap-pack-'),
+    ))!;
+    addTearDown(() => directory.delete(recursive: true));
+    final provider = LocalRunBasemapProvider(directory: () async => directory);
+    final fixtureBytes = Uint8List.fromList(utf8.encode(jsonEncode({
+      'format': 'tabs-osm-vector-1',
+      'license': 'ODbL-1.0',
+      'source': 'OpenStreetMap',
+      'region': 'Synthetic map fixture',
+      'bbox': [-101.10, 34.90, -100.90, 35.10],
+      'features': [{
+        'kind': 'street',
+        'closed': false,
+        'rings': [[[-101.08, 34.99], [-100.92, 34.99]]],
+      }],
+    })));
+    await tester.runAsync(() => provider.install(fixtureBytes));
+    final reopened = LocalRunBasemapProvider(directory: () async => directory);
+    await tester.runAsync(() async {
+      final view = RunMapViewport.fit(const [
+        (longitude: -101.0, latitude: 34.98),
+        (longitude: -100.98, latitude: 35.0),
+      ]);
+      expect((await reopened.load(view))?.features, hasLength(1));
+    });
+    await pumpMap(tester, store, basemapProvider: reopened);
+    await tester.pumpAndSettle();
+    expect(find.byKey(chart), findsOneWidget);
+    expect(find.text(osmRunMapAttribution), findsOneWidget);
+    expect(find.text('Route only · no offline street map here'), findsNothing);
+  });
+
+  testWidgets('a saved local map never delays the route or survives removal', (tester) async {
+    final store = newStore();
+    await store.warmFromDisk(currentEmail: owner);
+    await store.addRun(fixture('run'));
+    final provider = _DelayedBasemap();
+    await pumpMap(tester, store, basemapProvider: provider);
+    await tester.pumpAndSettle();
+    expect(find.byKey(chart), findsOneWidget);
+    expect(find.text('Loading offline map…'), findsOneWidget);
+    expect(await store.removeRoute('run'), isTrue);
+    final delayed = await _DemoBasemap().load(RunMapViewport.fit(const [
+      (latitude: 35.0, longitude: -101.0),
+      (latitude: 35.01, longitude: -101.01),
+    ]));
+    provider.result.complete(delayed);
+    await tester.pumpAndSettle();
+    expect(find.byKey(chart), findsNothing);
+    expect(find.text('Demo basemap · fictional streets'), findsNothing);
+  });
+
   const capture = String.fromEnvironment('TABS_HEAT_CAPTURE');
   testWidgets('capture actual Tabs private heat map', (tester) async {
     final store = newStore();
@@ -188,17 +306,31 @@ void main() {
     for (var i = 0; i < 8; i++) {
       await store.addRun(fixture('demo-$i', daysAgo: i + 1, variant: i));
     }
-    await pumpMap(tester, store, captureKey: key);
+    final provider = _DemoBasemap();
+    await pumpMap(tester, store, captureKey: key, basemapProvider: provider);
     await tester.pumpAndSettle();
     expect(find.text('8 saved routes'), findsOneWidget);
+    expect(find.text('Demo basemap · fictional streets'), findsOneWidget);
+    expect(provider.requests, 1);
     if (capture.isNotEmpty) {
-      await tester.runAsync(() async {
-        final boundary = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
-        final image = await boundary.toImage(pixelRatio: 2);
-        final data = await image.toByteData(format: ui.ImageByteFormat.png);
-        await File(capture).writeAsBytes(data!.buffer.asUint8List());
-        image.dispose();
-      });
+      Future<void> writeCapture(String path) async {
+        await tester.runAsync(() async {
+          final boundary = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+          final image = await boundary.toImage(pixelRatio: 2);
+          final data = await image.toByteData(format: ui.ImageByteFormat.png);
+          await File(path).writeAsBytes(
+            data!.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+          );
+          image.dispose();
+        });
+      }
+      await writeCapture(capture);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      await pumpMap(tester, store, captureKey: key);
+      await tester.pumpAndSettle();
+      expect(find.text('Route only · no offline street map here'), findsOneWidget);
+      await writeCapture(capture.replaceFirst('.png', '-Route-Only.png'));
     }
   });
 }

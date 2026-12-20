@@ -1,7 +1,9 @@
 import 'dart:math' as math;
 
+import 'package:tabs_lab/src/features/tools/run_vector_basemap.dart';
+
 /// Memory-only geometry. Coordinates never leave the app or the isolate group.
-typedef HeatCoordinate = ({double latitude, double longitude});
+typedef HeatCoordinate = RunMapCoordinate;
 typedef HeatRoute = List<List<HeatCoordinate>>;
 typedef HeatPoint = ({double x, double y});
 typedef HeatCell = ({int column, int row, int visits});
@@ -12,22 +14,20 @@ const int heatRouteLimit = 160;
 const int _pointLimit = 512;
 
 class RunHeatMapGeometry {
-  const RunHeatMapGeometry(this.traces, this.cells, this.peak, this.edges);
+  const RunHeatMapGeometry(this.traces, this.cells, this.peak, this.edges, this.viewport);
   final List<List<HeatPoint>> traces;
   final List<HeatCell> cells;
   final int peak;
   final List<HeatEdge> edges;
+  final RunMapViewport? viewport;
 }
 
 /// Count at most one vote per activity for each grid cell. Sampling a route
 /// more often or looping in one run therefore does not inflate its density.
 RunHeatMapGeometry buildRunHeatMap(List<HeatRoute> routes) {
-  const empty = RunHeatMapGeometry([], [], 0, []);
+  const empty = RunHeatMapGeometry([], [], 0, [], null);
   final valid = <HeatRoute>[];
-  double latSum = 0;
-  double lonSin = 0;
-  double lonCos = 0;
-  var points = 0;
+  final points = <HeatCoordinate>[];
   for (final activity in routes.take(heatRouteLimit)) {
     final segments = <List<HeatCoordinate>>[];
     var remaining = _pointLimit;
@@ -39,57 +39,21 @@ RunHeatMapGeometry buildRunHeatMap(List<HeatRoute> routes) {
       if (clean.length < 2) continue;
       remaining -= clean.length;
       segments.add(clean);
-      for (final point in clean) {
-        latSum += point.latitude;
-        final radians = point.longitude * math.pi / 180;
-        lonSin += math.sin(radians);
-        lonCos += math.cos(radians);
-        points++;
-      }
+      points.addAll(clean);
     }
     if (segments.isNotEmpty) valid.add(segments);
   }
-  if (points == 0) return empty;
-  final center = math.atan2(lonSin, lonCos) * 180 / math.pi;
-  final scale = math.max(0.01, math.cos(latSum / points * math.pi / 180));
-  var minX = double.infinity;
-  var minY = double.infinity;
-  var maxX = double.negativeInfinity;
-  var maxY = double.negativeInfinity;
-  final projected = <List<List<HeatPoint>>>[];
-  for (final route in valid) {
-    final line = <List<HeatPoint>>[];
-    for (final segment in route) {
-      final trace = <HeatPoint>[];
-      for (final p in segment) {
-        final x = (((p.longitude - center + 540) % 360) - 180) * scale;
-        final y = -p.latitude;
-        minX = math.min(minX, x);
-        minY = math.min(minY, y);
-        maxX = math.max(maxX, x);
-        maxY = math.max(maxY, y);
-        trace.add((x: x, y: y));
-      }
-      line.add(trace);
-    }
-    projected.add(line);
-  }
-  final width = math.max(0.00007, maxX - minX);
-  final height = math.max(0.00007, maxY - minY);
-  final size = math.max(width, height);
+  if (points.isEmpty) return empty;
+  final viewport = RunMapViewport.fit(points, padding: .13);
   final traces = <List<HeatPoint>>[];
   final tally = List<int>.filled(heatGridSize * heatGridSize, 0);
   final edgeSet = <(int, int)>{};
-  HeatPoint transform(HeatPoint p) => (
-    x: ((p.x - (minX + maxX) / 2) / size + 0.5).clamp(0.0, 1.0).toDouble(),
-    y: ((p.y - (minY + maxY) / 2) / size + 0.5).clamp(0.0, 1.0).toDouble(),
-  );
 
   int cell(double n) => (n * heatGridSize).floor().clamp(0, heatGridSize - 1).toInt();
-  for (final route in projected) {
+  for (final route in valid) {
     final visited = <int>{};
     for (final segment in route) {
-      final trace = segment.map(transform).toList(growable: false);
+      final trace = segment.map(viewport.project).toList(growable: false);
       traces.add(trace);
       HeatPoint? previous;
       for (final point in trace) {
@@ -128,5 +92,5 @@ RunHeatMapGeometry buildRunHeatMap(List<HeatRoute> routes) {
   final edges = [for (final (start, end) in edgeSet)
     (start: start, end: end, visits: math.min(tally[start], tally[end]))
   ]..sort((a, b) => a.visits.compareTo(b.visits));
-  return RunHeatMapGeometry(traces, cells, max, edges);
+  return RunHeatMapGeometry(traces, cells, max, edges, viewport);
 }

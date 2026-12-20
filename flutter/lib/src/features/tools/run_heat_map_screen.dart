@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/features/tools/run_heat_map_geometry.dart';
+import 'package:tabs_lab/src/features/tools/run_vector_basemap.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
 enum _HeatRange {
@@ -30,6 +31,7 @@ class RunHeatMapScreen extends StatefulWidget {
     required this.verifyOwner,
     this.now = DateTime.now,
     this.calculate = _backgroundHeatMap,
+    this.basemapProvider,
   });
 
   final RunStore store;
@@ -37,6 +39,7 @@ class RunHeatMapScreen extends StatefulWidget {
   final Future<bool> Function() verifyOwner;
   final DateTime Function() now;
   final Future<RunHeatMapGeometry> Function(List<HeatRoute>) calculate;
+  final RunBasemapProvider? basemapProvider;
 
   @override
   State<RunHeatMapScreen> createState() => _RunHeatMapScreenState();
@@ -46,6 +49,9 @@ class _RunHeatMapScreenState extends State<RunHeatMapScreen>
     with WidgetsBindingObserver {
   _HeatRange _range = _HeatRange.season;
   RunHeatMapGeometry? _geometry;
+  RunVectorBasemap? _basemap;
+  bool _loadingBasemap = false;
+  bool _authorized = false;
   int _requests = 0;
   int _count = 0;
   int _total = 0;
@@ -89,6 +95,9 @@ class _RunHeatMapScreenState extends State<RunHeatMapScreen>
     _requests++;
     setState(() {
       _geometry = null;
+      _basemap = null;
+      _loadingBasemap = false;
+      _authorized = false;
       _count = 0;
       _total = 0;
       _failed = false;
@@ -102,7 +111,9 @@ class _RunHeatMapScreenState extends State<RunHeatMapScreen>
     bool current() => mounted && request == _requests && _bound;
     try {
       if (!_bound || !await widget.verifyOwner()) {
-        if (mounted && request == _requests) setState(() => _loading = false);
+        if (mounted && request == _requests) {
+          setState(() { _authorized = false; _loading = false; });
+        }
         return;
       }
       if (!current()) return;
@@ -129,24 +140,60 @@ class _RunHeatMapScreenState extends State<RunHeatMapScreen>
       final geometry = routes.isEmpty ? null : await widget.calculate(routes);
       if (!current()) return;
       if (!await widget.verifyOwner()) {
-        if (current()) setState(() => _loading = false);
+        if (current()) setState(() { _authorized = false; _loading = false; });
         return;
       }
       if (!current()) return;
+      final drawable = (geometry?.cells.isNotEmpty ?? false) ? geometry : null;
+      final viewport = drawable?.viewport;
+      final provider = widget.basemapProvider;
       setState(() {
-        _geometry = (geometry?.cells.isNotEmpty ?? false) ? geometry : null;
+        _geometry = drawable;
         _count = routes.length;
         _total = total;
+        _authorized = true;
         _loading = false;
+        _loadingBasemap = provider != null && viewport != null;
+      });
+      if (provider == null || viewport == null) return;
+      // No network in the provider contract. Paint the route immediately
+      // while the optional local region pack loads; a missing or broken
+      // pack never blocks the screen or turns into imaginary streets.
+      RunVectorBasemap? map;
+      try {
+        map = await provider.load(viewport).timeout(const Duration(seconds: 3));
+      } catch (_) {
+        map = null;
+      }
+      if (!current()) return;
+      final allowed = await widget.verifyOwner();
+      if (!current()) return;
+      setState(() {
+        _loadingBasemap = false;
+        if (!allowed) {
+          _authorized = false;
+          _geometry = null;
+          _count = 0;
+          _total = 0;
+          _basemap = null;
+        } else {
+          _basemap = map?.features.isNotEmpty == true ? map : null;
+        }
       });
     } catch (_) {
-      if (current()) setState(() { _failed = true; _loading = false; });
+      if (current()) setState(() {
+        _failed = true;
+        _loading = false;
+        _loadingBasemap = false;
+        _geometry = null;
+        _basemap = null;
+      });
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final heat = _bound ? _geometry : null;
+    final heat = _bound && _authorized ? _geometry : null;
     final scheme = NotelColors.palette;
     return Scaffold(
       backgroundColor: scheme.background,
@@ -184,7 +231,8 @@ class _RunHeatMapScreenState extends State<RunHeatMapScreen>
           if (_loading && _bound)
             const SizedBox(height: 280, child: Center(child: CircularProgressIndicator()))
           else if (heat != null) ...[
-            _MapCard(heat: heat, count: _count),
+            _MapCard(heat: heat, count: _count, basemap: _basemap,
+              loadingBasemap: _loadingBasemap),
             if (_total > heatRouteLimit)
               Padding(padding: const EdgeInsets.only(top: 8),
                 child: Text('Showing the newest $_count of $_total saved routes.',
@@ -201,12 +249,12 @@ class _RunHeatMapScreenState extends State<RunHeatMapScreen>
                 Icon(Icons.route_outlined, size: 36, color: NotelColors.primary),
                 const SizedBox(height: 12),
                 Text(_failed ? 'Couldn’t draw the map' :
-                  !_bound ? 'Heat map unavailable' : 'No saved routes in this range',
+                  (!_bound || !_authorized) ? 'Heat map unavailable' : 'No saved routes in this range',
                   style: TextStyle(color: NotelColors.textPrimary,
                       fontWeight: FontWeight.w700, fontSize: 17)),
                 const SizedBox(height: 8),
                 Text(_failed ? 'Try loading the map again.' :
-                  !_bound ? 'Open Runs from your current account to try again.' :
+                  (!_bound || !_authorized) ? 'Open Runs from your current account to try again.' :
                   'Try a longer range, or import a workout and choose to keep its GPS route.',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: NotelColors.textSecondary)),
@@ -230,13 +278,16 @@ class _RunHeatMapScreenState extends State<RunHeatMapScreen>
 }
 
 const _heatColors = [
-  Color(0xff456dff), Color(0xff39d7cb), Color(0xffffcc6a), Color(0xffff646e),
+  Color(0xff3767e9), Color(0xff00a8aa), Color(0xffe3981f), Color(0xffe34247),
 ];
 
 class _MapCard extends StatelessWidget {
-  const _MapCard({required this.heat, required this.count});
+  const _MapCard({required this.heat, required this.count,
+    required this.basemap, required this.loadingBasemap});
   final RunHeatMapGeometry heat;
   final int count;
+  final RunVectorBasemap? basemap;
+  final bool loadingBasemap;
 
   @override
   Widget build(BuildContext context) {
@@ -251,27 +302,33 @@ class _MapCard extends StatelessWidget {
               aspectRatio: 1.06,
               child: CustomPaint(
                 key: const ValueKey('personal_heat_map_canvas'),
-                painter: _HeatPainter(heat),
+                painter: _HeatPainter(heat, basemap),
               ),
             ),
           ),
           const Positioned(top: 12, right: 14, child: Column(children: [
-            Icon(Icons.navigation_outlined, size: 19, color: Color(0xffc9c5ee)),
-            Text('N', style: TextStyle(color: Color(0xffc9c5ee), fontSize: 11)),
+            Icon(Icons.navigation_outlined, size: 19, color: Color(0xff343b49)),
+            Text('N', style: TextStyle(color: Color(0xff343b49), fontSize: 11)),
           ])),
           Positioned(top: 13, left: 15, child: Container(
             decoration: BoxDecoration(
-              color: const Color(0xff171627),
+              color: Colors.white.withValues(alpha: .95),
               borderRadius: BorderRadius.circular(40),
-              border: Border.all(color: const Color(0xff39324d)),
+              border: Border.all(color: const Color(0xffd8dbe1)),
             ),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
             child: Text('$count saved ${count == 1 ? 'route' : 'routes'}',
-              style: const TextStyle(color: Color(0xffd7d2f7), fontSize: 11,
+              style: const TextStyle(color: Color(0xff363d4a), fontSize: 11,
                 fontWeight: FontWeight.w600)),
           )),
         ]),
       ),
+      Align(alignment: Alignment.centerLeft, child: Padding(
+        padding: const EdgeInsets.only(left: 2, top: 8),
+        child: Text(basemap?.attribution ?? (loadingBasemap
+          ? 'Loading offline map…' : 'Route only · no offline street map here'),
+          style: TextStyle(color: NotelColors.textSecondary, fontSize: 11)),
+      )),
       const SizedBox(height: 12),
       Row(children: [
         Text('Less repeated', style: TextStyle(color: NotelColors.textSecondary, fontSize: 11)),
@@ -288,8 +345,9 @@ class _MapCard extends StatelessWidget {
 }
 
 class _HeatPainter extends CustomPainter {
-  const _HeatPainter(this.heat);
+  const _HeatPainter(this.heat, this.basemap);
   final RunHeatMapGeometry heat;
+  final RunVectorBasemap? basemap;
 
   Color _color(double t) {
     final n = (t * (_heatColors.length - 1)).clamp(0.0, 3.0);
@@ -298,23 +356,83 @@ class _HeatPainter extends CustomPainter {
         n - i)!;
   }
 
+  void _paintStreets(Canvas canvas, Size size) {
+    final base = basemap;
+    final viewport = heat.viewport;
+    if (base == null || viewport == null) {
+      final grid = Paint()..color = const Color(0xffe1e4e7)..strokeWidth = .75;
+      for (var x = 0.0; x < size.width; x += 35) {
+        canvas.drawLine(Offset(x, 0), Offset(x, size.height), grid);
+      }
+      for (var y = 0.0; y < size.height; y += 35) {
+        canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
+      }
+      return;
+    }
+    final paint = Paint()
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    // Layer order is independent of the source pack ordering.
+    const paintOrder = [RunVectorKind.park, RunVectorKind.water,
+      RunVectorKind.building, RunVectorKind.path, RunVectorKind.street,
+      RunVectorKind.mainRoad];
+    Path shape(RunVectorFeature feature) {
+      final path = Path()..fillType = PathFillType.evenOdd;
+      for (final ring in [feature.points, ...feature.holes]) {
+        for (var i = 0; i < ring.length; i++) {
+          final p = viewport.project(ring[i]);
+          final x = p.x * size.width;
+          final y = p.y * size.height;
+          if (i == 0) { path.moveTo(x, y); } else { path.lineTo(x, y); }
+        }
+        if (feature.closed) path.close();
+      }
+      return path;
+    }
+    for (final kind in paintOrder) {
+      for (final feature in base.features) {
+        if (feature.kind != kind || feature.points.length < 2) continue;
+        final path = shape(feature);
+        if (feature.closed && (kind == RunVectorKind.park || kind == RunVectorKind.water ||
+            kind == RunVectorKind.building)) {
+          paint
+            ..style = PaintingStyle.fill
+            ..color = switch (kind) {
+              RunVectorKind.park => const Color(0xffe5ede0),
+              RunVectorKind.water => const Color(0xffddebf4),
+              _ => const Color(0xffe2e5e8),
+            };
+          canvas.drawPath(path, paint);
+          continue;
+        }
+        if (kind != RunVectorKind.path && kind != RunVectorKind.street &&
+            kind != RunVectorKind.mainRoad) continue;
+        final major = kind == RunVectorKind.mainRoad;
+        final foot = kind == RunVectorKind.path;
+        paint
+          ..style = PaintingStyle.stroke
+          ..color = foot ? const Color(0xffcbd1c8) : const Color(0xffcfd3d8)
+          ..strokeWidth = major ? 6 : (foot ? 1.5 : 3.6);
+        canvas.drawPath(path, paint);
+        if (!foot) {
+          paint
+            ..color = Colors.white
+            ..strokeWidth = major ? 4.4 : 2.4;
+          canvas.drawPath(path, paint);
+        }
+      }
+    }
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     final bounds = Offset.zero & size;
-    canvas.drawRect(bounds, Paint()..shader = const RadialGradient(
-      radius: .73, colors: [Color(0xff211b36), Color(0xff0e1121)],
-    ).createShader(bounds));
-    final grid = Paint()..color = const Color(0xff29283d)..strokeWidth = 1;
-    for (var x = 0.0; x < size.width; x += 28) {
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), grid);
-    }
-    for (var y = 0.0; y < size.height; y += 28) {
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
-    }
-    final side = math.min(size.width, size.height) * .77;
-    final origin = Offset((size.width - side) / 2, (size.height - side) / 2 + 10);
+    canvas.drawRect(bounds, Paint()..color = const Color(0xfff2f3f4));
+    canvas.save();
+    canvas.clipRect(bounds);
+    _paintStreets(canvas, size);
     final outline = Paint()
-      ..color = const Color(0xff6056a1).withValues(alpha: .42)
+      ..color = const Color(0xff40486b).withValues(alpha: .20)
       ..strokeWidth = 2
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round
@@ -323,15 +441,16 @@ class _HeatPainter extends CustomPainter {
       final shape = Path();
       for (var i = 0; i < line.length; i++) {
         final p = line[i];
-        final x = origin.dx + p.x * side;
-        final y = origin.dy + p.y * side;
+        final x = p.x * size.width;
+        final y = p.y * size.height;
         if (i == 0) { shape.moveTo(x, y); } else { shape.lineTo(x, y); }
       }
       canvas.drawPath(shape, outline);
     }
-    final unit = side / heatGridSize;
-    Offset point(int index) => origin + Offset(
-      (index % heatGridSize + .5) * unit, (index ~/ heatGridSize + .5) * unit,
+    final unit = math.min(size.width, size.height) / heatGridSize;
+    Offset point(int index) => Offset(
+      (index % heatGridSize + .5) * size.width / heatGridSize,
+      (index ~/ heatGridSize + .5) * size.height / heatGridSize,
     );
     final glow = Paint()..strokeCap = StrokeCap.round;
     final core = Paint()..strokeCap = StrokeCap.round;
@@ -359,8 +478,10 @@ class _HeatPainter extends CustomPainter {
         canvas.drawCircle(center, unit * .6, core..color = _heatColors.first);
       }
     }
+    canvas.restore();
   }
 
   @override
-  bool shouldRepaint(covariant _HeatPainter oldDelegate) => oldDelegate.heat != heat;
+  bool shouldRepaint(covariant _HeatPainter oldDelegate) =>
+      oldDelegate.heat != heat || oldDelegate.basemap != basemap;
 }

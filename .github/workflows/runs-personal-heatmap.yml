@@ -25,8 +25,8 @@ jobs:
           flutter test test/run_heat_map_screen_test.dart --dart-define=TABS_HEAT_CAPTURE=Tabs-Personal-Heat-Map.png
       - uses: actions/upload-artifact@v7
         with:
-          name: tabs-actual-private-heat-map
-          path: flutter/Tabs-Personal-Heat-Map.png
+          name: tabs-actual-light-heat-map
+          path: flutter/Tabs-Personal-Heat-Map*.png
           if-no-files-found: error
       - run: dart analyze --fatal-infos lib/src/features/tools/run_heat_map_geometry.dart lib/src/features/tools/run_heat_map_screen.dart lib/src/features/tools/runs_tool_screen.dart lib/src/data/run_store.dart test/run_heat_map_screen_test.dart
       - run: flutter test test/runs_tool_screen_test.dart test/run_store_test.dart test/run_import_service_test.dart
