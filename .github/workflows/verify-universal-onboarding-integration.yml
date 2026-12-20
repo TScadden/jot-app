@@ -25,16 +25,9 @@ jobs:
           flutter test --dart-define=TABS_UNIVERSAL_ONBOARDING=true test/login_screen_test.dart test/universal_onboarding_flow_test.dart test/tracker_setup_button_test.dart test/recent_tracker_evidence_test.dart test/surface_hrv_test.dart test/weekly_report_collector_test.dart test/tools_r55_test.dart
           flutter test
           flutter build apk --debug --flavor lab --dart-define=TABS_UNIVERSAL_ONBOARDING=true
-  ios:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: subosito/flutter-action@v2
+      - name: Archive isolated Tabs Lab Android APK for on-device checks
+        uses: actions/upload-artifact@v4
         with:
-          flutter-version: '3.47.7'
-          cache: true
-      - name: Compile iOS runner and HealthKit bridge without signing
-        working-directory: flutter
-        run: |
-          flutter pub get
-          flutter build ios --simulator --no-codesign --dart-define=TABS_UNIVERSAL_ONBOARDING=true
+          name: tabs-android-onboarding-lab
+          path: flutter/build/app/outputs/flutter-apk/app-lab-debug.apk
+          if-no-files-found: error

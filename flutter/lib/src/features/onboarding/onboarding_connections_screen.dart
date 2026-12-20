@@ -78,6 +78,12 @@ class _OnboardingConnectionsScreenState
       ? _iosAvailability?.state == IosHealthAvailabilityState.connected
       : _status == HealthConnectStatus.connected;
 
+  // Android lets people share only some metrics. Any valid grant is
+  // enough to check for real records; the native probe tests only granted types.
+  bool get _canVerifyTrackerData =>
+      _connected ||
+      (!_service.isIOS && _status == HealthConnectStatus.partiallyConnected);
+
   /// Juno onboarding addendum §3 — State 4 on iOS: HealthKit
   /// unavailable on this device. The connect-button area is
   /// replaced by the signed unavailable string and the bottom
@@ -188,7 +194,10 @@ class _OnboardingConnectionsScreenState
       if (!mounted) return;
       setState(() {
         _requesting = false;
-        if (granted.containsAll(HealthConnectService.requiredPermissions)) {
+        final expected = widget.universalPicker
+            ? HealthConnectService.requestableRequiredPermissions
+            : HealthConnectService.requiredPermissions;
+        if (granted.containsAll(expected)) {
           _status = HealthConnectStatus.connected;
         } else if (granted.isEmpty) {
           _error = 'No permissions were granted.';
@@ -346,7 +355,7 @@ class _OnboardingConnectionsScreenState
 
   Future<HealthPickerEvidence> _verifyTracker(HealthPickerSource source) async {
     final session = widget.sessionStore;
-    if (widget.preAccount || session == null || !_connected) {
+    if (widget.preAccount || session == null || !_canVerifyTrackerData) {
       return HealthPickerEvidence.unverified;
     }
     try {
@@ -359,7 +368,7 @@ class _OnboardingConnectionsScreenState
         }
         return (generation: generation, owner: owner);
       });
-      if (!mounted || !_connected || stamp == null) {
+      if (!mounted || !_canVerifyTrackerData || stamp == null) {
         return HealthPickerEvidence.unverified;
       }
       final evidence = await _service.readRecentTrackerEvidence(source.name);
@@ -367,7 +376,7 @@ class _OnboardingConnectionsScreenState
         final owner = await session.readUserId() ?? await session.readEmail();
         return generation == stamp.generation && owner == stamp.owner;
       });
-      if (!mounted || !_connected || !current) {
+      if (!mounted || !_canVerifyTrackerData || !current) {
         return HealthPickerEvidence.unverified;
       }
       return switch (evidence) {
@@ -400,7 +409,7 @@ class _OnboardingConnectionsScreenState
                   child: UniversalHealthPicker(
                     isIOS: _service.isIOS,
                     canRequest: !_connected && !_requesting,
-                    isConnected: _connected,
+                    isConnected: _canVerifyTrackerData,
                     unavailable: _iosUnavailable ||
                         _status == HealthConnectStatus.unavailable,
                     onContinue: _onConnectTap,
