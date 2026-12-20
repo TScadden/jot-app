@@ -1,0 +1,29 @@
+name: Capture approved Patterns fixture only
+on:
+  push:
+    branches: [rusty/patterns-approved-fixture-capture]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          PATTERNS_CAPTURE_OUT="$RUNNER_TEMP/patterns-fixture" flutter test --reporter expanded test/patterns_approved_fixture_capture_test.dart
+          test -s "$RUNNER_TEMP/patterns-fixture/Tabs-Patterns-Actual-Synthetic.png"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tabs-patterns-approved-actual-fixture
+          path: ${{ runner.temp }}/patterns-fixture/Tabs-Patterns-Actual-Synthetic.png
+          if-no-files-found: error
