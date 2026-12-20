@@ -705,9 +705,13 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
             _testSelector(),
             const SizedBox(height: 16),
           ],
+          if (_inCreationFlow) ...[
+            _focusSteps(),
+            const SizedBox(height: 16),
+          ],
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
               color: NotelColors.surface,
               borderRadius: BorderRadius.circular(20),
@@ -723,123 +727,227 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
               _ => _inputView(),
             },
           ),
+          if (_subView == 'input') _focusHowItWorks(),
         ],
       ),
     );
   }
 
   Widget _inputView() {
+    final canSubmit = _struggleController.text.trim().isNotEmpty &&
+        !_suggestionsLoading;
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          'Project Focus',
-          style: TextStyle(
-            fontSize: 24,
-            fontWeight: FontWeight.w900,
-            color: NotelColors.textPrimary,
+        Container(
+          width: 48,
+          height: 48,
+          decoration: BoxDecoration(
+            color: NotelColors.primary.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(16),
           ),
-          textAlign: TextAlign.center,
+          child: const Icon(Icons.track_changes, color: NotelColors.primary,
+              size: 30),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 16),
         Text(
           'What are you trying to work towards?',
-          style: TextStyle(
-            fontSize: 14,
-            color: NotelColors.textSecondary,
-          ),
-          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 24, height: 1.17,
+              fontWeight: FontWeight.w800, color: NotelColors.textPrimary),
         ),
-        const SizedBox(height: 24),
-        Container(
-          decoration: BoxDecoration(
-            color: NotelColors.legacyDarkHairlineFaint,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-              color: NotelColors.legacyDarkHairline,
+        const SizedBox(height: 8),
+        Text(
+          'Set a goal and try one small change at a time.',
+          style: TextStyle(fontSize: 14, height: 1.4,
+              color: NotelColors.textSecondary),
+        ),
+        const SizedBox(height: 20),
+        Text('START WITH AN IDEA',
+            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800,
+                letterSpacing: 1.1, color: NotelColors.textSecondary)),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            _focusIdea(Icons.bedtime_outlined, 'Sleep',
+                'I want to improve my sleep routine.'),
+            _focusIdea(Icons.bolt_outlined, 'Energy',
+                'I want to understand my energy throughout the day.'),
+            _focusIdea(Icons.self_improvement, 'Stress',
+                'I want to build a more calming daily routine.'),
+            _focusIdea(Icons.directions_walk, 'Movement',
+                'I want to make movement part of my routine.'),
+          ],
+        ),
+        const SizedBox(height: 18),
+        Text('YOUR FOCUS',
+            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800,
+                letterSpacing: 1.1, color: NotelColors.textSecondary)),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _struggleController,
+          minLines: 2,
+          maxLines: 5,
+          textCapitalization: TextCapitalization.sentences,
+          style: TextStyle(fontSize: 15, color: NotelColors.textPrimary),
+          decoration: InputDecoration(
+            hintText: 'e.g. Build a consistent bedtime routine',
+            hintStyle: TextStyle(fontSize: 14, color: NotelColors.textSecondary),
+            filled: true,
+            fillColor: NotelColors.legacyDarkHairlineFaint,
+            contentPadding: const EdgeInsets.all(14),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(16),
+              borderSide: BorderSide(color: NotelColors.legacyDarkHairline),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(16),
+              borderSide: const BorderSide(color: NotelColors.primary),
             ),
           ),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _struggleController,
-                  minLines: 2,
-                  maxLines: 5,
-                  textCapitalization: TextCapitalization.sentences,
-                  style: TextStyle(
-                      fontSize: 15, color: NotelColors.textPrimary),
-                  decoration: InputDecoration(
-                    hintText:
-                        'Type something you are struggling with (e.g., sleep, stress)...',
-                    hintStyle: TextStyle(
-                        fontSize: 14, color: NotelColors.textSecondary),
-                    border: InputBorder.none,
-                  ),
-                  onChanged: (_) => setState(() {}),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: SizedBox(
-                  width: 36,
-                  height: 36,
-                  child: ElevatedButton(
-                    onPressed: _struggleController.text.trim().isEmpty ||
-                            _suggestionsLoading
-                        ? null
-                        : _submitStruggle,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: NotelColors.primary,
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12)),
-                      padding: EdgeInsets.zero,
-                      disabledBackgroundColor: NotelColors.surfaceHigh,
-                    ),
-                    child: _suggestionsLoading
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(
-                                color: Colors.white, strokeWidth: 2),
-                          )
-                        : const Icon(Icons.send, size: 16),
-                  ),
-                ),
-              ),
-            ],
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 16),
+        SizedBox(
+          width: double.infinity,
+          height: 52,
+          child: ElevatedButton.icon(
+            onPressed: canSubmit ? _submitStruggle : null,
+            icon: _suggestionsLoading
+                ? const SizedBox(width: 16, height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.send, size: 18),
+            label: Text(_suggestionsLoading ? 'Finding ideas…' : 'Find my focus',
+                style: const TextStyle(fontWeight: FontWeight.w800,
+                    fontSize: 15)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: NotelColors.primary,
+              foregroundColor: NotelColors.onPrimary,
+              disabledBackgroundColor: NotelColors.primary.withValues(alpha: 0.20),
+              disabledForegroundColor: NotelColors.textSecondary,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16)),
+            ),
           ),
         ),
         if (_flowError != null) ...[
           const SizedBox(height: 12),
-          Text(_flowError!,
-              style: TextStyle(
-                  fontSize: 12, color: NotelColors.error),
-              textAlign: TextAlign.center),
+          Text(_flowError!, style: TextStyle(fontSize: 12,
+              color: NotelColors.error)),
         ],
         if (_tests.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              onPressed: () => _setSubView('details'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: NotelColors.legacyDarkHairline,
-                foregroundColor: NotelColors.textPrimary,
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16)),
-              ),
-              child: const Text('Cancel'),
-            ),
-          ),
+          const SizedBox(height: 12),
+          Center(child: TextButton(
+            onPressed: () => _setSubView('details'),
+            child: const Text('Cancel'),
+          )),
         ],
       ],
     );
   }
+
+  Widget _focusIdea(IconData icon, String label, String prompt) {
+    final selected = _struggleController.text == prompt;
+    return ChoiceChip(
+      showCheckmark: false,
+      avatar: Icon(icon, size: 18, color: NotelColors.primaryText),
+      label: Text(label),
+      selected: selected,
+      backgroundColor: NotelColors.surface,
+      selectedColor: NotelColors.primary.withValues(alpha: 0.16),
+      side: BorderSide(color: selected ? NotelColors.primary :
+          NotelColors.legacyDarkHairline),
+      labelStyle: TextStyle(color: NotelColors.textPrimary,
+          fontSize: 13, fontWeight: FontWeight.w600),
+      onSelected: _suggestionsLoading ? null : (_) {
+        setState(() {
+          _struggleController.text = prompt;
+          _struggleController.selection =
+              TextSelection.collapsed(offset: prompt.length);
+          _flowError = null;
+        });
+      },
+    );
+  }
+
+  Widget _focusSteps() {
+    final step = switch (_subView) {
+      'suggestions' => 2, 'measure' => 3, 'setup' => 4, _ => 1,
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text('STEP $step OF 4', style: TextStyle(
+              color: NotelColors.primaryText, fontSize: 11,
+              letterSpacing: 1.1, fontWeight: FontWeight.w800)),
+            const Spacer(),
+            Text(const ['Choose goal', 'Choose change', 'Measure', 'Schedule'][step - 1],
+              style: TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Row(children: [
+          for (var i = 1; i <= 4; i++) ...[
+            if (i > 1) const SizedBox(width: 6),
+            Expanded(child: Container(height: 4,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(4),
+                color: i <= step ? NotelColors.primary :
+                    NotelColors.legacyDarkHairline,
+              ),
+            )),
+          ],
+        ]),
+      ],
+    );
+  }
+
+  Widget _focusHowItWorks() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 20, 4, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('How it works', style: TextStyle(fontSize: 16,
+              fontWeight: FontWeight.w700, color: NotelColors.textPrimary)),
+          const SizedBox(height: 14),
+          _focusHowRow(Icons.auto_awesome_outlined, 'Personalized ideas',
+              'Choose a manageable change that fits your goal.'),
+          const SizedBox(height: 12),
+          _focusHowRow(Icons.fact_check_outlined, 'Daily check-ins',
+              'Record whether you tried your change each day.'),
+          const SizedBox(height: 12),
+          _focusHowRow(Icons.insights_outlined, 'Review your progress',
+              'Look back on your check-ins and tracked metrics.'),
+        ],
+      ),
+    );
+  }
+
+  Widget _focusHowRow(IconData icon, String title, String caption) => Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Container(width: 36, height: 36,
+        decoration: BoxDecoration(color: NotelColors.primary.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(12)),
+        child: Icon(icon, size: 20, color: NotelColors.primaryText)),
+      const SizedBox(width: 12),
+      Expanded(child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: TextStyle(fontWeight: FontWeight.w700,
+            fontSize: 14, color: NotelColors.textPrimary)),
+          const SizedBox(height: 3),
+          Text(caption, style: TextStyle(fontSize: 12,
+            height: 1.35, color: NotelColors.textSecondary)),
+        ],
+      )),
+    ],
+  );
 
   Widget _suggestionsView() {
     return Column(
