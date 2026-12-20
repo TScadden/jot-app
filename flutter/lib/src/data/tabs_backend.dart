@@ -461,7 +461,9 @@ class TabsBackend {
         final token = await _sessionStore.readToken();
         final owner = (await _sessionStore.readEmail())?.trim().toLowerCase();
         if (token == null || token.trim().isEmpty ||
-            owner == null || owner.isEmpty) return null;
+            owner == null || owner.isEmpty) {
+          return null;
+        }
         return (owner: owner, generation: generation);
       });
 
