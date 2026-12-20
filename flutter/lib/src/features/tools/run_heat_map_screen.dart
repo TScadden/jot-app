@@ -330,20 +330,34 @@ class _HeatPainter extends CustomPainter {
       canvas.drawPath(shape, outline);
     }
     final unit = side / heatGridSize;
-    final inOrder = List<HeatCell>.of(heat.cells)
-      ..sort((a, b) => a.visits.compareTo(b.visits));
-    final glow = Paint();
-    final core = Paint();
-    for (final cell in inOrder) {
-      final t = heat.peak <= 1 ? 0.0 : math.log(cell.visits) / math.log(heat.peak);
-      final tint = _color(t);
-      final x = origin.dx + (cell.column + .5) * unit;
-      final y = origin.dy + (cell.row + .5) * unit;
-      final p = Offset(x, y);
-      glow.color = tint.withValues(alpha: .11 + .1 * t);
-      core.color = tint.withValues(alpha: .83 + .15 * t);
-      canvas.drawCircle(p, unit * (1.14 + .30 * t), glow);
-      canvas.drawCircle(p, unit * (.54 + .24 * t), core);
+    Offset point(int index) => origin + Offset(
+      (index % heatGridSize + .5) * unit, (index ~/ heatGridSize + .5) * unit,
+    );
+    final glow = Paint()..strokeCap = StrokeCap.round;
+    final core = Paint()..strokeCap = StrokeCap.round;
+    double weight(int visits) =>
+        heat.peak <= 1 ? 0 : math.log(visits) / math.log(heat.peak);
+    // Draw soft, uninterrupted strokes rather than independent grid dots.
+    for (final edge in heat.edges) {
+      final t = weight(edge.visits);
+      final color = _color(t);
+      glow
+        ..color = color.withValues(alpha: .13 + .12 * t)
+        ..strokeWidth = unit * (2.45 + 1.35 * t);
+      canvas.drawLine(point(edge.start), point(edge.end), glow);
+    }
+    for (final edge in heat.edges) {
+      final t = weight(edge.visits);
+      core
+        ..color = _color(t).withValues(alpha: .82 + .16 * t)
+        ..strokeWidth = unit * (.66 + .45 * t);
+      canvas.drawLine(point(edge.start), point(edge.end), core);
+    }
+    if (heat.edges.isEmpty) {
+      for (final cell in heat.cells) {
+        final center = point(cell.row * heatGridSize + cell.column);
+        canvas.drawCircle(center, unit * .6, core..color = _heatColors.first);
+      }
     }
   }
 

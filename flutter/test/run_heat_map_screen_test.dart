@@ -1,15 +1,18 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/features/tools/run_heat_map_geometry.dart';
 import 'package:tabs_lab/src/features/tools/run_heat_map_screen.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/theme/notel_theme.dart';
 
 const owner = 'runner@example.com';
 final now = DateTime(2026, 12, 20, 12);
@@ -64,16 +67,17 @@ Future<void> pumpMap(WidgetTester tester, RunStore store, {
   Future<bool> Function()? verify,
   Future<RunHeatMapGeometry> Function(List<HeatRoute>)? calculate,
 }) async {
-  tester.view.devicePixelRatio = 1;
-  tester.view.physicalSize = const Size(430, 820);
+  tester.view.devicePixelRatio = 2;
+  tester.view.physicalSize = const Size(824, 1780);
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
   await tester.pumpWidget(RepaintBoundary(
     key: captureKey,
     child: MaterialApp(
-      theme: ThemeData.dark(useMaterial3: true).copyWith(
-        colorScheme: ColorScheme.fromSeed(seedColor: NotelColors.primary,
-            brightness: Brightness.dark)),
+      debugShowCheckedModeBanner: false,
+      theme: notelDarkTheme().copyWith(
+        textTheme: notelDarkTheme().textTheme.apply(fontFamily: 'Roboto'),
+      ),
       home: RunHeatMapScreen(
         store: store,
         owner: owner,
@@ -145,6 +149,22 @@ void main() {
   testWidgets('capture actual Tabs private heat map', (tester) async {
     final store = newStore();
     final key = GlobalKey();
+    NotelColors.setBrightness(Brightness.dark);
+    if (capture.isNotEmpty) {
+      await tester.runAsync(() async {
+        final fonts = FontLoader('Roboto')
+          ..addFont(rootBundle.load('assets/fonts/Roboto-Regular.ttf'))
+          ..addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf'));
+        await fonts.load();
+        final iconPath = Platform.environment['MATERIAL_ICONS_OTF'];
+        if (iconPath == null || iconPath.isEmpty) {
+          throw StateError('Missing capture icon font');
+        }
+        final bytes = await File(iconPath).readAsBytes();
+        await (FontLoader('MaterialIcons')
+          ..addFont(Future.value(ByteData.sublistView(bytes)))).load();
+      });
+    }
     await store.warmFromDisk(currentEmail: owner);
     for (var i = 0; i < 8; i++) {
       await store.addRun(fixture('demo-$i', daysAgo: i + 1, variant: i));
@@ -155,7 +175,7 @@ void main() {
     if (capture.isNotEmpty) {
       await tester.runAsync(() async {
         final boundary = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
-        final image = await boundary.toImage(pixelRatio: 2.5);
+        final image = await boundary.toImage(pixelRatio: 2);
         final data = await image.toByteData(format: ui.ImageByteFormat.png);
         await File(capture).writeAsBytes(data!.buffer.asUint8List());
         image.dispose();

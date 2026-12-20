@@ -18,7 +18,11 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get --enforce-lockfile
-      - run: flutter test test/run_heat_map_screen_test.dart --dart-define=TABS_HEAT_CAPTURE=Tabs-Personal-Heat-Map.png
+      - name: Capture actual Tabs heat map with production type and icons
+        run: |
+          export MATERIAL_ICONS_OTF="$(dirname "$(readlink -f "$(which flutter)")")/cache/artifacts/material_fonts/MaterialIcons-Regular.otf"
+          test -s "$MATERIAL_ICONS_OTF"
+          flutter test test/run_heat_map_screen_test.dart --dart-define=TABS_HEAT_CAPTURE=Tabs-Personal-Heat-Map.png
       - uses: actions/upload-artifact@v7
         with:
           name: tabs-actual-private-heat-map
