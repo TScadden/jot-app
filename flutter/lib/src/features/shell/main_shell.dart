@@ -147,6 +147,7 @@ class _MainShellState extends State<MainShell>
   // cannot disagree. (The founder-reported wrong highlight lived one
   // level down, in NavDock's pill controller bounds; see nav_dock.dart.)
   DockTab _tab = DockTab.home;
+  ToolsBrowseState _toolsBrowseState = ToolsBrowseState();
 
   // Heart/Sleep toggle (founder, Nov 23, 2026) — the mode of the
   // DockTab.heart slot: heart (the Heart screen) or sleep (the Sleep
@@ -269,6 +270,15 @@ class _MainShellState extends State<MainShell>
         CurvedAnimation(parent: _slideController, curve: Curves.easeOut);
     _refreshNavLabels();
     _refreshNavBarStyle();
+  }
+
+  @override
+  void didUpdateWidget(covariant MainShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.email?.trim().toLowerCase() !=
+        widget.email?.trim().toLowerCase()) {
+      _toolsBrowseState = ToolsBrowseState();
+    }
   }
 
   @override
@@ -474,11 +484,16 @@ class _MainShellState extends State<MainShell>
           // pushed from Home's counter slot exits the shell too.
           onLogout: widget.onLogout,
         ),
-      DockTab.tools => ToolsScreen(
-          key: const ValueKey('tools_screen'),
-          billingService: widget.billingService,
-          migraineController: widget.migraineController,
-          revenueCatService: widget.revenueCatService),
+      DockTab.tools => KeyedSubtree(
+          key: ObjectKey(_toolsBrowseState),
+          child: ToolsScreen(
+            key: const ValueKey('tools_screen'),
+            browseState: _toolsBrowseState,
+            billingService: widget.billingService,
+            migraineController: widget.migraineController,
+            revenueCatService: widget.revenueCatService,
+          ),
+        ),
       DockTab.quickLog => QuickLogScreen(
           key: const ValueKey('quicklog_screen'),
           weatherApi: widget.weatherApi,

@@ -262,7 +262,16 @@ const _migraineAttackTile = ToolTile(
   'Track an attack and its duration',
 );
 
+/// In-memory browse state for one signed-in shell. The Tools route can
+/// unmount without losing its place, while dialogs, loaders and focus do
+/// not survive a tab switch. Never persist the search text to disk.
+class ToolsBrowseState {
+  String _query = '';
+  double _offset = 0;
+}
+
 class ToolsScreen extends StatefulWidget {
+  final ToolsBrowseState? browseState;
   final MigraineController? migraineController;
   /// Injectable for tests.
   final ToolOrderStore? orderStore;
@@ -285,6 +294,7 @@ class ToolsScreen extends StatefulWidget {
   const ToolsScreen({
     super.key,
     this.orderStore,
+    this.browseState,
     this.migraineController,
     this.billingService,
     this.revenueCatService,
@@ -315,12 +325,24 @@ class _ToolsScreenState extends State<ToolsScreen>
   late final Map<String, ToolsLiveRead> _liveReads;
   late final Future<PatternsCacheEpoch?> _liveOwner;
 
-  final TextEditingController _search = TextEditingController();
-  String _query = '';
+  late final TextEditingController _search;
+  late final ScrollController _scroll;
+  late String _query;
 
   @override
   void initState() {
     super.initState();
+    final browse = widget.browseState;
+    _query = browse?._query ?? '';
+    _search = TextEditingController(text: _query);
+    _scroll = ScrollController(
+      initialScrollOffset: browse?._offset ?? 0,
+      // The snapshot is scoped to this shell, not the Navigator route.
+      keepScrollOffset: false,
+    );
+    if (browse != null) {
+      _scroll.addListener(() => browse._offset = _scroll.offset);
+    }
     _store = widget.orderStore ?? ToolOrderStore();
     _enter = AnimationController(
       vsync: this,
@@ -449,6 +471,7 @@ class _ToolsScreenState extends State<ToolsScreen>
   @override
   void dispose() {
     _enter.dispose();
+    _scroll.dispose();
     _search.dispose();
     super.dispose();
   }
@@ -533,6 +556,11 @@ class _ToolsScreenState extends State<ToolsScreen>
     ));
   }
 
+  void _setQuery(String value) {
+    _query = value;
+    widget.browseState?._query = value;
+  }
+
   List<ToolTile> get _searchResults {
     final q = _query.trim().toLowerCase();
     return [
@@ -557,6 +585,7 @@ class _ToolsScreenState extends State<ToolsScreen>
               child: LayoutBuilder(
                 builder: (context, constraints) => ListView(
                   key: const ValueKey('tools_scroll'),
+                  controller: _scroll,
                   padding: const EdgeInsets.fromLTRB(16, 14, 16, 120),
                   children: [
                     if (_editMode)
@@ -564,7 +593,7 @@ class _ToolsScreenState extends State<ToolsScreen>
                     else
                       _SearchField(
                         controller: _search,
-                        onChanged: (v) => setState(() => _query = v),
+                        onChanged: (v) => setState(() => _setQuery(v)),
                       ),
                     const SizedBox(height: 14),
                     if (searching)
@@ -633,7 +662,7 @@ class _ToolsScreenState extends State<ToolsScreen>
             onTap: () => setState(() {
               _editMode = true;
               _search.clear();
-              _query = '';
+              _setQuery('');
             }),
           );
     return Container(
@@ -833,7 +862,7 @@ class _ToolsScreenState extends State<ToolsScreen>
                 setState(() {
                   _editMode = true;
                   _search.clear();
-                  _query = '';
+                  _setQuery('');
                 });
               }
             },
