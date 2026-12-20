@@ -715,6 +715,10 @@ class MainActivity : FlutterFragmentActivity() {
         // every engine — including the WorkManager background engine,
         // where this Activity's handlers never existed. The Activity
         // still owns the HC permission launcher (see onCreate).
+        installRunShareImageChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            applicationContext
+        )
         // Round 19: voice input for the Quick Log mic button.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, VOICE_CHANNEL)
             .setMethodCallHandler { call, result ->

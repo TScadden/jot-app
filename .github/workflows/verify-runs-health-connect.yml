@@ -36,3 +36,6 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build apk --debug --flavor lab
+      - name: Run the Android PNG save validation suite
+        working-directory: flutter/android
+        run: ./gradlew :app:testLabDebugUnitTest --tests 'com.notel.notel.playground.flutter.RunShareImageWriterTest'
