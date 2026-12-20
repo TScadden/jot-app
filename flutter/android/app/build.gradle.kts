@@ -67,6 +67,7 @@ android {
     }
 
     defaultConfig {
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Default identity is the Lab identity; the `prod` flavor below
         // overrides applicationId/label/signing for production. The
         // namespace (and therefore the Kotlin package, MethodChannel
@@ -247,6 +248,8 @@ dependencies {
     implementation("com.google.android.gms:play-services-wearable:18.2.0")
     implementation("com.google.code.gson:gson:2.13.2")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
 
 kotlin {

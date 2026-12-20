@@ -7,6 +7,7 @@ import 'package:tabs_lab/src/data/runs_list_merge.dart';
 import 'package:tabs_lab/src/data/workout_sync_store.dart';
 import 'package:tabs_lab/src/data/workout_sync.dart';
 import 'package:tabs_lab/src/features/tools/run_route_card.dart';
+import 'package:tabs_lab/src/features/tools/run_flyover_screen.dart';
 import 'package:tabs_lab/src/features/tools/run_share_card.dart';
 import 'package:tabs_lab/src/features/tools/run_health_context.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -152,6 +153,7 @@ class _RunAutoDetailScreenState extends State<RunAutoDetailScreen> {
           const SizedBox(height: 16),
           if (_route.isNotEmpty) ...[
             RunRouteCard(segments: _route),
+            RunFlyoverButton(route: _route, title: summary.title ?? 'Workout replay', stats: stats, verifyOwner: widget.verifyOwner),
             const SizedBox(height: 16),
           ] else if (widget.canRequestRoute) ...[
             OutlinedButton.icon(
