@@ -1,10 +1,10 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:tabs_lab/src/data/run_file_parser.dart';
 import 'package:tabs_lab/src/features/tools/run_flyover_screen.dart';
 import 'package:tabs_lab/src/features/tools/run_vector_basemap.dart';
@@ -19,7 +19,7 @@ Future<void> _until(WidgetTester tester, Finder finder, {int rounds = 800}) asyn
 }
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   testWidgets('produces and previews a native video, saves explicitly and clears on owner change', (tester) async {
     var owner = true;
     final stopwatch = Stopwatch()..start();
@@ -55,8 +55,7 @@ void main() {
     expect(preview.controller.value.duration.inMilliseconds, inInclusiveRange(14900,15100));
     final source = Uri.parse(preview.controller.dataSource);
     final file = source.scheme == 'file' ? File.fromUri(source) : File(preview.controller.dataSource);
-    final support = await getApplicationSupportDirectory();
-    await file.copy('${support.path}/flyover-proof.mp4');
+    final recording = base64Encode(await file.readAsBytes());
     debugPrint('Native flyover encoded plus Flutter preview in ${stopwatch.elapsedMilliseconds}ms');
     await tester.ensureVisible(find.text('Save video'));
     await tester.tap(find.text('Save video'));
@@ -68,6 +67,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
     }
     expect(await file.exists(), isFalse);
+    binding.reportData = {'synthetic_native_mp4': recording};
     await tester.pumpWidget(const SizedBox.shrink());
   }, timeout: const Timeout(Duration(minutes: 6)));
 }
