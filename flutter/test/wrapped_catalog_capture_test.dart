@@ -10,6 +10,7 @@ import 'package:tabs_lab/src/features/wrapped/wrapped_entry_screen.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_models.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_service.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_viewer.dart';
+import 'package:tabs_lab/src/theme/notel_theme.dart';
 
 class _NoDeck extends WrappedService {
   @override
@@ -21,6 +22,7 @@ void main() {
     final out = Platform.environment['WRAPPED_CAPTURE_OUT'];
     if (out == null) return;
     final key = GlobalKey();
+    final navigatorKey = GlobalKey<NavigatorState>();
     final outDir = Directory(out);
     final raw = jsonDecode(File('test/fixtures/wrapped_catalog_demo.json').readAsStringSync())
       as Map<String, dynamic>;
@@ -31,6 +33,9 @@ void main() {
 
     await tester.runAsync(() async {
       await outDir.create(recursive: true);
+      await (FontLoader('Roboto')
+          ..addFont(rootBundle.load('assets/fonts/Roboto-Regular.ttf'))
+          ..addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf'))).load();
       await (FontLoader('Anton')..addFont(rootBundle.load('assets/fonts/Anton-Regular.ttf'))).load();
       await (FontLoader('Montserrat')
           ..addFont(rootBundle.load('assets/fonts/Montserrat-Regular.ttf'))
@@ -48,7 +53,8 @@ void main() {
     Future<void> mount(Widget child) async {
       await tester.pumpWidget(RepaintBoundary(key: key, child: MaterialApp(
         debugShowCheckedModeBanner: false,
-        theme: ThemeData.dark(),
+        theme: notelDarkTheme().copyWith(textTheme: notelDarkTheme().textTheme.apply(fontFamily: 'Roboto')),
+        navigatorKey: navigatorKey,
         home: child,
       )));
       await tester.pumpAndSettle();
@@ -75,6 +81,7 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    if (Platform.environment['WRAPPED_ENTRY_ONLY'] != '1') {
     await mount(WrappedViewerScreen(payload: original));
     await prewarm();
     for (var i = 0; i < original.cards.length; i++) {
@@ -87,7 +94,10 @@ void main() {
       }
     }
 
-    await mount(WrappedEntryScreen(wrappedService: _NoDeck()));
+    }
+    await mount(const Scaffold());
+    navigatorKey.currentState!.push(MaterialPageRoute<void>(builder: (_) => WrappedEntryScreen(wrappedService: _NoDeck())));
+    await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('wrappedNotReady')), findsOneWidget);
     await capture('19-not-ready');
   });

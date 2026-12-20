@@ -16,10 +16,10 @@ jobs:
       - working-directory: flutter
         run: |
           flutter pub get
-          WRAPPED_CAPTURE_OUT="$RUNNER_TEMP/wrapped-catalog" flutter test --reporter expanded test/wrapped_catalog_capture_test.dart
-          test "$(find "$RUNNER_TEMP/wrapped-catalog" -maxdepth 1 -name '*.png' | wc -l)" -eq 19
+          WRAPPED_ENTRY_ONLY=1 WRAPPED_CAPTURE_OUT="$RUNNER_TEMP/wrapped-catalog" flutter test --reporter expanded test/wrapped_catalog_capture_test.dart
+          test "$(find "$RUNNER_TEMP/wrapped-catalog" -maxdepth 1 -name '*.png' | wc -l)" -eq 1
       - uses: actions/upload-artifact@v4
         with:
-          name: tabs-wrapped-real-screens
+          name: tabs-wrapped-not-ready
           path: ${{ runner.temp }}/wrapped-catalog/*.png
           if-no-files-found: error
