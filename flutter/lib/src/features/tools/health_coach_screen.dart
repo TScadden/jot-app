@@ -1599,7 +1599,9 @@ bool stillPresentedBanditDraft(
   if (matching.length != 1 ||
       matching.single.role != shown.role ||
       matching.single.sessionId != shown.sessionId ||
-      matching.single.content != shown.content) return false;
+      matching.single.content != shown.content) {
+    return false;
+  }
   final proposal = matching.single.parsed;
   return (switch (kind) {
     'note' => proposal.noteStatus,
@@ -3349,7 +3351,8 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
   }) async {
     if (_actionBusy || _loadingChatMetadata) return;
     if (!widget.banditDesign) {
-      return _applyProposal(message, kind, approve: approve);
+      await _applyProposal(message, kind, approve: approve);
+      return;
     }
     if (!explicitTap) return;
     if (approve && const {'file', 'calendar', 'calendarDelete'}.contains(kind)) {
