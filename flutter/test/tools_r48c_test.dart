@@ -19,7 +19,7 @@ import 'test_helpers.dart';
 /// payloads, flows, and failure paths for every new write.
 
 TabsBackend backendWith(MockClient client, {String? token = 'tok'}) {
-  final store = FakeSessionStore()..token = token;
+  final store = FakeSessionStore()..token = token..email = 'fixture@example.invalid';
   return TabsBackend(client: client, sessionStore: store);
 }
 
@@ -1197,6 +1197,21 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Test Duration'), findsOneWidget);
       expect(find.text('7 Days'), findsOneWidget);
+      final before = log.where((r) => r.url.path == '/api/sync/profile').length;
+      for (var i = 0; i < 3; i++) {
+        await tester.tap(find.text('+ Add Day'));
+        await tester.pump();
+      }
+      expect(find.text('10 Days'), findsOneWidget);
+      for (var i = 0; i < 3; i++) {
+        await tester.tap(find.text('- Remove Day'));
+        await tester.pump();
+      }
+      expect(find.text('7 Days'), findsOneWidget);
+      expect(log.where((r) => r.url.path == '/api/sync/profile').length, before);
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      expect(log.where((r) => r.url.path == '/api/sync/profile').length, before + 1);
 
       await tester.tap(find.text('Lock it In'));
       // Short pumps only: the splash dismisses on a 3900ms timer,

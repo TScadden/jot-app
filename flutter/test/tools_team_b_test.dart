@@ -23,7 +23,7 @@ import 'test_helpers.dart';
 
 TabsBackend _backendWithProfile(Map<String, dynamic> profile,
     {int status = 200}) {
-  final store = FakeSessionStore()..token = 'tok';
+  final store = FakeSessionStore()..token = 'tok'..email = 'fixture@example.invalid';
   return TabsBackend(
     client: MockClient(
       (_) async =>
@@ -34,7 +34,7 @@ TabsBackend _backendWithProfile(Map<String, dynamic> profile,
 }
 
 TabsBackend _backendUnauthorized() {
-  final store = FakeSessionStore()..token = 'tok';
+  final store = FakeSessionStore()..token = 'tok'..email = 'fixture@example.invalid';
   return TabsBackend(
     client: MockClient(
       (_) async => http.Response('{"error":"bad token"}', 401),
@@ -156,34 +156,37 @@ void main() {
       expect(find.text('Magnesium for sleep'), findsNothing);
     });
 
-    testWidgets('auth failure (401) → honest empty, no crash',
+    testWidgets('auth failure (401) → retryable error, no crash',
         (tester) async {
       await _pump(
         tester,
         ProjectFocusScreen(backend: _backendUnauthorized()),
       );
-      expect(find.text('What are you trying to work towards?'),
-          findsOneWidget);
+      expect(find.text('Could not load Project Focus'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+      expect(find.text('Find my focus'), findsNothing);
     });
 
-    testWidgets('no token → honest empty, no crash', (tester) async {
+    testWidgets('no token → retryable error, no crash', (tester) async {
       await _pump(
         tester,
         ProjectFocusScreen(backend: _backendNoToken()),
       );
-      expect(find.text('What are you trying to work towards?'),
-          findsOneWidget);
+      expect(find.text('Could not load Project Focus'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+      expect(find.text('Find my focus'), findsNothing);
     });
 
-    testWidgets('malformed focusState → honest empty, no crash',
+    testWidgets('malformed focusState → retryable error, no crash',
         (tester) async {
       await _pump(
         tester,
         ProjectFocusScreen(
             backend: _backendWithProfile({'focusState': 'not-json{{'})),
       );
-      expect(find.text('What are you trying to work towards?'),
-          findsOneWidget);
+      expect(find.text('Could not load Project Focus'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+      expect(find.text('Find my focus'), findsNothing);
     });
 
     test('FocusTest.fromJson tolerates malformed test maps', () {

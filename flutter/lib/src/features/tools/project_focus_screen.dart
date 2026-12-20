@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/focus_test.dart';
+import 'package:tabs_lab/src/data/notification_service.dart';
+import 'package:tabs_lab/src/features/settings/settings_profile.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
@@ -110,7 +113,9 @@ class ProjectFocusScreen extends StatefulWidget {
   /// Injectable for tests.
   final TabsBackend? backend;
 
-  const ProjectFocusScreen({super.key, this.backend});
+  final ReminderNotificationService? notificationService;
+
+  const ProjectFocusScreen({super.key, this.backend, this.notificationService});
 
   @override
   State<ProjectFocusScreen> createState() => _ProjectFocusScreenState();
@@ -119,6 +124,12 @@ class ProjectFocusScreen extends StatefulWidget {
 class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
   late final TabsBackend _backend;
   bool _loading = true;
+  bool _loadFailed = false;
+  ({String owner, int generation})? _session;
+  Timer? _draftTimer;
+  Future<void> _notificationTail = Future<void>.value();
+  int _notificationRevision = 0;
+  late final ReminderNotificationService? _notifications;
   List<FocusTest> _tests = const [];
   String? _selectedId;
 
@@ -160,22 +171,33 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
   void initState() {
     super.initState();
     _backend = widget.backend ?? TabsBackend();
+    _notifications = widget.notificationService ??
+        (widget.backend == null ? LocalReminderNotificationService() : null);
     _load();
   }
 
   @override
   void dispose() {
+    _draftTimer?.cancel();
     _struggleController.dispose();
     super.dispose();
   }
 
   Future<void> _load() async {
     try {
-      final profile = await _backend.fetchProfile();
-      final decoded = TabsBackend.decodeProfileList(profile?['focusState']);
+      final session = await _backend.captureCoachActionSession();
+      if (session == null) throw StateError('Not signed in');
+      final profile = await TabsBackend.forSession(
+          session.generation, _backend.fetchProfile);
+      if (profile == null || await _backend.captureCoachActionSession() != session) {
+        throw StateError('Project data unavailable');
+      }
+      final decoded = _decodeFocus(profile['focusState']);
       final tests = collectFocusTests(decoded);
       if (!mounted) return;
       setState(() {
+        _session = session;
+        _loadFailed = false;
         _rawBlob = decoded.isNotEmpty ? decoded.first : const {};
         _tests = tests;
         // Founder-directed: an in-progress test is selected; with none,
@@ -187,9 +209,9 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
         _selectedSuggestion =
             FocusSuggestion.fromJson(_rawBlob['selectedSuggestion']);
         final duration = _rawBlob['setupDuration'];
-        _setupDuration = duration is num
+        _setupDuration = (duration is num
             ? duration.toInt()
-            : int.tryParse('$duration') ?? 7;
+            : int.tryParse('$duration') ?? 7).clamp(3, 30);
         _measureMetric =
             _rawBlob['selectedMeasureMetric']?.toString() ?? '';
         // Native opens on details when a test is selected, else the
@@ -199,12 +221,41 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
       });
     } catch (_) {
       if (!mounted) return;
-      // Honest empty on any failure — nothing is invented.
+      // A failed load is not an empty account. Do not allow writes
+      // until the owner and existing projects have been verified.
       setState(() {
         _tests = const [];
-        _subView = 'input';
+        _selectedId = null;
+        _session = null;
+        _loadFailed = true;
         _loading = false;
       });
+    }
+  }
+
+  static List<Map<String, dynamic>> _decodeFocus(dynamic raw) {
+    // The profile's null/blank value is a genuine new-account state.
+    // Invalid nonblank JSON is not: never overwrite it with an empty list.
+    dynamic decoded = raw;
+    for (var depth = 0; depth < 2 && decoded is String; depth++) {
+      if (decoded.trim().isEmpty) return const [];
+      decoded = jsonDecode(decoded);
+    }
+    if (decoded == null) return const [];
+    if (decoded is! Map && decoded is! List) {
+      throw const FormatException('Invalid Project Focus state');
+    }
+    if (decoded is List && decoded.any((row) => row is! Map)) {
+      throw const FormatException('Invalid Project Focus rows');
+    }
+    return TabsBackend.decodeProfileList(decoded);
+  }
+
+  Future<bool> _isCurrent(({String owner, int generation})? session) async {
+    try {
+      return session != null && await _backend.captureCoachActionSession() == session;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -242,9 +293,21 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
     required String subView,
     required List<FocusTest>? Function(List<FocusTest> freshTests)
         spliceTests,
+    bool refreshReminders = false,
   }) {
-    final run = _pushChain.then((_) => _pushStateNow(
-        selectedId: selectedId, subView: subView, spliceTests: spliceTests));
+    final session = _session;
+    final draft = <String, dynamic>{
+      'suggestions': [for (final s in _suggestions) s.toJson()],
+      'selectedSuggestion': _selectedSuggestion?.toJson(),
+      'setupDuration': _setupDuration,
+      'selectedMeasureMetric': _measureMetric,
+    };
+    final run = _pushChain.then((_) async {
+      if (!await _isCurrent(session)) return (ok: false, tests: _tests);
+      return TabsBackend.forSession(session!.generation, () => _pushStateNow(
+        selectedId: selectedId, subView: subView, spliceTests: spliceTests,
+        draft: draft, refreshReminders: refreshReminders, session: session));
+    });
     _pushChain = run.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     return run;
   }
@@ -261,13 +324,17 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
     required String subView,
     required List<FocusTest>? Function(List<FocusTest> freshTests)
         spliceTests,
+    required Map<String, dynamic> draft,
+    required bool refreshReminders,
+    required ({String owner, int generation}) session,
   }) async {
     try {
       _backend.invalidateSyncPull();
       final profile = await _backend.fetchProfile();
-      if (profile == null) return (ok: false, tests: _tests);
-      final decoded =
-          TabsBackend.decodeProfileList(profile['focusState']);
+      if (profile == null || !await _isCurrent(session)) {
+        return (ok: false, tests: _tests);
+      }
+      final decoded = _decodeFocus(profile['focusState']);
       final freshBlob = decoded.isNotEmpty
           ? Map<String, dynamic>.of(decoded.first)
           : <String, dynamic>{};
@@ -282,14 +349,18 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
       blob['activeTest'] = active?.toJson();
       blob['selectedTestId'] = selectedId;
       blob['currentSubView'] = subView;
-      blob['suggestions'] = [for (final s in _suggestions) s.toJson()];
-      blob['selectedSuggestion'] = _selectedSuggestion?.toJson();
-      blob['setupDuration'] = _setupDuration;
-      blob['selectedMeasureMetric'] = _measureMetric;
+      blob.addAll(draft);
       blob['lastUpdated'] = DateTime.now().millisecondsSinceEpoch;
       final ok =
           await _backend.postSyncProfile({'focusState': jsonEncode(blob)});
-      if (ok) _rawBlob = blob;
+      if (!await _isCurrent(session)) return (ok: false, tests: _tests);
+      if (ok) {
+        _rawBlob = blob;
+        if (refreshReminders) {
+          _queueReminderSync(session, tests,
+              SettingsProfileData.fromPull({'profile': profile}).projectReminderEnabled);
+        }
+      }
       return (ok: ok, tests: tests);
     } catch (_) {
       return (ok: false, tests: _tests);
@@ -303,6 +374,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
   /// untouched, so a flow step can never revert a check-in, a
   /// cancel, or a server-side change.
   void _pushFlowStep() {
+    _draftTimer?.cancel();
     _pushState(
         selectedId: _selectedId,
         subView: _subView,
@@ -324,8 +396,11 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
       _flowError = null;
     });
     try {
-      final res = await _backend
-          .postAi('/api/ai/focus-suggestions', {'struggle': struggle});
+      final session = _session;
+      if (!await _isCurrent(session)) throw StateError('Account changed');
+      final res = await TabsBackend.forSession(session!.generation,
+          () => _backend.postAi('/api/ai/focus-suggestions', {'struggle': struggle}));
+      if (!await _isCurrent(session)) throw StateError('Account changed');
       final parsed = parseFocusSuggestions(res?['result']);
       if (!mounted) return;
       if (parsed.isEmpty) {
@@ -376,16 +451,21 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
           ? (_setupDuration + 1).clamp(3, 30)
           : (_setupDuration - 1).clamp(3, 30);
     });
-    _pushFlowStep();
+    // Repeated +/- taps update immediately and coalesce into one web sync.
+    _draftTimer?.cancel();
+    _draftTimer = Timer(const Duration(milliseconds: 350), _pushFlowStep);
   }
 
   Future<void> _lockInProject() async {
     final suggestion = _selectedSuggestion;
     if (suggestion == null || _saving) return;
+    _draftTimer?.cancel();
     final now = DateTime.now();
     final nowMs = now.millisecondsSinceEpoch;
-    final startMs =
-        _startTomorrow ? nowMs + 24 * 60 * 60 * 1000 : nowMs;
+    final startMs = _startTomorrow
+        ? DateTime(now.year, now.month, now.day + 1, now.hour, now.minute)
+            .millisecondsSinceEpoch
+        : nowMs;
     final test = FocusTest(
       id: 'test_${nowMs}_${Random().nextInt(10000)}',
       title: suggestion.title,
@@ -402,7 +482,8 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
     // list (Vera F1).
     final result = await _pushState(
         selectedId: test.id,
-        subView: 'splash',
+        subView: 'details',
+        refreshReminders: true,
         spliceTests: (freshTests) => [...freshTests, test]);
     if (!mounted) return;
     setState(() => _saving = false);
@@ -423,10 +504,6 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
     Future.delayed(const Duration(seconds: 2), () {
       if (mounted && _subView == 'splash') {
         setState(() => _subView = 'details');
-        _pushState(
-            selectedId: _selectedId,
-            subView: 'details',
-            spliceTests: (freshTests) => freshTests);
       }
     });
   }
@@ -450,7 +527,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
     if (result.ok) setState(() => _tests = result.tests);
   }
 
-  Future<void> _applyLogs(FocusTest test, Map<String, bool> logs) async {
+  Future<void> _applyLog(FocusTest test, String day, bool? response) async {
     if (_saving) return;
     final key = test.id ?? test.title;
     setState(() => _saving = true);
@@ -461,12 +538,20 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
     final result = await _pushState(
         selectedId: _selectedId,
         subView: 'details',
+        refreshReminders: true,
         spliceTests: (freshTests) {
           var found = false;
           final out = <FocusTest>[];
           for (final t in freshTests) {
             if ((t.id ?? t.title) == key) {
               found = true;
+              if (t.isCompleted || DateTime.now().millisecondsSinceEpoch < t.startTimestamp) return null;
+              final logs = Map<String, bool>.of(t.logs);
+              if (response == null) {
+                logs.remove(day);
+              } else {
+                logs[day] = response;
+              }
               out.add(t.copyWith(logs: logs));
             } else {
               out.add(t);
@@ -491,14 +576,14 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
     final test = _selected;
     if (test == null) return;
     final todayStr = _dateStr(DateTime.now());
-    await _applyLogs(test, {...test.logs, todayStr: didIt});
+    await _applyLog(test, todayStr, didIt);
   }
 
   Future<void> _undoCheckIn() async {
     final test = _selected;
     if (test == null) return;
     final todayStr = _dateStr(DateTime.now());
-    await _applyLogs(test, {...test.logs}..remove(todayStr));
+    await _applyLog(test, todayStr, null);
   }
 
   Future<void> _cancelTest() async {
@@ -547,6 +632,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
     final result = await _pushState(
       selectedId: staleFallbackId,
       subView: staleFallback != null ? 'details' : 'input',
+      refreshReminders: true,
       spliceTests: (freshTests) => [
         for (final t in freshTests)
           if ((t.id ?? t.title) != targetKey) t,
@@ -576,6 +662,29 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
       } else {
         _writeError =
             'Could not cancel this experiment. Check your connection and try again.';
+      }
+    });
+  }
+
+  void _queueReminderSync(
+    ({String owner, int generation}) session, List<FocusTest> tests, bool enabled,
+  ) {
+    final notifications = _notifications;
+    if (notifications == null) return;
+    final revision = ++_notificationRevision;
+    Future<bool> current() async =>
+        revision == _notificationRevision && await _isCurrent(session);
+    _notificationTail = _notificationTail.then((_) async {
+      if (!await current()) return;
+      try {
+        await ReminderSync(notifications).syncProjectOnly(
+          projectEnabled: enabled, focusTests: tests, stillCurrent: current,
+        );
+      } catch (_) {
+        if (mounted && await current()) {
+          setState(() => _writeError =
+              'Project saved. Reminder sync could not finish; check notification settings.');
+        }
       }
     });
   }
@@ -685,7 +794,18 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
               ),
             ),
           )
-          : _subView == 'details' && _selected != null
+          : _loadFailed
+              ? Center(child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    Text('Could not load Project Focus', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: NotelColors.textPrimary)),
+                    const SizedBox(height: 12),
+                    Text('Your saved projects have not been changed.', textAlign: TextAlign.center, style: TextStyle(color: NotelColors.textSecondary)),
+                    const SizedBox(height: 16),
+                    FilledButton(onPressed: () {setState(() { _loading = true; _loadFailed = false; }); _backend.invalidateSyncPull(); _load();}, child: const Text('Try again')),
+                  ]),
+                ))
+              : _subView == 'details' && _selected != null
               ? _detailsView(_selected!)
               : _creationFlow(),
     );
@@ -705,9 +825,13 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
             _testSelector(),
             const SizedBox(height: 16),
           ],
+          if (_inCreationFlow) ...[
+            _focusSteps(),
+            const SizedBox(height: 16),
+          ],
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
               color: NotelColors.surface,
               borderRadius: BorderRadius.circular(20),
@@ -723,123 +847,229 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
               _ => _inputView(),
             },
           ),
+          if (_subView == 'input') _focusHowItWorks(),
         ],
       ),
     );
   }
 
   Widget _inputView() {
+    final canSubmit = _struggleController.text.trim().isNotEmpty &&
+        !_suggestionsLoading;
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          'Project Focus',
-          style: TextStyle(
-            fontSize: 24,
-            fontWeight: FontWeight.w900,
-            color: NotelColors.textPrimary,
-          ),
-          textAlign: TextAlign.center,
+        Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: NotelColors.primary.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Icon(Icons.track_changes, color: NotelColors.primary,
+                  size: 24),
+            ),
+            const SizedBox(width: 10),
+            Text('YOUR GOAL', style: TextStyle(
+                color: NotelColors.primaryText, fontSize: 11,
+                letterSpacing: 1.1, fontWeight: FontWeight.w800)),
+          ],
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 12),
         Text(
           'What are you trying to work towards?',
-          style: TextStyle(
-            fontSize: 14,
-            color: NotelColors.textSecondary,
-          ),
-          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 22, height: 1.17,
+              fontWeight: FontWeight.w800, color: NotelColors.textPrimary),
         ),
-        const SizedBox(height: 24),
-        Container(
-          decoration: BoxDecoration(
-            color: NotelColors.legacyDarkHairlineFaint,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-              color: NotelColors.legacyDarkHairline,
+        const SizedBox(height: 8),
+        Text(
+          'Set a goal and try one small change at a time.',
+          style: TextStyle(fontSize: 14, height: 1.4,
+              color: NotelColors.textSecondary),
+        ),
+        const SizedBox(height: 20),
+        Text('START WITH AN IDEA',
+            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800,
+                letterSpacing: 1.1, color: NotelColors.textSecondary)),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            _focusIdea(Icons.bedtime_outlined, 'Sleep',
+                'I want to improve my sleep routine.'),
+            _focusIdea(Icons.bolt_outlined, 'Energy',
+                'I want to understand my energy throughout the day.'),
+            _focusIdea(Icons.self_improvement, 'Stress',
+                'I want to build a more calming daily routine.'),
+            _focusIdea(Icons.directions_walk, 'Movement',
+                'I want to make movement part of my routine.'),
+          ],
+        ),
+        const SizedBox(height: 18),
+        Text('YOUR FOCUS',
+            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800,
+                letterSpacing: 1.1, color: NotelColors.textSecondary)),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _struggleController,
+          minLines: 2,
+          maxLines: 5,
+          textCapitalization: TextCapitalization.sentences,
+          style: TextStyle(fontSize: 15, color: NotelColors.textPrimary),
+          decoration: InputDecoration(
+            hintText: 'e.g. Build a consistent bedtime routine',
+            hintStyle: TextStyle(fontSize: 14, color: NotelColors.textSecondary),
+            filled: true,
+            fillColor: NotelColors.legacyDarkHairlineFaint,
+            contentPadding: const EdgeInsets.all(14),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(16),
+              borderSide: BorderSide(color: NotelColors.legacyDarkHairline),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(16),
+              borderSide: const BorderSide(color: NotelColors.primary),
             ),
           ),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _struggleController,
-                  minLines: 2,
-                  maxLines: 5,
-                  textCapitalization: TextCapitalization.sentences,
-                  style: TextStyle(
-                      fontSize: 15, color: NotelColors.textPrimary),
-                  decoration: InputDecoration(
-                    hintText:
-                        'Type something you are struggling with (e.g., sleep, stress)...',
-                    hintStyle: TextStyle(
-                        fontSize: 14, color: NotelColors.textSecondary),
-                    border: InputBorder.none,
-                  ),
-                  onChanged: (_) => setState(() {}),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: SizedBox(
-                  width: 36,
-                  height: 36,
-                  child: ElevatedButton(
-                    onPressed: _struggleController.text.trim().isEmpty ||
-                            _suggestionsLoading
-                        ? null
-                        : _submitStruggle,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: NotelColors.primary,
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12)),
-                      padding: EdgeInsets.zero,
-                      disabledBackgroundColor: NotelColors.surfaceHigh,
-                    ),
-                    child: _suggestionsLoading
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(
-                                color: Colors.white, strokeWidth: 2),
-                          )
-                        : const Icon(Icons.send, size: 16),
-                  ),
-                ),
-              ),
-            ],
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 16),
+        SizedBox(
+          width: double.infinity,
+          height: 52,
+          child: ElevatedButton.icon(
+            onPressed: canSubmit ? _submitStruggle : null,
+            icon: _suggestionsLoading
+                ? const SizedBox(width: 16, height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.send, size: 18),
+            label: Text(_suggestionsLoading ? 'Finding ideas…' : 'Find my focus',
+                style: const TextStyle(fontWeight: FontWeight.w800,
+                    fontSize: 15)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: NotelColors.primary,
+              foregroundColor: NotelColors.onPrimary,
+              disabledBackgroundColor: NotelColors.primary.withValues(alpha: 0.20),
+              disabledForegroundColor: NotelColors.textSecondary,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16)),
+            ),
           ),
         ),
         if (_flowError != null) ...[
           const SizedBox(height: 12),
-          Text(_flowError!,
-              style: TextStyle(
-                  fontSize: 12, color: NotelColors.error),
-              textAlign: TextAlign.center),
+          Text(_flowError!, style: TextStyle(fontSize: 12,
+              color: NotelColors.error)),
         ],
         if (_tests.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              onPressed: () => _setSubView('details'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: NotelColors.legacyDarkHairline,
-                foregroundColor: NotelColors.textPrimary,
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16)),
-              ),
-              child: const Text('Cancel'),
-            ),
-          ),
+          const SizedBox(height: 12),
+          Center(child: TextButton(
+            onPressed: () => _setSubView('details'),
+            child: const Text('Cancel'),
+          )),
         ],
       ],
     );
   }
+
+  Widget _focusIdea(IconData icon, String label, String prompt) {
+    final selected = _struggleController.text == prompt;
+    return ChoiceChip(
+      showCheckmark: false,
+      avatar: Icon(icon, size: 18, color: NotelColors.primaryText),
+      label: Text(label),
+      selected: selected,
+      backgroundColor: NotelColors.surface,
+      selectedColor: NotelColors.primary.withValues(alpha: 0.16),
+      side: BorderSide(color: selected ? NotelColors.primary :
+          NotelColors.legacyDarkHairline),
+      labelStyle: TextStyle(color: NotelColors.textPrimary,
+          fontSize: 13, fontWeight: FontWeight.w600),
+      onSelected: _suggestionsLoading ? null : (_) {
+        setState(() {
+          _struggleController.text = prompt;
+          _struggleController.selection =
+              TextSelection.collapsed(offset: prompt.length);
+          _flowError = null;
+        });
+      },
+    );
+  }
+
+  Widget _focusSteps() {
+    final step = switch (_subView) {
+      'suggestions' => 2, 'measure' => 3, 'setup' => 4, _ => 1,
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text('STEP $step OF 4', style: TextStyle(
+              color: NotelColors.primaryText, fontSize: 11,
+              letterSpacing: 1.1, fontWeight: FontWeight.w800)),
+            const Spacer(),
+            Text(const ['Choose goal', 'Choose change', 'Measure', 'Schedule'][step - 1],
+              style: TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Row(children: [
+          for (var i = 1; i <= 4; i++) ...[
+            if (i > 1) const SizedBox(width: 6),
+            Expanded(child: Container(height: 4,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(4),
+                color: i <= step ? NotelColors.primary :
+                    NotelColors.legacyDarkHairline,
+              ),
+            )),
+          ],
+        ]),
+      ],
+    );
+  }
+
+  Widget _focusHowItWorks() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 18, 4, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('How it works', style: TextStyle(fontSize: 16,
+              fontWeight: FontWeight.w700, color: NotelColors.textPrimary)),
+          const SizedBox(height: 12),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: _focusHowItem(Icons.auto_awesome_outlined, 'Pick a change')),
+              const SizedBox(width: 8),
+              Expanded(child: _focusHowItem(Icons.fact_check_outlined, 'Check in daily')),
+              const SizedBox(width: 8),
+              Expanded(child: _focusHowItem(Icons.insights_outlined, 'Review progress')),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _focusHowItem(IconData icon, String title) => Column(
+    children: [
+      Container(width: 36, height: 36,
+        decoration: BoxDecoration(color: NotelColors.primary.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(12)),
+        child: Icon(icon, size: 20, color: NotelColors.primaryText)),
+      const SizedBox(height: 8),
+      Text(title, textAlign: TextAlign.center,
+        style: TextStyle(fontWeight: FontWeight.w600,
+          fontSize: 12, color: NotelColors.textSecondary)),
+    ],
+  );
 
   Widget _suggestionsView() {
     return Column(
@@ -856,7 +1086,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
         ),
         const SizedBox(height: 6),
         Text(
-          'Pick one of the weekly tests compiled from your struggle to begin:',
+          'Choose one small change you’d like to try.',
           style: TextStyle(
             fontSize: 13,
             color: NotelColors.textSecondary,
@@ -1226,6 +1456,8 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
         ],
         if (isCompleted) ...[
           const SizedBox(height: 16),
+          _resultSummary(test),
+          const SizedBox(height: 12),
           _resultsLink(),
         ],
         if (!isCompleted) ...[
@@ -1302,6 +1534,35 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _resultSummary(FocusTest test) {
+    final start = DateTime.fromMillisecondsSinceEpoch(test.startTimestamp);
+    final first = _dateStr(start);
+    final end = _dateStr(DateTime(start.year, start.month, start.day + test.durationDays));
+    final recorded = test.logs.entries.where((row) =>
+        row.key.compareTo(first) >= 0 && row.key.compareTo(end) < 0 &&
+        DateTime.tryParse(row.key) != null).toList();
+    final yes = recorded.where((row) => row.value).length;
+    final no = recorded.length - yes;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(color: NotelColors.surface,
+          borderRadius: BorderRadius.circular(18), border: Border.all(color: NotelColors.cardBorder)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('Your check-in summary', style: TextStyle(fontSize: 16,
+            fontWeight: FontWeight.bold, color: NotelColors.textPrimary)),
+        const SizedBox(height: 12),
+        Text('${recorded.length} of ${test.durationDays} days logged', style: TextStyle(
+            fontWeight: FontWeight.w700, color: NotelColors.textPrimary)),
+        const SizedBox(height: 8),
+        Text('$yes completed · $no not today · ${(test.durationDays - recorded.length).clamp(0, test.durationDays)} not logged',
+            style: TextStyle(fontSize: 13, color: NotelColors.textSecondary)),
+        const SizedBox(height: 8),
+        Text('These are your recorded responses, not proof that a change caused a health outcome.',
+            style: TextStyle(fontSize: 12, color: NotelColors.textSecondary)),
+      ]),
     );
   }
 
@@ -1469,7 +1730,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
                 ),
                 child: Text(
                   isCompleted
-                      ? '✅ Complete. Results ready.'
+                      ? '✅ Complete'
                       : '⏳ In Progress',
                   style: TextStyle(
                     fontSize: 11,
@@ -1764,7 +2025,8 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
     final isToday = dateStr == todayStr;
     final isFuture = date.isAfter(nowDay);
     final logValue = test.logs[dateStr];
-    final missed = logValue == false || (logValue == null && !isToday && !isFuture);
+    final missed = logValue == false;
+    final unlogged = logValue == null && !isToday && !isFuture;
 
     late final Color bg;
     late final Color border;
@@ -1791,6 +2053,10 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
           color: NotelColors.error,
         ),
       );
+    } else if (unlogged) {
+      bg = NotelColors.legacyDarkHairlineFaint;
+      border = NotelColors.legacyDarkHairline;
+      inner = Text('–', style: TextStyle(fontSize: 14, color: NotelColors.textSecondary));
     } else if (isToday) {
       bg = NotelColors.primary.withValues(alpha: 0.1);
       border = NotelColors.primary.withValues(alpha: 0.4);
@@ -1839,12 +2105,12 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
   }
 
   Widget _legend() {
-    return Row(
+    return Wrap(
+      spacing: 12, runSpacing: 8,
       children: [
         _legendItem(NotelColors.success, 'Completed'),
-        const SizedBox(width: 16),
         _legendItem(NotelColors.error, 'Missed'),
-        const SizedBox(width: 16),
+        _legendItem(NotelColors.textSecondary, 'Not logged'),
         _legendItem(NotelColors.legacyDarkHairline, 'Upcoming'),
       ],
     );
