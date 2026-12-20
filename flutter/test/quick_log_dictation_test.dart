@@ -111,13 +111,13 @@ void main() {
     WidgetSync.debugResetBridge();
   });
 
-  Future<void> pumpScreen(WidgetTester tester) async {
+  Future<void> pumpScreen(WidgetTester tester, {TabsBackend? backend}) async {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(MaterialApp(
       home: QuickLogScreen(
-        backend: _backend(),
+        backend: backend ?? _backend(),
         outbox: LogEntryOutbox.instance,
       ),
     ));
@@ -170,5 +170,65 @@ void main() {
           'the card froze at an early dictation delivery while the field '
           'itself holds the full sentence — the founder-reported loss',
     );
+  });
+  testWidgets('empty account can add its first category and save a note',
+      (tester) async {
+    const owner = 'first-category@example.test';
+    final session = FakeSessionStore()
+      ..token = 'first-category-token'
+      ..email = owner;
+    var categories = <dynamic>[];
+    var categoryPosts = 0;
+    final backend = TabsBackend(
+      sessionStore: session,
+      client: MockClient((request) async {
+        if (request.url.path == '/api/sync/pull') {
+          return http.Response(
+            jsonEncode({
+              'entries': <dynamic>[],
+              'categories': categories,
+              'profile': <String, dynamic>{},
+              'isUnlimited': false,
+              'isAdmin': false,
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/api/sync/categories' &&
+            request.method == 'POST') {
+          categoryPosts++;
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          expect(body['complete'], isTrue);
+          categories = body['categories'] as List<dynamic>;
+          return http.Response('{}', 200);
+        }
+        // Keep the note in the device outbox for the durability assertion.
+        return http.Response('not found', 404);
+      }),
+    );
+    await pumpScreen(tester, backend: backend);
+    await tester.pumpAndSettle();
+    expect(find.text('No categories found on your account.'), findsOneWidget);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Add category'));
+    await tester.pumpAndSettle();
+    expect(find.text('New category'), findsOneWidget);
+    await tester.enterText(find.widgetWithText(TextField, 'Category name…'),
+        'Personal notes');
+    await tester.tap(find.widgetWithText(TextButton, 'Add'));
+    await tester.pumpAndSettle();
+    expect(categoryPosts, 1);
+    final category = QuickLogCategory.fromJson(
+      categories.single as Map<String, dynamic>,
+    );
+    expect(category.name, 'Personal notes');
+    expect(find.text('Personal notes'), findsOneWidget);
+    expect(find.text('No categories found on your account.'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'First note');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Log typed note'));
+    await tester.pumpAndSettle();
+    final entry = LogEntryOutbox.instance.entries.single;
+    expect(entry.categoryId, category.id);
+    expect(entry.body, 'First note');
   });
 }

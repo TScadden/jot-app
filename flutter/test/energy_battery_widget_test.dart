@@ -646,6 +646,57 @@ void main() {
     );
 
     testWidgets(
+      'unchecked Battery history offers retry and shows the real check result',
+      (tester) async {
+        final today = historyDateStr(DateTime.now());
+        final batteryStore = await makeBatteryStore(
+          today: today,
+          calibrationDays: 0,
+        );
+        final historyStore = await makeHistoryStore(today: today);
+        var retries = 0;
+        final finishRetry = Completer<bool>();
+        await pumpHome(
+          tester,
+          historyStore: historyStore,
+          batteryStore: batteryStore,
+          snapshotCapture: ({bool force = false}) async {
+            if (!force) return false;
+            retries++;
+            final complete = await finishRetry.future;
+            batteryStore.noteRecentHistoryCheck(
+              stamp: batteryStore.ownerStamp,
+              date: today,
+              complete: complete,
+            );
+            return complete;
+          },
+        );
+        expect(find.text('Waiting for history'), findsOneWidget);
+        expect(find.text('Learning · Day 1'), findsNothing);
+        await openBreakdownFromHome(tester);
+        await tester.tap(find.text('Retry history sync'));
+        await tester.pump();
+        expect(retries, 1);
+        expect(find.text('Syncing history…'), findsOneWidget);
+        finishRetry.complete(true);
+        await tester.pump();
+        await tester.pump();
+        expect(find.text('Retry history sync'), findsNothing);
+        expect(
+          find.text('No recent days met the Battery learning requirements.'),
+          findsOneWidget,
+        );
+        expectNoPreStartFigures();
+        await tester.pageBack();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('Not enough history'), findsOneWidget);
+        expect(find.text('Learning · Day 1'), findsNothing);
+      },
+    );
+
+    testWidgets(
       'g1-5 learning state breakdown shows no percentages',
       (tester) async {
         final today = historyDateStr(DateTime.now());

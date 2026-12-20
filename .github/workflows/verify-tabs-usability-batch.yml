@@ -1,0 +1,21 @@
+name: Verify combined Tabs usability fixes (no upload)
+on:
+  push:
+    branches: [rusty/audit-usability-integration]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test --reporter expanded test/tools_live_progressive_test.dart test/quick_log_dictation_test.dart test/history_search_clear_test.dart test/energy_battery_widget_test.dart test/energy_battery_capture_test.dart test/energy_battery_isolation_test.dart
+          flutter test --reporter expanded

@@ -6,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
 import 'package:tabs_lab/src/data/migraine_controller.dart';
+import 'package:tabs_lab/src/data/patterns_cache_session.dart';
 import 'package:tabs_lab/src/features/home/guided_migraine_flow.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
@@ -275,9 +276,11 @@ class ToolsScreen extends StatefulWidget {
   /// Settings screen.
   final RevenueCatService? revenueCatService;
 
-  /// Injectable for tests: the featured cards' live glances.
-  /// Null uses [loadToolsLive].
+  /// Injectable batch loader for existing fixtures.
   final ToolsLiveLoader? liveLoader;
+
+  /// Injectable readers for exercising the production progressive path.
+  final Map<String, ToolsLiveRead>? liveReads;
 
   const ToolsScreen({
     super.key,
@@ -286,6 +289,7 @@ class ToolsScreen extends StatefulWidget {
     this.billingService,
     this.revenueCatService,
     this.liveLoader,
+    this.liveReads,
   });
 
   @override
@@ -307,7 +311,9 @@ class _ToolsScreenState extends State<ToolsScreen>
 
   /// Live glances for the featured cards, keyed by tool id.
   Map<String, ToolLive> _live = const {};
-  int _liveGen = 0;
+  int _labsLiveGeneration = 0;
+  late final Map<String, ToolsLiveRead> _liveReads;
+  late final Future<PatternsCacheEpoch?> _liveOwner;
 
   final TextEditingController _search = TextEditingController();
   String _query = '';
@@ -320,22 +326,61 @@ class _ToolsScreenState extends State<ToolsScreen>
       vsync: this,
       duration: const Duration(milliseconds: 300),
     );
+    _liveReads = widget.liveReads ?? toolsLiveReads();
+    final batch = widget.liveLoader;
+    if (batch == null) {
+      _liveOwner = _captureLiveOwner();
+      for (final id in _liveReads.keys) {
+        if (id != 'labs') unawaited(_loadLiveGlance(id));
+      }
+    } else {
+      unawaited(_loadBatchFixture(batch));
+    }
     _loadOrder();
     _loadLabsGate();
-    _loadLive();
   }
 
-  Future<void> _loadLive() async {
-    final gen = ++_liveGen;
-    Map<String, ToolLive> live;
+  Future<void> _loadBatchFixture(ToolsLiveLoader loader) async {
     try {
-      live = await (widget.liveLoader ??
-          () => loadToolsLive(includeLabs: _labsEnabled))();
+      final live = await loader();
+      if (mounted) setState(() => _live = live);
     } catch (_) {
-      return;
+      // The static cards remain usable.
     }
-    if (!mounted || gen != _liveGen) return;
-    setState(() => _live = live);
+  }
+
+  Future<PatternsCacheEpoch?> _captureLiveOwner() async {
+    try {
+      return await PatternsCacheSession.capture();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _loadLiveGlance(String id) async {
+    final read = _liveReads[id];
+    if (read == null) return;
+    final labsGeneration = _labsLiveGeneration;
+    bool current() =>
+        mounted &&
+        (id != 'labs' ||
+            (_labsEnabled && labsGeneration == _labsLiveGeneration));
+    try {
+      final owner = await _liveOwner;
+      if (owner == null || !current()) return;
+      if (id == 'labs' && (await _captureLiveOwner() != owner || !current())) {
+        return;
+      }
+      final glance = await read();
+      if (glance == null || !current()) return;
+      // A late reply from a departing account or revoked Labs display
+      // generation must not paint, even if the route hasn't disposed yet.
+      final activeOwner = await _captureLiveOwner();
+      if (activeOwner != owner || !current()) return;
+      setState(() => _live = {..._live, id: glance});
+    } catch (_) {
+      // A single failed source leaves only that card static.
+    }
   }
 
   /// Labs (DRAFT): the tile list for this session — defaults, the saved
@@ -350,13 +395,19 @@ class _ToolsScreenState extends State<ToolsScreen>
   /// the revalidation share this one path).
   void _applyLabsEnabled(bool enabled) {
     if (!mounted) return;
+    _labsLiveGeneration++;
     setState(() {
       _labsEnabled = enabled;
+      if (!enabled && _live.containsKey('labs')) {
+        _live = {..._live}..remove('labs');
+      }
       _tiles = _ordered(_savedOrder.isNotEmpty
           ? _savedOrder
           : _tiles.map((t) => t.id).toList());
     });
-    if (enabled && widget.liveLoader == null) _loadLive();
+    if (enabled && widget.liveLoader == null) {
+      unawaited(_loadLiveGlance('labs'));
+    }
   }
 
   Future<void> _loadLabsGate() async {

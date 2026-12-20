@@ -273,14 +273,73 @@ extension _HomeDailyScore on _HomeScreenState {
     await scalarPaint;
   }
 
+  Future<bool> _retryBatteryHistory() async {
+    final injectedCapture = widget.dailyScoreSnapshotCapture;
+    final Future<bool> capture;
+    if (injectedCapture != null) {
+      capture = Future.sync(() => injectedCapture(force: true));
+    } else {
+      final sync = HealthHistorySync.withDeps(
+        store: widget.healthHistoryStore ?? HealthHistoryStore.instance,
+        scoreSync: _scoreSync,
+        batteryStore: widget.energyBatteryStore ??
+            (widget.healthHistoryStore == null
+                ? EnergyBatteryStore.instance
+                : null),
+      );
+      // A retry may join the running pass, but never stacks a second walk.
+      capture = sync.captureInFlight
+          ? sync.captureOnAppOpen()
+          : sync.capture(force: true);
+    }
+    final finished = await capture;
+    if (mounted) await _refreshEnergyBattery();
+    return finished;
+  }
+
   Future<void> _openEnergyBattery() async {
     final batteryToday = _batteryToday;
     if (batteryToday == null) return;
+    final owner = widget.email;
+    var data = batteryToday.breakdownData;
+    var retrying = false;
     await Navigator.of(context).push(
       SlidePageRoute(
         reducedMotion: animationsDisabled(context),
-        builder: (_) => EnergyBatteryScreen(
-          data: batteryToday.breakdownData,
+        builder: (_) => StatefulBuilder(
+          builder: (routeContext, updateRoute) => EnergyBatteryScreen(
+            data: data,
+            retryingHistory: retrying,
+            onRetryHistory: () async {
+              if (retrying || !mounted || widget.email != owner) return;
+              updateRoute(() => retrying = true);
+              String? message;
+              try {
+                final finished = await _retryBatteryHistory().timeout(
+                  const Duration(seconds: 30),
+                );
+                if (!finished) {
+                  message = 'Could not finish checking history. Try again later.';
+                }
+              } on TimeoutException {
+                message = 'History is still syncing. Check Battery again shortly.';
+              } catch (_) {
+                message = 'Could not sync history. Try again later.';
+              }
+              if (!routeContext.mounted || !mounted || widget.email != owner) {
+                return;
+              }
+              updateRoute(() {
+                retrying = false;
+                data = _batteryToday?.breakdownData ?? data;
+              });
+              if (message != null) {
+                ScaffoldMessenger.of(routeContext).showSnackBar(
+                  SnackBar(content: Text(message)),
+                );
+              }
+            },
+          ),
         ),
       ),
     );
