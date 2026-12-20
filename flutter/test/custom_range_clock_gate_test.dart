@@ -107,7 +107,7 @@ void main() {
         home: Scaffold(
           body: SingleChildScrollView(
             child: ProgressReportsPage(
-              profileData: const SettingsProfileData(),
+              profileData: const SettingsProfileData(isUnlimited: true),
               backend: backend,
               store: store(),
               reportReadyNotifier: _SilentReadyNotifier(),

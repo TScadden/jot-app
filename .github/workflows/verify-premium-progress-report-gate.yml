@@ -1,0 +1,22 @@
+name: Verify membership and premium report gate (no upload)
+on:
+  push:
+    branches: [rusty/premium-progress-report-gate]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test --reporter expanded test/paywall_tier_table_test.dart test/membership_screen_rebuild_test.dart test/onboarding_flow3_test.dart test/billing_takeover_test.dart test/billing_cancel_link_test.dart test/progress_report_r66_test.dart test/progress_report_cancel_test.dart test/progress_report_completion_notification_test.dart test/progress_report_lifecycle_service_test.dart test/unified_report_app_test.dart test/appointment_prep_sheet_test.dart test/labs_ai_integration_test.dart test/report_ai_reliability_phase3_test.dart test/report_pdf_trio_fix_test.dart test/report_pickup_reconcile_test.dart test/report_pickup_vc100131_test.dart test/report_survival_vc100129_test.dart test/custom_range_clock_gate_test.dart test/ios_handoff_failfirst_test.dart test/weekly_report_pkg1_page_test.dart test/weekly_report_pkg2_page_test.dart test/weekly_bg_ask_page_test.dart test/light_backgrounds_sweep_test.dart
+      - run: flutter test --reporter expanded

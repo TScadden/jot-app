@@ -10,8 +10,8 @@ import 'package:tabs_lab/src/features/onboarding/membership_onboarding_screen.da
 /// feature rows on the onboarding paywall and the six-tile
 /// access grid on Settings → Membership. The rows are the TRUE
 /// entitlement split per the Dec 9, 2026 free-tier audit
-/// (FREE-TIER.md): seven headline free pillars (both tiers) and
-/// nine Premium-only rows. Juno removed the 'Clinician report'
+/// (FREE-TIER.md): six headline free pillars (both tiers) and
+/// ten Premium-only rows. Juno removed the 'Clinician report'
 /// row on Dec 11, 2026 (no tier can reach the artifact).
 class _FakeBackend extends TabsBackend {
   @override
@@ -24,7 +24,6 @@ const _expectedRows = <(String, bool, bool)>[
   ('Health Tracking', true, true),
   ('Labs records', true, true),
   ('Medications & Med Scan', true, true),
-  ('Progress reports', true, true),
   ('Wrapped', true, true),
   ('AI Coach', false, true),
   ('AI suggestions', false, true),
@@ -32,6 +31,7 @@ const _expectedRows = <(String, bool, bool)>[
   ('Patterns', false, true),
   ('Medication timeline', false, true),
   ('Tips and Tricks', false, true),
+  ('Progress reports', false, true),
   ('Weekly report automation', false, true),
   ('Appointment Prep automation', false, true),
   ('Share data with friends', false, true),
@@ -67,10 +67,10 @@ void main() {
         );
       }
     }
-    // 23 checks total: each of the seven both-tiers rows twice,
-    // plus one in the Premium column of each of the nine Premium
-    // rows (7 x 2 + 9 x 1).
-    expect(find.byIcon(Icons.check), findsNWidgets(23));
+    // 22 checks total: each of the six both-tiers rows twice,
+    // plus one in the Premium column of each of the ten Premium
+    // rows (6 x 2 + 10 x 1).
+    expect(find.byIcon(Icons.check), findsNWidgets(22));
     expect(find.text('Daily tracking'), findsNothing);
     expect(find.text('Heart tracking'), findsNothing);
     expect(find.text('Sleep tracking'), findsNothing);
@@ -110,7 +110,7 @@ void main() {
     );
     // The old included-features tiles are gone, and so is the
     // old combined both-tiers row. 'Progress reports' is now a
-    // real (both-tiers) row, covered by the loop above.
+    // real (Premium-only) row, covered by the loop above.
     expect(find.text('AI Clinical Advocate'), findsNothing);
     expect(find.text('Smart Tiles & Trends'), findsNothing);
     expect(find.text('Daily tracking, streaks & gems'), findsNothing);

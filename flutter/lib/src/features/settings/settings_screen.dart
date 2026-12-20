@@ -1539,6 +1539,11 @@ class _SettingsScreenState extends State<SettingsScreen>
               // preview, PDF generation via the pure-Dart pdf
               // package, share confirmation, appointment card.
               profileData: _data,
+              revenueCatPremium: _isIos && (_rcPremium ?? false),
+              onViewPremiumPlans: () {
+                setState(() => _page = _Page.membership);
+                _trackPaywallShown();
+              },
               backend: _backend,
               store: _store,
               healthConnectService: _hc,

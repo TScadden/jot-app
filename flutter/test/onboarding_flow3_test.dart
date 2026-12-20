@@ -279,7 +279,7 @@ void main() {
           findsOneWidget);
       expect(find.text('Compare'), findsOneWidget);
       // Dec 9, 2026 (free-tier audit): the compare table's rows
-      // are the seven headline free pillars + nine Premium rows;
+      // are the six headline free pillars + ten Premium rows;
       // the old combined both-tiers row and the feature tiles are
       // gone (full row set pinned in paywall_tier_table_test.dart).
       expect(find.text('Daily logging'), findsOneWidget);

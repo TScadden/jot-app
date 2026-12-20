@@ -1123,7 +1123,7 @@ void main() {
       await tester.pumpWidget(MaterialApp(
         home: Scaffold(
           body: ProgressReportsPage(
-            profileData: SettingsProfileData(devAccess: devAccess),
+            profileData: SettingsProfileData(isUnlimited: true, devAccess: devAccess),
             backend: _PageBackend(),
             store: store,
             pipeline: pipeline,
