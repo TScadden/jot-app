@@ -13,6 +13,7 @@ Future<void> _openHistory(
   WidgetTester tester, {
   required bool premium,
   required List<String> deletes,
+  bool openInChat = false,
 }) async {
   final backend = TabsBackend(
     sessionStore: FakeSessionStore()..token = 'tok',
@@ -43,6 +44,7 @@ Future<void> _openHistory(
       data: MediaQuery.of(context).copyWith(disableAnimations: true),
       child: HealthCoachScreen(
         backend: backend,
+        openInChat: openInChat,
         notificationService: FakeReminderNotificationService(),
       ),
     ),
@@ -92,5 +94,16 @@ void main() {
     expect(find.text('Weekly comparison'), findsNothing);
     expect(find.text('New chat'), findsNothing);
     expect(find.byTooltip('Bandit settings'), findsNothing);
+  });
+
+  testWidgets('returning from Chats keeps the current draft intact', (tester) async {
+    await _openHistory(tester, premium: true, deletes: [], openInChat: true);
+    await tester.enterText(find.byType(TextField), 'A draft I am still writing');
+    await tester.tap(find.byTooltip('Chat history'));
+    await tester.pumpAndSettle();
+    expect(find.text('Chats'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.arrow_back).first);
+    await tester.pumpAndSettle();
+    expect(find.text('A draft I am still writing'), findsOneWidget);
   });
 }

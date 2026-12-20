@@ -1695,7 +1695,7 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
   bool _openingMembership = false;
   String? _error;
   String? _actionError;
-  late bool _showDirectChat = widget.openInChat;
+  bool get _showDirectChat => widget.openInChat;
 
   @override
   void initState() {
@@ -1791,12 +1791,8 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
 
   CoachChatScreen _chat({CoachSessionSummary? session, bool direct = false}) =>
       CoachChatScreen(
-          banditDesign: widget.openInChat,
-          onHistory: direct ? () {
-            setState(() => _showDirectChat = false);
-            _backend.invalidateSyncPull();
-            unawaited(_load());
-          } : null,
+          banditDesign: true,
+          onHistory: direct ? _openChats : null,
           backend: _backend,
           notificationService: widget.notificationService,
           coachMemoryStore: widget.coachMemoryStore,
@@ -1826,6 +1822,26 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
           pullCategories: _pullCategories(),
           pullDocuments: KnowledgeDocumentMeta.listFromPull(_pull),
       );
+
+  Future<void> _openChats() async {
+    _backend.invalidateSyncPull();
+    await Navigator.of(context).push<void>(
+      SlidePageRoute<void>(
+        reducedMotion: animationsDisabled(context),
+        builder: (_) => HealthCoachScreen(
+          backend: _backend,
+          billingService: widget.billingService,
+          revenueCatService: widget.revenueCatService,
+          notificationService: widget.notificationService,
+          coachMemoryStore: widget.coachMemoryStore,
+          knowledgeStore: widget.knowledgeStore,
+          accountEmail: _resolvedAccountEmail ?? widget.accountEmail,
+          calendarService: _calendar,
+          settingsStore: _settingsStore,
+        ),
+      ),
+    );
+  }
 
   Future<void> _openChat({CoachSessionSummary? session}) async {
     await Navigator.of(context).push(
