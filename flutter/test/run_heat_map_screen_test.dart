@@ -388,8 +388,8 @@ void main() {
     final streets = (await tester.runAsync(() async {
       await local.install(await File(input).readAsBytes());
       return local.load(RunMapViewport.fit(const [
-        (longitude: 7.418, latitude: 43.729),
-        (longitude: 7.439, latitude: 43.747),
+        (longitude: 7.423, latitude: 43.731),
+        (longitude: 7.431, latitude: 43.737),
       ], aspectRatio: heatMapAspectRatio));
     }))!;
     final nearby = <List<RunMapCoordinate>>[];
@@ -398,15 +398,15 @@ void main() {
     for (final path in paths) {
       var segment = <RunMapCoordinate>[];
       for (final point in path.points) {
-        if (point.longitude >= 7.422 && point.longitude <= 7.435 &&
-            point.latitude >= 43.731 && point.latitude <= 43.742) {
+        if (point.longitude >= 7.424 && point.longitude <= 7.430 &&
+            point.latitude >= 43.732 && point.latitude <= 43.736) {
           segment.add(point);
         } else {
-          if (segment.length >= 4) nearby.add(segment);
+          if (segment.length >= 2) nearby.add(segment);
           segment = [];
         }
       }
-      if (segment.length >= 4) nearby.add(segment);
+      if (segment.length >= 2) nearby.add(segment);
     }
     final lengths = <List<RunMapCoordinate>, double>{
       for (final path in nearby) path: [

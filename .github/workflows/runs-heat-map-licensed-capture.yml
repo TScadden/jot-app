@@ -19,12 +19,12 @@ jobs:
       - name: Wait for the separately validated public map pack
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run watch 50663769410 --exit-status --interval 5
+        run: gh run watch 50664077478 --exit-status --interval 5
       - uses: actions/download-artifact@v4
         with:
           name: tabs-licensed-monaco-offline-map
           path: ${{ runner.temp }}/licensed-map
-          run-id: 50663769410
+          run-id: 50664077478
           github-token: ${{ github.token }}
       - name: Render actual Flutter scene
         working-directory: flutter
