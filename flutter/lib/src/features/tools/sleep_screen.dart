@@ -1178,11 +1178,13 @@ class _SleepScreenState extends State<SleepScreen> {
                 ),
                 const SizedBox(width: 5),
               ],
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: NotelColors.textSecondary,
+              Flexible(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: NotelColors.textSecondary,
+                  ),
                 ),
               ),
             ],
@@ -1222,6 +1224,7 @@ class _SleepScreenState extends State<SleepScreen> {
         ),
         const SizedBox(height: 10),
         Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             legend('Deep', v(_deepMins), deepColor),
             legend('Light', v(_lightMins), lightColor),
