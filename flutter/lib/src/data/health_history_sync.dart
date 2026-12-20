@@ -870,24 +870,51 @@ class HealthHistorySync {
     }
   }
 
+  /// A foreground Battery retry uses the due-days pass, not a forced scan.
+  /// Its Home caller owns the consent check and bounded backoff.
+  Future<bool> captureForBatteryHistory({required bool Function() canStart}) {
+    final inFlight = _liveInFlight();
+    if (inFlight != null) return inFlight;
+    return _startCapture(
+      force: false,
+      batteryRetryDoor: true,
+      canStart: canStart,
+    );
+  }
+
   Future<bool> _startCapture({
     required bool force,
     bool bypassThrottle = false,
     bool backgroundDoor = false,
+    bool batteryRetryDoor = false,
+    bool Function()? canStart,
     Future<bool>? after,
   }) {
     final scalarLegs = Completer<bool>();
     final capture = Completer<bool>();
     final post = Completer<bool>();
     final coordinate = !backgroundDoor && usesAndroidHealthCaptureClaim;
+    void finishNotRun() {
+      if (!post.isCompleted) post.complete(false);
+      if (!capture.isCompleted) capture.complete(false);
+    }
     Future<void> start() async {
+      if (canStart?.call() == false) {
+        finishNotRun();
+        return;
+      }
       if (coordinate) {
         await adoptBackgroundCaptureFromDisk(history: _store, coverage: _coverage);
+      }
+      if (canStart?.call() == false) {
+        finishNotRun();
+        return;
       }
       final ran = await _captureFromHealthConnect(
         force: force,
         bypassThrottle: bypassThrottle,
         backgroundDoor: backgroundDoor,
+        batteryRetryDoor: batteryRetryDoor,
         coordinated: coordinate,
         onScalarLegsComplete: () {
           if (!scalarLegs.isCompleted) scalarLegs.complete(true);
@@ -910,8 +937,7 @@ class HealthHistorySync {
           await start();
         }
       } catch (_) {
-        if (!post.isCompleted) post.complete(false);
-        if (!capture.isCompleted) capture.complete(false);
+        finishNotRun();
       }
     }
 
@@ -1092,6 +1118,7 @@ class HealthHistorySync {
     required bool force,
     required bool bypassThrottle,
     required bool backgroundDoor,
+    bool batteryRetryDoor = false,
     bool coordinated = false,
     void Function()? onScalarLegsComplete,
     void Function(Future<bool>)? onPost,
@@ -1107,6 +1134,7 @@ class HealthHistorySync {
         force: force,
         bypassThrottle: bypassThrottle,
         backgroundDoor: backgroundDoor,
+        batteryRetryDoor: batteryRetryDoor,
         coordinated: coordinated,
         onScalarLegsComplete: onScalarLegsComplete,
         onPost: onPost,
@@ -1137,6 +1165,7 @@ class HealthHistorySync {
     required bool force,
     required bool bypassThrottle,
     required bool backgroundDoor,
+    bool batteryRetryDoor = false,
     bool coordinated = false,
     void Function()? onScalarLegsComplete,
     void Function(Future<bool>)? onPost,
@@ -1171,6 +1200,7 @@ class HealthHistorySync {
       if (!force &&
           !bypassThrottle &&
           !backgroundDoor &&
+          !batteryRetryDoor &&
           !isFirst &&
           lastForThrottle != null) {
         final age = now.millisecondsSinceEpoch - lastForThrottle;
@@ -1990,7 +2020,8 @@ class HealthHistorySync {
         final prioritizeBattery = _batteryStore != null &&
             historyOwner != null &&
             _batteryStore.recentHistoryCompleteFor(todayStr) != true;
-        final remaining = dueInWindow.where((d) => d != todayStr).toList()
+        final remaining = dueInWindow.where((d) => d != todayStr &&
+            (!batteryRetryDoor || d.compareTo(freshFloor) >= 0)).toList()
           ..sort((a, b) {
             if (prioritizeBattery) {
               final aRecent = a.compareTo(freshFloor) >= 0;
@@ -2004,9 +2035,11 @@ class HealthHistorySync {
           ...remaining,
         ];
         final passStartedAt = _now();
+        final passBudget = batteryRetryDoor
+            ? const Duration(minutes: 1)
+            : spikeSummaryPassBudget;
         for (final dateStr in walkDates) {
-          if (_now().difference(passStartedAt) >=
-              spikeSummaryPassBudget) {
+          if (_now().difference(passStartedAt) >= passBudget) {
             break; // unstarted days stay due for the next pass
           }
           spikeWalkAttemptedDates.add(dateStr);
@@ -2349,7 +2382,7 @@ class HealthHistorySync {
             spikeCount: walked.spikeCount,
           );
         }
-        await _backfillBatteryFromHistory(
+        final assessmentComplete = await _backfillBatteryFromHistory(
           todayStr: todayStr,
           nowMs: nowMs,
           historyStamp: stamp,
@@ -2372,7 +2405,7 @@ class HealthHistorySync {
             final freshFloor = batteryCalendarDate(
                 batteryFreshWindowStart(todayStr));
             final today = batteryCalendarDate(todayStr);
-            var complete = true;
+            var complete = assessmentComplete;
             for (var day = freshFloor;
                 day.isBefore(today);
                 day = day.add(const Duration(days: 1))) {
@@ -2691,16 +2724,16 @@ class HealthHistorySync {
   /// validity from Health Connect's waking-window minute aggregates, with
   /// coverage measured by the engine's capped-gap rule (480-minute
   /// threshold).
-  Future<void> _backfillBatteryFromHistory({
+  Future<bool> _backfillBatteryFromHistory({
     required String todayStr,
     required int nowMs,
     required HealthHistoryStoreStamp historyStamp,
     required BatterySessionFence admission,
   }) async {
     final batteryStore = _batteryStore;
-    if (batteryStore == null) return;
+    if (batteryStore == null) return false;
     final owner = _store.ownerEmail;
-    if (owner == null || !_store.stampIsCurrent(historyStamp)) return;
+    if (owner == null || !_store.stampIsCurrent(historyStamp)) return false;
     try {
       // The stamp is bound under the session authority this capture was
       // admitted with; revoked work gets no stamp and stops here.
@@ -2709,13 +2742,13 @@ class HealthHistorySync {
         admission: admission,
       );
       if (batteryStamp == null || !_store.stampIsCurrent(historyStamp)) {
-        return;
+        return false;
       }
 
       final rows = await _store.readAll();
       if (!_store.stampIsCurrent(historyStamp) ||
           !batteryStore.stampIsCurrent(batteryStamp)) {
-        return;
+        return false;
       }
 
       // Only calibration-eligible dates are seeded (Tyson's ruling,
@@ -2736,8 +2769,9 @@ class HealthHistorySync {
           )
           .toList()
         ..sort();
-      if (candidateDates.isEmpty) return;
+      if (candidateDates.isEmpty) return true;
 
+      var complete = true;
       final seeded = <BatteryDaySummary>[];
       for (final dateStr in candidateDates) {
         if (batteryStore.peekDay(dateStr) != null ||
@@ -2779,9 +2813,12 @@ class HealthHistorySync {
         );
         if (!_store.stampIsCurrent(historyStamp) ||
             !batteryStore.stampIsCurrent(batteryStamp)) {
-          return;
+          return false;
         }
-        if (aggOutcome.errorCode != null) continue;
+        if (aggOutcome.errorCode != null || aggOutcome.partialCode != null) {
+          complete = false;
+          continue;
+        }
 
         // Waking coverage is measured with the engine's own rule, the
         // one accrueBatteryDay applies to walked days: an occupied
@@ -2849,8 +2886,10 @@ class HealthHistorySync {
       if (seeded.isNotEmpty) {
         await batteryStore.seedAggregateSummaries(seeded, stamp: batteryStamp);
       }
+      return complete && batteryStore.stampIsCurrent(batteryStamp);
     } catch (_) {
-      // Best-effort by design: backfill must never fail a capture pass.
+      // Failed assessment is retryable, not evidence of missing data.
+      return false;
     }
   }
 

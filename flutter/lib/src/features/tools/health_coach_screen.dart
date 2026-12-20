@@ -3077,8 +3077,20 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     }
   }
 
-  Future<void> _ensureCoachContext() async {
-    if (_cachedHealthContext != null) return;
+  Future<void>? _coachContextInFlight;
+
+  Future<void> _ensureCoachContext() {
+    if (_cachedHealthContext != null) return Future<void>.value();
+    final current = _coachContextInFlight;
+    if (current != null) return current;
+    final pending = _prepareCoachContext().whenComplete(() {
+      _coachContextInFlight = null;
+    });
+    _coachContextInFlight = pending;
+    return pending;
+  }
+
+  Future<void> _prepareCoachContext() async {
     CoachHealthSnapshot snapshot;
     try {
       snapshot = await _loadCoachHealthSnapshot();
@@ -3295,8 +3307,21 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     }
     if (!mounted) return;
     final timeZoneFuture = _pilot ? _readChatTimeZone() : Future<String?>.value(null);
-    final contextFuture = _pilot ? _ensureCoachContext()
-        .timeout(const Duration(seconds: 3), onTimeout: () {}) : null;
+    final preferenceText =
+        widget.banditDesign ? banditPreferenceDraft(text) : null;
+    // Health context and history persistence are independent. Start both after
+    // the existing consent gate without opening additional Health Connect work
+    // for a device-local preference proposal.
+    Future<void>? contextFuture;
+    if (widget.banditDesign && preferenceText == null) {
+      final pending = _ensureCoachContext();
+      contextFuture = _pilot
+          ? pending.timeout(const Duration(seconds: 3), onTimeout: () {})
+          : pending;
+      // A fast preparation error must not become an unhandled future while
+      // history persistence is still running. Await the original below.
+      unawaited(contextFuture.then<void>((_) {}, onError: (Object _, StackTrace _) {}));
+    }
     // Persist the session + user message first, like native's local
     // insert (server is this app's store, so failures are surfaced).
     var persistFailed = false;
@@ -3323,7 +3348,6 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     }
     if (!mounted) return;
     if (persistFailed) _notifySyncFailure();
-    final preferenceText = widget.banditDesign ? banditPreferenceDraft(text) : null;
     if (preferenceText != null) {
       final presented = await _presentedActionSession;
       final session = await _captureActionSession();

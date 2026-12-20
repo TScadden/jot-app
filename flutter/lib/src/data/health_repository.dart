@@ -171,6 +171,80 @@ class HealthRepository {
     return out;
   }
 
+  final _homeDayReads = <
+      ({String date, String? owner, int generation}),
+      ({DateTime started, Future<HcReadOutcome<List<HrSample>>> result})>{};
+
+  ({DateTime started, Future<HcReadOutcome<List<HrSample>>> result}) _readHomeDay(
+      String date, String? owner, int generation) {
+    final key = (
+      date: date,
+      owner: owner?.trim().toLowerCase(),
+      generation: generation,
+    );
+    return _homeDayReads.putIfAbsent(key, () {
+      final started = DateTime.now();
+      final result = _hrOutcomeOrEmpty(date).whenComplete(() {
+        _homeDayReads.remove(key);
+      });
+      return (started: started, result: result);
+    });
+  }
+
+  int? peekTodayHeartSpikes(String date, String? owner) {
+    final email = owner?.trim().toLowerCase();
+    final heart = HeartDataCache.instance;
+    if (email == null || email.isEmpty || heart.ownerEmail != email) return null;
+    final day = heart.snapshot(date);
+    return day != null && day.samples.isNotEmpty ? day.spikesCard.spikeCount : null;
+  }
+
+  /// Only the ring's day, using the same series Heart actually paints.
+  /// A confirmed loss of access clears; incomplete reads do not erase a
+  /// displayed canonical value.
+  Future<({int? value, bool canonical})> readTodayHomeSpikes(
+      String date, String? owner) async {
+    final grants = await hc.probeGrantState();
+    if (grants.bridgeErrorCode != null && !grants.grantKnown) {
+      return (value: null, canonical: false);
+    }
+    if (!hcShouldAttemptRead(heartPermissions, _missingForGates(grants))) {
+      return (value: null, canonical: true);
+    }
+    final email = owner?.trim().toLowerCase();
+    final heartCache = HeartDataCache.instance;
+    if (email != null &&
+        heartCache.ownerEmail == email &&
+        !heartCache.isFresh(date)) {
+      final generation = heartCache.homeReadGeneration;
+      final ticket = _readHomeDay(date, email, generation);
+      final fresh = await ticket.result;
+      if (fresh.failedWithSecurityException) return (value: null, canonical: true);
+      if (fresh.errorCode == null && fresh.partialCode == null) {
+        heartCache.applyHomeRead(date, fresh.value, ticket.started,
+            owner: email, generation: generation);
+      }
+    }
+    final heart = peekTodayHeartSpikes(date, owner);
+    if (heart != null) return (value: heart, canonical: true);
+    if (email != null && email == _spikeOwner()?.trim().toLowerCase()) {
+      final fromStore = (await _heartSpikeCounts([date]))[date];
+      final latest = peekTodayHeartSpikes(date, owner) ?? fromStore;
+      if (latest != null) return (value: latest, canonical: true);
+    }
+    final outcome = await hc.readSpikeCountsWithOutcome(1);
+    if (outcome.failedWithSecurityException) return (value: null, canonical: true);
+    final latest = peekTodayHeartSpikes(date, owner);
+    if (latest != null) return (value: latest, canonical: true);
+    if (outcome.errorCode != null || outcome.partialCode != null) {
+      return (value: null, canonical: false);
+    }
+    return (
+      value: outcome.value.where((row) => row.date == date).firstOrNull?.count,
+      canonical: false,
+    );
+  }
+
   /// Fire-and-forget history capture after a successful connected
   /// load. Behind the sync's 6h throttle, unawaited, and never
   /// throws — home load latency and behavior are unchanged.
@@ -271,9 +345,12 @@ class HealthRepository {
       // two are single aggregate queries, so the overlap given up
       // is the two fast reads only; their own parallelism is
       // unchanged.
-      final hrOutcome = hrAttempt
-          ? await _hrOutcomeOrEmpty(today)
-          : HcReadOutcome<List<HrSample>>(value: const <HrSample>[]);
+      final heartGeneration = HeartDataCache.instance.homeReadGeneration;
+      final hrTicket =
+          hrAttempt ? _readHomeDay(today, sessionEmail, heartGeneration) : null;
+      final hrOutcome = hrTicket == null
+          ? HcReadOutcome<List<HrSample>>(value: const <HrSample>[])
+          : await hrTicket.result;
       final reads = await Future.wait<Object?>([
         calAttempt ? _caloriesOrNull(today) : Future<Object?>.value(null),
         sleepAttempt ? _sleepOrNull(today) : Future<Object?>.value(null),
@@ -304,11 +381,12 @@ class HealthRepository {
       // from the samples it held — Home showed HR 64 the same
       // morning the Heart cache stayed empty. The outcome travels
       // with its own read and cannot be dirtied by a sibling.
-      if (hrAttempt &&
+      if (hrTicket != null &&
           hrOutcome.errorCode == null &&
           hrOutcome.partialCode == null) {
         try {
-          HeartDataCache.instance.apply(today, hrSamples);
+          HeartDataCache.instance.applyHomeRead(today, hrSamples, hrTicket.started,
+              owner: sessionEmail, generation: heartGeneration);
         } catch (_) {
           // Cache write-through is an optimization; never fail vitals.
         }

@@ -318,7 +318,7 @@ void main() {
         final before = resolveTodayBattery(
           store: batteryStore, today: today, expectedOwnerEmail: _owner,
         );
-        expect(before.stackState.historyStatus, 'Rebuilding');
+        expect(before.stackState.historyStatus, 'Waiting for history');
         // Only four of the last 7 days have full waking coverage.
         final hc = _FakeHc(
           minuteAggregatesByDate: {

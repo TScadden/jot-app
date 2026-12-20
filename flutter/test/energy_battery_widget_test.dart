@@ -470,6 +470,7 @@ void main() {
       required HealthHistoryStore historyStore,
       required EnergyBatteryStore batteryStore,
       Future<bool> Function({bool force})? snapshotCapture,
+      HealthConnectService? healthConnectService,
     }) async {
       await tester.pumpWidget(
         MaterialApp(
@@ -481,6 +482,8 @@ void main() {
               healthHistoryStore: historyStore,
               energyBatteryStore: batteryStore,
               dailyScoreSnapshotCapture: snapshotCapture ?? instantSnapshot,
+              healthConnectService: healthConnectService,
+              debugEnableBatteryAutoRetry: healthConnectService != null,
             ),
           ),
         ),
@@ -646,6 +649,81 @@ void main() {
     );
 
     testWidgets(
+      'Battery retries pending history in Home and stops on a completed check',
+      (tester) async {
+        final today = historyDateStr(DateTime.now());
+        final batteryStore = await makeBatteryStore(
+          today: today,
+          calibrationDays: 0,
+        );
+        final historyStore = await makeHistoryStore(today: today);
+        var retries = 0;
+        await pumpHome(
+          tester,
+          historyStore: historyStore,
+          batteryStore: batteryStore,
+          healthConnectService: _BatteryRetryHealthConnect(),
+          snapshotCapture: ({bool force = false}) async {
+            if (!force) return false;
+            retries++;
+            batteryStore.noteRecentHistoryCheck(
+              stamp: batteryStore.ownerStamp,
+              date: today,
+              complete: retries == 2,
+            );
+            return true;
+          },
+        );
+        expect(retries, 0);
+        expect(find.text('Waiting for history'), findsOneWidget);
+        await tester.pump(const Duration(seconds: 76));
+        await tester.pump();
+        expect(retries, 1);
+        expect(find.text('Recent data incomplete'), findsOneWidget);
+        await tester.pump(const Duration(minutes: 1));
+        expect(retries, 1);
+        await tester.pump(const Duration(minutes: 5));
+        await tester.pump();
+        expect(retries, 2);
+        expect(find.text('Not enough history'), findsOneWidget);
+        await tester.pump(const Duration(minutes: 35));
+        expect(retries, 2);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'Battery does not auto retry without heart-rate permission',
+      (tester) async {
+        final today = historyDateStr(DateTime.now());
+        final batteryStore = await makeBatteryStore(
+          today: today,
+          calibrationDays: 0,
+        );
+        final historyStore = await makeHistoryStore(today: today);
+        var retries = 0;
+        await pumpHome(
+          tester,
+          historyStore: historyStore,
+          batteryStore: batteryStore,
+          healthConnectService: _BatteryRetryHealthConnect(grantHeartRate: false),
+          snapshotCapture: ({bool force = false}) async {
+            if (force) retries++;
+            return false;
+          },
+        );
+        await tester.pump(const Duration(seconds: 76));
+        await tester.pump();
+        await tester.pump(const Duration(minutes: 35));
+        expect(retries, 0);
+        expect(find.text('Waiting for history'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
       'unchecked Battery history offers retry and shows the real check result',
       (tester) async {
         final today = historyDateStr(DateTime.now());
@@ -684,7 +762,7 @@ void main() {
         await tester.pump();
         expect(find.text('Retry history sync'), findsNothing);
         expect(
-          find.text('No recent days met the Battery learning requirements.'),
+          find.text('No qualifying heart-rate history is available to Battery yet.'),
           findsOneWidget,
         );
         expectNoPreStartFigures();
@@ -1304,4 +1382,18 @@ class _EmptyHrHealthConnect extends HealthConnectService {
     int? untilMs,
     bool runToCompletion = false,
   }) async => const HcReadOutcome(value: []);
+}
+
+class _BatteryRetryHealthConnect extends HealthConnectService {
+  _BatteryRetryHealthConnect({this.grantHeartRate = true});
+
+  final bool grantHeartRate;
+
+  @override
+  Future<bool> isAvailable() async => true;
+
+  @override
+  Future<Set<String>> getGrantedPermissions() async => grantHeartRate
+      ? const {'android.permission.health.READ_HEART_RATE'}
+      : const {};
 }

@@ -226,6 +226,8 @@ class _SleepScreenState extends State<SleepScreen> {
 
   bool _loading = true;
   bool _refreshing = false;
+  int _selectionGeneration = 0;
+  String? _pendingDate;
   bool _connected = false;
 
   /// Perf fix — generation counter for [_refreshSleepNeed]: the
@@ -320,6 +322,7 @@ class _SleepScreenState extends State<SleepScreen> {
   }
 
   Future<void> _load() async {
+    final selection = _selectionGeneration;
     // Perf package (Nov 2, 2026) — PAINT-FIRST, the score screens'
     // pattern: the R70 history store is LOCAL (warmed before the
     // first frame in main.dart), so the hero, Recent Nights and
@@ -375,14 +378,18 @@ class _SleepScreenState extends State<SleepScreen> {
     // picked dates elsewhere on this screen, which a
     // today-anchored range read cannot serve).
     final partial = await _loadWindowFromUnion();
-    await _applySelected(_dateKey(DateTime.now()), useProfileFallback: true);
-    if (!_isLastNightSelected) await _applySelected(_lastNightKey);
+    await _applySelected(
+      _dateKey(DateTime.now()), selection: selection, useProfileFallback: true,
+    );
+    if (selection == _selectionGeneration && !_isLastNightSelected) {
+      await _applySelected(_lastNightKey, selection: selection);
+    }
     if (partial) _capturePartialError();
     if (!mounted) return;
     setState(() {
       _connected = true;
       _loading = false;
-      _refreshing = false;
+      if (selection == _selectionGeneration) _refreshing = false;
     });
     // Behind the paint, Sleep Need settles from the store the
     // union load just refreshed — store-only, NO second Health
@@ -713,27 +720,34 @@ class _SleepScreenState extends State<SleepScreen> {
 
   Future<void> _applySelected(
     String dateStr, {
+    required int selection,
     bool useProfileFallback = false,
+    bool minutesAlreadyRead = false,
   }) async {
-    // Perf package — the profile pull (network) and the stages
-    // read (bridge) are independent: the pull starts FIRST so the
-    // two overlap instead of paying them in series. Values and
-    // precedence are unchanged.
+    if (!mounted || selection != _selectionGeneration) return;
+    // Start the fallback pull only when history has no value. In that
+    // case overlap it with the bridge, and wait only if stages also
+    // have no minutes.
     final profileFuture =
-        (useProfileFallback && dateStr == _dateKey(DateTime.now()))
-        ? _fetchProfileOrNull()
+        (useProfileFallback && dateStr == _dateKey(DateTime.now()) &&
+            _history[dateStr] == null)
+        ? _guarded(_fetchProfileOrNull)
         : null;
     final stages = await _guarded(
       () => _hc.readSleepStages(dateStr),
       timeout: const Duration(seconds: 3),
     );
+    if (!mounted || selection != _selectionGeneration) return;
     var mins = _history[dateStr] ?? _positiveOrNull(stages?.minutesAsleep);
-    if (profileFuture != null) {
-      final profile = await profileFuture;
-      mins ??= _asPositiveInt(profile?['todaySleepMins']);
+    if (profileFuture != null && mins == null) {
+      mins = _asPositiveInt((await profileFuture)?['todaySleepMins']);
     }
-    await _readMinutesFor([dateStr]);
-    mins ??= _history[dateStr];
+    if (!mounted || selection != _selectionGeneration) return;
+    if (!minutesAlreadyRead) {
+      await _readMinutesFor([dateStr]);
+      mins ??= _history[dateStr];
+    }
+    if (!mounted || selection != _selectionGeneration) return;
     final window = sevenDayWindow();
     _selectedDate = dateStr;
     _selectedMins = mins;
@@ -752,6 +766,7 @@ class _SleepScreenState extends State<SleepScreen> {
 
   Future<void> _sync() async {
     if (_refreshing) return;
+    final selection = ++_selectionGeneration;
     setState(() => _refreshing = true);
     _hc.lastReadErrorCode = null;
     _hc.lastPartialErrorCode = null;
@@ -767,26 +782,38 @@ class _SleepScreenState extends State<SleepScreen> {
     // debt window still reads per-day: a today-anchored range read
     // cannot serve arbitrary past dates.
     final partial = await _loadWindowFromUnion();
-    await _applySelected(_selectedDate, useProfileFallback: _isTodaySelected);
+    await _applySelected(
+      _selectedDate, selection: selection, useProfileFallback: _isTodaySelected,
+    );
     if (partial) _capturePartialError();
     // The union load above already refreshed the store, so Sleep
     // Need settles store-only — no second range fetch in one sync.
     await _refreshSleepNeed(storeOnly: true);
     if (!mounted) return;
-    setState(() => _refreshing = false);
+    if (selection == _selectionGeneration) {
+      setState(() => _refreshing = false);
+    }
   }
 
   Future<void> _selectDate(String dateStr) async {
-    if (dateStr == _selectedDate && !_loading) return;
+    if (dateStr == _pendingDate ||
+        (dateStr == _selectedDate && _pendingDate == null && !_loading)) {
+      return;
+    }
+    final selection = ++_selectionGeneration;
+    _pendingDate = dateStr;
     setState(() => _refreshing = true);
     _hc.lastReadErrorCode = null;
     _hc.lastPartialErrorCode = null;
     _hc.lastReadErrorDetails = null;
     _readError = null;
     await _readMinutesFor([dateStr]);
-    await _applySelected(dateStr);
-    if (!mounted) return;
-    setState(() => _refreshing = false);
+    await _applySelected(dateStr, selection: selection, minutesAlreadyRead: true);
+    if (!mounted || selection != _selectionGeneration) return;
+    setState(() {
+      _pendingDate = null;
+      _refreshing = false;
+    });
   }
 
   Future<void> _pickDate() async {
@@ -1151,11 +1178,13 @@ class _SleepScreenState extends State<SleepScreen> {
                 ),
                 const SizedBox(width: 5),
               ],
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: NotelColors.textSecondary,
+              Flexible(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: NotelColors.textSecondary,
+                  ),
                 ),
               ),
             ],
@@ -1195,6 +1224,7 @@ class _SleepScreenState extends State<SleepScreen> {
         ),
         const SizedBox(height: 10),
         Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             legend('Deep', v(_deepMins), deepColor),
             legend('Light', v(_lightMins), lightColor),

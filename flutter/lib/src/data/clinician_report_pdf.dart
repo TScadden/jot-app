@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:tabs_lab/src/data/report_asset_font_cache.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:tabs_lab/src/data/clinician_report.dart';
@@ -366,28 +367,17 @@ ClinicianPdfFonts clinicianPdfFontsFromBytes(
       pw.Font.ttf(ByteData.sublistView(boldBytes)),
     );
 
-ClinicianPdfFonts? _loadedClinicianFonts;
-bool _clinicianFontsLoadAttempted = false;
+final _clinicianFonts = ReportAssetFontCache<ClinicianPdfFonts>(
+  const ['assets/fonts/Roboto-Regular.ttf', 'assets/fonts/Roboto-Bold.ttf'],
+  rootBundle.load,
+  (bytes) => ClinicianPdfFonts(
+    pw.Font.ttf(bytes[0]),
+    pw.Font.ttf(bytes[1]),
+  ),
+);
 
-/// Production font load: Roboto from the app assets, cached.
-/// Returns null when the assets cannot be read, in which case
-/// the renderer falls back to Helvetica.
-Future<ClinicianPdfFonts?> loadClinicianPdfFonts() async {
-  if (_clinicianFontsLoadAttempted) return _loadedClinicianFonts;
-  _clinicianFontsLoadAttempted = true;
-  try {
-    final regularData =
-        await rootBundle.load('assets/fonts/Roboto-Regular.ttf');
-    final boldData = await rootBundle.load('assets/fonts/Roboto-Bold.ttf');
-    _loadedClinicianFonts = ClinicianPdfFonts(
-      pw.Font.ttf(regularData),
-      pw.Font.ttf(boldData),
-    );
-  } catch (_) {
-    _loadedClinicianFonts = null;
-  }
-  return _loadedClinicianFonts;
-}
+/// When assets cannot be read, the renderer falls back to Helvetica.
+Future<ClinicianPdfFonts?> loadClinicianPdfFonts() => _clinicianFonts.load();
 
 final _helveticaFonts =
     ClinicianPdfFonts(pw.Font.helvetica(), pw.Font.helveticaBold());

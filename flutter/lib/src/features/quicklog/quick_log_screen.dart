@@ -153,10 +153,8 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   final TextEditingController _manualController = TextEditingController();
   bool _hasTypedText = false;
 
-  /// Last controller text the listener rebuilt for. The listener
-  /// compares against this so selection-only notifications (cursor
-  /// moves with unchanged text) do not schedule pointless rebuilds.
-  String _lastManualText = '';
+  // Let the preview update independently while typing or dictating.
+  final _previewText = ValueNotifier<String>('');
 
   List<QuickLogEntry> _recentSuggestions = const [];
   String? _medicationCategoryId;
@@ -210,23 +208,18 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     super.initState();
     _outbox.addListener(_onOutboxChanged);
     _manualController.addListener(() {
-      // Rebuild on EVERY text change, not only when the
-      // empty/non-empty boolean flips. The "Your quick note" card
-      // renders _composedText() — a snapshot taken at build time —
-      // so gating this setState on the boolean froze the card at
-      // whatever text had arrived when it first appeared. Voice
-      // dictation streams results in faster than that first build:
-      // the founder's Nov 9, 2026 capture shows the field holding
-      // the full dictated sentence while the card still shows its
-      // first two words. Guarded by _lastManualText so pure
-      // selection changes do not rebuild.
       final text = _manualController.text;
-      if (text == _lastManualText) return;
-      _lastManualText = text;
-      if (text.trim().isNotEmpty && !_usedVoice) {
+      if (_previewText.value == text) return;
+      _previewText.value = text;
+      final hasText = text.trim().isNotEmpty;
+      if (hasText && !_usedVoice) {
         _trackQuickLogStarted(AnalyticsQuickLogMethod.typed);
       }
-      setState(() => _hasTypedText = text.trim().isNotEmpty);
+      // The rest of the form only uses the empty/non-empty boundary
+      // for the preview, clear button, and Log action availability.
+      if (_hasTypedText != hasText) {
+        setState(() => _hasTypedText = hasText);
+      }
     });
     // Round 19c — stale-while-revalidate: seed synchronously from the
     // cache so the first frame already carries real last-known values
@@ -251,6 +244,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   void dispose() {
     _outbox.removeListener(_onOutboxChanged);
     _manualController.dispose();
+    _previewText.dispose();
     super.dispose();
   }
 
@@ -647,11 +641,14 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   Future<void> _saveEntry() async {
     final cat = _selectedCategory;
     if (cat == null || !_isLogEnabled) return;
+    final draftText = _manualController.text;
+    final draftChips = _selectedChips;
+    final usedVoice = _usedVoice;
     final body = _composedText();
     if (body.isEmpty) return;
     _saveInFlight = true;
     setState(() => _saveError = null);
-    final categoryId = _selectedChips.isEmpty
+    final categoryId = draftChips.isEmpty
         ? _categories
                 .where((c) => c.name.trim().toLowerCase() == 'general')
                 .firstOrNull
@@ -667,8 +664,8 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         id: await _nextEntryId(),
         categoryId: categoryId,
         body: body,
-        chips: _selectedChips.isEmpty ? '' : _selectedChips.join(', '),
-        manualText: _manualController.text.trim(),
+        chips: draftChips.join(', '),
+        manualText: draftText.trim(),
         timestamp: DateTime.now().millisecondsSinceEpoch,
       );
       // Local persistence FIRST. The form completes as soon as the
@@ -696,17 +693,20 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       // Analytics (Nov 28, 2026): a log save succeeded (the entry
       // is durable on device). Method only — never the content.
       Analytics.capture(AnalyticsEvent.quickLogCompleted, properties: {
-        'method': (_usedVoice
+        'method': (usedVoice
                 ? AnalyticsQuickLogMethod.voice
                 : AnalyticsQuickLogMethod.typed)
             .wireName,
       });
-      _usedVoice = false;
-      _quickLogStarted = false;
-      setState(() {
-        _selectedChips = const [];
+      // Keep edits typed after tapping Log instead of clearing a newer draft.
+      if (_manualController.text == draftText &&
+          identical(_selectedChips, draftChips) &&
+          _selectedCategory?.id == cat.id) {
+        _usedVoice = false;
+        _quickLogStarted = false;
+        setState(() => _selectedChips = const []);
         _manualController.clear();
-      });
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(duration: kAppSnackBarDuration, content: Text('Entry logged · $_todayCount today')),
       );
@@ -715,7 +715,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       setState(() => _saveError =
           "Couldn't save that entry on this device. Try again.");
     } finally {
-      _saveInFlight = false;
+      if (mounted) setState(() => _saveInFlight = false);
     }
   }
 
@@ -783,6 +783,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   Future<void> _mic() async {
     try {
       final text = await _voice.startVoiceInput();
+      if (!mounted) return;
       // Analytics (Nov 28, 2026): dictation delivered text — this
       // log session's method is voice.
       _usedVoice = true;
@@ -1778,13 +1779,16 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
             ],
           ),
           const SizedBox(height: 8),
-          Text(
-            _composedText(),
-            style: TextStyle(
-              color: NotelColors.textPrimary,
-              // R49 HI7: entry-body role is 15sp (History parity).
-              fontSize: 15,
-              fontWeight: FontWeight.w500,
+          ValueListenableBuilder<String>(
+            valueListenable: _previewText,
+            builder: (context, _, _) => Text(
+              _composedText(),
+              style: TextStyle(
+                color: NotelColors.textPrimary,
+                // R49 HI7: entry-body role is 15sp (History parity).
+                fontSize: 15,
+                fontWeight: FontWeight.w500,
+              ),
             ),
           ),
           if (_saveError != null) ...[

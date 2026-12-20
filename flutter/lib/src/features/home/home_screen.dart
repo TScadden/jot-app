@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:tabs_lab/src/data/billing_service.dart';
@@ -86,6 +87,7 @@ import 'package:tabs_lab/src/theme/notel_glass.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
 
 part 'home_screen_daily_score.dart';
+part 'home_screen_battery_retry.dart';
 part 'home_screen_completion.dart';
 part 'home_screen_checkin.dart';
 part 'home_screen_health_streak.dart';
@@ -240,6 +242,10 @@ class HomeScreen extends StatefulWidget {
   /// before the score load computes anything.
   final ScoreCapture? dailyScoreSnapshotCapture;
 
+  /// Lets widget tests exercise the real backoff without starting a timer
+  /// in unrelated tests that inject a snapshot or synthetic health store.
+  final bool debugEnableBatteryAutoRetry;
+
   /// Daily Score server sync (Oct 28, 2026) — injectable for
   /// tests; forwarded to Home's engine run, its snapshot sync,
   /// and the pushed Daily Score screen. When null, production
@@ -324,6 +330,7 @@ class HomeScreen extends StatefulWidget {
       this.healthHistoryStore,
       this.energyBatteryStore,
       this.dailyScoreSnapshotCapture,
+      this.debugEnableBatteryAutoRetry = false,
       this.dailyScoreSync,
       this.billingService,
       this.revenueCatService,
@@ -500,6 +507,13 @@ class _HomeScreenState extends State<HomeScreen>
   bool _todayScoreProvisional = false;
 
   BatteryResolvedToday? _batteryToday;
+  Timer? _batteryRetryTimer;
+  bool _batteryRetryInProgress = false;
+  bool _batteryRetryPermissionBlocked = false;
+  bool get _batteryRetryForeground {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return lifecycle == null || lifecycle == AppLifecycleState.resumed;
+  }
 
   /// VC 100138 — the reminder service for the check-in
   /// re-projection; see [HomeScreen.notificationService].
@@ -689,6 +703,10 @@ class _HomeScreenState extends State<HomeScreen>
     // points is the recorded D14 contract).
     if (state == AppLifecycleState.resumed && mounted) {
       _queueSummaryCompletionEvaluation();
+      _batteryRetryPermissionBlocked = false;
+      unawaited(_refreshEnergyBattery());
+    } else {
+      _cancelBatteryRetryTimer();
     }
   }
 
@@ -869,6 +887,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   @override
   void dispose() {
+    _cancelBatteryRetryTimer();
     final grace = _grace;
     if (grace != null) {
       grace.removeListener(_onGraceChanged);

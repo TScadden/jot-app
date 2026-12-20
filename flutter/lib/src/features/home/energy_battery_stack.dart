@@ -131,13 +131,13 @@ BatteryResolvedToday resolveTodayBattery({
         zoneMinutesSteady: zoneSteady,
         zoneMinutesHigh: zoneHigh,
         zoneMinutesPeak: zonePeak,
-        canRetryHistory: clampedValidDays == 0 && historyComplete != true,
+        canRetryHistory: historyComplete != true,
         sentence: clampedValidDays != 0
             ? 'We are learning your personal pattern.'
             : switch (historyComplete) {
                 null => 'Battery needs a completed check of your recent heart-rate history.',
                 false => 'Some recent heart-rate days could not be checked. Sync your tracker, then try again.',
-                true => 'No recent days met the Battery learning requirements.',
+                true => 'No qualifying heart-rate history is available to Battery yet.',
               },
       ),
     );
