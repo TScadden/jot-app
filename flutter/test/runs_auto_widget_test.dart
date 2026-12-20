@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/health_connect_service.dart' show WorkoutDistanceStatus;
 import 'package:tabs_lab/src/data/run_file_parser.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/data/runs_list_merge.dart';
@@ -76,6 +77,18 @@ RunRecord _sampleFileRun() => RunRecord(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('connected distance states distinguish pending, permission, and missing data', () {
+    expect(workoutDistanceUnavailableLabel(null), 'Distance unavailable from Health Connect');
+    expect(workoutDistanceUnavailableLabel(WorkoutDistanceStatus.notRecorded),
+        'Distance unavailable from Health Connect');
+    expect(workoutDistanceUnavailableLabel(WorkoutDistanceStatus.notShared),
+        'Distance permission not granted');
+    expect(workoutDistanceUnavailableLabel(WorkoutDistanceStatus.pending),
+        'Distance not checked yet');
+    expect(workoutDistanceUnavailableLabel(WorkoutDistanceStatus.readFailed),
+        'Couldn’t load distance from Health Connect');
+  });
 
   testWidgets('cached Runs row opens while a workout read is held', (tester) async {
     final runStore = await _makeRunStore({});
