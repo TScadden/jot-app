@@ -450,6 +450,21 @@ class TabsBackend {
   /// session store so callers never construct a second one.
   Future<String?> readEmail() => _sessionStore.readEmail();
 
+  /// Captures the owner and auth epoch under the same credentials lock.
+  /// Coach uses it with [forSession] to pin every approval read and write
+  /// to the session that presented the draft.
+  Future<({String owner, int generation})?> captureCoachActionSession() =>
+      _sessionStore.withCredentials((generation) async {
+        if (generation == null || !_matchesExpectedGeneration(generation)) {
+          return null;
+        }
+        final token = await _sessionStore.readToken();
+        final owner = (await _sessionStore.readEmail())?.trim().toLowerCase();
+        if (token == null || token.trim().isEmpty ||
+            owner == null || owner.isEmpty) return null;
+        return (owner: owner, generation: generation);
+      });
+
   // ── Round 31 — 401 → refresh → retry-once (native AuthInterceptor
   // parity) ────────────────────────────────────────────────────────
   //
