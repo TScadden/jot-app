@@ -1,0 +1,54 @@
+name: Capture actual Tabs route animation MP4 (no upload to Play)
+on:
+  push:
+    branches: [rusty/runs-flyover-video-proof]
+permissions:
+  contents: read
+jobs:
+  video:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - run: flutter pub get
+      - name: Capture live Flutter widget at 15 frames per second
+        run: |
+          export MATERIAL_ICONS_OTF="$(dirname "$(command -v flutter)")/cache/artifacts/material_fonts/MaterialIcons-Regular.otf"
+          test -s "$MATERIAL_ICONS_OTF"
+          RUN_FLYOVER_VIDEO_CAPTURE_OUT="$PWD/build/route-frames" flutter test --reporter expanded test/run_flyover_screen_test.dart --plain-name 'capture real fifteen-second Tabs route playback'
+      - name: Encode silent H.264 MP4 and verify duration, profile and distinct motion
+        run: |
+          command -v ffmpeg && command -v ffprobe
+          test "$(find build/route-frames -name 'frame-*.png' | wc -l)" -eq 225
+          mkdir -p build/route-video
+          ffmpeg -hide_banner -loglevel error -framerate 15 -i build/route-frames/frame-%04d.png -frames:v 225 -vf 'scale=720:-2:flags=lanczos,setsar=1' -an -c:v libx264 -crf 19 -preset fast -pix_fmt yuv420p -movflags +faststart build/route-video/Tabs-Route-Animation.mp4
+          ffprobe -v error -show_streams -show_format -of json build/route-video/Tabs-Route-Animation.mp4 > build/route-video/validation.json
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          p = pathlib.Path('build/route-video')
+          data = json.loads((p/'validation.json').read_text())
+          assert abs(float(data['format']['duration']) - 15) < .01, data
+          assert len(data['streams']) == 1, data
+          s = data['streams'][0]
+          assert s['codec_name'] == 'h264' and s['pix_fmt'] == 'yuv420p', s
+          assert s['width'] == 720 and s['height'] > 1400, s
+          assert s['avg_frame_rate'] == '15/1' and s['nb_frames'] == '225', s
+          frames = sorted(pathlib.Path('build/route-frames').glob('frame-*.png'))
+          hashes = {hashlib.sha256(f.read_bytes()).digest() for f in frames}
+          assert len(hashes) >= 200, len(hashes)
+          for idx, caption in [(0,'start'), (112,'middle'), (224,'finish')]:
+              (p/f'proof-{caption}.png').write_bytes(frames[idx].read_bytes())
+          print('Verified H.264, yuv420p, 720x%s, 15 FPS, 15 s, 225 frames (%s unique), silent' % (s['height'], len(hashes)))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tabs-route-animation-video
+          path: flutter/build/route-video/*
+          if-no-files-found: error

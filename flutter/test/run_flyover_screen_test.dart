@@ -98,4 +98,44 @@ void main() {
       });
     }
   });
+
+  testWidgets('capture real fifteen-second Tabs route playback', (tester) async {
+    final out = Platform.environment['RUN_FLYOVER_VIDEO_CAPTURE_OUT'];
+    if (out == null) return;
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.runAsync(() async {
+      await Directory(out).create(recursive: true);
+      await (FontLoader('Roboto')
+        ..addFont(rootBundle.load('assets/fonts/Roboto-Regular.ttf'))
+        ..addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf'))).load();
+      final iconPath = Platform.environment['MATERIAL_ICONS_OTF'];
+      if (iconPath == null) throw StateError('MaterialIcons font not configured');
+      final iconFont = ByteData.sublistView(await File(iconPath).readAsBytes());
+      await (FontLoader('MaterialIcons')..addFont(Future.value(iconFont))).load();
+    });
+    final key = GlobalKey();
+    await tester.pumpWidget(app(entitlement: () async => true, capture: key));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Play'));
+    await tester.pump();
+    final boundary = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+    const fps = 15;
+    var previousUs = 0;
+    for (var n = 0; n < fps * 15; n++) {
+      final timeUs = (n * Duration.microsecondsPerSecond / fps).round();
+      await tester.pump(Duration(microseconds: timeUs - previousUs));
+      previousUs = timeUs;
+      await tester.runAsync(() async {
+        final shot = await boundary.toImage(pixelRatio: 1.85);
+        final png = await shot.toByteData(format: ui.ImageByteFormat.png);
+        shot.dispose();
+        await File('$out/frame-${n.toString().padLeft(4, '0')}.png')
+          .writeAsBytes(png!.buffer.asUint8List());
+      });
+    }
+    expect(find.text('0:15 / 0:15'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  }, timeout: const Timeout(Duration(minutes: 8)));
 }
