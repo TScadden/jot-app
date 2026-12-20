@@ -1,0 +1,20 @@
+name: Verify Bandit preparation audit (no upload)
+on:
+  push:
+    branches: [rusty/audit-bandit-preparation]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test --reporter expanded test/bandit_concurrent_preparation_test.dart test/bandit_action_approval_guard_test.dart test/bandit_preference_prompt_test.dart
