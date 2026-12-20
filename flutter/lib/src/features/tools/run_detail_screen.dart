@@ -103,6 +103,7 @@ class RunDetailScreen extends StatelessWidget {
     final stats = <(String, String)>[
       ('Distance', formatRunDistance(run.distanceMeters)),
       (run.elapsedEstimated ? 'Estimated elapsed' : 'Duration', formatRunDuration(run.elapsedSec)),
+      if (run.timerSec != null) ('Device timer', formatRunDuration(run.timerSec!)),
       if (run.movingSec != null)
         ('Moving time', formatRunDuration(run.movingSec!)),
       if (run.paceSecPerMile != null)

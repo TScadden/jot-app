@@ -345,9 +345,9 @@ class RunImportService {
     QuickLogEntry? match;
     for (final entry in merged) {
       if ((entry.timestamp - run.startMs).abs() > 120000 ||
-          !isWorkoutEntry(entry) ||
+          (!isWorkoutEntry(entry) && !isSyncedWorkoutEntry(entry)) ||
           store.recordForEntry(entry.id) != null ||
-          _isEntryLinkedElsewhere(entry.id)) {
+          (_isEntryLinkedElsewhere(entry.id) && !isSyncedWorkoutEntry(entry))) {
         continue;
       }
       final label = RegExp(r'^(.+?)\s*·\s*(\d+)\s*min$', caseSensitive: false)
@@ -392,7 +392,10 @@ class RunImportService {
     final entryId = record.entryId;
     QuickLogEntry? entry;
     LogEntryOutboxRecord? cancelled;
-    if (entryId != null && !record.isTombstoned) {
+    // A file can enrich a connected workout without owning its History
+    // entry. Removing the file's private details must not delete that workout.
+    final ownsHistoryEntry = entryId != null && !_isEntryLinkedElsewhere(entryId);
+    if (entryId != null && !record.isTombstoned && ownsHistoryEntry) {
       // Snapshot the entry for Undo before anything is removed.
       var fetchFailed = false;
       try {

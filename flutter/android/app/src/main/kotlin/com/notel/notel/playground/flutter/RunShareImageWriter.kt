@@ -94,7 +94,8 @@ private fun saveRunShareImage(context: Context, bytes: ByteArray): Boolean {
         put(MediaStore.Images.Media.IS_PENDING, 1)
     }
     val uri = try {
-        resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        val photos = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        resolver.insert(photos, values)
     } catch (_: Exception) {
         null
     } ?: return false

@@ -212,7 +212,9 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
     final now = widget.now?.call() ?? DateTime.now();
     // Reopening the screen paints the saved data and refreshes only when due.
     if (!force && !request && _lastAttempt != null &&
-        now.difference(_lastAttempt!) < const Duration(minutes: 2)) return;
+        now.difference(_lastAttempt!) < const Duration(minutes: 2)) {
+      return;
+    }
     if (_refreshing || !mounted) return;
     setState(() { _refreshing = true; _refreshFailed = false; });
     _lastAttempt = now;
@@ -461,6 +463,8 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
                   icon: const Icon(Icons.upload_file),
                   label: Text(_picking ? 'Reading run file…' : kRunUploadLabel),
                 ),
+                Padding(padding: const EdgeInsets.only(top: 4), child: Text('GPX · TCX · FIT', textAlign: TextAlign.center,
+                  style: TextStyle(color: NotelColors.textSecondary, fontSize: 11))),
                 const SizedBox(height: 16),
                 if (_loaded && _rows.isNotEmpty)
                   Row(children: [

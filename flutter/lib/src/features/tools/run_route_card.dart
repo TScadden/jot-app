@@ -122,13 +122,8 @@ class _RunRoutePainter extends CustomPainter {
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
     for (final segment in paths) {
-      final path = Path();
-      final first = project(segment.first);
-      path.moveTo(first.dx, first.dy);
-      for (final point in segment.skip(1)) {
-        final p = project(point);
-        path.lineTo(p.dx, p.dy);
-      }
+      final projected = segment.map(project).toList();
+      final path = _roundedPath(projected);
       if (!showEndpoints) {
         canvas.drawPath(path, Paint()
           ..color = Colors.black38
@@ -145,6 +140,51 @@ class _RunRoutePainter extends CustomPainter {
       canvas.drawCircle(project(paths.last.last), 3, Paint()..color = Colors.white);
     }
     canvas.restore();
+  }
+
+  // Round only the joins in display-space. The original coordinates are
+  // never modified; each curve stays between the neighboring samples with
+  // a bounded corner radius, preserving turns and segment gaps.
+  Path _roundedPath(List<Offset> points) {
+    final path = Path();
+    if (points.length < 2) return path;
+    final closed = points.length > 3 && points.first == points.last;
+    final vertices = closed ? points.sublist(0, points.length - 1) : points;
+    if (!closed) path.moveTo(vertices.first.dx, vertices.first.dy);
+    final start = closed ? 0 : 1;
+    final end = closed ? vertices.length : vertices.length - 1;
+    for (var i = start; i < end; i++) {
+      final previous = vertices[(i - 1 + vertices.length) % vertices.length];
+      final corner = vertices[i];
+      final next = vertices[(i + 1) % vertices.length];
+      final incoming = previous - corner;
+      final outgoing = next - corner;
+      final a = incoming.distance;
+      final b = outgoing.distance;
+      if (a < 0.1 || b < 0.1) {
+        if (closed && i == 0) {
+          path.moveTo(corner.dx, corner.dy);
+        } else {
+          path.lineTo(corner.dx, corner.dy);
+        }
+        continue;
+      }
+      final radius = math.min(7.0, math.min(a, b) * 0.30);
+      final before = corner + incoming * (radius / a);
+      final after = corner + outgoing * (radius / b);
+      if (closed && i == 0) {
+        path.moveTo(before.dx, before.dy);
+      } else {
+        path.lineTo(before.dx, before.dy);
+      }
+      path.quadraticBezierTo(corner.dx, corner.dy, after.dx, after.dy);
+    }
+    if (closed) {
+      path.close();
+    } else {
+      path.lineTo(points.last.dx, points.last.dy);
+    }
+    return path;
   }
 
   @override

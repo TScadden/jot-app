@@ -353,12 +353,12 @@ void main() {
     expect(find.text("Couldn't import this file"), findsOneWidget);
     expect(
       find.text(
-          "This file couldn't be read as a GPX or TCX run. It may be damaged or in a different format. No run was imported and no History entry was added."),
+          "This file couldn't be read as a GPX, TCX or FIT run. It may be damaged or in a different format. No run was imported and no History entry was added."),
       findsOneWidget,
     );
   });
 
-  testWidgets('FIT file shows the D4 dialog', (tester) async {
+  testWidgets('truncated FIT file is rejected without importing', (tester) async {
     final h = _Harness();
     await h.init();
     await h.pumpScreen(tester);
@@ -371,12 +371,8 @@ void main() {
     );
     await tester.tap(find.text('Import run file'));
     await tester.pumpAndSettle();
-    expect(find.text('Format not supported yet'), findsOneWidget);
-    expect(
-      find.text(
-          'Tabs imports GPX and TCX run files in this version. FIT files are not supported yet. Export this activity as GPX or TCX and try again. No run was imported.'),
-      findsOneWidget,
-    );
+    expect(find.text(kRunMalformedTitle), findsOneWidget);
+    expect(find.text(kRunMalformedBody), findsOneWidget);
     expect((await h.freshStore()).runs, isEmpty);
   });
 

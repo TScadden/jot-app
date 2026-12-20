@@ -38,7 +38,7 @@ class _RunSharePreviewState extends State<RunSharePreview> {
   bool _heart = false;
   bool _extra = false;
   bool _darkText = false;
-  bool _stacked = true;
+  bool _stacked = false;
   bool _canSave = false;
 
   @override
@@ -102,7 +102,9 @@ class _RunSharePreviewState extends State<RunSharePreview> {
         if (stat.$1 == 'Distance') stat,
       for (final stat in widget.stats)
         if (stat.$1 == 'Avg pace' || stat.$1 == 'Elapsed pace') stat,
-      if (widget.stats.any((s) => s.$1 == 'Moving time'))
+      if (widget.stats.any((s) => s.$1 == 'Device timer'))
+        widget.stats.firstWhere((s) => s.$1 == 'Device timer')
+      else if (widget.stats.any((s) => s.$1 == 'Moving time'))
         widget.stats.firstWhere((s) => s.$1 == 'Moving time')
       else
         for (final stat in widget.stats)
@@ -170,7 +172,7 @@ class RunShareCard extends StatelessWidget {
   final List<List<RunRoutePoint>> route;
   final bool darkText;
   final bool stacked;
-  const RunShareCard({super.key, required this.stats, this.route = const [], this.darkText = false, this.stacked = true});
+  const RunShareCard({super.key, required this.stats, this.route = const [], this.darkText = false, this.stacked = false});
 
   Color get ink => darkText ? const Color(0xFF11111A) : Colors.white;
   List<Shadow> get shadows => [Shadow(color: darkText ? Colors.white54 : Colors.black54,
@@ -202,7 +204,7 @@ class RunShareCard extends StatelessWidget {
           const SizedBox(height: 14),
         ],
         if (stacked && route.isNotEmpty) ...[_routeWidget(), const SizedBox(height: 8)],
-        Text('tabs', style: TextStyle(color: ink, fontSize: 23, fontWeight: FontWeight.w900, shadows: shadows)),
+        Text('Tabs', style: TextStyle(color: ink, fontSize: 23, fontWeight: FontWeight.w900, shadows: shadows)),
       ],
     ),
   );
