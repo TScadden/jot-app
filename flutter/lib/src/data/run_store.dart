@@ -52,6 +52,8 @@ class RunRecord {
   final List<HrSample> hrSeries;
   final List<List<RunRoutePoint>> routeSegments;
   final bool elapsedEstimated;
+  // Restricted to the in-memory owner of this store; never serialized on a row.
+  final String? _routeOwner;
   final String? entryId;
   final RunEntryLinkState? entryLinkState;
   final int importedAtMs;
@@ -77,10 +79,11 @@ class RunRecord {
     required this.hrSeries,
     this.routeSegments = const [],
     this.elapsedEstimated = false,
+    String? routeOwner,
     required this.entryId,
     required this.entryLinkState,
     required this.importedAtMs,
-  });
+  }) : _routeOwner = routeOwner;
 
   factory RunRecord.fromParsed(
     ParsedRun run, {
@@ -125,6 +128,7 @@ class RunRecord {
     bool clearEntry = false,
     List<HrSample>? hrSeries,
     List<List<RunRoutePoint>>? routeSegments,
+    String? routeOwner,
   }) =>
       RunRecord(
         id: id,
@@ -147,6 +151,7 @@ class RunRecord {
         hrSeries: hrSeries ?? this.hrSeries,
         routeSegments: routeSegments ?? this.routeSegments,
         elapsedEstimated: elapsedEstimated,
+        routeOwner: routeOwner ?? _routeOwner,
         entryId: clearEntry ? null : (entryId ?? this.entryId),
         entryLinkState:
             clearEntry ? entryLinkState : (entryLinkState ?? this.entryLinkState),
@@ -235,7 +240,7 @@ class RunRecord {
             final lat = asDouble(point[0]);
             final lon = asDouble(point[1]);
             if (lat != null && lon != null) {
-              final p = RunRoutePoint(lat, lon);
+              final p = RunRoutePoint(latitude: lat, longitude: lon);
               if (p.isValid) {
                 decoded.add(p);
                 continue;
@@ -319,6 +324,7 @@ class RunStore {
     _runs.clear();
     _reverse.clear();
     _ownerEmail = null;
+    _verifiedOwnerForRoutes = null;
     _warmed = false;
     _warmLoadedUnownedData = false;
   }
@@ -333,6 +339,9 @@ class RunStore {
 
   String? _ownerEmail;
   String? get ownerEmail => _ownerEmail;
+  String? _verifiedOwnerForRoutes;
+  bool get canAccessRoutes => _ownerEmail != null &&
+      _verifiedOwnerForRoutes == _ownerEmail;
 
   bool _warmed = false;
   bool get isWarmed => _warmed;
@@ -347,28 +356,36 @@ class RunStore {
 
   /// All runs, newest first.
   List<RunRecord> get runs {
-    final list = _runs.values.toList()
+    final list = _runs.values.map(_visibleRecord).toList()
       ..sort((a, b) => b.startMs.compareTo(a.startMs));
     return List.unmodifiable(list);
   }
 
-  RunRecord? runById(String id) => _runs[id];
+  RunRecord _visibleRecord(RunRecord record) =>
+      !canAccessRoutes && record.routeSegments.isNotEmpty
+          ? record.copyWith(routeSegments: const [])
+          : record;
+
+  RunRecord? runById(String id) {
+    final record = _runs[id];
+    return record == null ? null : _visibleRecord(record);
+  }
 
   RunRecord? recordForEntry(String entryId) {
     final id = _reverse[entryId];
-    return id == null ? null : _runs[id];
+    return id == null ? null : runById(id);
   }
 
   RunRecord? findByFileSha(String fileSha256) {
     for (final r in _runs.values) {
-      if (r.fileSha256 == fileSha256) return r;
+      if (r.fileSha256 == fileSha256) return _visibleRecord(r);
     }
     return null;
   }
 
   RunRecord? findByFingerprint(String fingerprint) {
     for (final r in _runs.values) {
-      if (r.fingerprint == fingerprint) return r;
+      if (r.fingerprint == fingerprint) return _visibleRecord(r);
     }
     return null;
   }
@@ -401,7 +418,10 @@ class RunStore {
       return; // stay unwarmed; persist stays gated (H1-04)
     }
     if (raw == null || raw.isEmpty) {
-      if (expected != null) _ownerEmail = expected;
+      if (expected != null) {
+        _ownerEmail = expected;
+        _verifiedOwnerForRoutes = expected;
+      }
       _warmed = true;
       return;
     }
@@ -413,7 +433,10 @@ class RunStore {
       map = null;
     }
     if (map == null) {
-      if (expected != null) _ownerEmail = expected;
+      if (expected != null) {
+        _ownerEmail = expected;
+        _verifiedOwnerForRoutes = expected;
+      }
       _warmed = true;
       return;
     }
@@ -426,6 +449,7 @@ class RunStore {
       _resetMemory();
       _warmed = true;
       _ownerEmail = expected;
+      _verifiedOwnerForRoutes = expected;
       try {
         await _delete(storageKey);
       } catch (_) {}
@@ -437,7 +461,7 @@ class RunStore {
         if (record == null) continue;
         _runs[record.id] = blobOwner == null && record.routeSegments.isNotEmpty
             ? record.copyWith(routeSegments: const [])
-            : record;
+            : record.copyWith(routeOwner: blobOwner);
         final entryId = record.entryId;
         if (entryId != null && !record.isTombstoned) {
           _reverse[entryId] = record.id;
@@ -445,7 +469,10 @@ class RunStore {
       }
     }
     _ownerEmail = blobOwner;
-    if (expected != null) _ownerEmail = expected;
+    if (expected != null) {
+        _ownerEmail = expected;
+        _verifiedOwnerForRoutes = expected;
+      }
     _warmLoadedUnownedData = _runs.isNotEmpty && _ownerEmail == null;
     _warmed = true;
   }
@@ -462,14 +489,19 @@ class RunStore {
     if (expected == null) return false;
     await _ensureWarmed();
     final hasData = _runs.isNotEmpty;
-    if (_ownerEmail == expected) return false;
+    if (_ownerEmail == expected) {
+      _verifiedOwnerForRoutes = expected;
+      return false;
+    }
     if (_ownerEmail == null && !hasData) {
       _ownerEmail = expected;
+      _verifiedOwnerForRoutes = expected;
       _ownerGeneration++;
       return false;
     }
     await clear();
     _ownerEmail = expected;
+    _verifiedOwnerForRoutes = expected;
     return true;
   }
 
@@ -506,21 +538,28 @@ class RunStore {
 
   // ── Mutations ────────────────────────────────────────────────
 
+  bool _routeWriteAllowed(RunRecord record) => record.routeSegments.isEmpty ||
+      (canAccessRoutes &&
+          (record._routeOwner == null || record._routeOwner == _ownerEmail));
+
   /// Adds [record] and persists. The HR series is re-capped here
   /// (Juno §A hard cap): bpm > 0 only, downsampled to ≤512.
   /// Returns false — with memory rolled back — when the persist
   /// fails, so an import can never claim a run it did not store.
   Future<bool> addRun(RunRecord record) async {
     await _ensureWarmed();
-    if (record.routeSegments.isNotEmpty && _ownerEmail == null) return false;
-    final capped = _boundedRecord(record);
+    if (!_routeWriteAllowed(record)) return false;
+    final generation = _ownerGeneration;
+    final capped = _boundedRecord(record, _ownerEmail);
     final prior = _runs[capped.id];
     _runs[capped.id] = capped;
     final entryId = capped.entryId;
     if (entryId != null && !capped.isTombstoned) {
       _reverse[entryId] = capped.id;
     }
-    if (await persist()) return true;
+    final saved = await persist();
+    if (generation != _ownerGeneration) return false;
+    if (saved) return true;
     // Roll back: the run is NOT stored.
     if (prior == null) {
       _runs.remove(capped.id);
@@ -555,15 +594,18 @@ class RunStore {
   /// (Vera condition 2 — the persist-bool discipline).
   Future<bool> restoreRun(RunRecord record) async {
     await _ensureWarmed();
-    if (record.routeSegments.isNotEmpty && _ownerEmail == null) return false;
-    record = _boundedRecord(record);
+    if (!_routeWriteAllowed(record)) return false;
+    final generation = _ownerGeneration;
+    record = _boundedRecord(record, _ownerEmail);
     final prior = _runs[record.id];
     _runs[record.id] = record;
     final entryId = record.entryId;
     if (entryId != null && !record.isTombstoned) {
       _reverse[entryId] = record.id;
     }
-    if (await persist()) return true;
+    final saved = await persist();
+    if (generation != _ownerGeneration) return false;
+    if (saved) return true;
     // Roll back: the restore is NOT stored.
     if (prior == null) {
       _runs.remove(record.id);
@@ -641,13 +683,14 @@ class RunStore {
   }
 }
 
-RunRecord _boundedRecord(RunRecord record) {
+RunRecord _boundedRecord(RunRecord record, String? owner) {
   final hr = record.hrSeries;
   return record.copyWith(
     hrSeries: hr.length > kRunHrSeriesCap || hr.any((s) => s.bpm <= 0)
         ? downsampleHrForChart(validHrSamples(hr), kRunHrSeriesCap)
         : hr,
     routeSegments: compactRunRoute(record.routeSegments),
+    routeOwner: owner,
   );
 }
 

@@ -35,13 +35,13 @@ void main() {
 
     test('route bounds are enforced and retain both endpoints', () {
       final compact = compactRunRoute([
-        List.generate(1000, (i) => RunRoutePoint(42 + i / 10000, 14)),
+        List.generate(1000, (i) => RunRoutePoint(latitude: 42 + i / 10000, longitude: 14)),
       ]);
       expect(compact.single.length, kRunRoutePointCap);
       expect(compact.single.first.latitude, 42);
       expect(compact.single.last.latitude, closeTo(42.0999, 0.00001));
-      expect(const RunRoutePoint(91, 14).isValid, isFalse);
-      expect(const RunRoutePoint(42, double.nan).isValid, isFalse);
+      expect(const RunRoutePoint(latitude: 91, longitude: 14).isValid, isFalse);
+      expect(const RunRoutePoint(latitude: 42, longitude: double.nan).isValid, isFalse);
     });
 
     test('multiple tracks fail clearly instead of becoming one fake run', () {
@@ -128,6 +128,7 @@ void main() {
         fileName: 'paused.tcx',
       ));
       expect(run.elapsedSec, 1500);
+      expect(run.movingSec, 1200);
       expect(run.elapsedEstimated, isFalse);
       expect(run.routeSegments, isEmpty);
     });

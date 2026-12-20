@@ -360,7 +360,7 @@ void main() {
     test('GPS requires explicit retention and never reaches History', () async {
       final h = _Harness();
       await h.init();
-      const route = [[RunRoutePoint(45.12345, 10), RunRoutePoint(45.1245, 10)]];
+      const route = [[RunRoutePoint(latitude: 45.12345, longitude: 10), RunRoutePoint(latitude: 45.1245, longitude: 10)]];
       final service = h.service();
       final defaultRun = (await service.importParsed(_run(route: route)))
           as RunImportCreated;
@@ -376,6 +376,17 @@ void main() {
           closeTo(45.12345, 0.00001));
       expect(h.outboxDisk.values.join(), isNot(contains('45.12345')));
       expect(h.outboxDisk.values.join(), isNot(contains('routeSegments')));
+      final unidentified = RunStore.testInstance();
+      unidentified.debugSetStore(read: (key) async => h.storeDisk[key],
+          write: (key, value) async => h.storeDisk[key] = value);
+      await unidentified.warmFromDisk();
+      expect(unidentified.runById(optedIn.record.id)!.routeSegments, isEmpty);
+      await unidentified.clearIfOwnerMismatch(_owner);
+      final authorized = unidentified.runById(optedIn.record.id)!;
+      expect(authorized.routeSegments, isNotEmpty);
+      await unidentified.clearIfOwnerMismatch('different@example.com');
+      expect(await unidentified.restoreRun(authorized), isFalse);
+      expect(unidentified.runById(optedIn.record.id), isNull);
     });
 
     test('an import stages exactly one ordinary log entry, nothing else',

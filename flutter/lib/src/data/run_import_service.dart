@@ -231,7 +231,7 @@ class RunImportService {
     final generation = store.ownerGeneration;
     bool sameOwner() => owner == store.ownerEmail &&
         generation == store.ownerGeneration;
-    if (run.routeSegments.isNotEmpty && owner == null) {
+    if (run.routeSegments.isNotEmpty && !store.canAccessRoutes) {
       return const RunImportFailure('STORE_UNOWNED');
     }
     if (store.warmLoadedUnownedData) {

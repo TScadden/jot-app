@@ -36,7 +36,7 @@ enum RunParseFailureCode { malformed, unsupported, tooLarge, multipleActivities 
 
 /// Local GPS geometry only: no per-point timestamp, HR or altitude.
 class RunRoutePoint {
-  const RunRoutePoint(this.latitude, this.longitude);
+  const RunRoutePoint({required this.latitude, required this.longitude});
 
   final double latitude;
   final double longitude;
@@ -73,7 +73,7 @@ List<List<RunRoutePoint>> compactRunRoute(
       for (var i = 0; i < count; i++)
         (() {
           final point = segment[(i * (segment.length - 1) / (count - 1)).round()];
-          return RunRoutePoint(round(point.latitude), round(point.longitude));
+          return RunRoutePoint(latitude: round(point.latitude), longitude: round(point.longitude));
         })(),
     ]);
   }));
@@ -215,7 +215,8 @@ class RunParseFailure extends RunParseResult {
       'This file contains more than one activity',
       'Export each activity separately and try again. No runs were imported.');
   factory RunParseFailure.tooLarge() => const RunParseFailure(
-      RunParseFailureCode.tooLarge, kRunMalformedTitle, kRunMalformedBody);
+      RunParseFailureCode.tooLarge, 'This file is too large',
+      'Import a file up to 25 MB. No run was imported.');
 }
 
 // ── Display formatting (imperial at render, per house rule) ────
@@ -508,7 +509,7 @@ RunParseResult _parseGpx(XmlDocument doc, String fileName, String fileSha) {
     for (final pt in seg.childElements.where((e) => e.name.local == 'trkpt')) {
       final lat = double.tryParse(pt.getAttribute('lat') ?? '');
       final lon = double.tryParse(pt.getAttribute('lon') ?? '');
-      if (lat == null || lon == null || !RunRoutePoint(lat, lon).isValid) {
+      if (lat == null || lon == null || !RunRoutePoint(latitude: lat, longitude: lon).isValid) {
         if (points.isNotEmpty) {
           segments.add(List.of(points));
           points.clear();
@@ -584,7 +585,7 @@ RunParseResult _parseGpx(XmlDocument doc, String fileName, String fileSha) {
     maxHrBpm: null,
     calories: null,
     elevationGainM: hasElevation ? gain : null,
-    route: [for (final segment in segments) [for (final p in segment) RunRoutePoint(p.lat, p.lon)]],
+    route: [for (final segment in segments) [for (final p in segment) RunRoutePoint(latitude: p.lat, longitude: p.lon)]],
     rawHrSeries: [
       for (final p in timed)
         if (p.hr != null) HrSample(timeMs: p.timeMs!, bpm: p.hr!),
@@ -710,7 +711,7 @@ RunParseResult _parseTcx(XmlDocument doc, String fileName, String fileSha) {
       final pos = _child(tp, 'Position');
       final lat = pos == null ? null : _childDouble(pos, 'LatitudeDegrees');
       final lon = pos == null ? null : _childDouble(pos, 'LongitudeDegrees');
-      final rawPoint = lat != null && lon != null ? RunRoutePoint(lat, lon) : null;
+      final rawPoint = lat != null && lon != null ? RunRoutePoint(latitude: lat, longitude: lon) : null;
       final point = rawPoint != null && rawPoint.isValid ? rawPoint : null;
       double? gpsDelta;
       if (point != null) {
@@ -769,7 +770,9 @@ RunParseResult _parseTcx(XmlDocument doc, String fileName, String fileSha) {
     sportLabel: sport,
     startMs: startMs,
     endMs: endMs,
-    movingSec: movingSec.round(),
+    movingSec: timedLapCount == laps.length && lapTimeSec > 0
+        ? math.min(movingSec, lapTimeSec).round()
+        : movingSec.round(),
     distanceMeters: distance,
     avgHrBpm: weightedHrTime > 0
         ? (weightedHrSum / weightedHrTime).round()
