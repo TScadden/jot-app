@@ -399,7 +399,7 @@ class _OnboardingConnectionsScreenState
               children: [
                 OnboardingHeader(onBack: widget.onBack, trailingLabel: 'OPTIONAL'),
                 const SizedBox(height: 12),
-                const OnboardingProgressBar(currentSegment: 4),
+                const OnboardingProgressBar(currentSegment: 5),
                 if (_error != null)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 8),

@@ -74,12 +74,76 @@ void main() {
     await tester.tap(find.text('Habits'));
     await tester.tap(find.text('Continue'));
     await tester.pumpAndSettle();
-    expect(find.text('Tell Bandit about you'), findsOneWidget);
+    expect(find.text('Add conditions'), findsOneWidget);
     expect(await store.getTrackingGoals(), ['Sleep', 'Habits']);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(tester.widget<CheckboxListTile>(
       find.byKey(const ValueKey('tracking_goal_Sleep'))).value, true);
+  });
+
+  testWidgets('conditions can be skipped without altering an existing profile list',
+      (tester) async {
+    final store = _store();
+    await store.setConditions(['Existing synthetic item']);
+    await tester.pumpWidget(MaterialApp(
+      home: OnboardingFlow(
+        initialStep: OnboardingStep.trackingConditions,
+        onboardingStore: store,
+        onDeclineConsent: () {},
+        onComplete: () {},
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Existing synthetic item'), findsOneWidget);
+    await tester.tap(find.text('Skip for now'));
+    await tester.pumpAndSettle();
+    expect(find.text('Tell Bandit about you'), findsOneWidget);
+    expect(await store.getConditions(), ['Existing synthetic item']);
+    expect(await store.getOnboardingConditionsSelection(), isNull);
+  });
+
+  testWidgets('custom conditions save to the shared profile and stage at the end',
+      (tester) async {
+    final store = _store();
+    final outbox = _Outbox();
+    await tester.pumpWidget(MaterialApp(
+      home: OnboardingFlow(
+        initialStep: OnboardingStep.trackingConditions,
+        onboardingStore: store,
+        onboardingSyncOutbox: outbox,
+        onDeclineConsent: () {},
+        onComplete: () {},
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Search conditions...'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Demo custom item');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add "Demo custom item"'));
+    await tester.pumpAndSettle();
+    expect(find.text('Demo custom item'), findsOneWidget);
+    expect(await store.getConditions(), isEmpty);
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(await store.getConditions(), ['Demo custom item']);
+    expect(await store.getOnboardingConditionsSelection(), '["Demo custom item"]');
+    expect(outbox.profile, isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(MaterialApp(
+      home: OnboardingFlow(
+        initialStep: OnboardingStep.notifications,
+        onboardingStore: store,
+        onboardingSyncOutbox: outbox,
+        onDeclineConsent: () {},
+        onComplete: () {},
+      ),
+    ));
+    await tester.tap(find.text('Skip for now'));
+    await tester.pumpAndSettle();
+    expect(outbox.profile?['conditions'], '["Demo custom item"]');
   });
 
   for (final allow in [false, true]) {

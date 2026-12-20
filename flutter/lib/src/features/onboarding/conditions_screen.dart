@@ -42,6 +42,9 @@ class OnboardingConditionsScreen extends StatefulWidget {
   /// Default false = today's behavior.
   final bool deferServerSync;
 
+  /// Use explicit draft-save semantics for the post-auth Lab route.
+  final bool optionalProfileSetup;
+
   const OnboardingConditionsScreen({
     super.key,
     required this.onBack,
@@ -50,6 +53,7 @@ class OnboardingConditionsScreen extends StatefulWidget {
     this.onboardingStore,
     this.backend,
     this.deferServerSync = false,
+    this.optionalProfileSetup = false,
   });
 
   @override
@@ -65,6 +69,9 @@ class _OnboardingConditionsScreenState
   bool _searching = false;
   String _query = '';
   Timer? _pushDebounce;
+  bool _loaded = false;
+  bool _saving = false;
+  bool _saveError = false;
 
   List<String> get _filtered {
     if (_query.isEmpty) return commonConditions;
@@ -97,8 +104,10 @@ class _OnboardingConditionsScreenState
       if (!mounted) return;
       setState(() => _selected = List.of(local));
     } catch (_) {}
+    if (!mounted) return;
+    setState(() => _loaded = true);
     // Pre-account: zero network — no server merge fetch (ruling 3).
-    if (widget.deferServerSync) return;
+    if (widget.deferServerSync || widget.optionalProfileSetup) return;
     // Native pull-merge: server conditions join the local selection
     // (local order preserved, no case-insensitive duplicates).
     try {
@@ -127,6 +136,7 @@ class _OnboardingConditionsScreenState
   }
 
   Future<void> _toggle(String condition) async {
+    if (widget.optionalProfileSetup && (!_loaded || _saving)) return;
     final next = List<String>.of(_selected);
     if (_isSelected(condition)) {
       next.removeWhere((s) => s.toLowerCase() == condition.toLowerCase());
@@ -134,6 +144,7 @@ class _OnboardingConditionsScreenState
       next.add(condition);
     }
     setState(() => _selected = next);
+    if (widget.optionalProfileSetup) return;
     try {
       await _store.setConditions(next);
     } catch (_) {}
@@ -153,6 +164,27 @@ class _OnboardingConditionsScreenState
   }
 
   Future<void> _onNext() async {
+    if (widget.optionalProfileSetup) {
+      if (!_loaded || _saving) return;
+      setState(() {
+        _saving = true;
+        _saveError = false;
+      });
+      try {
+        await _store.setConditions(_selected);
+        await _store.setOnboardingConditionsSelection(_selected);
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            _saving = false;
+            _saveError = true;
+          });
+        }
+        return;
+      }
+      if (mounted) widget.onNavigateNext();
+      return;
+    }
     // Flush any pending debounced push so the server holds the final
     // selection before the flow moves on (native's later syncs push
     // the same field; this only tightens the timing).
@@ -186,8 +218,9 @@ class _OnboardingConditionsScreenState
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: OnboardingHeader(
-              onBack: widget.onBack,
-              onSkip: widget.onSkip,
+              onBack: () { if (!_saving) widget.onBack(); },
+              onSkip: widget.optionalProfileSetup ? null : widget.onSkip,
+              trailingLabel: widget.optionalProfileSetup ? 'OPTIONAL' : null,
             ),
           ),
           const SizedBox(height: 12),
@@ -205,7 +238,10 @@ class _OnboardingConditionsScreenState
           ),
           const SizedBox(height: 12),
           Text(
-            'This helps us personalize your experience by suggesting '
+            widget.optionalProfileSetup
+              ? 'Add diagnosed or suspected conditions if you want. '
+                'You can change these later in your Tabs profile.'
+              : 'This helps us personalize your experience by suggesting '
             'the most relevant symptoms to track.',
             textAlign: TextAlign.center,
             style: TextStyle(
@@ -220,7 +256,12 @@ class _OnboardingConditionsScreenState
             borderRadius: BorderRadius.circular(16),
             child: InkWell(
               borderRadius: BorderRadius.circular(16),
-              onTap: () => setState(() => _searching = true),
+              onTap: widget.optionalProfileSetup && (!_loaded || _saving)
+                  ? null
+                  : () => setState(() {
+                    _query = '';
+                    _searching = true;
+                  }),
               child: Container(
                 height: 50,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -357,7 +398,19 @@ class _OnboardingConditionsScreenState
             ),
           ),
           const SizedBox(height: 16),
-          OnboardingPrimaryButton(label: 'Next', onPressed: _onNext),
+          if (_saveError)
+            const Text('Could not save your conditions. Please try again.'),
+          if (widget.optionalProfileSetup) ...[
+            FilledButton(
+              onPressed: _loaded && !_saving ? _onNext : null,
+              child: const Text('Continue'),
+            ),
+            TextButton(
+              onPressed: _saving ? null : widget.onSkip,
+              child: const Text('Skip for now'),
+            ),
+          ] else
+            OnboardingPrimaryButton(label: 'Next', onPressed: _onNext),
         ],
       ),
     );
@@ -432,6 +485,18 @@ class _OnboardingConditionsScreenState
             onChanged: (v) => setState(() => _query = v),
           ),
           const SizedBox(height: 16),
+          if (widget.optionalProfileSetup &&
+              _query.trim().isNotEmpty &&
+              !_isSelected(_query.trim()) &&
+              !commonConditions.any((c) => c.toLowerCase() == _query.trim().toLowerCase()))
+            TextButton.icon(
+              onPressed: () async {
+                await _toggle(_query.trim());
+                if (mounted) setState(() => _searching = false);
+              },
+              icon: const Icon(Icons.add),
+              label: Text('Add "${_query.trim()}"'),
+            ),
           Expanded(
             child: ListView.separated(
               itemCount: _filtered.length,

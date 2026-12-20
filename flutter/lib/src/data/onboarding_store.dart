@@ -47,6 +47,7 @@ class OnboardingStore {
   static const hasConsentedKey = 'has_consented';
   static const introConsultationSeenKey = 'intro_consultation_seen';
   static const userContextKey = 'user_context';
+  static const onboardingConditionsKey = 'onboarding_conditions_selected';
   static const trackingGoalsKey = 'onboarding_tracking_goals';
   static const userConditionsKey = 'user_conditions';
   static const ownerEmailKey = 'onboarding_owner_email';
@@ -221,6 +222,7 @@ class OnboardingStore {
     for (final k in const [
       userContextKey,
       trackingGoalsKey,
+      onboardingConditionsKey,
       userConditionsKey,
       stepMarkerKey,
       hasConsentedKey,
@@ -262,6 +264,7 @@ class OnboardingStore {
       introConsultationSeenKey,
       userContextKey,
       trackingGoalsKey,
+      onboardingConditionsKey,
       userConditionsKey,
       ownerEmailKey,
       stepMarkerKey,
@@ -300,6 +303,17 @@ class OnboardingStore {
       _write(trackingGoalsKey, jsonEncode(goals));
 
   /// The raw stored JSON (native default "[]").
+  Future<String?> getOnboardingConditionsSelection() =>
+      _read(onboardingConditionsKey);
+
+  Future<void> setOnboardingConditionsSelection(List<String> conditions) async {
+    if (conditions.isEmpty) {
+      await _delete(onboardingConditionsKey);
+    } else {
+      await _write(onboardingConditionsKey, jsonEncode(conditions));
+    }
+  }
+
   Future<String> getUserConditionsRaw() async {
     try {
       return await _read(userConditionsKey) ?? '[]';
@@ -339,6 +353,7 @@ class OnboardingStore {
       introConsultationSeenKey,
       userContextKey,
       trackingGoalsKey,
+      onboardingConditionsKey,
       userConditionsKey,
       ownerEmailKey,
       stepMarkerKey,

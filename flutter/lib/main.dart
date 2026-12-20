@@ -1819,7 +1819,7 @@ class _AppFlowState extends State<AppFlow>
       if (!mounted || _stage != _FlowStage.resolving) return;
       final marker = await _onboardingStore.getStepMarker() ?? -1;
       final hasPendingNewSetup = marker >= OnboardingStep.trackingProfile.index &&
-          marker <= OnboardingStep.trackingGoals.index &&
+          marker <= OnboardingStep.trackingConditions.index &&
           !await _onboardingStore.getOnboardingComplete() &&
           await _onboardingStore.getHasConsented();
       if (hasPendingNewSetup || (acceptedSignupTerms && serverReset)) {

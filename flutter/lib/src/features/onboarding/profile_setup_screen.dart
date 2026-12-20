@@ -339,7 +339,7 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
               ),
               const SizedBox(height: 12),
               OnboardingProgressBar(
-                currentSegment: widget.flexibleTrackingProfile ? 3 : 2,
+                currentSegment: widget.flexibleTrackingProfile ? 4 : 2,
               ),
               // Content block vertically centered between the bar
               // and the pinned button.

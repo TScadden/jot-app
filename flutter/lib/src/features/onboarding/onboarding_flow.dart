@@ -49,6 +49,7 @@ enum OnboardingStep {
   healthConnections,
   notifications,
   trackingGoals,
+  trackingConditions,
 }
 
 /// Flow3 onboarding shell. Owns the step sequence, the flag writes
@@ -187,7 +188,8 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
       switch (step) {
         OnboardingStep.consent => AnalyticsOnboardingStep.consent,
         OnboardingStep.profileSetup => AnalyticsOnboardingStep.profileSetup,
-        OnboardingStep.conditions => AnalyticsOnboardingStep.conditions,
+        OnboardingStep.conditions || OnboardingStep.trackingConditions =>
+          AnalyticsOnboardingStep.conditions,
         OnboardingStep.connections => AnalyticsOnboardingStep.connections,
         OnboardingStep.gems => AnalyticsOnboardingStep.gems,
         OnboardingStep.membership => AnalyticsOnboardingStep.membership,
@@ -226,13 +228,22 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
     // Analytics (Nov 28, 2026): a FORWARD move completes the step
     // being left; back navigation (which also routes through _go)
     // completes nothing.
-    if (step.index > _step.index && step != OnboardingStep.trackingGoals) {
+    if (_stepOrder(step) > _stepOrder(_step)) {
       Analytics.capture(AnalyticsEvent.onboardingStepCompleted,
           properties: {'step': _analyticsStep(_step).wireName});
     }
     _queueMarker(step);
     if (mounted) setState(() => _step = step);
   }
+
+  static int _stepOrder(OnboardingStep step) => switch (step) {
+    OnboardingStep.trackingGoals => 7,
+    OnboardingStep.trackingConditions => 8,
+    OnboardingStep.trackingProfile => 9,
+    OnboardingStep.healthConnections => 10,
+    OnboardingStep.notifications => 11,
+    _ => step.index,
+  };
 
   void _backTo(OnboardingStep step) => _go(step);
 
@@ -245,7 +256,8 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
         OnboardingStep.membership => OnboardingStep.gems,
         OnboardingStep.setupLoading => OnboardingStep.membership,
         OnboardingStep.trackingGoals => null,
-        OnboardingStep.trackingProfile => OnboardingStep.trackingGoals,
+        OnboardingStep.trackingConditions => OnboardingStep.trackingGoals,
+        OnboardingStep.trackingProfile => OnboardingStep.trackingConditions,
         OnboardingStep.healthConnections => OnboardingStep.trackingProfile,
         OnboardingStep.notifications => OnboardingStep.healthConnections,
       };
@@ -306,6 +318,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
     try {
       final context = (await _store.getUserContext()).trim();
       final goals = await _store.getTrackingGoals();
+      final conditions = await _store.getOnboardingConditionsSelection();
       final initialContext = [
         if (goals.isNotEmpty) 'Tracking goals: ${goals.join(', ')}.',
         if (context.isNotEmpty) context,
@@ -314,6 +327,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
       if (!mounted) return;
       final staged = await outbox.stageProfile(backend, {
         if (initialContext.isNotEmpty) 'userContext': initialContext,
+        if (conditions != null) 'conditions': conditions,
         'onboardingComplete': true,
       });
       if (!staged) throw StateError('Onboarding sync could not be queued');
@@ -349,7 +363,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                 trailingLabel: 'OPTIONAL',
               ),
               const SizedBox(height: 12),
-              const OnboardingProgressBar(currentSegment: 5),
+              const OnboardingProgressBar(currentSegment: 6),
               Expanded(
                 child: ListView(
                   padding: const EdgeInsets.only(top: 36, bottom: 12),
@@ -476,7 +490,15 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
           ),
         OnboardingStep.trackingGoals => _TrackingGoalsStep(
             store: _store,
-            onContinue: () => _go(OnboardingStep.trackingProfile),
+            onContinue: () => _go(OnboardingStep.trackingConditions),
+          ),
+        OnboardingStep.trackingConditions => OnboardingConditionsScreen(
+            onBack: _stepBack,
+            onNavigateNext: () => _go(OnboardingStep.trackingProfile),
+            onSkip: () => _go(OnboardingStep.trackingProfile),
+            onboardingStore: _store,
+            deferServerSync: true,
+            optionalProfileSetup: true,
           ),
         OnboardingStep.trackingProfile => ProfileSetupScreen(
             onBack: _stepBack,
