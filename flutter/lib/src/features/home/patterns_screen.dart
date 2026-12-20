@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/correlation_copy.dart';
 import 'package:tabs_lab/src/data/correlation_engine.dart';
 import 'package:tabs_lab/src/data/correlation_insight_store.dart';
+import 'package:tabs_lab/src/data/correlation_refresh.dart';
 import 'package:tabs_lab/src/data/pattern_surface.dart';
 import 'package:tabs_lab/src/data/pattern_surface_copy.dart';
 import 'package:tabs_lab/src/data/pattern_surface_store.dart';
@@ -17,12 +18,9 @@ import 'package:tabs_lab/src/theme/skeleton.dart';
 /// rulings for item 5).
 ///
 /// HONESTY / ARCHITECTURE RULES (binding, spec §6 + Juno R1/R2/R4):
-/// - This screen renders ONLY from cached [InsightRecord]s read
-///   through the correlation insight store. It NEVER computes:
-///   there is no compute call in `initState`/`build`, and the
-///   injectable [PatternsScreen.computeCallback] exists purely so
-///   tests can prove that (a counting callback must stay at zero
-///   after the screen opens — spec §8 test A7).
+/// - This screen renders ONLY from stored [InsightRecord]s. A missing
+///   or stale cache requests the existing owner-fenced refresher without
+///   waiting for analysis or computing on the rendering isolate.
 /// - Fixed order: families F1→F5, splits in engine order, groups
 ///   A-then-B. Nothing is ever sorted by any value (Juno R1).
 /// - Side-by-side averages only: no delta, no arrow, no percent,
@@ -75,8 +73,8 @@ class PatternsScreen extends StatefulWidget {
   final Object? insightStore;
 
   /// Premium flag — tri-state (H1-05P). An explicit value wins.
-  /// When null, the [QuickLogCache] snapshot seeds the gate ONLY
-  /// when its membership is known; when it is genuinely unknown
+  /// When null, recent verified membership from [QuickLogCache] can
+  /// seed the gate only for the authenticated owner. When unknown,
   /// the screen holds the numbers decision in a pending state
   /// (skeleton + Juno's pending label, other cards normal) and
   /// resolves membership itself via [membershipLoader] (default:
@@ -92,6 +90,12 @@ class PatternsScreen extends StatefulWidget {
   /// Slot 1 error state, and Try again re-runs both the records
   /// load and this resolution.
   final Future<bool?> Function()? membershipLoader;
+
+  /// Test seam for the real owner-bound membership resolver.
+  final TabsBackend? membershipBackend;
+
+  /// Test seam for requesting the existing cache fill and awaiting its receipt.
+  final Future<void> Function()? analysisRefresh;
 
   /// Counting compute callback for the no-compute-on-open test
   /// (spec §8 A7). The screen NEVER invokes it; it exists so a
@@ -117,6 +121,8 @@ class PatternsScreen extends StatefulWidget {
     this.insightStore,
     this.isUnlimited,
     this.membershipLoader,
+    this.membershipBackend,
+    this.analysisRefresh,
     this.computeCallback,
     this.surfaceSnapshot,
     this.surfaceLoader,
@@ -142,6 +148,12 @@ class _PatternsScreenState extends State<PatternsScreen> {
   /// ruling): also lands in the Slot 1 error state — the same
   /// error string, the same retry, no membership-specific copy.
   bool _membershipResolveFailed = false;
+  int _membershipRequest = 0;
+  bool _analysisRequested = false;
+  bool _analysisInFlight = false;
+  final _deadlines = <Timer, VoidCallback>{};
+  late final TabsBackend _membershipBackend =
+      widget.membershipBackend ?? TabsBackend();
 
   bool get _loadFailed => _recordsLoadFailed || _membershipResolveFailed;
 
@@ -165,18 +177,86 @@ class _PatternsScreenState extends State<PatternsScreen> {
   /// (Juno follow-up condition 5): a resolution that has not
   /// answered inside this window counts as failed — no unbounded
   /// pending.
-  static const Duration _membershipResolveTimeout = Duration(seconds: 20);
+  static const Duration _membershipResolveTimeout = Duration(seconds: 8);
+  static const Duration _cacheResolveTimeout = Duration(seconds: 8);
+  static const Duration _analysisAgeFloor = Duration(minutes: 30);
+
+  bool get _usesProductionStores => widget.records == null &&
+      widget.recordsLoader == null && widget.insightStore == null &&
+      widget.surfaceLoader == null && widget.surfaceSnapshot == null &&
+      widget.membershipLoader == null && widget.membershipBackend == null &&
+      widget.isUnlimited == null;
+
+  void _maybeRefreshAnalysis() {
+    if (!_loaded || !_surfaceLoaded || _analysisRequested ||
+        _analysisInFlight || _isUnlimitedResolved == null ||
+        _loadFailed || _surfaceLoadFailed) {
+      return;
+    }
+    final refresh = widget.analysisRefresh ??
+        (_usesProductionStores ? CorrelationRefresher.refreshOnDemand : null);
+    if (refresh == null) return;
+    final oldestAcceptableMs = DateTime.now().subtract(_analysisAgeFloor)
+        .millisecondsSinceEpoch;
+    final hasRecentRecords =
+        _records.any((r) => r.computedAtMs >= oldestAcceptableMs);
+    if (hasRecentRecords && (_surface?.computedAtMs ?? 0) >= oldestAcceptableMs) {
+      return;
+    }
+    _analysisRequested = true;
+    _analysisInFlight = true;
+    unawaited(_reloadAfterAnalysis(refresh));
+  }
+
+  Future<void> _reloadAfterAnalysis(Future<void> Function() refresh) async {
+    try {
+      await refresh();
+      if (!mounted) return;
+      // Keep the prior paint on screen while the new owner-fenced records
+      // commit. These readers never compute or cross account boundaries.
+      await Future.wait([_loadCached(), _loadSurface()]);
+    } catch (_) {
+      // Preserve visible cached analysis. The user can retry an empty result.
+    } finally {
+      _analysisInFlight = false;
+    }
+  }
+
+  Future<T> _within<T>(Future<T> future, Duration bound) {
+    final result = Completer<T>();
+    void expire() {
+      if (!result.isCompleted) {
+        result.completeError(TimeoutException('Patterns request timed out', bound));
+      }
+    }
+    final timer = Timer(bound, expire);
+    _deadlines[timer] = expire;
+    unawaited(future.then<void>((value) {
+      if (!result.isCompleted) result.complete(value);
+    }, onError: (Object error, StackTrace stack) {
+      if (!result.isCompleted) result.completeError(error, stack);
+    }));
+    return result.future.whenComplete(() {
+      timer.cancel();
+      _deadlines.remove(timer);
+    });
+  }
+
+  @override
+  void dispose() {
+    for (final entry in _deadlines.entries) {
+      entry.key.cancel();
+      entry.value();
+    }
+    _deadlines.clear();
+    super.dispose();
+  }
 
   @override
   void initState() {
     super.initState();
-    // Tri-state seed: explicit widget value wins; else the cache
-    // snapshot ONLY when its membership is known (the Quick Log
-    // discipline — seed if known, never guess if not).
-    _isUnlimitedResolved = widget.isUnlimited ??
-        (QuickLogCache.instance.snapshot.membershipKnown
-            ? QuickLogCache.instance.snapshot.isUnlimited
-            : null);
+    // Resolve the authenticated owner before ever using a cached tier.
+    _isUnlimitedResolved = widget.isUnlimited;
     if (widget.records != null) {
       _records = widget.records!;
       _loaded = true;
@@ -192,20 +272,25 @@ class _PatternsScreenState extends State<PatternsScreen> {
     if (_isUnlimitedResolved == null) {
       unawaited(_resolveMembership());
     }
+    _maybeRefreshAnalysis();
   }
 
   /// Snapshot cache read only — never a compute.
   Future<void> _loadSurface() async {
     try {
-      final loaded = widget.surfaceLoader != null
-          ? await widget.surfaceLoader!()
-          : await PatternSurfaceStore.instance.readOrThrow();
+      final loaded = await _within(
+        widget.surfaceLoader != null
+            ? widget.surfaceLoader!()
+            : PatternSurfaceStore.instance.readOrThrow(reload: true),
+        _cacheResolveTimeout,
+      );
       if (!mounted) return;
       setState(() {
         _surface = loaded;
         _surfaceLoaded = true;
         _surfaceLoadFailed = false;
       });
+      _maybeRefreshAnalysis();
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -220,19 +305,20 @@ class _PatternsScreenState extends State<PatternsScreen> {
   /// anywhere else in this screen.
   ///
   /// A failed read lands in the Slot 1 error state (H1-08); a
-  /// successful read returning zero records is the legitimate
-  /// new-user state and renders placeholders as before.
+  /// successful empty read does not imply zero matching days.
   Future<void> _loadCached() async {
     try {
-      final loaded = widget.recordsLoader != null
-          ? await widget.recordsLoader!()
-          : await _readStoreRecords();
+      final loaded = await _within(
+        widget.recordsLoader != null ? widget.recordsLoader!() : _readStoreRecords(),
+        _cacheResolveTimeout,
+      );
       if (!mounted) return;
       setState(() {
         _records = loaded;
         _loaded = true;
         _recordsLoadFailed = false;
       });
+      _maybeRefreshAnalysis();
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -251,7 +337,7 @@ class _PatternsScreenState extends State<PatternsScreen> {
     final dynamic store =
         widget.insightStore ?? CorrelationInsightStore.instance;
     if (store is CorrelationInsightStore) {
-      final map = await store.readAllOrThrow();
+      final map = await store.readAllOrThrow(reload: true);
       return map.values.toList();
     }
     dynamic result;
@@ -293,27 +379,21 @@ class _PatternsScreenState extends State<PatternsScreen> {
   /// — a null result, a throw, or the resolve timeout — lands in
   /// the Slot 1 error state (Juno's signed follow-up ruling).
   Future<void> _resolveMembership() async {
+    final request = ++_membershipRequest;
     bool? result;
     try {
-      result = await _loadMembershipOrNull().timeout(
-        _membershipResolveTimeout,
-        onTimeout: () => null,
-      );
-    } catch (_) {
+      result = await _within(_loadMembershipOrNull(request), _membershipResolveTimeout);
+    } on TimeoutException {
       result = null;
     }
-    if (!mounted) return;
-    if (result == null) {
-      setState(() {
-        _membershipResolveFailed = true;
-        _loaded = true;
-      });
-    } else {
-      setState(() {
-        _isUnlimitedResolved = result;
-        _membershipResolveFailed = false;
-      });
-    }
+    if (!mounted || request != _membershipRequest) return;
+    setState(() {
+      // Failed revalidation may not turn an authenticated known tier into
+      // a guessed Free tier. An unresolved gate gets the existing Retry.
+      if (result != null) _isUnlimitedResolved = result;
+      _membershipResolveFailed = _isUnlimitedResolved == null;
+    });
+    _maybeRefreshAnalysis();
   }
 
   /// Loads membership through a future that can never complete
@@ -333,18 +413,39 @@ class _PatternsScreenState extends State<PatternsScreen> {
   /// the error to null before the timeout race ever sees a
   /// future, so the timeout only ever races a value/null
   /// completion (or the never-completing case it bounds).
-  Future<bool?> _loadMembershipOrNull() async {
+  Future<bool?> _loadMembershipOrNull(int request) async {
     try {
       return await (widget.membershipLoader != null
           ? widget.membershipLoader!()
-          : _fetchMembershipFromBackend());
+          : _fetchMembershipFromBackend(request));
     } catch (_) {
       return null;
     }
   }
 
-  Future<bool?> _fetchMembershipFromBackend() async {
-    final membership = await TabsBackend().fetchMembershipOrNull();
+  Future<bool?> _fetchMembershipFromBackend(int request) async {
+    final backend = _membershipBackend;
+    final session = await backend.captureCoachActionSession();
+    if (session == null || !mounted || request != _membershipRequest) {
+      return null;
+    }
+    // A recent completed membership check for this exact account can
+    // paint while the slower, shared sync pull revalidates it.
+    final cached = QuickLogCache.instance.verifiedMembershipFor(session.owner);
+    if (cached != null && !_membershipResolveFailed) {
+      setState(() => _isUnlimitedResolved = cached);
+      _maybeRefreshAnalysis();
+    }
+    final membership = await TabsBackend.forSession(
+      session.generation, backend.fetchMembershipOrNull,
+    );
+    final current = await backend.captureCoachActionSession();
+    if (current != session) {
+      if (mounted && request == _membershipRequest) {
+        setState(() => _isUnlimitedResolved = null);
+      }
+      return null;
+    }
     return membership?.isUnlimited;
   }
 
@@ -354,6 +455,7 @@ class _PatternsScreenState extends State<PatternsScreen> {
   /// if either side fails again, the surface returns to the same
   /// Slot 1 error state.
   void _retry() {
+    if (!_analysisInFlight) _analysisRequested = false;
     setState(() {
       _recordsLoadFailed = false;
       _membershipResolveFailed = false;
@@ -364,14 +466,14 @@ class _PatternsScreenState extends State<PatternsScreen> {
     if (widget.records == null) unawaited(_loadCached());
     if (widget.surfaceSnapshot == null) unawaited(_loadSurface());
     if (_isUnlimitedResolved == null) unawaited(_resolveMembership());
+    _maybeRefreshAnalysis();
   }
 
   @override
   Widget build(BuildContext context) {
-    final records = _loaded ? _records : const <InsightRecord>[];
-    final display = records.isEmpty && _loaded
-        ? placeholderRecords()
-        : orderedRecords(records);
+    // Missing analysis records are not observed zero-day counts. Only
+    // real cached analysis rows can show the count of matching days.
+    final display = orderedRecords(_loaded ? _records : const <InsightRecord>[]);
     // Numbers cards render only for a KNOWN unlimited gate:
     // known non-members omit them (as before), and while the
     // gate is unknown the decision is held (pending state) —
@@ -427,13 +529,6 @@ class _PatternsScreenState extends State<PatternsScreen> {
             style: TextStyle(fontSize: 13, color: NotelColors.textSecondary),
           ),
           const SizedBox(height: 12),
-          // Juno item 5 R5: the disclaimer renders EXACTLY ONCE on
-          // this surface, below the intro.
-          Text(
-            correlationSurfaceDisclaimer,
-            style: TextStyle(fontSize: 11, color: NotelColors.textSecondary),
-          ),
-          const SizedBox(height: 16),
           if (_loadFailed) ...[
             // Slot 1 (Juno S1 + signed follow-up ruling): the
             // error state REPLACES the card list entirely — no
@@ -474,27 +569,27 @@ class _PatternsScreenState extends State<PatternsScreen> {
               ),
               const SizedBox(height: 16),
             ],
+            if (!_loaded && !_membershipPending)
+              const SkeletonGroup(child: SkeletonBox(height: 96, radius: 18)),
+            if (visible.any((r) => r.state == InsightState.progress)) ...[
+              const _ComparisonRequirements(),
+              const SizedBox(height: 12),
+            ],
             for (var i = 0; i < visible.length; i++) ...[
               if (i > 0) const SizedBox(height: 12),
               _InsightCard(record: visible[i]),
             ],
-            if (_loaded && _records.isEmpty) ...[
-              // Wave D (D5, SCORECARD-11 §4 item 5; Juno's
-              // condition): Bandit keeps the user company on the
-              // genuine no-data-yet state — a loaded store with
-              // zero records, i.e. the new-user placeholder state
-              // rendered above. He sits BELOW the placeholder
-              // cards: the list is lazy, and leading with him
-              // would push the first-run cards out of the built
-              // range. The existing CoachMascotFigure and its
-              // motion gates only: no new art, no new animation,
-              // no copy of his own, and this surface's copy is
-              // byte-for-byte unchanged. Never on the Slot 1 error
-              // state (that branch replaces this list entirely)
-              // and never on any incomplete/missed-day surface —
-              // this screen has none, and the condition is the
-              // empty store, not a day state.
-              const SizedBox(height: 24),
+            if (_loaded && _records.isEmpty && !_membershipPending) ...[
+              const _PatternNoteCard(text: correlationNoSavedAnalysis),
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  onPressed: _retry,
+                  child: const Text(correlationLoadRetryLabel),
+                ),
+              ),
+              const SizedBox(height: 12),
               const Center(
                 child: CoachMascotFigure(
                   key: ValueKey('patterns_empty_bandit'),
@@ -503,6 +598,11 @@ class _PatternsScreenState extends State<PatternsScreen> {
               ),
             ],
           ],
+          const SizedBox(height: 10),
+          Text(
+            correlationSurfaceDisclaimer,
+            style: TextStyle(fontSize: 11, color: NotelColors.textSecondary),
+          ),
           const SizedBox(height: 94),
         ],
       ),
@@ -792,51 +892,82 @@ List<InsightRecord> collapseF2UnavailableRecords(
   return out;
 }
 
-/// Zero-count progress records for the global new-user state
-/// (spec §3.5/§2.10), built LOCALLY by this surface: no
-/// `placeholderRecords()` helper exists in the engine/store files
-/// at the time this surface was written (flagged in the build
-/// report). No statistics are computed here: every count is 0
-/// precisely because no cached record exists. Group labels are
-/// the copy file's pinned registry labels; F2 renders its
-/// unavailable form (its input logging does not exist for a new
-/// user), per spec §3.5.
-List<InsightRecord> placeholderRecords() {
-  InsightRecord progress(
-    String familyId,
-    String splitId,
-    String labelA,
-    String labelB,
-  ) => InsightRecord(
-    familyId: familyId,
-    splitId: splitId,
-    windowKey: correlationWindowKeyLast90,
-    state: InsightState.progress,
-    groups: [
-      InsightGroup(label: labelA, n: 0),
-      InsightGroup(label: labelB, n: 0),
-    ],
-    computedAtMs: 0,
-    throughDate: '',
-    inputFingerprint: '',
-  );
-  return [
-    progress('F1', 'F1a', f1aGroupALabel, f1aGroupBLabel),
-    progress('F1', 'F1b', f1bGroupALabel, f1bGroupBLabel),
-    const InsightRecord(
-      familyId: 'F2',
-      splitId: '',
-      windowKey: correlationWindowKeyLast90,
-      state: InsightState.unavailable,
-      groups: [],
-      computedAtMs: 0,
-      throughDate: '',
-      inputFingerprint: '',
+Color _progressAccent() =>
+    Color.lerp(NotelColors.textPrimary, NotelColors.primary, 0.47)!;
+
+class _ComparisonRequirements extends StatelessWidget {
+  const _ComparisonRequirements();
+
+  @override
+  Widget build(BuildContext context) => Container(
+    key: const ValueKey('pattern_comparison_requirements'),
+    decoration: BoxDecoration(
+      color: Color.alphaBlend(
+          NotelColors.primary.withValues(alpha: 0.10), NotelColors.surface),
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(
+          color: NotelColors.primary.withValues(alpha: 0.35)),
     ),
-    progress('F3', 'F3', f3GroupALabel, f3GroupBLabel),
-    progress('F4', 'F4', f4GroupALabel, f4GroupBLabel),
-    progress('F5', 'F5', f5GroupALabel, f5GroupBLabel),
-  ];
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(correlationProgressRequirements,
+            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700,
+                color: NotelColors.textPrimary)),
+        const SizedBox(height: 3),
+        Text(correlationRequirementsDetail(
+            correlationMinPerGroup, correlationMinTotal),
+            style: TextStyle(fontSize: 13, color: _progressAccent())),
+      ],
+    ),
+  );
+}
+
+class _ProgressPill extends StatelessWidget {
+  const _ProgressPill({required this.label, this.neutral = false});
+  final String label;
+  final bool neutral;
+
+  @override
+  Widget build(BuildContext context) {
+    final ink = neutral ? NotelColors.textSecondary : _progressAccent();
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: (neutral ? NotelColors.textSecondary : NotelColors.primary)
+            .withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        child: Text(label, style: TextStyle(
+            fontSize: 11, fontWeight: FontWeight.w700, color: ink)),
+      ),
+    );
+  }
+}
+
+class _GroupCount extends StatelessWidget {
+  const _GroupCount({required this.group});
+  final InsightGroup group;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: '${group.n} ${group.label}',
+    excludeSemantics: true,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('${group.n}', style: TextStyle(
+            fontFeatures: const [FontFeature.tabularFigures()],
+            fontSize: 23, height: 1.12, fontWeight: FontWeight.w800,
+            color: NotelColors.textPrimary)),
+        const SizedBox(height: 3),
+        Text(correlationCompactGroupLabel(group.label), style: TextStyle(
+            fontSize: 12, color: NotelColors.textSecondary)),
+      ],
+    ),
+  );
 }
 
 class _InsightCard extends StatefulWidget {
@@ -874,7 +1005,7 @@ class _InsightCardState extends State<_InsightCard> {
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: NotelColors.legacyDarkDivider),
       ),
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(_record.state == InsightState.numbers ? 16 : 13),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: _children(),
@@ -1080,51 +1211,103 @@ class _InsightCardState extends State<_InsightCard> {
     );
   }
 
+  // At large font sizes or on narrow screens the label stacks instead
+  // of reducing type size, truncating the title or overflowing the card.
+  Widget _cardHeading(String title, String status, {bool neutral = false}) =>
+      LayoutBuilder(builder: (context, constraints) {
+        final pill = _ProgressPill(label: status, neutral: neutral);
+        if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(238)) {
+          return Column(crossAxisAlignment: CrossAxisAlignment.start,
+            children: [_headerText(title), const SizedBox(height: 6), pill]);
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [Expanded(child: _headerText(title)),
+            const SizedBox(width: 8), pill],
+        );
+      });
+
+  Widget _groupCounts(List<InsightGroup> groups) =>
+      LayoutBuilder(builder: (context, constraints) {
+        if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(215)) {
+          return Column(crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _GroupCount(group: groups[0]),
+              const SizedBox(height: 9),
+              _GroupCount(group: groups[1]),
+            ]);
+        }
+        return IntrinsicHeight(
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Expanded(child: _GroupCount(group: groups[0])),
+            VerticalDivider(width: 20, thickness: 1, color: NotelColors.legacyDarkDivider),
+            Expanded(child: _GroupCount(group: groups[1])),
+          ]),
+        );
+      });
+
   List<Widget> _progressChildren() {
-    final a = _record.groups.isNotEmpty
-        ? _record.groups[0]
-        : const InsightGroup(label: '', n: 0);
-    final b = _record.groups.length > 1
-        ? _record.groups[1]
-        : const InsightGroup(label: '', n: 0);
-    // F5 progress uses its pinned before/after group labels.
-    final labelA = _isF5 ? f5GroupALabel : a.label;
-    final labelB = _isF5 ? f5GroupBLabel : b.label;
-    final out = <Widget>[];
-    // F2 progress cards carry their ruled split header (Fluid
-    // target / Sodium target), same style and position as the
-    // numbers state, so fluid and sodium cards are distinguishable
-    // in this state too (Juno, Nov 8, 2026 — composition sign-off
-    // (b) point 2). No other family gains a header here.
-    final splitHeader = _splitHeader;
-    if (splitHeader != null) {
-      out.add(_headerText(splitHeader));
-      out.add(const SizedBox(height: 8));
+    final groups = _record.groups;
+    final title = _splitHeader ?? _record.headerLabel ??
+        correlationProgressTitle(_record.familyId, _record.splitId);
+    // Only engine-supplied count pairs render. Malformed/missing groups
+    // are unavailable, not a fabricated zero.
+    if (groups.length != 2 || groups.any((g) => g.n < 0)) {
+      return [
+        _cardHeading(title, correlationNoDataBadge, neutral: true),
+        const SizedBox(height: 5),
+        _captionText(correlationNoSavedAnalysis),
+      ];
     }
-    out.add(
-      _bodyText(
-        correlationProgressSentence(
-          groupALabel: labelA,
-          groupAN: a.n,
-          groupBLabel: labelB,
-          groupBN: b.n,
+    final total = groups[0].n + groups[1].n;
+    final progress = (total / correlationMinTotal).clamp(0.0, 1.0).toDouble();
+    final count = correlationDayCount(total, correlationMinTotal);
+    return [
+      _cardHeading(title, correlationCollectingData),
+      const SizedBox(height: 8),
+      _groupCounts(_isF5 ? [
+        InsightGroup(label: f5GroupALabel, n: groups[0].n),
+        InsightGroup(label: f5GroupBLabel, n: groups[1].n),
+      ] : groups),
+      Divider(height: 15, color: NotelColors.legacyDarkDivider),
+      SizedBox(
+        width: double.infinity,
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8, runSpacing: 4,
+          children: [
+            Text(count, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700,
+                color: _progressAccent())),
+            if (groups.any((group) => group.n < correlationMinPerGroup))
+              _captionText(correlationGroupMinimumNotMet),
+          ],
         ),
       ),
-    );
-    final s8 = _s8Line();
-    if (s8 != null) {
-      out.add(const SizedBox(height: 8));
-      out.add(s8);
-    }
-    // No per-card S3 caption (Juno, Nov 29, 2026): the caution
-    // prints once per screen, in the intro.
-    return out;
+      const SizedBox(height: 6),
+      // The text above already announces the exact day count; the bar
+      // is a visual aid, not a second or percentage-based progress claim.
+      ExcludeSemantics(child: LinearProgressIndicator(
+        key: ValueKey('patterns_progress_${_record.familyId}_${_record.splitId}'),
+        value: progress, minHeight: 5,
+        borderRadius: BorderRadius.circular(6),
+        color: NotelColors.primary,
+        backgroundColor: NotelColors.primary.withValues(alpha: 0.17),
+      )),
+      if (_s8Line() case final line?) ...[
+        const SizedBox(height: 5),
+        line,
+      ],
+    ];
   }
 
   List<Widget> _unavailableChildren() {
+    final title = _record.headerLabel ??
+        correlationProgressTitle(_record.familyId, _record.splitId);
     return [
-      _bodyText(_isF5 ? correlationUnavailableF5 : correlationUnavailableF2),
-      // No per-card S3 caption (Juno, Nov 29, 2026).
+      _cardHeading(title, correlationNoDataBadge, neutral: true),
+      const SizedBox(height: 5),
+      _captionText(_isF5 ? correlationUnavailableF5Compact : correlationUnavailableF2Compact),
     ];
   }
 }

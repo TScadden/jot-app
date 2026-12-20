@@ -5,6 +5,8 @@ import 'package:tabs_lab/src/features/tools/habits_screen.dart';
 import 'package:tabs_lab/src/features/tools/tool_placeholder_screen.dart';
 import 'package:tabs_lab/src/features/tools/tools_live.dart';
 import 'package:tabs_lab/src/features/tools/tools_screen.dart';
+import 'package:tabs_lab/src/theme/notel_colors.dart';
+import 'package:tabs_lab/src/theme/notel_glass.dart';
 
 import 'package:tabs_lab/src/features/wrapped/wrapped_models.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_service.dart';
@@ -270,6 +272,32 @@ void main() {
   });
 
   group('ToolsScreen widget', () {
+    testWidgets('dark Tools buttons keep glass decoration without top rim', (tester) async {
+      final old = NotelColors.brightness;
+      NotelColors.setBrightness(Brightness.dark);
+      addTearDown(() => NotelColors.setBrightness(old));
+      await _pumpTools(tester, _memoryStore());
+      final tools = find.byType(ToolsScreen);
+      void noRim() {
+        final paints = tester.widgetList<CustomPaint>(find.descendant(
+          of: tools, matching: find.byType(CustomPaint),
+        ));
+        expect(paints.where((p) =>
+          p.foregroundPainter?.runtimeType.toString().contains('GlassRimPainter') ?? false,
+        ), isEmpty);
+      }
+      noRim();
+      final decorated = tester.widgetList<DecoratedBox>(find.descendant(
+        of: tools, matching: find.byType(DecoratedBox),
+      ));
+      expect(decorated.any((d) => d.decoration is BoxDecoration &&
+          (d.decoration as BoxDecoration).gradient is LinearGradient &&
+          ((d.decoration as BoxDecoration).gradient! as LinearGradient).colors.first ==
+            NotelGlass.fillTop), isTrue);
+      await tester.scrollUntilVisible(find.text('Notes'), 200, scrollable: _toolsScroll);
+      noRim();
+    });
+
     testWidgets('renders header, search, and all tiles', (tester) async {
       await _pumpTools(tester, _memoryStore());
       expect(find.text('Tools'), findsOneWidget);
