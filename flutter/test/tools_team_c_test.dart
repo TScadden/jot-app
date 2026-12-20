@@ -8,6 +8,7 @@ import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/tools/health_coach_screen.dart';
+import 'package:tabs_lab/src/features/settings/settings_screen.dart';
 import 'package:tabs_lab/src/features/tools/key_metrics_screen.dart';
 import 'package:tabs_lab/src/features/tools/tips_tricks_screen.dart';
 import 'package:tabs_lab/src/features/tools/trends_screen.dart';
@@ -132,7 +133,7 @@ void main() {
   });
 
   group('TipsTricksScreen', () {
-    testWidgets('locked state when not unlimited', (tester) async {
+    testWidgets('verified free account shows the Bandit Premium gate', (tester) async {
       final backend = backendWith(
         MockClient((_) async =>
             http.Response(jsonEncode({'isUnlimited': false}), 200)),
@@ -271,8 +272,29 @@ void main() {
         token: 't',
       );
       await pumpScreen(tester, HealthCoachScreen(backend: backend));
-      expect(find.text('Health Coach is locked'), findsOneWidget);
-      expect(find.textContaining('requires a Tabs membership'), findsOneWidget);
+      expect(find.text('Meet your health coach.'), findsOneWidget);
+      expect(find.text('View Premium plans'), findsOneWidget);
+      expect(find.text('Keep using Tabs free'), findsOneWidget);
+      expect(find.byTooltip('New Chat'), findsNothing);
+      final plans = find.byKey(const ValueKey('bandit_view_premium_plans'));
+      await tester.ensureVisible(plans);
+      await tester.tap(plans);
+      await tester.pumpAndSettle();
+      final settings = tester.widget<SettingsScreen>(find.byType(SettingsScreen));
+      expect(settings.openMembership, isTrue);
+      expect(settings.backend, same(backend));
+    });
+
+    testWidgets('unknown membership offers retry, not Premium plans',
+        (tester) async {
+      final backend = backendWith(
+        MockClient((_) async => http.Response('{}', 500)),
+        token: 't',
+      );
+      await pumpScreen(tester, HealthCoachScreen(backend: backend));
+      expect(find.text('Could not check membership'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+      expect(find.text('View Premium plans'), findsNothing);
     });
 
     testWidgets('session list renders from the sync pull', (tester) async {

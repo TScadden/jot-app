@@ -20,6 +20,8 @@ extension _HomeNavigation on _HomeScreenState {
           backend: _backend,
           notificationService: _checkInNotifs,
           accountEmail: widget.email,
+          billingService: widget.billingService,
+          revenueCatService: widget.revenueCatService,
         ),
       ),
     );

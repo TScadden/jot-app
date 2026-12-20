@@ -5,6 +5,10 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:tabs_lab/src/features/tools/coach_mascot.dart';
+import 'package:tabs_lab/src/features/tools/bandit_premium_gate.dart';
+import 'package:tabs_lab/src/data/billing_service.dart';
+import 'package:tabs_lab/src/data/revenuecat_service.dart';
+import 'package:tabs_lab/src/features/settings/settings_screen.dart';
 import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/calendar_service.dart';
 import 'package:tabs_lab/src/data/coach_memory_store.dart';
@@ -90,7 +94,7 @@ import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 /// card, a disabled approve control, and a working deny/dismiss.
 ///
 /// Membership-gated like native: a non-unlimited account sees an
-/// honest locked state (no paywall built). AI failures show a
+/// premium entry page and can open the existing Membership screen. AI failures show a
 /// visible error bubble — a reply is never fabricated.
 
 /// Native `CoachViewModel.welcomeMessage` — shown for a new session
@@ -1575,6 +1579,8 @@ String? pendingProposalKind(CoachParsedContent parsed) {
 
 class HealthCoachScreen extends StatefulWidget {
   final TabsBackend? backend;
+  final BillingService? billingService;
+  final RevenueCatService? revenueCatService;
 
   /// Injectable notification-service seam (the same one the
   /// Reminders screen uses), forwarded to the chat screen so a
@@ -1603,6 +1609,8 @@ class HealthCoachScreen extends StatefulWidget {
   const HealthCoachScreen(
       {super.key,
       this.backend,
+      this.billingService,
+      this.revenueCatService,
       this.notificationService,
       this.coachMemoryStore,
       this.knowledgeStore,
@@ -1632,6 +1640,7 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
   List<CoachMemoryFact> _memoryFacts = const [];
   String? _resolvedAccountEmail;
   bool _loading = true;
+  bool _openingMembership = false;
   String? _error;
   String? _actionError;
 
@@ -1932,6 +1941,36 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
     );
   }
 
+  Future<void> _openMembership() async {
+    if (_openingMembership || _loading || _unlocked != false ||
+        _pull?['isUnlimited'] != false) {
+      return;
+    }
+    setState(() => _openingMembership = true);
+    final backend = _backend;
+    try {
+      final email = widget.accountEmail ?? await backend.readEmail();
+      if (!mounted) return;
+      await Navigator.of(context).push<void>(
+        SlidePageRoute(
+          reducedMotion: animationsDisabled(context),
+          builder: (_) => SettingsScreen(
+            email: email,
+            backend: backend,
+            billingService: widget.billingService,
+            revenueCatService: widget.revenueCatService,
+            openMembership: true,
+          ),
+        ),
+      );
+      if (!mounted) return;
+      backend.invalidateSyncPull();
+      await _load();
+    } finally {
+      if (mounted) setState(() => _openingMembership = false);
+    }
+  }
+
   Widget _buildBody() {
     if (_loading) {
       return const SkeletonGroup(
@@ -1951,11 +1990,25 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
       );
     }
     if (_unlocked == false) {
-      return _LockedCoachView(
-        message: _gateError ??
-            _error ??
-            'Health Coach requires a Tabs membership. '
-                'Upgrade in the native app to unlock it.',
+      // An offline/malformed pull is not evidence that somebody is free.
+      if (_pull?['isUnlimited'] != false || _gateError != null || _error != null) {
+        return _LockedCoachView(
+          message: _gateError ?? _error ??
+              'Could not verify membership. Check your connection and try again.',
+          onRetry: () {
+            setState(() {
+              _loading = true;
+              _gateError = null;
+              _error = null;
+            });
+            _backend.invalidateSyncPull();
+            unawaited(_load());
+          },
+        );
+      }
+      return BanditPremiumGate(
+        onPlans: _openingMembership ? null : _openMembership,
+        onStayFree: () => Navigator.of(context).maybePop(),
       );
     }
     if (_sessions.isEmpty) {
@@ -2291,8 +2344,9 @@ class _CoachMemoryScreenState extends State<CoachMemoryScreen> {
 
 class _LockedCoachView extends StatelessWidget {
   final String message;
+  final VoidCallback onRetry;
 
-  const _LockedCoachView({required this.message});
+  const _LockedCoachView({required this.message, required this.onRetry});
 
   @override
   Widget build(BuildContext context) {
@@ -2315,7 +2369,7 @@ class _LockedCoachView extends StatelessWidget {
             ),
             const SizedBox(height: 24),
             Text(
-              'Health Coach is locked',
+              'Could not check membership',
               style: TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.bold,
@@ -2329,6 +2383,8 @@ class _LockedCoachView extends StatelessWidget {
                   fontSize: 14, height: 1.5, color: NotelColors.textSecondary),
               textAlign: TextAlign.center,
             ),
+            const SizedBox(height: 16),
+            FilledButton(onPressed: onRetry, child: const Text('Try again')),
           ],
         ),
       ),
