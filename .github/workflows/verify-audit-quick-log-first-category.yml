@@ -1,0 +1,20 @@
+name: Verify Quick Log first category (no upload)
+on:
+  push:
+    branches: [rusty/audit-quick-log-first-category]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test --reporter expanded test/quick_log_test.dart test/quick_log_dictation_test.dart test/quick_log_archive_r63_test.dart

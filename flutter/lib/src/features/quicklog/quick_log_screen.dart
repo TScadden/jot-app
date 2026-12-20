@@ -134,6 +134,10 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   /// completed refresh). A failed refresh surfaces the error state
   /// only while this is false — afterwards it keeps what's shown.
   bool _everHadCategories = false;
+
+  // Adding sends the complete list. A failed or malformed pull is not
+  // proof that the server has no categories.
+  bool _confirmedEmptyCategories = false;
   String? _loadError;
 
   List<QuickLogEntry> _entries = const [];
@@ -315,6 +319,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
             medicationCategoryId: _medicationCategoryId,
           );
           _firstRefreshDone = true;
+          _confirmedEmptyCategories = false;
           if (!_everHadCategories) {
             _loadError = "Couldn't reach the Tabs server. "
                 'Check your connection and pull down to retry.';
@@ -358,6 +363,9 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       setState(() {
         _entries = entries;
         _categories = ranked;
+        final categoryPayload = pull['categories'];
+        _confirmedEmptyCategories =
+            ranked.isEmpty && categoryPayload is List && categoryPayload.isEmpty;
         _selectedCategory = selected;
         _isUnlimited = membership.isUnlimited;
         _isAdmin = membership.isAdmin;
@@ -404,6 +412,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       if (!mounted) return;
       setState(() {
         _firstRefreshDone = true;
+        _confirmedEmptyCategories = false;
         // Keep cached/on-screen values on failure (Home pattern);
         // surface the error only when nothing has ever been shown.
         if (!_everHadCategories) {
@@ -1257,9 +1266,19 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       if (!_firstRefreshDone) return _buildCategorySkeleton();
       return Padding(
         padding: EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        child: Text(
-          'No categories found on your account.',
-          style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'No categories found on your account.',
+              style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+            ),
+            if (_confirmedEmptyCategories)
+              OutlinedButton(
+                onPressed: _addCategory,
+                child: const Text('Add category'),
+              ),
+          ],
         ),
       );
     }
