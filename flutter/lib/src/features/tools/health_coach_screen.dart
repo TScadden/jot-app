@@ -1975,6 +1975,9 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
               color: NotelColors.textPrimary, semanticLabel: 'Back'),
           onPressed: () => Navigator.of(context).pop(),
         ),
+        actions: [
+          _SupportLink(onPressed: () => _showCoachSupport(context)),
+        ],
         title: Text(
           _showDirectChat ? 'Talk with $kCoachName' : 'Tabs Coach History',
           style: TextStyle(
@@ -2578,6 +2581,18 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
   final GlobalKey _firstLabelKey = GlobalKey();
   bool _sending = false;
   bool _loadingChatMetadata = false;
+  double _keyboardInset = 0;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final inset = MediaQuery.viewInsetsOf(context).bottom;
+    if (widget.banditDesign && inset > _keyboardInset &&
+        _scroll.hasClients && _scroll.position.extentAfter < 48) {
+      _scrollToBottom();
+    }
+    _keyboardInset = inset;
+  }
   CoachChatMessage? _retryTurn;
   bool _retryAllowed = false;
   String _sendPhase = '';
@@ -2745,7 +2760,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
 
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scroll.hasClients) return;
+      if (!mounted || !_scroll.hasClients) return;
       final maxExtent = _scroll.position.maxScrollExtent;
       var target = maxExtent;
       // Clipped first sender label (founder report, VC 100103): when
@@ -2767,7 +2782,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       // screenful down, still lands at the latest message exactly
       // as before.
       final labelHeight = _firstLabelKey.currentContext?.size?.height;
-      if (labelHeight != null &&
+      if (!widget.banditDesign && labelHeight != null &&
           maxExtent > 8 &&
           maxExtent < 8 + labelHeight) {
         target = 0;
@@ -4277,6 +4292,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     final showWelcome = widget.banditDesign && !_sessionPersisted &&
         !_sending && _messages.length == 1 && _messages.first == _welcomeMessage;
     return Scaffold(
+      resizeToAvoidBottomInset: true,
       backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
         backgroundColor: NotelColors.palette.background,
@@ -4304,6 +4320,11 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
           ],
         ),
         actions: [
+          if (widget.banditDesign)
+            _SupportLink(onPressed: () {
+              FocusScope.of(context).unfocus();
+              _showCoachSupport(context, onLaunch: _launchCrisisResource);
+            }),
           if (widget.onHistory != null)
             IconButton(
               tooltip: 'Chat history',
@@ -4320,8 +4341,10 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       ),
       body: Column(
         children: [
-          const _DisclaimerBanner(),
-          _CrisisResourcesCard(onLaunch: _launchCrisisResource),
+          if (!widget.banditDesign) ...[
+            const _DisclaimerBanner(),
+            _CrisisResourcesCard(onLaunch: _launchCrisisResource),
+          ],
           Expanded(
             child: ListView.separated(
               controller: _scroll,
@@ -4330,8 +4353,15 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
               separatorBuilder: (context, _) =>
                   const SizedBox(height: 14),
               itemBuilder: (context, i) {
-                final shownMessage = _messages[i];
-                return showWelcome
+                final rawMessage = _messages[i];
+                final supportLead = widget.banditDesign && rawMessage.role == 'coach'
+                    ? _coachSupportLead(rawMessage.content)
+                    : null;
+                final shownMessage = supportLead == null
+                    ? rawMessage
+                    : rawMessage.copyWith(
+                        content: _localizeCoachSupport(rawMessage.content, supportLead));
+                final bubble = showWelcome
                   ? BanditWelcome(
                       onDraft: _draft,
                       onVisitPrep: _visitPrep,
@@ -4355,9 +4385,24 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
                 actionBusy: _actionBusy || _loadingChatMetadata,
                 calendarConnected: widget.calendarConnected,
                 onProposal: (kind, approve) => _resolveProposal(
-                    shownMessage, kind,
-                    approve: approve, explicitTap: true),
+                    rawMessage, kind,
+                     approve: approve, explicitTap: true),
               );
+                if (!widget.banditDesign || (i != 0 && supportLead == null)) {
+                  return bubble;
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (i == 0) const _DisclaimerBanner(inChat: true),
+                    if (supportLead != null)
+                      _CrisisResourcesCard(
+                        regional: true,
+                        onLaunch: _launchCrisisResource,
+                      ),
+                    bubble,
+                  ],
+                );
               },
             ),
           ),
@@ -4375,12 +4420,15 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
 }
 
 class _DisclaimerBanner extends StatelessWidget {
-  const _DisclaimerBanner();
+  const _DisclaimerBanner({this.inChat = false});
+
+  final bool inChat;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      margin: inChat ? const EdgeInsets.only(bottom: 12)
+          : const EdgeInsets.fromLTRB(16, 4, 16, 8),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
         color: NotelColors.primary.withValues(alpha: 0.06),
@@ -4396,18 +4444,95 @@ class _DisclaimerBanner extends StatelessWidget {
   }
 }
 
-/// Static crisis resources card (JUNO-COPY §3, exact copy). Always
-/// visible directly under the disclaimer banner and above the
-/// message list: not dismissible, no close control, never gated on
-/// detection or on any message being sent. It carries no state and
-/// records nothing — no analytics and no logging on render or tap
-/// beyond what the app already does globally. Styling follows the
-/// disclaimer banner's calm treatment: this card is furniture, not
-/// an alarm (no red, no warning iconography).
+// Existing server responses, not a client-side keyword or language check.
+const _coachCrisisLead = '''I hear you, and I am glad you told me.
+
+You do not have to go through this alone. People who know how to help are there right now:
+
+988 Suicide and Crisis Lifeline: call or text 988 (US)
+Crisis Text Line: text HOME to 741741
+If you might act on this or anyone is in danger right now: call 911
+
+I am still here, and we can keep talking.''';
+const _coachBlockedFallback = '''I could not put a reply together just now, and I did not want to leave you with nothing.
+
+If you need support right now:
+988 Suicide and Crisis Lifeline: call or text 988 (US)
+Crisis Text Line: text HOME to 741741
+If anyone is in danger right now: call 911
+
+You can send another message whenever you are ready.''';
+
+String? _coachSupportLead(String text) {
+  if (text == _coachCrisisLead || text.startsWith('$_coachCrisisLead\n\n')) {
+    return _coachCrisisLead;
+  }
+  return text == _coachBlockedFallback ? _coachBlockedFallback : null;
+}
+
+// Display only: the stored reply and conversation history are untouched.
+String _localizeCoachSupport(String text, String lead) {
+  final rest = text.substring(lead.length).trimLeft();
+  final intro = lead == _coachCrisisLead
+      ? 'I hear you, and I’m glad you told me. You don’t have to go '
+          'through this alone. The support options above can help you '
+          'reach someone right now.'
+      : 'I couldn’t put together a reply. If you need support, '
+          'you can reach someone through the options above.';
+  return rest.isEmpty ? intro : '$intro\n\n$rest';
+}
+
+class _SupportLink extends StatelessWidget {
+  const _SupportLink({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+        tooltip: 'Get support',
+        onPressed: onPressed,
+        icon: const Icon(Icons.support_agent),
+      );
+}
+
+Future<void> _showCoachSupport(
+  BuildContext context, {
+  Future<void> Function(Uri)? onLaunch,
+}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    builder: (sheetContext) => SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        child: _CrisisResourcesCard(
+          regional: true,
+          onLaunch: onLaunch ?? (uri) async {
+            var opened = false;
+            try {
+              opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+            } catch (_) {
+              // Keep the number and directory address visible.
+            }
+            if (!opened && sheetContext.mounted) {
+              ScaffoldMessenger.of(sheetContext).showSnackBar(
+                const SnackBar(content: Text('Could not open that app. '
+                    'Use the number or website shown.')),
+              );
+            }
+          },
+        ),
+      ),
+    ),
+  );
+}
+
 class _CrisisResourcesCard extends StatelessWidget {
   final Future<void> Function(Uri uri) onLaunch;
 
-  const _CrisisResourcesCard({required this.onLaunch});
+  const _CrisisResourcesCard({required this.onLaunch, this.regional = false});
+
+  final bool regional;
 
   @override
   Widget build(BuildContext context) {
@@ -4439,6 +4564,16 @@ class _CrisisResourcesCard extends StatelessWidget {
                 color: NotelColors.textSecondary),
           ),
           const SizedBox(height: 6),
+          if (regional) ...[
+            _CrisisResourceRow(
+              name: 'Find support in your country',
+              detail: 'FindAHelpline.com · If anyone is in immediate danger, '
+                  'call your local emergency number.',
+              actions: [('Find a local helpline', Uri.https('findahelpline.com'))],
+              onLaunch: onLaunch,
+            ),
+            Divider(color: NotelColors.divider, height: 1),
+          ],
           _CrisisResourceRow(
             name: '988 Suicide and Crisis Lifeline',
             detail: 'Free support across the US, day or night',
@@ -4450,7 +4585,7 @@ class _CrisisResourcesCard extends StatelessWidget {
           ),
           Divider(color: NotelColors.divider, height: 1),
           _CrisisResourceRow(
-            name: 'Crisis Text Line',
+            name: regional ? 'Crisis Text Line (US)' : 'Crisis Text Line',
             detail: 'Support by text, day or night',
             actions: [
               (
@@ -4462,7 +4597,7 @@ class _CrisisResourcesCard extends StatelessWidget {
           ),
           Divider(color: NotelColors.divider, height: 1),
           _CrisisResourceRow(
-            name: 'Emergency services',
+            name: regional ? 'Emergency services (US)' : 'Emergency services',
             detail: 'If anyone is in danger right now',
             actions: [
               ('Call 911', coachCrisisCallUri('911')),
@@ -5333,7 +5468,8 @@ class _InputBar extends StatelessWidget {
             Expanded(
               child: TextField(
                 controller: controller,
-                maxLines: 4,
+                maxLines: banditDesign &&
+                    MediaQuery.viewInsetsOf(context).bottom > 0 ? 2 : 4,
                 minLines: 1,
                 textCapitalization: TextCapitalization.sentences,
                 style: TextStyle(
