@@ -1,0 +1,121 @@
+name: Verify signed Wear AAB (archive only, no upload)
+
+on:
+  push:
+    branches: [rusty/wear-ready-no-upload]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tabs-wear-ready-no-upload
+  cancel-in-progress: false
+
+jobs:
+  wear:
+    if: github.ref == 'refs/heads/rusty/wear-ready-no-upload'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Set up and isolate the Wear build
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-$RUNNER_TEMP/android-sdk}"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDK="$RUNNER_TEMP/android-sdk"
+            mkdir -p "$SDK/cmdline-tools"
+            curl -fsSL --retry 2 https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -o "$RUNNER_TEMP/android-cli.zip"
+            echo "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  $RUNNER_TEMP/android-cli.zip" | sha256sum -c -
+            unzip -q "$RUNNER_TEMP/android-cli.zip" -d "$SDK/cmdline-tools"
+            mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+            SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses > /dev/null || test "${PIPESTATUS[1]}" -eq 0
+          "$SDKMANAGER" --sdk_root="$SDK" "platforms;android-36" "build-tools;36.0.0"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          curl --fail --silent --show-error --location https://downloads.gradle.org/distributions/gradle-9.3.1-bin.zip -o "$RUNNER_TEMP/gradle.zip"
+          echo "b266d5ff6b90eada6dc3b20cb090e3731302e553a27c5d3e4df1f0d76beaff06  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          D="$RUNNER_TEMP/wear"
+          mkdir -p "$D/app"
+          cp flutter/android/app/debug.keystore "$D/app/"
+          cp -R flutter/android/wear "$D/wear"
+          cat > "$D/gradle.properties" <<'PROPS'
+          org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g
+          android.useAndroidX=true
+          android.builtInKotlin=false
+          android.newDsl=false
+          PROPS
+          cat > "$D/settings.gradle.kts" <<'SETTINGS'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          plugins {
+              id("com.android.application") version "9.1.0" apply false
+              id("org.jetbrains.kotlin.android") version "2.4.0" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.4.0" apply false
+          }
+          rootProject.name = "TabsWear"
+          include(":app", ":wear")
+          SETTINGS
+      - name: Wear tests and lint
+        run: |
+          "$RUNNER_TEMP/gradle-9.3.1/bin/gradle" -p "$RUNNER_TEMP/wear" \
+            :wear:testDebugUnitTest :wear:lintDebug :wear:assembleDebug --no-daemon --max-workers=3
+      - name: Build signed Wear AAB
+        env:
+          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/wear"
+          : "${UPLOAD_KEYSTORE_BASE64:?Wear upload keystore is missing}"
+          : "${KEYSTORE_PASSWORD:?Wear upload keystore password is missing}"
+          umask 077
+          printf '%s' "$UPLOAD_KEYSTORE_BASE64" | base64 -d > "$D/app/upload.keystore"
+          trap 'rm -f "$D/app/upload.keystore"' EXIT
+          # Gradle's project property names include a dot, so inject them in runner-local properties.
+          {
+            printf 'tabsUpload.storeFile=%s\n' "$D/app/upload.keystore"
+            printf 'tabsUpload.storePassword=%s\n' "$KEYSTORE_PASSWORD"
+            printf 'tabsUpload.keyAlias=tabs-upload\n'
+            printf 'tabsUpload.keyPassword=%s\n' "$KEYSTORE_PASSWORD"
+          } > "$D/signing.props"
+          trap 'rm -f "$D/app/upload.keystore" "$D/signing.props"; sed -i "/^tabsUpload\\./d" "$D/gradle.properties"' EXIT
+          cat "$D/signing.props" >> "$D/gradle.properties"
+          "$RUNNER_TEMP/gradle-9.3.1/bin/gradle" -p "$D" :wear:bundleRelease --no-daemon --max-workers=3
+          cp "$D/wear/build/outputs/bundle/release/wear-release.aab" "$GITHUB_WORKSPACE/Tabs-Wear-1100280-archive-proof.aab"
+      - name: Verify signed bundle and Wear identity
+        run: |
+          set -euo pipefail
+          B=Tabs-Wear-1100280-archive-proof.aab
+          unzip -tq "$B"
+          curl --fail --silent --show-error --location https://github.com/google/bundletool/releases/download/1.18.2/bundletool-all-1.18.2.jar -o "$RUNNER_TEMP/bundletool.jar"
+          echo "378b5434cd1378bef6b2bc527b8c7f0ff2584b273830335bce54d6d0813c8584  $RUNNER_TEMP/bundletool.jar" | sha256sum -c -
+          BT=(java -jar "$RUNNER_TEMP/bundletool.jar")
+          "${BT[@]}" validate --bundle="$B"
+          test "$("${BT[@]}" dump manifest --bundle="$B" --xpath=/manifest/@package)" = com.notel.notel
+          test "$("${BT[@]}" dump manifest --bundle="$B" --xpath=/manifest/@android:versionCode)" = 1100280
+          "${BT[@]}" dump manifest --bundle="$B" > "$RUNNER_TEMP/wear-manifest.xml"
+          grep -F 'android.hardware.type.watch' "$RUNNER_TEMP/wear-manifest.xml"
+          grep -F 'com.notel.notel.TabsTodayTileService' "$RUNNER_TEMP/wear-manifest.xml"
+          test "$(keytool -printcert -jarfile "$B" | awk '/SHA256:/ {print $2}')" = "3E:6A:0B:3B:0B:95:DD:4D:09:34:C0:04:CA:A9:43:6D:E4:52:62:6F:1D:3A:B8:73:A0:39:FA:06:E3:BA:AD:CE"
+      - name: Archive the verified Wear AAB
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Tabs-Wear-1100280-archive-proof
+          path: Tabs-Wear-1100280-archive-proof.aab
+          if-no-files-found: error
+      - name: Record archive-proof status
+        run: |
+          echo "Signed Wear archive proof: package, manifest, Tile, and certificate verified. No Play upload step or credentials. Version 1100280 intentionally retained for this proof and must not be uploaded again." >> "$GITHUB_STEP_SUMMARY"
