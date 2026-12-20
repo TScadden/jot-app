@@ -27,6 +27,7 @@ Widget app({required Future<bool?> Function() entitlement, double progress = 0,
     seedColor: NotelColors.primary, brightness: Brightness.dark),
     fontFamily: capture == null ? null : 'Montserrat'),
   home: RepaintBoundary(key: capture, child: RunFlyoverScreen(
+    key: ValueKey(progress),
     route: route,
     title: 'Saturday morning loop',
     stats: const [('Distance','5.21 mi'), ('Duration','43:12'), ('Avg pace','8:17 /mi')],
@@ -75,17 +76,22 @@ void main() {
         ..addFont(rootBundle.load('assets/fonts/Montserrat-Bold.ttf'))
         ..addFont(rootBundle.load('assets/fonts/Montserrat-ExtraBold.ttf'))).load();
     });
-    final key = GlobalKey();
-    await tester.pumpWidget(app(entitlement: () async => true, progress: 7 / 15, capture: key));
-    await tester.pumpAndSettle();
-    expect(find.text('0:07 / 0:15'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-    final boundary = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
-    await tester.runAsync(() async {
-      final shot = await boundary.toImage(pixelRatio: 3);
-      final png = await shot.toByteData(format: ui.ImageByteFormat.png);
-      shot.dispose();
-      await File('$out/tabs-route-animation.png').writeAsBytes(png!.buffer.asUint8List());
-    });
+    for (final t in [2, 7, 15]) {
+      final key = GlobalKey();
+      await tester.pumpWidget(app(
+        entitlement: () async => true, progress: t / 15, capture: key,
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('0:${t.toString().padLeft(2, '0')} / 0:15'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      final boundary = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      await tester.runAsync(() async {
+        final shot = await boundary.toImage(pixelRatio: 3);
+        final png = await shot.toByteData(format: ui.ImageByteFormat.png);
+        shot.dispose();
+        await File('$out/tabs-route-animation-${t.toString().padLeft(2, '0')}.png')
+          .writeAsBytes(png!.buffer.asUint8List());
+      });
+    }
   });
 }
