@@ -1,0 +1,42 @@
+name: Verify the complete suite with the workout queue lifecycle fix
+on:
+  push:
+    branches: [rusty/workout-store-tail-full-check]
+permissions:
+  contents: read
+jobs:
+  complete:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 68a304a27da30bfbb9b9de4be0f069549b4ab467
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - name: Entire suite partition (no exclusions)
+        env:
+          TEST_PART: ${{ matrix.shard }}
+        run: |
+          set -o pipefail
+          find test -name '*_test.dart' -type f | LC_ALL=C sort > "$RUNNER_TEMP/all-test-files"
+          awk -v shard="$TEST_PART" '(NR-1)%4 == shard' "$RUNNER_TEMP/all-test-files" > "$RUNNER_TEMP/this-test-shard"
+          mapfile -t files < "$RUNNER_TEMP/this-test-shard"
+          printf '%s files of %s\n' "${#files[@]}" "$(wc -l < "$RUNNER_TEMP/all-test-files")"
+          test "${#files[@]}" -gt 0
+          timeout --signal=TERM --kill-after=30s 12m flutter test --reporter expanded "${files[@]}" 2>&1 | tee "$RUNNER_TEMP/shard.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: full-suite-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard.log
