@@ -183,13 +183,15 @@ class _RunHeatMapScreenState extends State<RunHeatMapScreen>
         }
       });
     } catch (_) {
-      if (current()) setState(() {
-        _failed = true;
-        _loading = false;
-        _loadingBasemap = false;
-        _geometry = null;
-        _basemap = null;
-      });
+      if (current()) {
+        setState(() {
+          _failed = true;
+          _loading = false;
+          _loadingBasemap = false;
+          _geometry = null;
+          _basemap = null;
+        });
+      }
     }
   }
 
@@ -424,7 +426,9 @@ class _HeatPainter extends CustomPainter {
           continue;
         }
         if (kind != RunVectorKind.path && kind != RunVectorKind.street &&
-            kind != RunVectorKind.mainRoad) continue;
+            kind != RunVectorKind.mainRoad) {
+          continue;
+        }
         final major = kind == RunVectorKind.mainRoad;
         final foot = kind == RunVectorKind.path;
         paint
