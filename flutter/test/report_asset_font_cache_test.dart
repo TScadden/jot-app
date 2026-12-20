@@ -26,7 +26,9 @@ void main() {
       wait.complete(ByteData(1));
     }
     expect(await Future.wait([first, second]), [3, 3]);
-    expect(await cache.load(), 3);
+    final settled = cache.load();
+    expect(identical(first, settled), isFalse);
+    expect(await settled, 3);
     expect(calls, hasLength(3));
   });
 
@@ -36,8 +38,11 @@ void main() {
       loads++;
       throw StateError('missing fixture');
     }, (bytes) => bytes.length);
-    expect(await Future.wait([cache.load(), cache.load()]), [null, null]);
-    expect(await cache.load(), isNull);
+    final first = cache.load();
+    expect(await Future.wait([first, cache.load()]), [null, null]);
+    final settled = cache.load();
+    expect(identical(first, settled), isFalse);
+    expect(await settled, isNull);
     expect(loads, 1);
   });
 
