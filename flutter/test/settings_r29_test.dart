@@ -1038,6 +1038,7 @@ void main() {
         entryId: 'history-run', origin: WorkoutLinkOrigin.synced,
       ));
       expect(disk[RunStore.storageKey], contains('routeSegments'));
+      final capturedOldUndo = runs.runById('private-run')!;
       expect(disk[WorkoutSyncStore.storageKey], contains('connected-run'));
       final actions = AccountActions(
         backend: backend,
@@ -1056,6 +1057,9 @@ void main() {
       await recreatedRuns.warmFromDisk(currentEmail: email);
       await recreatedWorkouts.warmFromDisk(currentEmail: email);
       expect(recreatedRuns.runs, isEmpty);
+      await runs.warmFromDisk(currentEmail: email);
+      expect(await runs.restoreRun(capturedOldUndo), isFalse);
+      expect(runs.runs, isEmpty);
       expect(recreatedWorkouts.links, isEmpty);
       expect(recreatedWorkouts.summaries, isEmpty);
     });

@@ -57,6 +57,7 @@ class RunRecord {
   final bool elapsedEstimated;
   // Restricted to the in-memory owner of this store; never serialized on a row.
   final String? _routeOwner;
+  final int? _routeOwnerGeneration;
   final String? entryId;
   final RunEntryLinkState? entryLinkState;
   final int importedAtMs;
@@ -84,6 +85,7 @@ class RunRecord {
     this.routeSegments = const [],
     this.elapsedEstimated = false,
     this._routeOwner,
+    this._routeOwnerGeneration,
     required this.entryId,
     required this.entryLinkState,
     required this.importedAtMs,
@@ -134,6 +136,7 @@ class RunRecord {
     List<HrSample>? hrSeries,
     List<List<RunRoutePoint>>? routeSegments,
     String? routeOwner,
+    int? routeOwnerGeneration,
   }) =>
       RunRecord(
         id: id,
@@ -158,6 +161,7 @@ class RunRecord {
         routeSegments: routeSegments ?? this.routeSegments,
         elapsedEstimated: elapsedEstimated,
         routeOwner: routeOwner ?? _routeOwner,
+        routeOwnerGeneration: routeOwnerGeneration ?? _routeOwnerGeneration,
         entryId: clearEntry ? null : (entryId ?? this.entryId),
         entryLinkState:
             clearEntry ? entryLinkState : (entryLinkState ?? this.entryLinkState),
@@ -477,7 +481,9 @@ class RunStore {
         if (record == null) continue;
         _runs[record.id] = blobOwner == null && record.routeSegments.isNotEmpty
             ? record.copyWith(routeSegments: const [])
-            : record.copyWith(routeOwner: blobOwner);
+            : record.copyWith(
+                routeOwner: blobOwner, routeOwnerGeneration: _ownerGeneration,
+              );
         final entryId = record.entryId;
         if (entryId != null && !record.isTombstoned) {
           _reverse[entryId] = record.id;
@@ -572,7 +578,9 @@ class RunStore {
 
   bool _routeWriteAllowed(RunRecord record) => record.routeSegments.isEmpty ||
       (canAccessRoutes &&
-          (record._routeOwner == null || record._routeOwner == _ownerEmail));
+          (record._routeOwner == null || record._routeOwner == _ownerEmail) &&
+          (record._routeOwnerGeneration == null ||
+              record._routeOwnerGeneration == _ownerGeneration));
 
   /// Adds [record] and persists. The HR series is re-capped here
   /// (Juno §A hard cap): bpm > 0 only, downsampled to ≤512.
@@ -586,7 +594,7 @@ class RunStore {
     }
     if (!_routeWriteAllowed(record)) return false;
     final generation = _ownerGeneration;
-    final capped = _boundedRecord(record, _ownerEmail);
+    final capped = _boundedRecord(record, _ownerEmail, _ownerGeneration);
     final prior = _runs[capped.id];
     _runs[capped.id] = capped;
     final entryId = capped.entryId;
@@ -664,7 +672,7 @@ class RunStore {
     }
     if (!_routeWriteAllowed(record)) return false;
     final generation = _ownerGeneration;
-    record = _boundedRecord(record, _ownerEmail);
+    record = _boundedRecord(record, _ownerEmail, _ownerGeneration);
     final prior = _runs[record.id];
     _runs[record.id] = record;
     final entryId = record.entryId;
@@ -765,7 +773,7 @@ class RunStore {
   }
 }
 
-RunRecord _boundedRecord(RunRecord record, String? owner) {
+RunRecord _boundedRecord(RunRecord record, String? owner, int generation) {
   final hr = record.hrSeries;
   return record.copyWith(
     hrSeries: hr.length > kRunHrSeriesCap || hr.any((s) => s.bpm <= 0)
@@ -773,6 +781,7 @@ RunRecord _boundedRecord(RunRecord record, String? owner) {
         : hr,
     routeSegments: compactRunRoute(record.routeSegments),
     routeOwner: owner,
+    routeOwnerGeneration: generation,
   );
 }
 
