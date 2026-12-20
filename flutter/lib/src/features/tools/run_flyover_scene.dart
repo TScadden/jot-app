@@ -10,13 +10,13 @@ import 'package:tabs_lab/src/features/tools/run_vector_basemap.dart';
 typedef RunFlyoverStat = (String, String);
 
 class RunFlyoverScene {
-  const RunFlyoverScene._(this.trace, this.layers, this.attribution, this.attributionUrl);
+  const RunFlyoverScene._(this.trace, this._layers, this.attribution, this.attributionUrl);
   final List<List<Offset>> trace;
-  final List<_Layer> layers;
+  final List<_Layer> _layers;
   final String? attribution;
   final String? attributionUrl;
 
-  bool get hasVectorMap => layers.isNotEmpty;
+  bool get hasVectorMap => _layers.isNotEmpty;
   String get mapLabel => hasVectorMap ? 'Offline vector map' : 'Route only · No map imagery';
 
   static RunMapViewport? viewport(List<List<RunRoutePoint>> route) =>
@@ -75,15 +75,24 @@ class RunFlyoverScene {
 
     final layers = <_Layer>[];
     if (view != null && basemap != null) {
-      for (final f in basemap.features.take(900)) {
+      const quota = <RunVectorKind, int>{
+        RunVectorKind.park: 64, RunVectorKind.water: 64, RunVectorKind.street: 320,
+        RunVectorKind.mainRoad: 96, RunVectorKind.path: 96, RunVectorKind.building: 260,
+      };
+      final rendered = <RunVectorKind, int>{};
+      for (final f in basemap.features) {
+        final count = rendered[f.kind] ?? 0;
         // Skip over-budget geometry rather than truncating a real polygon.
-        if (f.points.length > 256 || f.points.length < 2 ||
-            f.holes.length > 12 || f.holes.any((h) => h.length > 256)) continue;
+        if (count >= quota[f.kind]! || f.points.length > 256 || f.points.length < 2 ||
+            f.holes.length > 12 || f.holes.any((h) => h.length > 256)) {
+          continue;
+        }
         final exterior = f.points.map(project).toList();
         if (exterior.any((p) => !p.isFinite)) continue;
         final holes = f.holes.map((h) => h.map(project).toList()).toList();
         if (holes.any((h) => h.any((p) => !p.isFinite))) continue;
         layers.add(_Layer(f.kind, exterior, holes, f.closed, f.heightMeters));
+        rendered[f.kind] = count + 1;
       }
       layers.sort((a, b) => a.kind.index.compareTo(b.kind.index));
     }
@@ -131,7 +140,7 @@ class RunFlyoverScenePainter extends CustomPainter {
     }
 
     if (showMap && scene.hasVectorMap) {
-      for (final feature in scene.layers) {
+      for (final feature in scene._layers) {
         final isBuilding = feature.kind == RunVectorKind.building;
         // Only source-measured/tagged building heights can lift the footprint.
         final lift = isBuilding && feature.heightMeters != null

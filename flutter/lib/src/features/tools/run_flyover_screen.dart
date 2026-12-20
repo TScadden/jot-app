@@ -261,14 +261,16 @@ class _RunFlyoverScreenState extends State<RunFlyoverScreen>
   Future<void> _deliver({required bool save}) async {
     final job = _job;
     if (job == null || _video == null || _delivering || !await _owner()) return;
-    if (!mounted || !identical(_job, job)) return;
+    if (!mounted || !identical(_job, job) || _delivering) return;
     setState(() { _delivering = true; _exportMessage = null; });
     try {
       final ok = save ? await job.save() : await job.share();
-      if (mounted && identical(_job, job)) setState(() {
-        _exportMessage = ok ? (save ? 'Saved to Movies/Tabs.' : null)
-            : (save ? 'Couldn’t save the video. Try again.' : 'Couldn’t open Share. Try again.');
-      });
+      if (mounted && identical(_job, job)) {
+        setState(() {
+          _exportMessage = ok ? (save ? 'Saved to Movies/Tabs.' : null)
+              : (save ? 'Couldn’t save the video. Try again.' : 'Couldn’t open Share. Try again.');
+        });
+      }
     } catch (_) {
       if (mounted && identical(_job, job)) setState(() => _exportMessage = 'Video is unavailable. Try again.');
     } finally {

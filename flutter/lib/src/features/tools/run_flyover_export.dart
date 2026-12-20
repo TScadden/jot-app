@@ -1,5 +1,4 @@
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
@@ -34,7 +33,7 @@ class FlyoverExportPlatform {
   Future<T?> invoke<T>(String type, String id, [Uint8List? frame]) =>
       channel.invokeMethod<T>(type, {
         'id': id,
-        if (frame != null) 'bytes': frame,
+        'bytes': ?frame,
       }).timeout(const Duration(seconds: 12));
 }
 
