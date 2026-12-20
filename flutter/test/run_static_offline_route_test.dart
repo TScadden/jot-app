@@ -8,6 +8,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/run_file_parser.dart';
+import 'package:tabs_lab/src/data/run_store.dart';
+import 'package:tabs_lab/src/features/tools/run_detail_screen.dart';
 import 'package:tabs_lab/src/features/tools/run_route_card.dart';
 import 'package:tabs_lab/src/features/tools/run_vector_basemap.dart';
 import 'package:tabs_lab/src/theme/notel_theme.dart';
@@ -50,10 +52,14 @@ void main() {
     expect(find.text('Route outline, not a street map.'), findsOneWidget);
     expect(find.text(osmRunMapAttribution), findsNothing);
     expect(provider.requested, isNotNull);
-    await tester.tap(find.bySemanticsLabel('Expand GPS route'));
+    await tester.tap(find.byKey(const ValueKey('expand-gps-route')));
     await tester.pumpAndSettle();
     final viewer = tester.widget<InteractiveViewer>(find.byType(InteractiveViewer));
     viewer.transformationController!.value = Matrix4.diagonal3Values(2, 2, 1);
+    await tester.drag(find.byType(InteractiveViewer), const Offset(-40, 0));
+    await tester.pumpAndSettle();
+    expect(viewer.transformationController!.value.getTranslation().x,
+      lessThan(0));
     await tester.tap(find.text('Reset view'));
     await tester.pumpAndSettle();
     expect(viewer.transformationController!.value.getMaxScaleOnAxis(), 1);
@@ -71,7 +77,7 @@ void main() {
     )));
     await tester.pumpAndSettle();
     expect(find.byType(RunRouteTrace), findsOneWidget);
-    await tester.tap(find.bySemanticsLabel('Expand GPS route'));
+    await tester.tap(find.byKey(const ValueKey('expand-gps-route')));
     await tester.pumpAndSettle();
     allowed = false;
     binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
@@ -118,8 +124,25 @@ void main() {
       }
     }))!;
     final key = GlobalKey();
-    await tester.pumpWidget(RepaintBoundary(key: key, child: _screen(
-      RunRouteCard(segments: proof.route, provider: _MapFixture(proof.map)),
+    final distance = _length(proof.route.single);
+    const pace = 535.0;
+    final elapsed = (distance / 1609.344 * pace).round();
+    final start = DateTime(2026, 12, 20, 8).millisecondsSinceEpoch;
+    await tester.pumpWidget(RepaintBoundary(key: key, child: MaterialApp(
+      theme: notelDarkTheme(),
+      home: RunDetailScreen(
+        routeMapProvider: _MapFixture(proof.map),
+        run: RunRecord(
+          id: 'public-street-fixture', sourceFormat: 'gpx',
+          sourceFileName: 'demo.gpx', fileSha256: 'demo', fingerprint: 'demo',
+          title: 'Monaco morning run · Demo', sportLabel: 'Run',
+          startMs: start, endMs: start + elapsed * 1000, elapsedSec: elapsed,
+          movingSec: null, distanceMeters: distance, paceSecPerMile: pace,
+          avgHrBpm: null, maxHrBpm: null, calories: null, elevationGainM: null,
+          hrSeries: const [], routeSegments: proof.route, entryId: null,
+          entryLinkState: null, importedAtMs: start,
+        ),
+      ),
     )));
     await tester.pumpAndSettle();
     expect(find.text(osmRunMapAttribution), findsOneWidget);
@@ -134,7 +157,7 @@ void main() {
         image.dispose();
       }
     });
-    await tester.tap(find.bySemanticsLabel('Expand GPS route'));
+    await tester.tap(find.byKey(const ValueKey('expand-gps-route')));
     await tester.pumpAndSettle();
     expect(find.text(osmRunMapAttributionUrl), findsOneWidget);
   }, skip: !Platform.environment.containsKey('MONACO_PACK'));

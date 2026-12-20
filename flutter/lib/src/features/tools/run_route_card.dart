@@ -171,8 +171,10 @@ class _RunRouteCardState extends State<RunRouteCard>
                 if (!_visible) return const SizedBox.expand();
                 return Semantics(
                   button: true,
+                  container: true,
                   label: 'Expand GPS route',
                   child: InkWell(
+                    key: const ValueKey('expand-gps-route'),
                     onTap: _open,
                     child: _RoutePlot(
                       segments: widget.segments,
