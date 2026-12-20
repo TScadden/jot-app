@@ -1164,7 +1164,7 @@ void main() {
         expect(await joined, isTrue);
         expect(batches, [
           [original],
-          [replacement, if (additional != null) additional],
+          [replacement, ?additional],
         ]);
         expect(await sync.pendingRecords(), isEmpty);
       } else {
