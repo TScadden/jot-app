@@ -168,7 +168,8 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.localHealthRevision == widget.localHealthRevision ||
         _requiresConfirmedSnapshot(_selected) ||
-        (_loaded != null && !_loaded!.isEmpty)) {
+        (_loaded != null && !_loaded!.isEmpty &&
+            _selected != SnapshotMetric.hrSpikes)) {
       return;
     }
     // The first Health Connect results can arrive after the chart's
@@ -176,12 +177,25 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     // or launching another capture. An already good chart stays visible.
     try {
       final local = widget.localData?.call(_selected);
-      if (local != null && !local.isEmpty && local.metric == _selected) {
+      if (local != null && !local.isEmpty && local.metric == _selected &&
+          (_loaded == null || _loaded!.isEmpty ||
+              _hasMoreSpikeDays(local, _loaded))) {
         _loaded = local;
       }
     } catch (_) {
       // A missing store leaves the existing in-flight or empty UI alone.
     }
+  }
+
+  bool _hasMoreSpikeDays(WeeklySnapshotMetricData newer,
+      WeeklySnapshotMetricData? older) {
+    if (newer.metric != SnapshotMetric.hrSpikes ||
+        older?.metric != SnapshotMetric.hrSpikes) return false;
+    if (newer.points.isEmpty || older!.points.isEmpty ||
+        newer.points.last.dateStr != older.points.last.dateStr) return false;
+    final current = newer.points.where((p) => p.value != null).length;
+    final previous = older.points.where((p) => p.value != null).length;
+    return current > previous;
   }
 
   /// WSNAP — the data [m] can paint with NO wait: the session cache
@@ -308,7 +322,8 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     final painted = _loaded;
     final keepPainted =
         !_requiresConfirmedSnapshot(metric) && data.isEmpty && painted != null &&
-        painted.metric == metric && !painted.isEmpty;
+        painted.metric == metric && !painted.isEmpty ||
+        (painted != null && _hasMoreSpikeDays(painted, data));
     if (!keepPainted && _latestLoadFor[metric] == generation) {
       _cache.store(metric, data,
           generation: cacheGeneration, loadToken: loadToken);

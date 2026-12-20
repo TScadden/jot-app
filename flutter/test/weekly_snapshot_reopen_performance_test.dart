@@ -33,6 +33,17 @@ class _Backend extends TabsBackend {
 String day(DateTime value) => value.toIso8601String().substring(0, 10);
 
 void main() {
+  test('a missing spike day is not a measured zero', () {
+    final data = buildSpikesMetric(
+      const ['2026-12-17', '2026-12-18', '2026-12-19'],
+      const ['Thu', 'Fri', 'Sat'],
+      const {'2026-12-17': 0, '2026-12-19': 3},
+      preserveUnknownDays: true,
+    );
+    expect(data.points.map((point) => point.value), [0.0, null, 3.0]);
+    expect(data.averageOrTotalText, 'Recorded Total: 3 spikes');
+  });
+
   testWidgets('late health rows fill the same mounted Weekly Snapshot card', (
     tester,
   ) async {

@@ -518,10 +518,8 @@ class HealthRepository {
         case SnapshotMetric.hrSpikes:
           // R70 WS2 — spike counts come from the union (the store's
           // counts are the readSpikeCounts bridge rule, the same
-          // computation WS1's capture stores). A day with no count
-          // in the map renders 0 via the builder, exactly as the
-          // old per-day sample computation rendered a sampled day
-          // with no spikes.
+          // computation WS1's capture stores). Only an examined
+          // day can supply a zero; missing dates stay unknown.
           final union =
               await _snapshotUnion(HistoryMetric.spikes, dateStrs);
           // Founder, Dec 18 2026: Home's spikes must be the spikes
@@ -531,7 +529,8 @@ class HealthRepository {
             ...union.spikes,
             ...await _heartSpikeCounts(dateStrs),
           };
-          return buildSpikesMetric(dateStrs, labels, spikes);
+          return buildSpikesMetric(dateStrs, labels, spikes,
+              preserveUnknownDays: true);
         case SnapshotMetric.calories:
           final union =
               await _snapshotUnion(HistoryMetric.calories, dateStrs);
@@ -757,7 +756,8 @@ class HealthRepository {
         HistoryMetric.sleep => buildSleepMetric(dateStrs, labels, values),
         HistoryMetric.restingHr =>
           buildRestingHrMetric(dateStrs, labels, values),
-        HistoryMetric.spikes => buildSpikesMetric(dateStrs, labels, values),
+        HistoryMetric.spikes => buildSpikesMetric(dateStrs, labels, values,
+            preserveUnknownDays: true),
         HistoryMetric.calories =>
           buildCaloriesMetric(dateStrs, labels, values),
         HistoryMetric.hrv => null,

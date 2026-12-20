@@ -579,9 +579,10 @@ WeeklySnapshotMetricData buildRestingHrMetric(
 WeeklySnapshotMetricData buildSpikesMetric(
   List<String> dateStrs,
   List<String> dayLabels,
-  Map<String, int>? countsByDate,
-) {
-  if (countsByDate == null) {
+  Map<String, int>? countsByDate, {
+  bool preserveUnknownDays = false,
+}) {
+  if (countsByDate == null || (preserveUnknownDays && countsByDate.isEmpty)) {
     return WeeklySnapshotMetricData(
       metric: SnapshotMetric.hrSpikes,
       points: [
@@ -598,7 +599,8 @@ WeeklySnapshotMetricData buildSpikesMetric(
     points.add(DailySnapshotPoint(
       dateStr: dateStrs[i],
       dayLabel: dayLabels[i],
-      value: (countsByDate[dateStrs[i]] ?? 0).toDouble(),
+      value: countsByDate[dateStrs[i]]?.toDouble() ??
+          (preserveUnknownDays ? null : 0),
     ));
   }
   final total =
@@ -606,7 +608,9 @@ WeeklySnapshotMetricData buildSpikesMetric(
   return WeeklySnapshotMetricData(
     metric: SnapshotMetric.hrSpikes,
     points: points,
-    averageOrTotalText: '7-Day Total: $total spikes',
+    averageOrTotalText: preserveUnknownDays && points.any((p) => p.value == null)
+        ? 'Recorded Total: $total spikes'
+        : '7-Day Total: $total spikes',
   );
 }
 

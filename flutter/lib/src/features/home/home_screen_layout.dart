@@ -351,7 +351,7 @@ extension _HomeLayout on _HomeScreenState {
                           child: TodaySummaryCard(
                           margin: EdgeInsets.zero,
                           headerTrailingReserve: 44,
-                          headerTrailingTop: 38,
+                          headerTrailingTop: 44,
                           account: (email: widget.email),
                           backend: _backend,
                           onPlanActionLanded: _onTodayPlanActionLanded,
