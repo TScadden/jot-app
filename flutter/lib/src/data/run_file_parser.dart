@@ -2,10 +2,13 @@
 /// bounded shape-only route are returned; callers decide whether to keep GPS.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:fit_tool/fit_tool.dart' as fit;
 import 'package:flutter/foundation.dart' show compute;
 import 'package:xml/xml.dart';
 
@@ -22,12 +25,12 @@ const int kRunHrSeriesCap = 512;
 /// Juno §D3 — malformed file error copy (verbatim).
 const String kRunMalformedTitle = "Couldn't import this file";
 const String kRunMalformedBody =
-    "This file couldn't be read as a GPX or TCX run. It may be damaged or in a different format. No run was imported and no History entry was added.";
+    "This file couldn't be read as a GPX, TCX or FIT run. It may be damaged or in a different format. No run was imported and no History entry was added.";
 
-/// Juno §D4 — unsupported format error copy (verbatim, incl. FIT).
+/// Unsupported format or non-activity FIT (never guessed as a workout).
 const String kRunUnsupportedTitle = 'Format not supported yet';
 const String kRunUnsupportedBody =
-    'Tabs imports GPX and TCX run files in this version. FIT files are not supported yet. Export this activity as GPX or TCX and try again. No run was imported.';
+    'Tabs imports GPX, TCX and FIT activity files. Export an activity in one of these formats and try again. No run was imported.';
 
 enum RunFileFormat { gpx, tcx, fit }
 
@@ -99,6 +102,9 @@ class ParsedRun {
   /// Derived moving time, seconds — null when the file's data
   /// cannot derive one (Juno §F.2: shown only when derived).
   final int? movingSec;
+
+  /// Device-recorded timer time, distinct from derived time spent moving.
+  final int? timerSec;
   final double distanceMeters;
   final int? avgHrBpm;
   final int? maxHrBpm;
@@ -133,6 +139,7 @@ class ParsedRun {
     required this.endMs,
     required this.elapsedSec,
     required this.movingSec,
+    this.timerSec,
     required this.distanceMeters,
     required this.avgHrBpm,
     required this.maxHrBpm,
@@ -155,6 +162,7 @@ class ParsedRun {
     endMs: endMs,
     elapsedSec: elapsedSec,
     movingSec: movingSec,
+    timerSec: timerSec,
     distanceMeters: distanceMeters,
     avgHrBpm: avgHrBpm,
     maxHrBpm: maxHrBpm,
@@ -175,11 +183,11 @@ class ParsedRun {
   int get durationMinutes => (elapsedSec / 60).round();
 
   /// Derived average pace (seconds per mile) from distance and
-  /// moving time when derived, else elapsed — null with no
+  /// moving time when derived, else timer or elapsed — null with no
   /// distance (Juno §F.3: pace is calculated, labelled Avg pace).
   double? get paceSecPerMile {
     if (distanceMeters <= 0) return null;
-    final seconds = movingSec ?? elapsedSec;
+    final seconds = movingSec ?? timerSec ?? elapsedSec;
     if (seconds <= 0) return null;
     return seconds / (distanceMeters / kMetersPerMile);
   }
@@ -273,10 +281,8 @@ Future<RunParseResult> parseRunFileInBackground({
 RunParseResult _parseRunPayload((List<int>, String) payload) =>
     parseRunFile(bytes: payload.$1, fileName: payload.$2);
 
-/// Parses [bytes] as a run file. Dispatch: FIT signature →
-/// unsupported (Juno §D4); extension, then content sniff, for
-/// GPX/TCX; anything else → unsupported. A damaged GPX/TCX →
-/// malformed (§D3). Never throws.
+/// Parses a GPX, TCX or FIT activity file by signature/extension.
+/// Corrupt files and unsupported content return typed errors. Never throws.
 RunParseResult parseRunFile({
   required List<int> bytes,
   required String fileName,
@@ -287,10 +293,9 @@ RunParseResult parseRunFile({
     }
     final base = runFileBasename(fileName);
     final lower = base.toLowerCase();
-    if (_looksLikeFit(bytes) || lower.endsWith('.fit')) {
-      return RunParseFailure.unsupported();
-    }
     final fileSha = sha256.convert(bytes).toString();
+    if (_looksLikeFit(bytes)) return _parseFit(bytes, base, fileSha);
+    if (lower.endsWith('.fit')) return RunParseFailure.malformed();
 
     String? text;
     try {
@@ -360,6 +365,7 @@ RunParseResult _finish({
   required int startMs,
   required int endMs,
   required int? movingSec,
+  int? timerSec,
   required double distanceMeters,
   required int? avgHrBpm,
   required int? maxHrBpm,
@@ -399,6 +405,9 @@ RunParseResult _finish({
     elapsedSec: elapsedSec,
     movingSec: (movingSec != null && movingSec > 0)
         ? math.min(movingSec, elapsedSec)
+        : null,
+    timerSec: timerSec != null && timerSec > 0
+        ? math.min(timerSec, elapsedSec)
         : null,
     routeSegments: compactRunRoute(route),
     elapsedEstimated: elapsedEstimated,
@@ -786,3 +795,162 @@ RunParseResult _parseTcx(XmlDocument doc, String fileName, String fileSha) {
   );
 }
 
+
+// FIT parser: public CRC-validating FIT SDK; never emits library diagnostics
+// because vendor messages may contain location or device identifiers.
+RunParseResult _parseFit(List<int> raw, String fileName, String fileSha) {
+  if (raw.length < 14 || (raw.first != 12 && raw.first != 14)) {
+    return RunParseFailure.malformed();
+  }
+  final bytes = raw is Uint8List ? raw : Uint8List.fromList(raw);
+  final dataEnd = bytes.first + ByteData.sublistView(bytes).getUint32(4, Endian.little);
+  if (dataEnd + 2 != bytes.length) {
+    if (dataEnd + 14 <= bytes.length &&
+        _looksLikeFit(Uint8List.sublistView(bytes, dataEnd + 2))) {
+      return RunParseFailure.multipleActivities();
+    }
+    return RunParseFailure.malformed();
+  }
+
+  final decoded = runZoned(
+    () => fit.FitFile.fromBytes(bytes),
+    zoneSpecification: ZoneSpecification(print: (_, _, _, _) {}),
+  );
+  final messages = decoded.records.map((entry) => entry.message);
+  final fileIds = messages.whereType<fit.FileIdMessage>();
+  if (fileIds.length != 1 || fileIds.first.type != fit.FileType.activity) {
+    return RunParseFailure.unsupported();
+  }
+  final sessions = messages.whereType<fit.SessionMessage>().toList();
+  if (sessions.length > 1) return RunParseFailure.multipleActivities();
+  if (sessions.isEmpty) return RunParseFailure.malformed();
+  final session = sessions.single;
+  final startMs = session.startTime;
+  if (startMs == null || startMs <= 0) return RunParseFailure.malformed();
+  final elapsed = session.totalElapsedTime;
+  final elapsedRecorded = elapsed != null && elapsed.isFinite && elapsed > 0;
+  var endMs = elapsedRecorded ? startMs + (elapsed * 1000).round() : startMs;
+  if (!elapsedRecorded) {
+    for (final row in messages.whereType<fit.RecordMessage>()) {
+      final timestamp = row.timestamp;
+      if (timestamp != null) endMs = math.max(endMs, timestamp);
+    }
+  }
+  if (endMs <= startMs) return RunParseFailure.malformed();
+
+  final route = <List<RunRoutePoint>>[];
+  var segment = <RunRoutePoint>[];
+  final rawHr = <HrSample>[];
+  var geographicDistance = 0.0;
+  var cumulativeDistance = 0.0;
+  var estimatedMoving = 0.0;
+  var gain = 0.0;
+  var hasElevation = false;
+  int? previousTime;
+  double? previousDistance;
+  double? previousElevation;
+  RunRoutePoint? previousPoint;
+  final timer = session.totalTimerTime;
+  final hasTimer = timer != null && timer.isFinite && timer > 0;
+
+  for (final message in messages) {
+    if (message is fit.EventMessage && message.event == fit.Event.timer) {
+      if (segment.isNotEmpty) route.add(segment);
+      segment = [];
+      previousTime = null;
+      previousDistance = null;
+      previousElevation = null;
+      previousPoint = null;
+      continue;
+    }
+    if (message is! fit.RecordMessage) continue;
+    final time = message.timestamp;
+    if (time == null) {
+      // Do not connect across points whose chronology could not be decoded.
+      if (segment.isNotEmpty) route.add(segment);
+      segment = [];
+      previousTime = null;
+      previousDistance = null;
+      previousElevation = null;
+      previousPoint = null;
+      continue;
+    }
+    if (time < startMs || time > endMs) continue;
+    final bpm = message.heartRate;
+    if (bpm != null && bpm > 0) {
+      rawHr.add(HrSample(timeMs: time, bpm: bpm));
+    }
+    final lat = message.positionLat;
+    final lon = message.positionLong;
+    final point = lat != null && lon != null
+        ? RunRoutePoint(latitude: lat, longitude: lon)
+        : null;
+    final validPoint = point != null && point.isValid ? point : null;
+    double? delta;
+    if (validPoint != null) {
+      segment.add(validPoint);
+      if (previousPoint != null) {
+        delta = _haversineMeters(previousPoint.latitude, previousPoint.longitude,
+          validPoint.latitude, validPoint.longitude);
+        geographicDistance += delta;
+      }
+    } else if (segment.isNotEmpty) {
+      route.add(segment);
+      segment = [];
+    }
+    final distance = message.distance;
+    final validDistance = distance != null && distance.isFinite && distance >= 0
+        ? distance
+        : null;
+    if (validDistance != null) {
+      cumulativeDistance = math.max(cumulativeDistance, validDistance);
+      if (previousDistance != null && validDistance >= previousDistance) {
+        delta = validDistance - previousDistance;
+      }
+    }
+    if (previousTime != null && delta != null) {
+      final duration = (time - previousTime) / 1000.0;
+      if (duration > 0 && delta / duration >= 0.5) estimatedMoving += duration;
+    }
+    final elevation = message.enhancedAltitude ?? message.altitude;
+    if (elevation != null && elevation.isFinite) {
+      hasElevation = true;
+      if (previousElevation != null && elevation - previousElevation >= 1) {
+        gain += elevation - previousElevation;
+      }
+      previousElevation = elevation;
+    } else {
+      previousElevation = null;
+    }
+    previousPoint = validPoint;
+    previousTime = time;
+    previousDistance = validDistance;
+  }
+  if (segment.isNotEmpty) route.add(segment);
+  final suppliedDistance = session.totalDistance;
+  final coveredDistance = suppliedDistance != null &&
+          suppliedDistance.isFinite && suppliedDistance >= 0
+      ? suppliedDistance
+      : cumulativeDistance > 0 ? cumulativeDistance : geographicDistance;
+
+  return _finish(
+    format: RunFileFormat.fit,
+    fileName: fileName,
+    fileSha: fileSha,
+    title: null,
+    sportLabel: session.sport?.name ?? 'Workout',
+    startMs: startMs,
+    endMs: endMs,
+    // FIT records often use sparse intervals. The official recorded timer is
+    // not a moving-time measurement; keep the two values separately.
+    timerSec: hasTimer ? timer.round() : null,
+    movingSec: hasTimer ? null : estimatedMoving.round(),
+    distanceMeters: coveredDistance,
+    calories: session.totalCalories,
+    avgHrBpm: session.avgHeartRate,
+    maxHrBpm: session.maxHeartRate,
+    elevationGainM: session.totalAscent?.toDouble() ?? (hasElevation ? gain : null),
+    rawHrSeries: rawHr,
+    route: route,
+  );
+}

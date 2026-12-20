@@ -28,6 +28,8 @@ environment:
 # the latest version available on pub.dev. To see which dependencies have newer
 # versions available, run `flutter pub outdated`.
 dependencies:
+  # Offline Garmin/compatible FIT activity decoding (Stages Cycling BSD-3-Clause).
+  fit_tool: 1.0.5
   flutter:
     sdk: flutter
 

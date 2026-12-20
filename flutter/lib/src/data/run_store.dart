@@ -33,7 +33,7 @@ enum RunEntryLinkState { linked, adopted, tombstoned }
 /// epoch ms; imperial formatting happens at render only.
 class RunRecord {
   final String id;
-  final String sourceFormat; // 'gpx' | 'tcx'
+  final String sourceFormat; // 'gpx' | 'tcx' | 'fit'
   final String sourceFileName; // basename only
   final String fileSha256;
   final String fingerprint;
@@ -43,6 +43,7 @@ class RunRecord {
   final int endMs;
   final int elapsedSec;
   final int? movingSec;
+  final int? timerSec;
   final double distanceMeters;
   final double? paceSecPerMile;
   final int? avgHrBpm;
@@ -70,6 +71,7 @@ class RunRecord {
     required this.endMs,
     required this.elapsedSec,
     required this.movingSec,
+    this.timerSec,
     required this.distanceMeters,
     required this.paceSecPerMile,
     required this.avgHrBpm,
@@ -104,6 +106,7 @@ class RunRecord {
         endMs: run.endMs,
         elapsedSec: run.elapsedSec,
         movingSec: run.movingSec,
+        timerSec: run.timerSec,
         distanceMeters: run.distanceMeters,
         paceSecPerMile: run.paceSecPerMile,
         avgHrBpm: run.avgHrBpm,
@@ -142,6 +145,7 @@ class RunRecord {
         endMs: endMs,
         elapsedSec: elapsedSec,
         movingSec: movingSec,
+        timerSec: timerSec,
         distanceMeters: distanceMeters,
         paceSecPerMile: paceSecPerMile,
         avgHrBpm: avgHrBpm,
@@ -173,6 +177,7 @@ class RunRecord {
         'endMs': endMs,
         'elapsedSec': elapsedSec,
         if (movingSec != null) 'movingSec': movingSec,
+        if (timerSec != null) 'timerSec': timerSec,
         'distanceMeters': distanceMeters,
         if (paceSecPerMile != null) 'paceSecPerMile': paceSecPerMile,
         if (avgHrBpm != null) 'avgHrBpm': avgHrBpm,
@@ -271,6 +276,7 @@ class RunRecord {
       endMs: endMs,
       elapsedSec: elapsedSec,
       movingSec: asInt(raw['movingSec']),
+      timerSec: asInt(raw['timerSec']),
       distanceMeters: distance,
       paceSecPerMile: asDouble(raw['paceSecPerMile']),
       avgHrBpm: asInt(raw['avgHrBpm']),
