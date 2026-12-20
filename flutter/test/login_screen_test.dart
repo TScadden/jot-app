@@ -189,7 +189,7 @@ void main() {
     expect(store.emailVerified, isFalse);
   });
 
-  testWidgets('app flow reveals welcome after splash exit', (tester) async {
+  testWidgets('app flow reveals the configured entry after splash exit', (tester) async {
     await tester.pumpWidget(const TabsLabApp());
     // Splash visible first (the opening has no text at all — its
     // presence is the trace CustomPaint carrying the ship marker).
@@ -205,7 +205,12 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 650));
     await tester.pump();
-    expect(find.text('For the days that'), findsOneWidget);
+    if (const bool.fromEnvironment('TABS_UNIVERSAL_ONBOARDING')) {
+      expect(find.byType(LoginScreen), findsOneWidget);
+      expect(find.text('For the days that'), findsNothing);
+    } else {
+      expect(find.text('For the days that'), findsOneWidget);
+    }
     expect(find.byType(SplashScreen), findsNothing);
   });
 
@@ -357,6 +362,10 @@ void main() {
 
   testWidgets('explicit Terms gate sends no registration before acceptance',
       (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(430, 940);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     final api = _GatedAuthApi();
     AuthSuccess? registration;
     await tester.pumpWidget(MaterialApp(
