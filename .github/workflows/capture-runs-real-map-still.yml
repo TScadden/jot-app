@@ -1,0 +1,35 @@
+name: Capture actual Tabs Monaco route replay still (no release)
+on:
+  push:
+    branches: [rusty/runs-real-map-still-proof]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: tabs-licensed-monaco-offline-map
+          path: flutter/build/proof-map
+          run-id: 50664077478
+          github-token: ${{ github.token }}
+      - run: flutter pub get
+      - run: |
+          export MATERIAL_ICONS_OTF="$(dirname "$(command -v flutter)")/cache/artifacts/material_fonts/MaterialIcons-Regular.otf"
+          export MONACO_PACK="$(find "$PWD/build/proof-map" -name Tabs-Monaco.offline-map.json -print -quit)"
+          MONACO_CAPTURE_OUT="$PWD/build/monaco-capture" flutter test --reporter expanded test/run_flyover_real_map_capture_test.dart
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tabs-real-monaco-route-preview-png
+          path: flutter/build/monaco-capture/*.png
+          if-no-files-found: error
