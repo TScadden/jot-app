@@ -131,6 +131,28 @@ void main() {
     await drainRealWork(tester);
   });
 
+  testWidgets('navigation style labels center within their pills', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await openCustomize(tester, <String, String>{});
+    for (final (buttonKey, label) in const [
+      ('nav_style_solid', 'Solid'),
+      ('nav_style_liquid_glass', 'Dark Glass'),
+      ('nav_style_liquid_glass_light', 'Light Glass'),
+    ]) {
+      final pill = key(buttonKey);
+      final text = find.descendant(of: pill, matching: find.text(label));
+      expect(tester.widget<Text>(text).textAlign, TextAlign.center);
+      expect(
+        tester.getCenter(text).dx,
+        closeTo(tester.getCenter(pill).dx, 0.5),
+      );
+    }
+    await drainRealWork(tester);
+  });
+
   testWidgets('nav style segment tap still writes the store', (tester) async {
     final map = <String, String>{};
     await openCustomize(tester, map);

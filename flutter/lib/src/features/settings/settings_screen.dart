@@ -5186,6 +5186,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                   child: ElevatedButton(
                     key: ValueKey(keyName),
                     style: ElevatedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
                       backgroundColor: _navBarStyle == style
                           ? NotelColors.primary
                           : NotelColors.surfaceHigh,
@@ -5202,12 +5203,16 @@ class _SettingsScreenState extends State<SettingsScreen>
                                 AnalyticsSettingKey.navBarStyle.wireName,
                           });
                     },
-                    child: Text(label,
-                        style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: _navBarStyle == style
-                                ? FontWeight.bold
-                                : FontWeight.w500)),
+                    child: Text(
+                      label,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: _navBarStyle == style
+                            ? FontWeight.bold
+                            : FontWeight.w500,
+                      ),
+                    ),
                   ),
                 ),
               ),
