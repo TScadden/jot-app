@@ -2136,13 +2136,22 @@ class HealthHistorySync {
             await markSpikeCoverage({dateStr}, receivedData: summary != null);
           }
           if (!_store.stampIsCurrent(stamp)) return false;
+          final spikeHighMs = extractSpikeHighMs(dayOutcome.value);
+          final spikeReadAtMs = _now().millisecondsSinceEpoch;
           _biometricsSync?.spikeInputs.record(
-            dateStr,
-            extractSpikeHighMs(dayOutcome.value),
-            atMs: _now().millisecondsSinceEpoch,
-            count: summary?.spikeCount,
-            owner: stamp,
+            dateStr, spikeHighMs, atMs: spikeReadAtMs,
+            count: summary?.spikeCount, owner: stamp,
           );
+          // Today's clean count is ready now; don't wait for the remaining
+          // historical-day walk before the signed-in watch can fetch it.
+          final todaySync = _biometricsSync;
+          if (dateStr == todayStr && summary != null &&
+              todaySync?.supportsLiveWatchDelivery == true) {
+            unawaited(todaySync!.sendFreshTodaySpikes(
+              dateStr, spikeCount: summary.spikeCount, highMs: spikeHighMs,
+              stamp: stamp, readAtMs: spikeReadAtMs,
+            ));
+          }
           // Heart Instant Load (Dec 6, 2026): the walk just
           // paid a full clean read of this day — KEEP the
           // series. Before this, the samples were discarded

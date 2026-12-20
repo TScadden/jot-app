@@ -12,6 +12,8 @@ import 'package:tabs_lab/src/data/heart_data_cache.dart';
 import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/wear_companion_sync.dart';
+import 'package:tabs_lab/src/data/daily_biometrics_sync.dart';
+import 'package:tabs_lab/src/data/spike_input.dart' show extractSpikeHighMs;
 import 'package:tabs_lab/src/features/connections/connections_screen.dart';
 import 'package:tabs_lab/src/features/connections/health_connect_disclosure.dart';
 import 'package:tabs_lab/src/features/home/hc_repair_card.dart';
@@ -762,6 +764,7 @@ class _HeartScreenState extends State<HeartScreen> {
     // pre-midnight clock, finalized by the post-midnight one).
     final loadNow = _now();
     final loadNowMs = DateTime.now().millisecondsSinceEpoch;
+    final loadOwner = _store.ownerStamp;
     // Per-date in-flight tracking: a load already running for THIS
     // date joins (returns); a load running for ANOTHER date no
     // longer drops this one — the picked date starts its own load.
@@ -1290,6 +1293,7 @@ class _HeartScreenState extends State<HeartScreen> {
     final failed = hardFailed || partialEmpty || zeroOnly;
     final countsAsSync = !failed;
     HeartDayData data;
+    Future<void>? seriesPersist;
     if (threw) {
       // Keep whatever local data the date already has — the cache's
       // series, the day-series store's series, or the store seed —
@@ -1324,7 +1328,7 @@ class _HeartScreenState extends State<HeartScreen> {
       // nothing. A zero-only read (VERA-HEART revision) read
       // nothing valid and persists nothing either.
       if (loadDayStart != null && !zeroOnly) {
-        unawaited(_persistSeriesAfterLoad(
+        seriesPersist = _persistSeriesAfterLoad(
           dateStr: dateStr,
           dayStart: loadDayStart,
           readSamples: readRaw,
@@ -1334,7 +1338,8 @@ class _HeartScreenState extends State<HeartScreen> {
               (windowsMissing ?? 0) == 0,
           wasDelta: series != null,
           isToday: startedAsToday,
-        ));
+        );
+        unawaited(seriesPersist);
         // Heart History Cache (Dec 6, 2026) — a PAST day's
         // terminal outcome is also its finalization verdict
         // (ACCEPTANCE B1/B2): the first completed fetch of a
@@ -1479,7 +1484,27 @@ class _HeartScreenState extends State<HeartScreen> {
     // already knows. Landed only: a failed load changed nothing
     // the watch does not already have.
     if (startedAsToday && countsAsSync) {
-      unawaited(WearCompanionSync.instance.pushToday());
+      // The saved series write is asynchronous. Do not reread yesterday's
+      // cache before this exact load has settled on disk.
+      unawaited((seriesPersist ?? Future<void>.value()).then(
+          (_) => WearCompanionSync.instance.pushToday()));
+      // The signed-in watch reads the SERVER summary, not the DataItem.
+      // Send the very same examined count that the Heart card just painted,
+      // without reading Health Connect again or waiting for history capture.
+      // Partial/empty/foreign-owner reads must never publish a number.
+      final owner = widget.email?.trim().toLowerCase();
+      if (identical(_store, HealthHistoryStore.instance) &&
+          owner != null && owner == loadOwner.email &&
+          _store.stampIsCurrent(loadOwner) &&
+          dateStr == _fmtDate(_now()) &&
+          readComplete && errCode == null && partialCode == null &&
+          (windowsMissing ?? 0) == 0 && data.samples.isNotEmpty) {
+        unawaited(DailyBiometricsSync.instance.sendFreshTodaySpikes(
+          dateStr, spikeCount: data.spikesCard.spikeCount,
+          highMs: extractSpikeHighMs(data.samples),
+          stamp: loadOwner, readAtMs: loadNowMs,
+        ));
+      }
     }
   }
 

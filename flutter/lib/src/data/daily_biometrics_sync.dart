@@ -58,6 +58,7 @@ import 'device_diagnostics_upload.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
+import 'package:flutter/services.dart';
 
 import 'package:tabs_lab/src/data/health_data.dart'
     show computeDailyHrSpikeSummary;
@@ -73,7 +74,8 @@ class DailyBiometricsSync {
   DailyBiometricsSync._internal()
       : store = HealthHistoryStore.instance,
         _backend = TabsBackend(),
-        _outcomePoster = null;
+        _outcomePoster = null,
+        _watchHint = null;
 
   /// Injectable for tests: [poster] / [fetcher] replace the
   /// backend calls, [ownerProvider] replaces the session-email
@@ -90,9 +92,10 @@ class DailyBiometricsSync {
     this._poster,
     this._rowPoster,
     this._outcomePoster,
+    Future<void> Function(String date, int postedAtMs)? watchHint,
     required Future<List<DailyBiometrics>> Function() this._fetcher,
     required Future<String?> Function() this._ownerProvider,
-  }) : _backend = null;
+  }) : _backend = null, _watchHint = watchHint;
 
   final HealthHistoryStore store;
   final TabsBackend? _backend;
@@ -100,6 +103,25 @@ class DailyBiometricsSync {
   Future<bool> Function(List<Map<String, dynamic>> rows)? _rowPoster;
   final Future<DailyBiometricsPostOutcome> Function(
       List<Map<String, dynamic>> rows)? _outcomePoster;
+  final Future<void> Function(String date, int postedAtMs)? _watchHint;
+  bool get supportsLiveWatchDelivery => _backend != null || _watchHint != null;
+  static const _wearChannel =
+      MethodChannel('com.notel.notel.playground.flutter/wear');
+
+  Future<void> _notifyWatch(String date) async {
+    try {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      if (_watchHint != null) {
+        await _watchHint(date, nowMs);
+      } else if (_backend != null) {
+        await _wearChannel.invokeMethod<void>('notifySummaryChanged', {
+          'date': date, 'postedAtMs': nowMs,
+        });
+      }
+    } catch (_) {
+      // Cloud receipt remains valid; ordinary watch refresh is the fallback.
+    }
+  }
   Future<List<DailyBiometrics>> Function()? _fetcher;
   Future<String?> Function()? _ownerProvider;
 
@@ -190,6 +212,81 @@ class DailyBiometricsSync {
   }
 
   Future<bool>? _inFlight;
+  Future<void>? _todayPrioritySettled;
+  Future<bool>? _fastTodayFlight;
+  Future<bool>? _repairFlight;
+  ({String date, HealthHistoryStoreStamp stamp, int count, int atMs})? _fastReceipt;
+
+  /// Immediately publish the already-computed, examined count. No new reads
+  /// or historical rows; the complete timestamp input remains in the ledger
+  /// for the ordinary background upload. Zero is allowed only when the
+  /// caller had a valid, complete reading set. A server receipt, not a local
+  /// cache write, triggers the paired watch to fetch its own account.
+  Future<bool> sendFreshTodaySpikes(
+    String date, {
+    required int spikeCount,
+    required List<int>? highMs,
+    required HealthHistoryStoreStamp stamp,
+    required int readAtMs,
+  }) {
+    final today = DateTime.now().toIso8601String().substring(0, 10);
+    if (date != today || spikeCount < 0 || stamp.email == null ||
+        !store.stampIsCurrent(stamp) || !_sendsInputs) {
+      return Future.value(false);
+    }
+    final priorRead = spikeInputs.recordedAtMs(date);
+    if (spikeInputs.isForOwner(date, stamp) &&
+        priorRead != null && priorRead > readAtMs) return Future.value(false);
+    spikeInputs.record(date, highMs, atMs: readAtMs, count: spikeCount,
+        owner: stamp);
+    final prior = _fastTodayFlight;
+    final priority = _todayPrioritySettled;
+    final repair = _repairFlight;
+    late final Future<bool> work;
+    work = (() async {
+      try {
+        await prior;
+        await priority;
+        await repair;
+        // An even fresher completed read supersedes this queued send.
+        if (!store.stampIsCurrent(stamp) ||
+            _normalizeEmail(await _sessionEmail()) != stamp.email ||
+            !store.stampIsCurrent(stamp) || store.ownerEmail != stamp.email ||
+            store.warmLoadedUnownedData ||
+            date != DateTime.now().toIso8601String().substring(0, 10) ||
+            (spikeInputs.recordedAtMs(date) ?? 0) > readAtMs) return false;
+        // Keep Home/Weekly/Synced storage on the same examined count.
+        // This memory merge schedules persistence; no disk round-trip gates
+        // the small server write. A later bulk flight sees this count too.
+        if (!store.applyRefreshMergeNow(
+          [DailyBiometrics(date: date, spikeCount: spikeCount)],
+          stamp: stamp, obtainedAtMs: readAtMs,
+        )) return false;
+        final receipt = _fastReceipt;
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (receipt != null && receipt.date == date &&
+            receipt.stamp == stamp && receipt.count == spikeCount &&
+            nowMs - receipt.atMs >= 0 && nowMs - receipt.atMs < 60000) {
+          return true;
+        }
+        final landed = await _postRows([
+          {'date': date, 'spikeCount': spikeCount},
+        ]);
+        if (!landed || !store.stampIsCurrent(stamp) ||
+            _normalizeEmail(await _sessionEmail()) != stamp.email ||
+            !store.stampIsCurrent(stamp)) return false;
+        _fastReceipt = (date: date, stamp: stamp, count: spikeCount, atMs: nowMs);
+        await _notifyWatch(date);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    })().whenComplete(() {
+      if (identical(_fastTodayFlight, work)) _fastTodayFlight = null;
+    });
+    _fastTodayFlight = work;
+    return work;
+  }
 
   /// One full sync run: POST the store's series, then GET-merge
   /// the server's rows fill-only. Concurrent calls join the
@@ -199,12 +296,33 @@ class DailyBiometricsSync {
   Future<bool> syncAfterCapture({HealthCaptureCompletion? repair}) {
     // A receipt for a repair must come from the verified series. An
     // ordinary in-flight sync can be posting a different snapshot.
-    if (repair != null) return _run(repair: repair);
+    if (repair != null) {
+      final fastAtStart = _fastTodayFlight;
+      late final Future<bool> repairWork;
+      repairWork = (() async {
+        await fastAtStart;
+        return _run(repair: repair);
+      })().whenComplete(() {
+        if (identical(_repairFlight, repairWork)) _repairFlight = null;
+      });
+      _repairFlight = repairWork;
+      return repairWork;
+    }
     final existing = _inFlight;
     if (existing != null) return existing;
+    final fastAtStart = _fastTodayFlight;
+    final priority = Completer<void>();
+    _todayPrioritySettled = priority.future;
     late final Future<bool> future;
-    future = _run().whenComplete(() {
-      if (identical(_inFlight, future)) _inFlight = null;
+    future = (() async {
+      await fastAtStart;
+      return _run(todayPriority: priority);
+    })().whenComplete(() {
+      if (!priority.isCompleted) priority.complete();
+      if (identical(_inFlight, future)) {
+        _inFlight = null;
+        _todayPrioritySettled = null;
+      }
     });
     _inFlight = future;
     return future;
@@ -247,7 +365,12 @@ class DailyBiometricsSync {
         ),
       ];
       if (payloadBytes(rows) > maxPostBytes) return false;
-      return await _postRows(rows);
+      final landed = await _postRows(rows);
+      if (landed && store.stampIsCurrent(stamp) &&
+          stamp.email != null && _normalizeEmail(await _sessionEmail()) == stamp.email) {
+        await _notifyWatch(date);
+      }
+      return landed;
     } catch (_) {
       return false;
     }
@@ -278,7 +401,7 @@ class DailyBiometricsSync {
       ..['spikeCount'] = count;
   }
 
-  Future<bool> _run({HealthCaptureCompletion? repair}) async {
+  Future<bool> _run({HealthCaptureCompletion? repair, Completer<void>? todayPriority}) async {
     var sent = false;
     try {
       developer.log(watchSyncPostMarker, name: 'DailyBiometricsSync');
@@ -475,6 +598,14 @@ class DailyBiometricsSync {
         final bulkRows = priorityLanded || priorityFallbackAttempted
             ? rows.skip(1).toList()
             : rows;
+        // Once the newest row was sent (or its fallback was attempted), the
+        // remaining requests cannot overwrite that date: a new count can post
+        // without waiting for the historical backlog. On failure, wait for
+        // its existing retry before publishing a newer count.
+        if ((priorityLanded || priorityFallbackAttempted || rows.isEmpty) &&
+            todayPriority != null && !todayPriority.isCompleted) {
+          todayPriority.complete();
+        }
         for (var i = 0; i < bulkRows.length; i += postChunkSize) {
           final end = i + postChunkSize > bulkRows.length
               ? bulkRows.length
