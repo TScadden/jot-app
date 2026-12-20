@@ -629,7 +629,34 @@ void main() {
     expect(computeCalls, 0);
   });
 
-  testWidgets('empty store renders the global new-user progress state',
+  testWidgets('cold cache schedules analysis once and repaints when saved',
+      (tester) async {
+    final analysis = Completer<void>();
+    var requested = 0;
+    var hasAnalysis = false;
+    await tester.pumpWidget(MaterialApp(home: PatternsScreen(
+      isUnlimited: true,
+      initialTab: PatternsScreenTab.dailyScore,
+      recordsLoader: () async => hasAnalysis ? [f1aNumbers()] : [],
+      surfaceLoader: () async => null,
+      analysisRefresh: () {
+        requested++;
+        return analysis.future;
+      },
+    )));
+    await tester.pump();
+    expect(requested, 1);
+    expect(find.text(correlationNoSavedAnalysis), findsOneWidget);
+    expect(find.textContaining('0 nights'), findsNothing);
+    hasAnalysis = true;
+    analysis.complete();
+    await tester.pump();
+    expect(find.textContaining('averaged 71'), findsOneWidget);
+    expect(find.text(correlationNoSavedAnalysis), findsNothing);
+    expect(requested, 1);
+  });
+
+  testWidgets('empty store renders an honest no-analysis state',
       (tester) async {
     await pumpPatterns(tester, const []);
     expect(find.text('Patterns in your records'), findsWidgets);

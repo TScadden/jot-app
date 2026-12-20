@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/correlation_copy.dart';
 import 'package:tabs_lab/src/data/correlation_engine.dart';
 import 'package:tabs_lab/src/data/correlation_insight_store.dart';
+import 'package:tabs_lab/src/data/correlation_refresh.dart';
 import 'package:tabs_lab/src/data/pattern_surface.dart';
 import 'package:tabs_lab/src/data/pattern_surface_copy.dart';
 import 'package:tabs_lab/src/data/pattern_surface_store.dart';
@@ -17,12 +18,9 @@ import 'package:tabs_lab/src/theme/skeleton.dart';
 /// rulings for item 5).
 ///
 /// HONESTY / ARCHITECTURE RULES (binding, spec §6 + Juno R1/R2/R4):
-/// - This screen renders ONLY from cached [InsightRecord]s read
-///   through the correlation insight store. It NEVER computes:
-///   there is no compute call in `initState`/`build`, and the
-///   injectable [PatternsScreen.computeCallback] exists purely so
-///   tests can prove that (a counting callback must stay at zero
-///   after the screen opens — spec §8 test A7).
+/// - This screen renders ONLY from stored [InsightRecord]s. A missing
+///   or stale cache requests the existing owner-fenced refresher without
+///   waiting for analysis or computing on the rendering isolate.
 /// - Fixed order: families F1→F5, splits in engine order, groups
 ///   A-then-B. Nothing is ever sorted by any value (Juno R1).
 /// - Side-by-side averages only: no delta, no arrow, no percent,
@@ -96,6 +94,9 @@ class PatternsScreen extends StatefulWidget {
   /// Test seam for the real owner-bound membership resolver.
   final TabsBackend? membershipBackend;
 
+  /// Test seam for requesting the existing cache fill and awaiting its receipt.
+  final Future<void> Function()? analysisRefresh;
+
   /// Counting compute callback for the no-compute-on-open test
   /// (spec §8 A7). The screen NEVER invokes it; it exists so a
   /// test can inject a counter and assert zero calls.
@@ -121,6 +122,7 @@ class PatternsScreen extends StatefulWidget {
     this.isUnlimited,
     this.membershipLoader,
     this.membershipBackend,
+    this.analysisRefresh,
     this.computeCallback,
     this.surfaceSnapshot,
     this.surfaceLoader,
@@ -147,6 +149,8 @@ class _PatternsScreenState extends State<PatternsScreen> {
   /// error string, the same retry, no membership-specific copy.
   bool _membershipResolveFailed = false;
   int _membershipRequest = 0;
+  bool _analysisRequested = false;
+  bool _analysisInFlight = false;
   late final TabsBackend _membershipBackend =
       widget.membershipBackend ?? TabsBackend();
 
@@ -174,6 +178,48 @@ class _PatternsScreenState extends State<PatternsScreen> {
   /// pending.
   static const Duration _membershipResolveTimeout = Duration(seconds: 8);
   static const Duration _cacheResolveTimeout = Duration(seconds: 8);
+  static const Duration _analysisAgeFloor = Duration(minutes: 30);
+
+  bool get _usesProductionStores => widget.records == null &&
+      widget.recordsLoader == null && widget.insightStore == null &&
+      widget.surfaceLoader == null && widget.surfaceSnapshot == null &&
+      widget.membershipLoader == null && widget.membershipBackend == null &&
+      widget.isUnlimited == null;
+
+  void _maybeRefreshAnalysis() {
+    if (!_loaded || !_surfaceLoaded || _analysisRequested ||
+        _analysisInFlight || _isUnlimitedResolved == null ||
+        _loadFailed || _surfaceLoadFailed) {
+      return;
+    }
+    final refresh = widget.analysisRefresh ??
+        (_usesProductionStores ? CorrelationRefresher.refreshOnDemand : null);
+    if (refresh == null) return;
+    final oldestAcceptableMs = DateTime.now().subtract(_analysisAgeFloor)
+        .millisecondsSinceEpoch;
+    final hasRecentRecords =
+        _records.any((r) => r.computedAtMs >= oldestAcceptableMs);
+    if (hasRecentRecords && (_surface?.computedAtMs ?? 0) >= oldestAcceptableMs) {
+      return;
+    }
+    _analysisRequested = true;
+    _analysisInFlight = true;
+    unawaited(_reloadAfterAnalysis(refresh));
+  }
+
+  Future<void> _reloadAfterAnalysis(Future<void> Function() refresh) async {
+    try {
+      await refresh();
+      if (!mounted) return;
+      // Keep the prior paint on screen while the new owner-fenced records
+      // commit. These readers never compute or cross account boundaries.
+      await Future.wait([_loadCached(), _loadSurface()]);
+    } catch (_) {
+      // Preserve visible cached analysis. The user can retry an empty result.
+    } finally {
+      _analysisInFlight = false;
+    }
+  }
 
   @override
   void initState() {
@@ -195,6 +241,7 @@ class _PatternsScreenState extends State<PatternsScreen> {
     if (_isUnlimitedResolved == null) {
       unawaited(_resolveMembership());
     }
+    _maybeRefreshAnalysis();
   }
 
   /// Snapshot cache read only — never a compute.
@@ -210,6 +257,7 @@ class _PatternsScreenState extends State<PatternsScreen> {
         _surfaceLoaded = true;
         _surfaceLoadFailed = false;
       });
+      _maybeRefreshAnalysis();
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -224,8 +272,7 @@ class _PatternsScreenState extends State<PatternsScreen> {
   /// anywhere else in this screen.
   ///
   /// A failed read lands in the Slot 1 error state (H1-08); a
-  /// successful read returning zero records is the legitimate
-  /// new-user state and renders placeholders as before.
+  /// successful empty read does not imply zero matching days.
   Future<void> _loadCached() async {
     try {
       final loaded = await (widget.recordsLoader != null
@@ -238,6 +285,7 @@ class _PatternsScreenState extends State<PatternsScreen> {
         _loaded = true;
         _recordsLoadFailed = false;
       });
+      _maybeRefreshAnalysis();
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -309,6 +357,7 @@ class _PatternsScreenState extends State<PatternsScreen> {
       if (result != null) _isUnlimitedResolved = result;
       _membershipResolveFailed = _isUnlimitedResolved == null;
     });
+    _maybeRefreshAnalysis();
   }
 
   /// Loads membership through a future that can never complete
@@ -349,6 +398,7 @@ class _PatternsScreenState extends State<PatternsScreen> {
     final cached = QuickLogCache.instance.verifiedMembershipFor(session.owner);
     if (cached != null && !_membershipResolveFailed) {
       setState(() => _isUnlimitedResolved = cached);
+      _maybeRefreshAnalysis();
     }
     final membership = await TabsBackend.forSession(
       session.generation, backend.fetchMembershipOrNull,
@@ -369,6 +419,7 @@ class _PatternsScreenState extends State<PatternsScreen> {
   /// if either side fails again, the surface returns to the same
   /// Slot 1 error state.
   void _retry() {
+    if (!_analysisInFlight) _analysisRequested = false;
     setState(() {
       _recordsLoadFailed = false;
       _membershipResolveFailed = false;
@@ -379,6 +430,7 @@ class _PatternsScreenState extends State<PatternsScreen> {
     if (widget.records == null) unawaited(_loadCached());
     if (widget.surfaceSnapshot == null) unawaited(_loadSurface());
     if (_isUnlimitedResolved == null) unawaited(_resolveMembership());
+    _maybeRefreshAnalysis();
   }
 
   @override

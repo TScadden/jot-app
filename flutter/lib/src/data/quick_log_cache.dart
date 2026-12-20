@@ -166,7 +166,9 @@ class QuickLogCache {
     final email = _normalizeEmail(owner);
     final verifiedAt = _membershipVerifiedAt;
     if (email == null || email != _ownerEmail || !_membershipKnown ||
-        verifiedAt == null) return null;
+        verifiedAt == null) {
+      return null;
+    }
     final age = (now ?? DateTime.now()).difference(verifiedAt);
     if (age.isNegative || age >= const Duration(minutes: 5)) return null;
     return _isUnlimited || _isAdmin;

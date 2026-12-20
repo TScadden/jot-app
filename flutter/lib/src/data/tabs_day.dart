@@ -203,6 +203,10 @@ class TabsDayBoundary {
     }
   }
 
+  /// Carries the already loaded boundary into a dedicated analysis isolate.
+  /// This does not read, change or persist the device's cutover marker.
+  void adoptComputationCutover(DateTime? snapshot) => _cutoverAt = snapshot;
+
   /// Pins the cutover for tests (engine-level seam tests drive
   /// the real delegates, which read the singleton). Pass null to
   /// restore the uninitialized legacy default.

@@ -394,7 +394,18 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     // the refresh never waits on the storage channel to do it.
     _primeOutbox();
     try {
-      final pull = await _backend.fetchSyncPull();
+      // Bind the membership verification to the same authenticated
+      // generation at both ends of this completed Quick Log pull.
+      final membershipSession = widget.backend == null
+          ? await _backend.captureCoachActionSession().timeout(
+                const Duration(seconds: 2), onTimeout: () => null)
+              .catchError((Object _) => null)
+          : null;
+      final pull = membershipSession == null
+          ? await _backend.fetchSyncPull()
+          : await TabsBackend.forSession(
+              membershipSession.generation, _backend.fetchSyncPull);
+
       if (!mounted) return;
       if (pull == null) {
         setState(() {
@@ -423,6 +434,17 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       final rawCategories = await _backend.fetchLogCategories();
       final membership = await _backend.fetchMembership();
       final profile = await _backend.fetchProfile();
+      final verifiedSession = membershipSession != null &&
+          pull['isUnlimited'] is bool && pull['isAdmin'] is bool
+          ? await _backend.captureCoachActionSession().timeout(
+                const Duration(seconds: 2), onTimeout: () => null)
+              .catchError((Object _) => null)
+          : null;
+      final verifiedOwner = verifiedSession != null &&
+          verifiedSession == membershipSession &&
+          membership.isUnlimited == (pull['isUnlimited'] == true || pull['isAdmin'] == true) &&
+          membership.isAdmin == (pull['isAdmin'] == true)
+          ? verifiedSession.owner : null;
 
       final ranked = rankCategories(rawCategories, entries);
       final medCat = rawCategories
@@ -491,6 +513,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         todayCount: _todayCount,
         isUnlimited: membership.isUnlimited,
         isAdmin: membership.isAdmin,
+        ownerEmail: verifiedOwner,
       );
       unawaited(cache.persist());
       // A completed refresh is also a retry trigger for the entry
