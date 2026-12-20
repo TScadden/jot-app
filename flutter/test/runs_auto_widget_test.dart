@@ -310,9 +310,11 @@ void main() {
       expect(find.text(label), findsOneWidget, reason: label);
     }
 
+    expect(find.text('Distance'), findsOneWidget);
+    expect(find.text('Distance unavailable from Health Connect'), findsOneWidget);
+    expect(find.text('Elapsed pace'), findsNothing);
     final detailTexts = _allTextStrings(tester);
     for (final forbidden in [
-      'Distance',
       'Avg pace',
       'Elevation',
       'Moving time',
