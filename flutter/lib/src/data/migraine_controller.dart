@@ -116,6 +116,18 @@ String? categoryIdByName(List<QuickLogCategory> categories, String name) {
   return null;
 }
 
+/// Identifies one frozen attack under one owner generation.
+typedef GuidedMigraineDraftScope = ({int attackId, int ownerRevision});
+
+/// Unsaved finish form inputs held in memory, not in the attack record.
+typedef GuidedMigraineFinishDraft = ({
+  int? reliefScore,
+  Set<String> selectedMedications,
+  bool none,
+  bool includeOther,
+  String otherText,
+});
+
 /// The one shared app-level controller for the migraine attack
 /// timer (founder spec, Oct 26, 2026). Created with the app wiring
 /// in `main.dart` and passed to Home / Today Summary, so the card,
@@ -265,6 +277,42 @@ class MigraineController extends ChangeNotifier {
   int _guidedOperation = 0;
   int? _guidedOwnerRevision;
   final _guidedSyncing = <String>{};
+  ({GuidedMigraineDraftScope scope, GuidedMigraineFinishDraft value})?
+      _guidedFinishDraft;
+
+  GuidedMigraineDraftScope? get guidedFinishDraftScope {
+    final active = _active;
+    final revision = _guidedOwnerRevision;
+    if (_disposed || active == null || !active.isGuided ||
+        active.guidedEndTimestamp == null || revision == null ||
+        revision != _store.ownerRevision) {
+      _guidedFinishDraft = null;
+      return null;
+    }
+    final scope = (attackId: active.id, ownerRevision: revision);
+    if (_guidedFinishDraft?.scope != scope) _guidedFinishDraft = null;
+    return scope;
+  }
+
+  GuidedMigraineFinishDraft? get guidedFinishDraft =>
+      guidedFinishDraftScope == null ? null : _guidedFinishDraft?.value;
+
+  void updateGuidedFinishDraft(
+    GuidedMigraineDraftScope scope,
+    GuidedMigraineFinishDraft? value,
+  ) {
+    if (scope != guidedFinishDraftScope) return;
+    _guidedFinishDraft = value == null ? null : (
+      scope: scope,
+      value: (
+        reliefScore: value.reliefScore,
+        selectedMedications: Set<String>.unmodifiable(value.selectedMedications),
+        none: value.none,
+        includeOther: value.includeOther,
+        otherText: value.otherText,
+      ),
+    );
+  }
 
   Future<void> _reloadActive() async {
     if (_guidedBusy) return;
@@ -277,11 +325,17 @@ class MigraineController extends ChangeNotifier {
     }
     _active = active;
     _guidedOwnerRevision = active?.isGuided == true ? owner : null;
+    final draft = _guidedFinishDraft;
+    if (draft != null && (draft.scope.ownerRevision != owner ||
+        draft.scope.attackId != active?.id || active?.guidedEndTimestamp == null)) {
+      _guidedFinishDraft = null;
+    }
   }
 
   @override
   void dispose() {
     _disposed = true;
+    _guidedFinishDraft = null;
     _guidedDeadlineTimer?.cancel();
     super.dispose();
   }
@@ -479,6 +533,7 @@ class MigraineController extends ChangeNotifier {
       await _store.save(attack, ownerRevision: revision);
       if (revision != _store.ownerRevision) return false;
       _active = attack;
+      _guidedFinishDraft = null;
       _guidedOwnerRevision = revision;
       _scheduleGuidedDeadline();
       _startError = null;
@@ -557,6 +612,7 @@ class MigraineController extends ChangeNotifier {
       await _store.save(ended, ownerRevision: revision);
       if (revision != _store.ownerRevision) return false;
       _active = null;
+      _guidedFinishDraft = null;
       _guidedOwnerRevision = null;
       _pendingDetails = null;
       _notificationPosted = false;

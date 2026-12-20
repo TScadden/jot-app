@@ -352,6 +352,10 @@ class NotesScreen extends StatefulWidget {
   State<NotesScreen> createState() => _NotesScreenState();
 }
 
+typedef _NotesSession = ({String owner, int generation});
+
+enum _EditSaveOutcome { saved, retry, stale, sessionChanged }
+
 class _NotesScreenState extends State<NotesScreen> {
   late final TabsBackend _backend;
   final TextEditingController _titleController = TextEditingController();
@@ -360,6 +364,8 @@ class _NotesScreenState extends State<NotesScreen> {
   bool _failed = false;
   bool _loadFailed = false; // profile itself was null (auth/network)
   bool _writing = false;
+  bool _editorOpen = false;
+  _NotesSession? _notesSession;
   List<dynamic> _rows = const [];
 
   List<NoteEntry> get _notes => parseUserNotesFromRaw(_rows);
@@ -394,12 +400,21 @@ class _NotesScreenState extends State<NotesScreen> {
       _loadFailed = false;
     });
     try {
-      final profile = await _backend.fetchProfile();
+      // Use the existing authenticated owner/generation fence for any
+      // note draft we allow to open from this snapshot.
+      final session = await _backend.captureCoachActionSession();
+      final profile = session == null
+          ? await _backend.fetchProfile()
+          : await TabsBackend.forSession(
+              session.generation, _backend.fetchProfile);
+      final current = await _backend.captureCoachActionSession();
       if (!mounted) return;
-      if (profile == null) {
+      if (profile == null || session != current) {
         setState(() {
           _loading = false;
           _loadFailed = true;
+          _notesSession = null;
+          if (session != current) _rows = const [];
         });
         return;
       }
@@ -407,6 +422,7 @@ class _NotesScreenState extends State<NotesScreen> {
       // userLists blob — never in sync-pull log entries.
       setState(() {
         _rows = decodeUserNotesRaw(profile['userLists']);
+        _notesSession = session;
         _loading = false;
       });
     } catch (_) {
@@ -476,22 +492,98 @@ class _NotesScreenState extends State<NotesScreen> {
     }
   }
 
+  void _discardOldSessionView() {
+    if (!mounted) return;
+    setState(() {
+      _notesSession = null;
+      _rows = const [];
+      _loadFailed = true;
+    });
+  }
+
+  Future<_EditSaveOutcome> _saveEdit(
+      _NotesSession session, NoteEntry note, String title, String body) async {
+    if (!mounted) return _EditSaveOutcome.sessionChanged;
+    if (_writing) return _EditSaveOutcome.retry;
+    setState(() => _writing = true);
+    try {
+      final current = await _backend.captureCoachActionSession();
+      if (!mounted || current != session || _notesSession != session) {
+        _discardOldSessionView();
+        return _EditSaveOutcome.sessionChanged;
+      }
+      final result = await TabsBackend.forSession(session.generation, () async {
+        _backend.invalidateSyncPull();
+        final profile = await _backend.fetchProfile();
+        final beforeWrite = await _backend.captureCoachActionSession();
+        if (!mounted || beforeWrite != session || _notesSession != session) {
+          return (outcome: _EditSaveOutcome.sessionChanged, rows: null);
+        }
+        if (profile == null) {
+          return (outcome: _EditSaveOutcome.retry, rows: null);
+        }
+        final fresh = decodeUserNotesRaw(profile['userLists']);
+        final next = notesWithEditedNote(
+            fresh, note, title, body, DateTime.now().millisecondsSinceEpoch);
+        if (next == null) {
+          return (outcome: _EditSaveOutcome.stale, rows: fresh);
+        }
+        final ok = await _backend
+            .postSyncProfile({'userLists': jsonEncode(next)});
+        return (
+          outcome: ok ? _EditSaveOutcome.saved : _EditSaveOutcome.retry,
+          rows: ok ? next : null
+        );
+      });
+      final latest = await _backend.captureCoachActionSession();
+      if (!mounted ||
+          latest != session ||
+          result.outcome == _EditSaveOutcome.sessionChanged) {
+        _discardOldSessionView();
+        return _EditSaveOutcome.sessionChanged;
+      }
+      final rows = result.rows;
+      if (rows != null) setState(() => _rows = rows);
+      if (result.outcome == _EditSaveOutcome.saved) {
+        _backend.invalidateSyncPull();
+      }
+      return result.outcome;
+    } catch (_) {
+      return _EditSaveOutcome.retry;
+    } finally {
+      if (mounted) setState(() => _writing = false);
+    }
+  }
+
   Future<void> _showEditDialog(NoteEntry note) async {
-    final result = await showDialog<(String, String)>(
-      context: context,
-      builder: (_) => _EditNoteDialog(
-        // Native pre-fills a blank title for legacy notes whose
-        // stored title is the placeholder.
-        initialTitle: note.title == 'New Note' &&
-                note.rawText.split(noteFieldSeparator).length < 3
-            ? ''
-            : note.title,
-        initialBody: note.text,
-      ),
-    );
-    if (result == null || !mounted) return;
-    await _mutate((fresh) => notesWithEditedNote(fresh, note, result.$1,
-        result.$2, DateTime.now().millisecondsSinceEpoch));
+    if (_editorOpen || _writing) return;
+    _editorOpen = true;
+    try {
+      final session = _notesSession;
+      final current = await _backend.captureCoachActionSession();
+      if (!mounted) return;
+      if (session == null || session != current) {
+        _discardOldSessionView();
+        return;
+      }
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _EditNoteDialog(
+          // Preserve native's blank placeholder title for legacy notes.
+          initialTitle: note.title == 'New Note' &&
+                  note.rawText.split(noteFieldSeparator).length < 3
+              ? ''
+              : note.title,
+          initialBody: note.text,
+          onSave: (title, body) => _saveEdit(session, note, title, body),
+        ),
+      );
+    } catch (_) {
+      _showSaveError();
+    } finally {
+      _editorOpen = false;
+    }
   }
 
   @override
@@ -803,10 +895,12 @@ class _NotesScreenState extends State<NotesScreen> {
 class _EditNoteDialog extends StatefulWidget {
   final String initialTitle;
   final String initialBody;
+  final Future<_EditSaveOutcome> Function(String title, String body) onSave;
 
   const _EditNoteDialog({
     required this.initialTitle,
     required this.initialBody,
+    required this.onSave,
   });
 
   @override
@@ -816,6 +910,8 @@ class _EditNoteDialog extends StatefulWidget {
 class _EditNoteDialogState extends State<_EditNoteDialog> {
   late final TextEditingController _titleController;
   late final TextEditingController _bodyController;
+  bool _saving = false;
+  String? _error;
 
   @override
   void initState() {
@@ -831,74 +927,106 @@ class _EditNoteDialogState extends State<_EditNoteDialog> {
     super.dispose();
   }
 
+  Future<void> _save() async {
+    if (_saving) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    final outcome =
+        await widget.onSave(_titleController.text, _bodyController.text);
+    if (!mounted) return;
+    if (outcome == _EditSaveOutcome.saved ||
+        outcome == _EditSaveOutcome.sessionChanged) {
+      Navigator.of(context).pop();
+      return;
+    }
+    setState(() {
+      _saving = false;
+      _error = outcome == _EditSaveOutcome.stale
+          ? 'This note changed or was removed elsewhere. Your edits are still here to copy.'
+          : 'Could not save this note. Your edits are still here. Try again.';
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: NotelColors.surface,
-      title: Text('Edit Note',
-          style: TextStyle(
-              color: NotelColors.textPrimary,
-              fontWeight: FontWeight.bold)),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextField(
-            controller: _titleController,
-            textCapitalization: TextCapitalization.words,
-            // GAP-9 (Juno §1d): note title cap 200.
-            maxLength: TextCaps.noteTitle,
-            inputFormatters: [
-              LengthLimitingTextInputFormatter(TextCaps.noteTitle),
-            ],
-            style: TextStyle(color: NotelColors.textPrimary),
-            decoration: InputDecoration(
-              hintText: 'Title (optional)...',
-              hintStyle: TextStyle(color: NotelColors.textSecondary),
-              counterText: '',
+    return PopScope(
+      canPop: !_saving,
+      child: AlertDialog(
+        scrollable: true,
+        backgroundColor: NotelColors.surface,
+        title: Text('Edit Note',
+            style: TextStyle(
+                color: NotelColors.textPrimary,
+                fontWeight: FontWeight.bold)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _titleController,
+              enabled: !_saving,
+              textCapitalization: TextCapitalization.words,
+              // GAP-9 (Juno §1d): note title cap 200.
+              maxLength: TextCaps.noteTitle,
+              inputFormatters: [
+                LengthLimitingTextInputFormatter(TextCaps.noteTitle),
+              ],
+              style: TextStyle(color: NotelColors.textPrimary),
+              decoration: InputDecoration(
+                hintText: 'Title (optional)...',
+                hintStyle: TextStyle(color: NotelColors.textSecondary),
+                counterText: '',
+              ),
             ),
-          ),
-          CapCounter(
-            controller: _titleController,
-            cap: TextCaps.noteTitle,
-            labelStyle: true,
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _bodyController,
-            textCapitalization: TextCapitalization.sentences,
-            maxLines: 6,
-            // GAP-9 (Juno §1c3): note body cap 10,000.
-            maxLength: TextCaps.noteBody,
-            inputFormatters: [
-              LengthLimitingTextInputFormatter(TextCaps.noteBody),
-            ],
-            style: TextStyle(color: NotelColors.textPrimary),
-            decoration: InputDecoration(
-              hintText: 'Note content...',
-              hintStyle: TextStyle(color: NotelColors.textSecondary),
-              counterText: '',
+            CapCounter(
+              controller: _titleController,
+              cap: TextCaps.noteTitle,
+              labelStyle: true,
             ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _bodyController,
+              enabled: !_saving,
+              textCapitalization: TextCapitalization.sentences,
+              maxLines: 6,
+              // GAP-9 (Juno §1c3): note body cap 10,000.
+              maxLength: TextCaps.noteBody,
+              inputFormatters: [
+                LengthLimitingTextInputFormatter(TextCaps.noteBody),
+              ],
+              style: TextStyle(color: NotelColors.textPrimary),
+              decoration: InputDecoration(
+                hintText: 'Note content...',
+                hintStyle: TextStyle(color: NotelColors.textSecondary),
+                counterText: '',
+              ),
+            ),
+            CapCounter(
+              controller: _bodyController,
+              cap: TextCaps.noteBody,
+            ),
+            if (_error != null)
+              Semantics(
+                liveRegion: true,
+                child: Text(_error!, style: TextStyle(color: NotelColors.error)),
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: _saving ? null : () => Navigator.of(context).pop(),
+            child: Text('Cancel',
+                style: TextStyle(color: NotelColors.textSecondary)),
           ),
-          CapCounter(
-            controller: _bodyController,
-            cap: TextCaps.noteBody,
+          FilledButton(
+            onPressed: _saving ? null : _save,
+            style: FilledButton.styleFrom(
+                backgroundColor: NotelColors.primary),
+            child: Text(_saving ? 'Saving…' : 'Save'),
           ),
         ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text('Cancel',
-              style: TextStyle(color: NotelColors.textSecondary)),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(context)
-              .pop((_titleController.text, _bodyController.text)),
-          style: FilledButton.styleFrom(
-              backgroundColor: NotelColors.primary),
-          child: const Text('Save'),
-        ),
-      ],
     );
   }
 }

@@ -11,6 +11,7 @@ import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/settings_store.dart';
 import 'package:tabs_lab/src/data/location_service.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
+import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/heart/heart_screen.dart';
 import 'package:tabs_lab/src/features/home/home_screen.dart';
 import 'package:tabs_lab/src/features/quicklog/quick_log_screen.dart';
@@ -82,6 +83,7 @@ import 'package:tabs_lab/src/theme/app_background.dart';
 class MainShell extends StatefulWidget {
   final String? email;
   final WeatherApiClient? weatherApi;
+  final TabsBackend? quickLogBackend;
 
   /// Injectable for tests; defaults to the real geolocator wrapper.
   final LocationService? locationService;
@@ -126,6 +128,7 @@ class MainShell extends StatefulWidget {
       {super.key,
       this.email,
       this.weatherApi,
+      this.quickLogBackend,
       this.locationService,
       this.healthConnectService,
       this.onLogout,
@@ -147,6 +150,10 @@ class _MainShellState extends State<MainShell>
   // cannot disagree. (The founder-reported wrong highlight lived one
   // level down, in NavDock's pill controller bounds; see nav_dock.dart.)
   DockTab _tab = DockTab.home;
+  ToolsBrowseState _toolsBrowseState = ToolsBrowseState();
+  late QuickLogTabDraft _quickLogDraft = QuickLogTabDraft(
+    owner: widget.email?.trim().toLowerCase(),
+  );
 
   // Heart/Sleep toggle (founder, Nov 23, 2026) — the mode of the
   // DockTab.heart slot: heart (the Heart screen) or sleep (the Sleep
@@ -272,7 +279,19 @@ class _MainShellState extends State<MainShell>
   }
 
   @override
+  void didUpdateWidget(covariant MainShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.email?.trim().toLowerCase() !=
+        widget.email?.trim().toLowerCase()) {
+      _toolsBrowseState = ToolsBrowseState();
+      _quickLogDraft.invalidate();
+      _quickLogDraft = QuickLogTabDraft(owner: widget.email?.trim().toLowerCase());
+    }
+  }
+
+  @override
   void dispose() {
+    _quickLogDraft.invalidate();
     // The grace controller: an owned one is disposed (cancelling
     // its crossing/tick timers and its lifecycle observation); an
     // injected one belongs to the caller.
@@ -474,14 +493,24 @@ class _MainShellState extends State<MainShell>
           // pushed from Home's counter slot exits the shell too.
           onLogout: widget.onLogout,
         ),
-      DockTab.tools => ToolsScreen(
-          key: const ValueKey('tools_screen'),
-          billingService: widget.billingService,
-          migraineController: widget.migraineController,
-          revenueCatService: widget.revenueCatService),
-      DockTab.quickLog => QuickLogScreen(
-          key: const ValueKey('quicklog_screen'),
-          weatherApi: widget.weatherApi,
+      DockTab.tools => KeyedSubtree(
+          key: ObjectKey(_toolsBrowseState),
+          child: ToolsScreen(
+            key: const ValueKey('tools_screen'),
+            browseState: _toolsBrowseState,
+            billingService: widget.billingService,
+            migraineController: widget.migraineController,
+            revenueCatService: widget.revenueCatService,
+          ),
+        ),
+      DockTab.quickLog => KeyedSubtree(
+          key: ObjectKey(_quickLogDraft),
+          child: QuickLogScreen(
+            key: const ValueKey('quicklog_screen'),
+            tabDraft: _quickLogDraft,
+            backend: widget.quickLogBackend,
+            weatherApi: widget.weatherApi,
+          ),
         ),
       // Heart/Sleep toggle (founder, Nov 23, 2026): the heart slot
       // hosts Heart or Sleep by mode. Each screen gets the switch

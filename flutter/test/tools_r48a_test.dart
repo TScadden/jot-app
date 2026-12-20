@@ -51,8 +51,11 @@ class FakeProfileServer {
         return http.Response('not found', 404);
       });
 
-  TabsBackend backend() {
-    final store = FakeSessionStore()..token = 'test-token';
+  TabsBackend backend({FakeSessionStore? session}) {
+    final store = session ??
+        (FakeSessionStore()
+          ..token = 'test-token'
+          ..email = 'notes@example.test');
     return TabsBackend(client: client, sessionStore: store);
   }
 
@@ -477,6 +480,90 @@ void main() {
       rows = server.userListsRows();
       items = ((rows[1] as Map)['items'] as List).cast<String>();
       expect(items.any((i) => i.contains('floor routine')), isFalse);
+    });
+
+    Future<Finder> editOriginal(WidgetTester tester, TabsBackend backend) async {
+      await pumpScreen(tester, NotesScreen(backend: backend));
+      await tester.tap(find.text('floor routine'));
+      await tester.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
+      expect(find.descendant(of: dialog, matching: find.text('Edit Note')),
+          findsOneWidget);
+      return dialog;
+    }
+
+    testWidgets('failed edit keeps both fields and saves the same draft on retry',
+        (tester) async {
+      final server = serverWithNotes()..failPosts = true;
+      final dialog = await editOriginal(tester, server.backend());
+      final fields = find.descendant(of: dialog, matching: find.byType(TextField));
+      await tester.enterText(fields.first, 'Updated title');
+      await tester.enterText(fields.last, 'Updated body');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      expect(dialog, findsOneWidget);
+      expect(find.text('Could not save this note. Your edits are still here. Try again.'),
+          findsOneWidget);
+      expect(find.text('Updated title'), findsOneWidget);
+      expect(find.text('Updated body'), findsOneWidget);
+      expect(server.posts, hasLength(1));
+      expect((server.userListsRows()[1] as Map)['items'],
+          ['PT_||_floor routine_||_1720100000000']);
+
+      server.failPosts = false;
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(dialog, findsNothing);
+      expect(server.posts, hasLength(2));
+      expect(server.posts.first, server.posts.last);
+      expect((server.userListsRows()[1] as Map)['items'],
+          ['Updated title_||_Updated body_||_1720100000000']);
+    });
+
+    testWidgets('stale edit stays visible without overwriting the newer note',
+        (tester) async {
+      final server = serverWithNotes();
+      final dialog = await editOriginal(tester, server.backend());
+      final body =
+          find.descendant(of: dialog, matching: find.byType(TextField)).last;
+      await tester.enterText(body, 'My unsaved edits');
+      server.userLists = server.userLists!.replaceFirst(
+          'floor routine', 'a newer note');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(dialog, findsOneWidget);
+      expect(find.text('My unsaved edits'), findsOneWidget);
+      expect(find.textContaining('changed or was removed elsewhere'), findsOneWidget);
+      expect(server.posts, isEmpty);
+
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(dialog, findsNothing);
+      expect(find.text('a newer note'), findsOneWidget);
+      expect(server.posts, isEmpty);
+    });
+
+    testWidgets('old editor cannot save after an account switch', (tester) async {
+      final server = serverWithNotes();
+      final session = FakeSessionStore()
+        ..token = 'first'
+        ..email = 'first@example.test';
+      final dialog = await editOriginal(tester, server.backend(session: session));
+      final body =
+          find.descendant(of: dialog, matching: find.byType(TextField)).last;
+      await tester.enterText(body, 'Private first account draft');
+      await session.saveSession(
+        token: 'second',
+        refreshToken: 'refresh-second',
+        email: 'second@example.test',
+      );
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(dialog, findsNothing);
+      expect(find.text('Private first account draft'), findsNothing);
+      expect(find.text('floor routine'), findsNothing);
+      expect(server.posts, isEmpty);
     });
 
     testWidgets('failed note save shows an error, nothing is pushed',

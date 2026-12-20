@@ -241,6 +241,70 @@ void main() {
     },
   );
 
+  testWidgets('exact Total Cal is a plain accessible total on narrow Home',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final semantics = tester.ensureSemantics();
+    try {
+      final total = Completer<int?>();
+      SnapshotMetric? chosen;
+
+      await tester.pumpWidget(MaterialApp(
+        theme: notelDarkTheme(),
+        home: Scaffold(
+          body: HomeVitalsRings(
+            metrics: const [
+              SnapshotMetric.calories,
+              SnapshotMetric.sleepHours,
+              SnapshotMetric.logs,
+            ],
+            vitals: null,
+            readTodayHealth: (_, _) => total.future,
+            onMetricChanged: (_, metric) => chosen = metric,
+          ),
+        ),
+      ));
+
+      final outline = find.byKey(const ValueKey('home_total_calorie_outline'));
+      final slot = find.byKey(const ValueKey('home_ring_0'));
+      final paint = find.descendant(of: slot, matching: find.byType(CustomPaint));
+      expect(outline, findsOneWidget);
+      expect(paint, findsNothing);
+      expect(find.descendant(of: slot, matching: find.text('--')), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(
+          'Total Calories Burned, No total available today. Tap to change',
+        ),
+        findsOneWidget,
+      );
+
+      total.complete(2559);
+      await tester.pumpAndSettle();
+      expect(find.text('TOTAL CAL'), findsOneWidget);
+      expect(find.text('2,559'), findsOneWidget);
+      expect(paint, findsNothing);
+      expect(
+        find.bySemanticsLabel(
+          'Total Calories Burned, 2,559 kilocalories today. Tap to change',
+        ),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(outline);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(
+        ValueKey('home_ring_option_${SnapshotMetric.sleepHours.stableKey}'),
+      ));
+      await tester.pumpAndSettle();
+      expect(chosen, SnapshotMetric.sleepHours);
+    } finally {
+      semantics.dispose();
+    }
+  });
+
   testWidgets('disposing Home cancels exact health deadlines', (tester) async {
     final pending = Completer<int?>();
     await tester.pumpWidget(MaterialApp(

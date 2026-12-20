@@ -238,6 +238,132 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('dismissed finish sheet restores draft and logs only on Save',
+      (tester) async {
+    final h = Harness();
+    addTearDown(h.controller.dispose);
+    await h.controller.initialize();
+    expect(await h.controller.startGuidedAttack(pain: 6, autoTimer: false), isTrue);
+    h.now = h.now.add(const Duration(minutes: 31));
+    expect(await h.controller.finishGuidedTimer(), isTrue);
+    final frozenEnd = h.controller.activeAttack?.guidedEndTimestamp;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: Builder(
+        builder: (context) => TextButton(
+          onPressed: () => openGuidedMigraineFlow(
+            context,
+            controller: h.controller,
+          ),
+          child: const Text('Open migraine'),
+        ),
+      )),
+    ));
+
+    Future<void> open() async {
+      await tester.tap(find.text('Open migraine'));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> tapVisible(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await open();
+    const reliefKey = ValueKey('guided_migraine_relief');
+    final relief = find.byKey(reliefKey);
+    await tester.ensureVisible(relief);
+    await tester.pumpAndSettle();
+    final box = tester.getRect(relief);
+    await tester.tapAt(box.center + Offset(box.width / 4, 0));
+    await tester.pumpAndSettle();
+    final rating = tester.widget<Slider>(relief).value;
+    expect(rating, greaterThan(5));
+    await tapVisible(find.widgetWithText(FilterChip, 'Ibuprofen'));
+    await tapVisible(find.widgetWithText(FilterChip, 'Other…'));
+    final other = find.byType(TextField);
+    await tester.ensureVisible(other);
+    await tester.enterText(other, 'Test entry');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(GuidedMigraineFlow), findsNothing);
+    expect(h.gateway.posted, isEmpty);
+    expect(h.controller.activeAttack?.guidedEndTimestamp, frozenEnd);
+
+    await open();
+    expect(tester.widget<Slider>(relief).value, rating);
+    expect(find.text('Clear relief rating'), findsOneWidget);
+    expect(
+      tester.widget<FilterChip>(find.widgetWithText(FilterChip, 'Ibuprofen')).selected,
+      isTrue,
+    );
+    expect(tester.widget<TextField>(other).controller?.text, 'Test entry');
+
+    // A scrim dismiss also retains the fields, including explicit “None”.
+    await tapVisible(find.widgetWithText(FilterChip, 'None'));
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(find.byType(GuidedMigraineFlow), findsNothing);
+    expect(h.gateway.posted, isEmpty);
+    await open();
+    expect(
+      tester.widget<FilterChip>(find.widgetWithText(FilterChip, 'None')).selected,
+      isTrue,
+    );
+    expect(find.byType(TextField), findsNothing);
+    await tapVisible(find.text('Clear draft'));
+    expect(find.text('Clear relief rating'), findsNothing);
+    expect(
+      tester.widget<FilterChip>(find.widgetWithText(FilterChip, 'None')).selected,
+      isFalse,
+    );
+    expect(h.gateway.posted, isEmpty);
+
+    await tapVisible(find.text('Finish & log'));
+    expect(h.gateway.posted, hasLength(1));
+    expect(h.controller.guidedFinishDraft, isNull);
+    expect((await h.store.loadAll()).single.endTimestamp, frozenEnd);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('old finish draft cannot cross owner even when attack ids repeat',
+      () async {
+    final h = Harness();
+    addTearDown(h.controller.dispose);
+    await h.store.clearIfOwnerMismatch('first@example.test');
+    await h.controller.initialize();
+    expect(await h.controller.startGuidedAttack(pain: 4, autoTimer: false), isTrue);
+    expect(await h.controller.finishGuidedTimer(), isTrue);
+    final oldScope = h.controller.guidedFinishDraftScope!;
+    final draft = (
+      reliefScore: 7,
+      selectedMedications: <String>{'Ibuprofen'},
+      none: false,
+      includeOther: true,
+      otherText: 'Former owner draft',
+    );
+    h.controller.updateGuidedFinishDraft(oldScope, draft);
+    expect(h.controller.guidedFinishDraft?.reliefScore, 7);
+
+    await h.store.clear();
+    expect(h.controller.guidedFinishDraft, isNull);
+    await h.store.clearIfOwnerMismatch('second@example.test');
+    await h.controller.onAppResumed();
+    expect(await h.controller.startGuidedAttack(pain: 3, autoTimer: false), isTrue);
+    expect(await h.controller.finishGuidedTimer(), isTrue);
+    expect(h.controller.guidedFinishDraftScope?.attackId, oldScope.attackId);
+    expect(h.controller.guidedFinishDraftScope?.ownerRevision,
+        isNot(oldScope.ownerRevision));
+    h.controller.updateGuidedFinishDraft(oldScope, draft);
+    expect(h.controller.guidedFinishDraft, isNull);
+    expect(h.gateway.posted, isEmpty);
+  });
+
   test('guided notification tap freezes and signals an end form, without writing',
       () async {
     final h = Harness();

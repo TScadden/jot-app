@@ -673,9 +673,10 @@ class LogEntryOutbox extends ChangeNotifier {
   /// would stage the new entry into a foreign outbox.
   Future<String> allocateEntryId({
     String? ownerEmail,
+    bool requireOwnerMatch = false,
   }) async {
-    await load(ownerEmail: ownerEmail);
-    if (!_loaded) {
+    if (!requireOwnerMatch) await load(ownerEmail: ownerEmail);
+    if (!_loaded || (requireOwnerMatch && !_matchesLoadedOwner(ownerEmail))) {
       // C-01 — no id may be allocated from an unloaded queue:
       // the queue's owner is unestablished, so an entry created
       // now could be staged under the wrong account. Fail loudly
@@ -704,6 +705,11 @@ class LogEntryOutbox extends ChangeNotifier {
     return allocateEntryId(ownerEmail: email);
   }
 
+  bool _matchesLoadedOwner(String? ownerEmail) {
+    final owner = normalizeEmail(ownerEmail);
+    return owner != null && owner == _ownerEmail;
+  }
+
   /// Durably stages [entry] locally. Returns false when the local
   /// write itself failed; in that case the previous in-memory queue
   /// is restored and callers must not pretend the change was saved.
@@ -712,19 +718,22 @@ class LogEntryOutbox extends ChangeNotifier {
     required bool serverKnown,
     String? ownerEmail,
     bool fromWatch = false,
+    bool requireOwnerMatch = false,
   }) async {
-    await load(ownerEmail: ownerEmail);
+    // A confirmed UI action cannot rebind an outbox that switched owners
+    // while the preview was open. It can only write to the current owner.
+    if (!requireOwnerMatch) await load(ownerEmail: ownerEmail);
     // C-01 — a stage that could not load the disk blob must not
     // persist from empty memory over the staged-on-disk entries
     // (the gated [_persistLocked] would refuse the write anyway;
     // fail here before mutating anything or notifying).
     if (!_loaded) return false;
     final ok = await _runLocked(() async {
+      if ((fromWatch || requireOwnerMatch) &&
+          !_matchesLoadedOwner(ownerEmail)) {
+        return false;
+      }
       if (fromWatch) {
-        if (normalizeEmail(ownerEmail) == null ||
-            normalizeEmail(ownerEmail) != _ownerEmail) {
-          return false;
-        }
         // The receipt and entry commit together. A crash before clearing the
         // native inbox must not recreate an entry that already synced.
         if (_watchNoteReceipts.contains(entry.id)) return true;
