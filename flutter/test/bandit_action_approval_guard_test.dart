@@ -98,6 +98,15 @@ void main() {
     expect(backend.approvals, 0);
   });
 
+  testWidgets('an explicit tap approves the exact saved list once', (tester) async {
+    final backend = GuardBackend();
+    await showBandit(tester, backend, listDraft);
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Approve'));
+    await tester.pumpAndSettle();
+    expect(backend.approvals, 1);
+    expect(find.text('✓ List Created'), findsOneWidget);
+  });
+
   testWidgets('an account generation change invalidates the rendered card', (tester) async {
     final backend = GuardBackend();
     await showBandit(tester, backend, listDraft);
