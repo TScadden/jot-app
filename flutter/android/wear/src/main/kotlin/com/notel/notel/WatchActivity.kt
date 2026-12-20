@@ -102,8 +102,9 @@ open class WatchActivity : ComponentActivity() {
                         receiptPending = id?.let(noteStore.preferences::contains) == true
                         logStage = if (id != null) WatchLogStage.SAVED else WatchLogStage.NOT_SAVED
                     }
-                    if (id != null) WatchNoteWorker.schedule(applicationContext)
                 }
+                // The saved note belongs to the queue, not the Activity lifecycle.
+                if (id != null) WatchNoteWorker.schedule(applicationContext)
             }
         }
     }
@@ -142,13 +143,13 @@ open class WatchActivity : ComponentActivity() {
 
     // Watch-initiated refresh (DESIGN.md §2.2): one ask to the phone
     // immediately on open/resume, then every ten minutes while this
-    // activity is resumed. Sends run on the io thread (they block on
-    // Play services); the timer lives on the main handler and stops
+    // activity is resumed. Keep the Play services wait off the summary
+    // and pairing worker; the timer lives on the main handler and stops
     // in onPause. Ambient/doze is covered by the 15-minute periodic
     // ask (WatchRefreshWorker), not by this timer.
     private val refreshAsk = object : Runnable {
         override fun run() {
-            ioExecutor.execute { WatchRefreshDelivery.sendAsk(applicationContext) }
+            WatchRefreshDelivery.requestAsk(applicationContext)
             clockHandler.postDelayed(this, WatchRefreshDelivery.IN_APP_ASK_INTERVAL_MS)
         }
     }
@@ -386,7 +387,11 @@ open class WatchActivity : ComponentActivity() {
     }
 
     private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else clockHandler.post(block)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (!isDestroyed) block()
+        } else {
+            clockHandler.post { if (!isDestroyed) block() }
+        }
     }
 
     /** Signed out: make sure a pairing attempt is live and polling.
@@ -485,7 +490,7 @@ open class WatchActivity : ComponentActivity() {
     private fun manualRefresh() {
         if (refreshing) return
         refreshSummary()
-        ioExecutor.execute { WatchRefreshDelivery.sendAsk(applicationContext) }
+        WatchRefreshDelivery.requestAsk(applicationContext)
     }
 
     private fun refreshSummary() {
@@ -495,7 +500,6 @@ open class WatchActivity : ComponentActivity() {
             val outcome = summaryFetcher.refresh(LocalDate.now())
             runOnMain {
                 refreshing = false
-                if (isDestroyed) return@runOnMain
                 if (outcome == FetchOutcome.TOKEN_INVALID) {
                     signedIn = false
                     pairingActive = false
@@ -678,7 +682,10 @@ open class WatchActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        clockHandler.removeCallbacksAndMessages(null)
+        // Let accepted writes finish; discard subsequent UI callbacks.
         noteIo.shutdown()
+        ioExecutor.shutdown()
         super.onDestroy()
     }
 

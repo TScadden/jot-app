@@ -12,6 +12,7 @@ import com.google.android.gms.wearable.Node
 import com.google.android.gms.wearable.Wearable
 import java.time.LocalDate
 import java.time.format.DateTimeParseException
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
@@ -110,8 +111,21 @@ internal object WatchRefreshDelivery {
     const val IN_APP_ASK_INTERVAL_MS = 10L * 60_000L
     const val PERIODIC_ASK_MINUTES = 15L
     private const val PERIODIC_WORK_NAME = "watch_refresh_ask"
+    private val askFlight = WatchPhoneAskFlight()
+    private val foregroundAskExecutor = Executors.newSingleThreadExecutor()
 
-    fun sendAsk(context: Context): Boolean = try {
+    /** Best-effort foreground ask. It must not queue behind (or block)
+     *  the Activity's server summary or pairing tasks. */
+    fun requestAsk(context: Context) {
+        val app = context.applicationContext
+        askFlight.enqueue(foregroundAskExecutor) { deliverAsk(app) }
+    }
+
+    fun sendAsk(context: Context) {
+        askFlight.runNow { deliverAsk(context.applicationContext) }
+    }
+
+    private fun deliverAsk(context: Context): Boolean = try {
         val capability = Tasks.await(
             Wearable.getCapabilityClient(context)
                 .getCapability(PHONE_CAPABILITY, CapabilityClient.FILTER_REACHABLE),
