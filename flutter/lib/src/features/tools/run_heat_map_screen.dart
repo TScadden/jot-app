@@ -311,6 +311,11 @@ class _MapCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final creditUrl = basemap?.attributionUrl;
+    final credit = creditUrl == null || creditUrl.isEmpty
+        ? null : Uri.tryParse(creditUrl);
+    final creditAddress = credit == null || credit.host.isEmpty
+        ? null : '${credit.host}${credit.path}';
     return Column(children: [
       ClipRRect(
         borderRadius: BorderRadius.circular(22),
@@ -349,6 +354,12 @@ class _MapCard extends StatelessWidget {
           ? 'Loading offline map…' : 'Route only · no offline street map here'),
           style: TextStyle(color: NotelColors.textSecondary, fontSize: 11)),
       )),
+      if (creditAddress != null)
+        Align(alignment: Alignment.centerLeft, child: Padding(
+          padding: const EdgeInsets.only(left: 2, top: 2),
+          child: Text(creditAddress,
+            style: TextStyle(color: NotelColors.textSecondary, fontSize: 10)),
+        )),
       const SizedBox(height: 12),
       Row(children: [
         Text('Less repeated', style: TextStyle(color: NotelColors.textSecondary, fontSize: 11)),

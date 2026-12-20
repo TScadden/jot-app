@@ -273,6 +273,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(chart), findsOneWidget);
     expect(find.text(osmRunMapAttribution), findsOneWidget);
+    expect(find.text('www.openstreetmap.org/copyright'), findsOneWidget);
     expect(find.text('Route only · no offline street map here'), findsNothing);
   });
 
@@ -450,6 +451,7 @@ void main() {
       manageBasemap: (_) async => false);
     await tester.pumpAndSettle();
     expect(find.text(osmRunMapAttribution), findsOneWidget);
+    expect(find.text('www.openstreetmap.org/copyright'), findsOneWidget);
     expect(find.text('8 saved routes'), findsOneWidget);
     await tester.runAsync(() async {
       final boundary = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
