@@ -1,0 +1,20 @@
+name: Verify Total Cal presentation (no upload)
+on:
+  push:
+    branches: [rusty/audit-total-cal-presentation]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze lib/src/features/home/home_mock_widgets.dart test/home_rings_reload_test.dart
+          flutter test --reporter expanded test/home_rings_reload_test.dart test/home_mock_redesign_test.dart test/home_data_cache_test.dart

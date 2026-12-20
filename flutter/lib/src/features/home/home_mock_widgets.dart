@@ -560,13 +560,15 @@ class _Ring extends StatelessWidget {
     final text = homeRingText(metric, value);
     final label = totalEnergy ? 'TOTAL CAL' : homeRingLabel(metric);
     final x = value.value;
-    // Health Connect provides total burn, not the user's Google Health goal.
-    final fraction = x == null || totalEnergy
-        ? 0.0
-        : (x / homeRingReference(metric)).clamp(0.0, 1.0);
+    final semanticsValue = totalEnergy
+        ? x == null
+            ? 'No total available today'
+            : '$text kilocalories today'
+        : text;
     return Semantics(
       button: true,
-      label: '$metricName, $text. Tap to change',
+      label: '$metricName, $semanticsValue. Tap to change',
+      onTap: onTap,
       excludeSemantics: true,
       child: InkWell(
         onTap: onTap,
@@ -579,36 +581,54 @@ class _Ring extends StatelessWidget {
               LayoutBuilder(
                 builder: (context, c) {
                   final size = math.min(c.maxWidth * 0.82, 124.0);
-                  return SizedBox(
-                    width: size,
-                    height: size,
-                    child: CustomPaint(
-                      painter: _RingPainter(
-                        fraction: fraction,
-                        color: homeRingColor(metric),
-                        stroke: size * 0.085,
-                      ),
-                      child: Center(
-                        child: Padding(
-                          padding: EdgeInsets.all(size * 0.16),
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              text,
-                              maxLines: 1,
-                              style: TextStyle(
-                                fontSize: 30,
-                                fontWeight: FontWeight.w800,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures()
-                                ],
-                                color: NotelColors.textPrimary,
-                              ),
-                            ),
+                  final reading = Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(size * 0.16),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          text,
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: 30,
+                            fontWeight: FontWeight.w800,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                            color: NotelColors.textPrimary,
                           ),
                         ),
                       ),
                     ),
+                  );
+                  return SizedBox(
+                    width: size,
+                    height: size,
+                    // Health Connect supplies the total but not the user's
+                    // Google Health goal. This outline isn't a progress track.
+                    child: totalEnergy
+                        ? DecoratedBox(
+                            key: const ValueKey('home_total_calorie_outline'),
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                width: 1.5,
+                                color: NotelColors.textSecondary.withValues(
+                                  alpha: x == null ? 0.25 : 0.45,
+                                ),
+                              ),
+                            ),
+                            child: reading,
+                          )
+                        : CustomPaint(
+                            painter: _RingPainter(
+                              fraction: x == null
+                                  ? 0.0
+                                  : (x / homeRingReference(metric))
+                                      .clamp(0.0, 1.0),
+                              color: homeRingColor(metric),
+                              stroke: size * 0.085,
+                            ),
+                            child: reading,
+                          ),
                   );
                 },
               ),
