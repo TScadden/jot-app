@@ -190,9 +190,13 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
   bool _hasMoreSpikeDays(WeeklySnapshotMetricData newer,
       WeeklySnapshotMetricData? older) {
     if (newer.metric != SnapshotMetric.hrSpikes ||
-        older?.metric != SnapshotMetric.hrSpikes) return false;
+        older?.metric != SnapshotMetric.hrSpikes) {
+      return false;
+    }
     if (newer.points.isEmpty || older!.points.isEmpty ||
-        newer.points.last.dateStr != older.points.last.dateStr) return false;
+        newer.points.last.dateStr != older.points.last.dateStr) {
+      return false;
+    }
     final current = newer.points.where((p) => p.value != null).length;
     final previous = older.points.where((p) => p.value != null).length;
     return current > previous;

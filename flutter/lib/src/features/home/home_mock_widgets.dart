@@ -371,7 +371,9 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings>
       // An older empty read must not clear sleep filled by the newer capture.
       if (m == SnapshotMetric.sleepHours &&
           widget.localHealthRevision != revision &&
-          (fresh == null || fresh.value == null)) return;
+          (fresh == null || fresh.value == null)) {
+        return;
+      }
       if (fresh != null && fresh.value != null) {
         setState(() => _snapshotToday[m] = fresh);
       } else if (_snapshotToday.containsKey(m)) {
