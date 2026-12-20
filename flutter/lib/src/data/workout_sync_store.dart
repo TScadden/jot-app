@@ -428,6 +428,7 @@ class WorkoutSyncStore {
 
   final Map<String, WorkoutLink> _links = {};
   int _mutationEpoch = 0;
+  int get snapshotRevision => _mutationEpoch;
   int _ownerEpoch = 0;
   int _pendingWrites = 0;
   bool _failedWrite = false;

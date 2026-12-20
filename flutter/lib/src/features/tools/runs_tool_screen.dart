@@ -175,7 +175,7 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
     if (!await _isCurrentOwner(epoch) || request != _loadRequest) return;
     if (_store.ownerEmail == owner && !_loaded && mounted) {
       setState(() {
-        _rows = mergeRunsList(records: _store.runs, links: const {}, summaries: const {});
+        _rows = mergeRunsList(records: _runsWithoutGps(_store.runs), links: const {}, summaries: const {});
         _loaded = true;
       });
     }
@@ -185,8 +185,9 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
       if (mounted) setState(() { _rows = const []; _loaded = true; });
       return;
     }
+    final syncRevision = _syncStore.snapshotRevision;
     final snapshot = (
-      records: _store.runs,
+      records: _runsWithoutGps(_store.runs),
       links: _syncStore.ownerEmail == owner ? _syncStore.links : const <String, WorkoutLink>{},
       summaries: _syncStore.ownerEmail == owner ? _syncStore.summaries
           : const <String, WorkoutSessionSummary>{},
@@ -195,6 +196,12 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
         ? await compute(_mergeCachedRuns, snapshot)
         : _mergeCachedRuns(snapshot);
     if (!await _isCurrentOwner(epoch) || request != _loadRequest) return;
+    if (syncRevision != _syncStore.snapshotRevision ||
+        rows.any((row) => row is FileRunsRow && _store.runById(row.record.id) == null)) {
+      // Do not paint an isolate's old snapshot over a committed deletion.
+      unawaited(_load());
+      return;
+    }
     setState(() { _rows = rows; _loaded = true; });
   }
 
@@ -357,10 +364,12 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
   Future<void> _openDetail(RunRecord record) async {
     final epoch = _epoch;
     if (!await _isCurrentOwner(epoch) || !mounted) return;
+    final currentRun = _store.runById(record.id);
+    if (currentRun == null) return;
     final snapshot = await Navigator.of(context).push<RunDeleteSnapshot>(
       MaterialPageRoute(
         builder: (_) => RunDetailScreen(
-          run: record,
+          run: currentRun,
           store: _store,
           service: _service,
           verifyOwner: () => _isCurrentOwner(epoch),
@@ -424,7 +433,9 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
     final (icon, title, subtitle, action) = switch (_connection) {
       WorkoutConnectionStatus.connected => (
         Icons.check_circle_outline, 'Workouts connected',
-        _refreshFailed ? 'Couldn’t refresh. Showing saved activities.' : 'Runs and walks from Health Connect',
+        _refreshFailed ? 'Couldn’t refresh. Showing saved activities.' : _refreshing
+            ? 'Syncing workouts. You can still open saved activities.'
+            : 'Runs and walks from Health Connect',
         'Refresh'),
       WorkoutConnectionStatus.permissionNeeded => (
         Icons.link, 'Connect workouts', 'Allow exercise access to sync runs and walks.', 'Connect'),
@@ -790,3 +801,8 @@ List<RunsListRow> _mergeCachedRuns(({
   Map<String, WorkoutSessionSummary> summaries,
 }) input) =>
     mergeRunsList(records: input.records, links: input.links, summaries: input.summaries);
+
+List<RunRecord> _runsWithoutGps(List<RunRecord> records) => [
+  for (final record in records)
+    record.routeSegments.isEmpty ? record : record.copyWith(routeSegments: const []),
+];
