@@ -110,7 +110,7 @@ internal fun TabsWatchView(
             Row(
                 Modifier.padding(top = 2.dp, bottom = 4.dp).background(Color(0xFF24232D), pill)
                     .border(1.dp, Color(0xFF353342), pill)
-                    .padding(horizontal = 8.dp, vertical = 1.dp),
+                    .padding(horizontal = 10.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -119,18 +119,18 @@ internal fun TabsWatchView(
                     fontWeight = FontWeight.Bold)
             }
             Row(
-                Modifier.fillMaxWidth(.79f).widthIn(max = 196.dp)
-                    .watchHomeCard().padding(horizontal = 9.dp, vertical = 3.dp),
+                Modifier.fillMaxWidth(.86f)
+                    .watchHomeCard().padding(horizontal = 11.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.watch_today_summary), color = Color.White,
-                        fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                        fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
                     Text(stringResource(R.string.watch_daily_score), color = MutedWhite,
-                        fontSize = 10.sp, maxLines = 1)
+                        fontSize = 11.sp, maxLines = 1)
                 }
-                Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
                     Canvas(Modifier.fillMaxSize().padding(2.dp)) {
                         val stroke = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round)
                         val start = Offset(stroke.width / 2f, stroke.width / 2f)
@@ -147,7 +147,7 @@ internal fun TabsWatchView(
                 }
             }
             Row(
-                Modifier.padding(top = 4.dp).fillMaxWidth(.73f).widthIn(max = 185.dp),
+                Modifier.padding(top = 4.dp).fillMaxWidth(.86f),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 val hrAvailable = heartRate.text != EMPTY_METRIC
@@ -167,16 +167,14 @@ internal fun TabsWatchView(
                 )
             }
             val quickShape = RoundedCornerShape(50)
-            Box(Modifier.padding(top = 2.dp).heightIn(min = 48.dp)
-                .widthIn(min = 106.dp).clip(quickShape)
+            Box(Modifier.padding(top = 4.dp).fillMaxWidth(.66f).heightIn(min = 48.dp)
+                .clip(quickShape)
+                .background(Brush.verticalGradient(listOf(Color(0xFFA48AFF), Color(0xFF7559E4))))
+                .border(1.dp, Color(0xFFB29BFF), quickShape)
                 .clickable(role = Role.Button, onClick = { dictate() }),
                 contentAlignment = Alignment.Center) {
                 Row(
-                    Modifier.background(
-                        Brush.verticalGradient(listOf(Color(0xFFA48AFF), Color(0xFF7559E4))),
-                        quickShape,
-                    ).border(1.dp, Color(0xFFB29BFF), quickShape)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -191,7 +189,7 @@ internal fun TabsWatchView(
                             1.dp.toPx(), StrokeCap.Round)
                     }
                     Text(stringResource(R.string.watch_quick_log), color = Color(0xFF160E29),
-                        fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
             }
             Column(
@@ -229,14 +227,15 @@ private fun Modifier.watchHomeCard(): Modifier {
 
 @Composable
 private fun WatchMetricCard(label: String, value: String, accent: Color, modifier: Modifier) {
-    Column(modifier.watchHomeCard().padding(horizontal = 7.dp, vertical = 3.dp)) {
+    Column(modifier.watchHomeCard().padding(horizontal = 9.dp, vertical = 5.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(3.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(3.dp).background(accent, RoundedCornerShape(50)))
-            Text(label, color = MutedWhite, fontSize = 9.sp, maxLines = 1,
+            Text(label, color = MutedWhite, fontSize = 10.sp, maxLines = 1,
                 overflow = TextOverflow.Ellipsis)
         }
-        Text(value, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        Text(value, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

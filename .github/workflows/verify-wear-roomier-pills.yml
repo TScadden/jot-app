@@ -1,0 +1,80 @@
+name: Verify roomier Wear Today pills (no upload)
+
+on:
+  push:
+    branches: [rusty/wear-roomier-today-pills]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-wear-roomier-today-pills
+  cancel-in-progress: false
+
+jobs:
+  wear:
+    if: github.ref == 'refs/heads/rusty/wear-roomier-today-pills'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Set up and isolate the Wear build
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-$RUNNER_TEMP/android-sdk}"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDK="$RUNNER_TEMP/android-sdk"
+            mkdir -p "$SDK/cmdline-tools"
+            curl -fsSL --retry 2 https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -o "$RUNNER_TEMP/android-cli.zip"
+            echo "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  $RUNNER_TEMP/android-cli.zip" | sha256sum -c -
+            unzip -q "$RUNNER_TEMP/android-cli.zip" -d "$SDK/cmdline-tools"
+            mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+            SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses > /dev/null || test "${PIPESTATUS[1]}" -eq 0
+          "$SDKMANAGER" --sdk_root="$SDK" "platforms;android-36" "build-tools;36.0.0"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          curl --fail --silent --show-error --location https://downloads.gradle.org/distributions/gradle-9.3.1-bin.zip -o "$RUNNER_TEMP/gradle.zip"
+          echo "b266d5ff6b90eada6dc3b20cb090e3731302e553a27c5d3e4df1f0d76beaff06  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          D="$RUNNER_TEMP/wear"
+          mkdir -p "$D/app"
+          cp flutter/android/app/debug.keystore "$D/app/"
+          cp -R flutter/android/wear "$D/wear"
+          cat > "$D/gradle.properties" <<'PROPS'
+          org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g
+          android.useAndroidX=true
+          android.builtInKotlin=false
+          android.newDsl=false
+          PROPS
+          cat > "$D/settings.gradle.kts" <<'SETTINGS'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          plugins {
+              id("com.android.application") version "9.1.0" apply false
+              id("org.jetbrains.kotlin.android") version "2.4.0" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.4.0" apply false
+          }
+          rootProject.name = "TabsWear"
+          include(":app", ":wear")
+          SETTINGS
+      - name: Wear tests and lint
+        run: |
+          "$RUNNER_TEMP/gradle-9.3.1/bin/gradle" -p "$RUNNER_TEMP/wear" \
+            :wear:testDebugUnitTest :wear:lintDebug :wear:assembleDebug --no-daemon --max-workers=3
+      - name: Archive debug watch app for physical layout checks
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tabs-wear-roomier-pills-debug
+          path: ${{ runner.temp }}/wear/wear/build/outputs/apk/debug/wear-debug.apk
+          if-no-files-found: error
