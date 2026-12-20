@@ -1265,7 +1265,10 @@ class _InsightCardState extends State<_InsightCard> {
     return [
       _cardHeading(title, correlationCollectingData),
       const SizedBox(height: 8),
-      _groupCounts(groups),
+      _groupCounts(_isF5 ? [
+        InsightGroup(label: f5GroupALabel, n: groups[0].n),
+        InsightGroup(label: f5GroupBLabel, n: groups[1].n),
+      ] : groups),
       Divider(height: 15, color: NotelColors.legacyDarkDivider),
       SizedBox(
         width: double.infinity,
@@ -1282,14 +1285,15 @@ class _InsightCardState extends State<_InsightCard> {
         ),
       ),
       const SizedBox(height: 6),
-      LinearProgressIndicator(
+      // The text above already announces the exact day count; the bar
+      // is a visual aid, not a second or percentage-based progress claim.
+      ExcludeSemantics(child: LinearProgressIndicator(
         key: ValueKey('patterns_progress_${_record.familyId}_${_record.splitId}'),
-        value: progress, semanticsLabel: correlationProgressRequirements,
-        semanticsValue: count, minHeight: 5,
+        value: progress, minHeight: 5,
         borderRadius: BorderRadius.circular(6),
         color: NotelColors.primary,
         backgroundColor: NotelColors.primary.withValues(alpha: 0.17),
-      ),
+      )),
       if (_s8Line() case final line?) ...[
         const SizedBox(height: 5),
         line,

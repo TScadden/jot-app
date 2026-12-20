@@ -512,7 +512,7 @@ void main() {
       dyOf('label-f2sm-a'),
       dyOf('label-f3-a'),
       dyOf('label-f4-a'),
-      dyOf('scored days before the change'),
+      dyOf('Before the change'),
     ];
     for (var i = 1; i < order.length; i++) {
       expect(order[i], greaterThan(order[i - 1]),
