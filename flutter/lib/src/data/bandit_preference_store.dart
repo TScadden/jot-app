@@ -14,11 +14,13 @@ class BanditPreference {
 typedef VerifyBanditPreferenceOwner = Future<bool> Function();
 
 class BanditPreferenceStore {
-  BanditPreferenceStore.withStorage({
+  BanditPreferenceStore._(this._read, this._write, this._delete);
+
+  factory BanditPreferenceStore.withStorage({
     required Future<String?> Function(String key) read,
     required Future<void> Function(String key, String value) write,
     required Future<void> Function(String key) delete,
-  }) : _read = read, _write = write, _delete = delete;
+  }) => BanditPreferenceStore._(read, write, delete);
 
   static final BanditPreferenceStore instance = BanditPreferenceStore.withStorage(
     read: (key) => const FlutterSecureStorage().read(key: key),
@@ -41,7 +43,7 @@ class BanditPreferenceStore {
   /// must not leave subsequent clears or reads blocked behind its error.
   Future<T> _serialized<T>(Future<T> Function() work) {
     final result = _tail.then((_) => work());
-    _tail = result.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    _tail = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     return result;
   }
 
