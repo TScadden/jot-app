@@ -43,10 +43,14 @@ CoachChatMessage draft(String content) =>
 
 Future<void> showBandit(WidgetTester tester, GuardBackend backend, String content) async {
   FlutterSecureStorage.setMockInitialValues({});
+  await tester.binding.setSurfaceSize(const Size(800, 1100));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(MaterialApp(home: CoachChatScreen(
     accountEmail: fixtureOwner, backend: backend, sessionId: session, banditDesign: true,
     calendarConnected: true, calendarEmail: fixtureOwner, initialMessages: [draft(content)],
   )));
+  await tester.pump();
+  await tester.pump(const Duration(seconds: 3));
   await tester.pumpAndSettle();
 }
 
@@ -101,7 +105,12 @@ void main() {
   testWidgets('an explicit tap approves the exact saved list once', (tester) async {
     final backend = GuardBackend();
     await showBandit(tester, backend, listDraft);
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Approve'));
+    final approve = find.widgetWithText(ElevatedButton, 'Approve');
+    await tester.ensureVisible(approve);
+    expect(tester.widget<ElevatedButton>(approve).onPressed, isNotNull);
+    await tester.tap(approve);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
     expect(backend.approvals, 1);
     expect(find.text('✓ List Created'), findsOneWidget);
@@ -111,7 +120,12 @@ void main() {
     final backend = GuardBackend();
     await showBandit(tester, backend, listDraft);
     backend.generation++;
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Approve'));
+    final approve = find.widgetWithText(ElevatedButton, 'Approve');
+    await tester.ensureVisible(approve);
+    expect(tester.widget<ElevatedButton>(approve).onPressed, isNotNull);
+    await tester.tap(approve);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
     expect(find.text('This draft is no longer active. Open the current chat and review it again.'), findsOneWidget);
     expect(backend.approvals, 0);
