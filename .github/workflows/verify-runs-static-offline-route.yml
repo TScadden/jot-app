@@ -1,0 +1,40 @@
+name: Static offline Runs route proof
+on:
+  push:
+    branches: [rusty/runs-static-offline-route]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50664077478
+          name: tabs-licensed-monaco-offline-map
+          path: flutter/build/proof-map
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          export MONACO_PACK="$PWD/build/proof-map/Tabs-Monaco.offline-map.json"
+          export MONACO_CAPTURE_OUT="$PWD/build/static-route-proof"
+          export MATERIAL_ICONS_OTF="$(dirname "$(command -v flutter)")/cache/artifacts/material_fonts/MaterialIcons-Regular.otf"
+          flutter test test/run_static_offline_route_test.dart
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tabs-static-route-proof
+          path: flutter/build/static-route-proof/
+          if-no-files-found: error
+      - working-directory: flutter
+        run: >-
+          flutter analyze
+          lib/src/features/tools/run_route_card.dart
+          lib/src/features/tools/run_detail_screen.dart
+          lib/src/features/tools/run_auto_detail_screen.dart
+          test/run_static_offline_route_test.dart

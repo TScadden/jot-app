@@ -59,6 +59,10 @@ class _RunRouteCardState extends State<RunRouteCard>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) _scheduleLoad();
+    if (state == AppLifecycleState.paused) {
+      _request++;
+      setState(() => _visible = false);
+    }
   }
 
   void _scheduleLoad() {
@@ -233,6 +237,7 @@ class _RouteMapDialogState extends State<_RouteMapDialog>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) _recheck();
+    if (state == AppLifecycleState.paused) setState(() => _visible = false);
   }
 
   Future<void> _manage() async {

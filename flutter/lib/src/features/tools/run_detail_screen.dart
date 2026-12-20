@@ -164,7 +164,14 @@ class RunDetailScreen extends StatelessWidget {
           ],
           const SizedBox(height: 16),
           if (run.routeSegments.any((segment) => segment.length > 1)) ...[
-            RunRouteCard(segments: run.routeSegments, verifyOwner: verifyOwner),
+            RunRouteCard(
+              segments: run.routeSegments,
+              verifyOwner: verifyOwner == null ? null : () async {
+                if (!await verifyOwner!()) return false;
+                return (store ?? RunStore.instance).runById(run.id)
+                    ?.routeSegments.isNotEmpty ?? false;
+              },
+            ),
             Align(alignment: Alignment.centerRight, child: TextButton(
               onPressed: () => unawaited(_removeRoute(context)), child: const Text('Remove GPS route'))),
             const SizedBox(height: 8),
