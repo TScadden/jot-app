@@ -208,6 +208,7 @@ class _Harness {
   late final WorkoutSyncStore store;
   late final LogEntryOutbox outbox;
 
+  HcReadOutcome<List<WorkoutSession>> Function(int)? readByWindow;
   List<QuickLogEntry> pulled = [];
   List<QuickLogCategory>? categories = const [_exerciseCat, _generalCat];
   HcReadOutcome<List<WorkoutSession>> outcome =
@@ -225,6 +226,8 @@ class _Harness {
   Object? readRichError;
 
   int readCalls = 0;
+  int storeWrites = 0;
+  final readWindows = <int>[];
   int allocateCalls = 0;
   int stageCalls = 0;
   int flushCalls = 0;
@@ -233,7 +236,7 @@ class _Harness {
     store = WorkoutSyncStore.testInstance();
     store.debugSetStore(
       read: (k) async => storeDisk[k],
-      write: (k, v) async => storeDisk[k] = v,
+      write: (k, v) async { storeWrites++; storeDisk[k] = v; },
       delete: (k) async => storeDisk.remove(k),
     );
     await store.warmFromDisk(currentEmail: _owner);
@@ -261,10 +264,12 @@ class _Harness {
     Future<void> Function()? askWorkoutPermissions,
     Future<List<List<double>>?> Function(String)? readRoute,
     Future<({String owner, int generation})?> Function()? captureAccount,
+    bool incremental = false,
   }) => WorkoutSyncService.withDeps(
         askWorkoutPermissions: askWorkoutPermissions,
         readRoute: readRoute,
         captureAccount: captureAccount,
+        incrementalReads: incremental,
         store: store,
         outbox: outbox,
         probe: () async => probeResult,
@@ -274,10 +279,11 @@ class _Harness {
         },
         readRich: (days) async {
           readCalls++;
-          expect(days, WorkoutSyncService.readWindowDays);
+          readWindows.add(days);
+          if (!incremental) expect(days, WorkoutSyncService.readWindowDays);
           final err = readRichError;
           if (err != null) throw err;
-          return outcome;
+          return readByWindow?.call(days) ?? outcome;
         },
         fetchEntries: () async => pulled,
         fetchCategories: () async => categories,
@@ -323,6 +329,56 @@ class _ThrowingChannel extends MethodChannel {
 
 void main() {
   group('Runs connection and selected route', () {
+    test('partial history does not become the full checkpoint; then 21 days', () async {
+      final h = _Harness();
+      await h.init();
+      final svc = h.service(incremental: true);
+      h.granted = const {kReadExercisePermission, 'android.permission.health.READ_HEALTH_DATA_HISTORY'};
+      h.outcome = const HcReadOutcome(value: [], partialCode: 'TEST_PARTIAL');
+      expect(await svc.refreshRuns(), isTrue);
+      expect(h.store.lastFullBackfillMs, isNull);
+      h.nowMsValue++;
+      h.outcome = const HcReadOutcome(value: []);
+      expect(await svc.refreshRuns(), isTrue);
+      expect(h.store.lastFullBackfillMs, h.nowMsValue);
+      h.nowMsValue++;
+      expect(await svc.refreshRuns(), isTrue);
+      h.nowMsValue += const Duration(days: 7).inMilliseconds;
+      expect(await svc.refreshRuns(), isTrue);
+      expect(h.readWindows, [400, 400, 21, 400]);
+    });
+
+    test('restricted history retries recent and never claims complete history', () async {
+      final h = _Harness();
+      await h.init();
+      h.readByWindow = (days) => days == 400
+          ? const HcReadOutcome(value: [], errorCode: 'TEST_HISTORY_RESTRICTED')
+          : const HcReadOutcome(value: []);
+      final svc = h.service(incremental: true);
+      expect(await svc.refreshRuns(), isTrue);
+      expect(h.readWindows, [400, 21]);
+      expect(h.store.lastFullBackfillMs, isNull);
+      expect(h.store.lastRun?.historyAccess, isFalse);
+      expect(h.store.lastRun?.recentFallback, isTrue);
+      expect(h.store.lastBroadAttemptMs, h.nowMsValue);
+      h.nowMsValue++;
+      expect(await svc.refreshRuns(), isTrue);
+      expect(h.readWindows, [400, 21, 21]);
+    });
+
+    test('durable link and summary use one workout data write', () async {
+      final h = _Harness();
+      await h.init();
+      await h.outbox.load(ownerEmail: _owner);
+      h.outcome = HcReadOutcome(value: [_s(120000, 240000, 79, hcId: 'batch-test')]);
+      final baseline = h.storeWrites;
+      expect(await h.service().refreshRuns(), isTrue);
+      expect(h.store.links, hasLength(1));
+      expect(h.store.summaries, hasLength(1));
+      // One link+summary, one checkpoint, one diagnostic.
+      expect(h.storeWrites - baseline, 3);
+    });
+
     test('a joined refresh has one completion notification', () async {
       final h = _Harness();
       await h.init();
@@ -336,6 +392,27 @@ void main() {
       expect(notified, 1);
       expect(h.readCalls, 1);
     });
+    test('walking keeps recorded distance and does not convert time to distance', () {
+      final missing = WorkoutSession.tryParse({
+        'startMs': 0, 'endMs': 600000, 'exerciseType': 79,
+        'distanceStatus': 'notShared',
+      })!;
+      final saved = WorkoutSessionSummary.fromSession(missing, entryId: 'walking',
+          origin: WorkoutLinkOrigin.synced);
+      expect(saved.distanceMeters, isNull);
+      expect(WorkoutSessionSummary.fromJson(saved.toJson())?.distanceStatus,
+          WorkoutDistanceStatus.notShared);
+      final measured = WorkoutSession.tryParse({
+        'startMs': 0, 'endMs': 600000, 'exerciseType': 79, 'distanceMeters': 870.5,
+      })!;
+      final enriched = saved.withSessionEnrichment(measured);
+      expect(enriched.distanceMeters, 870.5);
+      expect(enriched.distanceStatus, isNull);
+      final laterMissing = enriched.withSessionEnrichment(missing);
+      expect(laterMissing.distanceMeters, 870.5);
+      expect(laterMissing.distanceStatus, isNull);
+    });
+
     test('missing metrics stay absent and recorded zero ascent survives', () {
       final run = WorkoutSession.tryParse({
         'startMs': 0,

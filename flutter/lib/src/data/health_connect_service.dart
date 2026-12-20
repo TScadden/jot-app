@@ -5,7 +5,7 @@ import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, debugPrint, defaultTargetPlatform, kIsWeb;
+    show TargetPlatform, compute, debugPrint, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
@@ -2127,11 +2127,9 @@ class HealthConnectService {
           lastReadErrorDetails = partial;
         }
       }
-      final out = <WorkoutSession>[];
-      for (final item in items) {
-        final session = WorkoutSession.tryParse(item);
-        if (session != null) out.add(session);
-      }
+      final out = items.length >= 64
+          ? await compute(_parseRichWorkoutRows, items)
+          : _parseRichWorkoutRows(items);
       return HcReadOutcome(
           value: out, errorDetails: partialDetails, partialCode: partialCode);
     } on PlatformException catch (e) {
@@ -3733,6 +3731,13 @@ class FlutterSecureStore implements SecureStore {
 /// window — an aggregate of 0 is a failed/absent read under the
 /// founder's biometric zero-value rule, so 0 parses to null here
 /// and is never rendered downstream.
+enum WorkoutDistanceStatus {
+  notShared, notRecorded, pending, readFailed;
+
+  static WorkoutDistanceStatus? parse(Object? value) =>
+      values.where((status) => status.name == value).firstOrNull;
+}
+
 class WorkoutSession {
   final int startMs;
   final int endMs;
@@ -3781,6 +3786,7 @@ class WorkoutSession {
 
   /// Distance from recorded laps or same-source Health Connect metrics.
   final double? distanceMeters;
+  final WorkoutDistanceStatus? distanceStatus;
 
   /// Measured ascent. A reported zero is valid; absence is null.
   final double? elevationGainM;
@@ -3804,6 +3810,7 @@ class WorkoutSession {
     this.hrAvg,
     this.hrMax,
     this.distanceMeters,
+    this.distanceStatus,
     this.elevationGainM,
   });
 
@@ -3855,6 +3862,7 @@ class WorkoutSession {
       hrAvg: positiveOrNull(item['hrAvg']),
       hrMax: positiveOrNull(item['hrMax']),
       distanceMeters: metric('distanceMeters'),
+      distanceStatus: WorkoutDistanceStatus.parse(item['distanceStatus']),
       elevationGainM: metric('elevationGainM', allowZero: true),
     );
   }
@@ -3957,3 +3965,8 @@ const Map<int, String> kWorkoutExerciseTypeLabels = {
 /// (and 0, explicitly) render 'Workout'.
 String workoutExerciseTypeLabel(int exerciseType) =>
     kWorkoutExerciseTypeLabels[exerciseType] ?? 'Workout';
+
+List<WorkoutSession> _parseRichWorkoutRows(List<dynamic> items) => [
+  for (final item in items)
+    ?WorkoutSession.tryParse(item),
+];

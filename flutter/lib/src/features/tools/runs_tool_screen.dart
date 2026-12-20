@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/patterns_cache_session.dart';
@@ -85,6 +86,8 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
   bool _loaded = false;
   bool _picking = false;
   bool _refreshing = false;
+  Future<void>? _refreshFlight;
+  int _loadRequest = 0;
   bool _refreshFailed = false;
   bool _filterWalks = false;
   String? _owner;
@@ -161,6 +164,7 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
   }
 
   Future<void> _load() async {
+    final request = ++_loadRequest;
     final owner = _owner;
     final epoch = _epoch;
     if (owner == null) {
@@ -168,23 +172,37 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
       return;
     }
     await _store.warmFromDisk(currentEmail: owner);
-    if (!await _isCurrentOwner(epoch)) return;
+    if (!await _isCurrentOwner(epoch) || request != _loadRequest) return;
     if (_store.ownerEmail == owner && !_loaded && mounted) {
       setState(() {
-        _rows = mergeRunsList(records: _store.runs, links: const {}, summaries: const {});
+        _rows = mergeRunsList(records: _runsWithoutGps(_store.runs), links: const {}, summaries: const {});
         _loaded = true;
       });
     }
     await _syncStore.warmFromDisk(currentEmail: owner);
-    if (!await _isCurrentOwner(epoch)) return;
+    if (!await _isCurrentOwner(epoch) || request != _loadRequest) return;
     if (_store.ownerEmail != owner) {
       if (mounted) setState(() { _rows = const []; _loaded = true; });
       return;
     }
-    final rows = mergeRunsList(records: _store.runs,
-      links: _syncStore.ownerEmail == owner ? _syncStore.links : const {},
-      summaries: _syncStore.ownerEmail == owner ? _syncStore.summaries : const {});
-    if (mounted) setState(() { _rows = rows; _loaded = true; });
+    final syncRevision = _syncStore.snapshotRevision;
+    final snapshot = (
+      records: _runsWithoutGps(_store.runs),
+      links: _syncStore.ownerEmail == owner ? _syncStore.links : const <String, WorkoutLink>{},
+      summaries: _syncStore.ownerEmail == owner ? _syncStore.summaries
+          : const <String, WorkoutSessionSummary>{},
+    );
+    final rows = snapshot.records.length + snapshot.links.length >= 64
+        ? await compute(_mergeCachedRuns, snapshot)
+        : _mergeCachedRuns(snapshot);
+    if (!await _isCurrentOwner(epoch) || request != _loadRequest) return;
+    if (syncRevision != _syncStore.snapshotRevision ||
+        rows.any((row) => row is FileRunsRow && _store.runById(row.record.id) == null)) {
+      // Do not paint an isolate's old snapshot over a committed deletion.
+      unawaited(_load());
+      return;
+    }
+    setState(() { _rows = rows; _loaded = true; });
   }
 
   Future<WorkoutConnectionStatus> _probe() async {
@@ -197,8 +215,19 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
     return WorkoutSyncService.instance.connectionStatus();
   }
 
-  Future<void> _refresh({bool force = false, bool request = false}) async {
-    if (_refreshing || !await _isCurrentOwner() || !mounted) return;
+  Future<void> _refresh({bool force = false, bool request = false}) {
+    final existing = _refreshFlight;
+    if (existing != null) return existing;
+    late final Future<void> flight;
+    flight = _performRefresh(force: force, request: request).whenComplete(() {
+      if (identical(_refreshFlight, flight)) _refreshFlight = null;
+    });
+    _refreshFlight = flight;
+    return flight;
+  }
+
+  Future<void> _performRefresh({required bool force, required bool request}) async {
+    if (!await _isCurrentOwner() || !mounted) return;
     final epoch = _epoch;
     if (request) {
       final consent = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
@@ -225,6 +254,12 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
       if (!await _isCurrentOwner(epoch)) return;
       setState(() => _connection = status);
       if (status == WorkoutConnectionStatus.connected) {
+        final last = _syncStore.lastSyncMs;
+        final age = last == null ? null : now.millisecondsSinceEpoch - last;
+        if (!_fixture && !force && !request && age != null && age >= 0 &&
+            age < const Duration(minutes: 2).inMilliseconds) {
+          return; // Cache-first reopen; manual Refresh can still ask now.
+        }
         final ok = widget.refreshWorkouts != null
           ? await widget.refreshWorkouts!()
           : _fixture ? true : await WorkoutSyncService.instance.refreshRuns();
@@ -329,10 +364,12 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
   Future<void> _openDetail(RunRecord record) async {
     final epoch = _epoch;
     if (!await _isCurrentOwner(epoch) || !mounted) return;
+    final currentRun = _store.runById(record.id);
+    if (currentRun == null) return;
     final snapshot = await Navigator.of(context).push<RunDeleteSnapshot>(
       MaterialPageRoute(
         builder: (_) => RunDetailScreen(
-          run: record,
+          run: currentRun,
           store: _store,
           service: _service,
           verifyOwner: () => _isCurrentOwner(epoch),
@@ -392,11 +429,31 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
     _ => false,
   };
 
+  bool get _coverageIncomplete {
+    if (_refreshing || _refreshFailed) return true;
+    if (_connection != WorkoutConnectionStatus.connected) return false;
+    final run = _syncStore.lastRun;
+    if (run == null && _fixture) return false;
+    return run == null || run.stage != 'done' || run.historyAccess != true ||
+        run.recentFallback || run.readPartial;
+  }
+
+  String get _workoutConnectionDescription {
+    if (_refreshFailed) return 'Couldn’t refresh. Showing saved activities.';
+    if (_refreshing) return 'Syncing workouts. You can still open saved activities.';
+    final run = _syncStore.lastRun;
+    if (run?.historyAccess == false || run?.recentFallback == true) {
+      return 'Showing runs and walks shared with Tabs. Health Connect may limit older activity.';
+    }
+    if (run?.readPartial == true) return 'Some workout details couldn’t be loaded.';
+    return 'Runs and walks from Health Connect';
+  }
+
   Widget _connectionCard() {
     final (icon, title, subtitle, action) = switch (_connection) {
       WorkoutConnectionStatus.connected => (
         Icons.check_circle_outline, 'Workouts connected',
-        _refreshFailed ? 'Couldn’t refresh. Showing saved activities.' : 'Runs and walks from Health Connect',
+        _workoutConnectionDescription,
         'Refresh'),
       WorkoutConnectionStatus.permissionNeeded => (
         Icons.link, 'Connect workouts', 'Allow exercise access to sync runs and walks.', 'Connect'),
@@ -455,7 +512,10 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
                 _connectionCard(),
                 const SizedBox(height: 12),
                 if (_loaded && _rows.isNotEmpty) ...[
-                  RunsDashboard(summary: RunsWeekSummary.fromRows(_rows, widget.now?.call() ?? DateTime.now())),
+                  RunsDashboard(
+                    summary: RunsWeekSummary.fromRows(_rows, widget.now?.call() ?? DateTime.now()),
+                    coverageIncomplete: _coverageIncomplete,
+                  ),
                   const SizedBox(height: 12),
                 ],
                 OutlinedButton.icon(
@@ -481,8 +541,10 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
                     child: Column(children: [
                       Icon(Icons.directions_run, size: 40, color: NotelColors.textSecondary),
                       const SizedBox(height: 12),
-                      Text(_rows.isNotEmpty ? 'No running activities within this filter.' :
-                        _connection == WorkoutConnectionStatus.connected ? kRunsEmptyStateWithAuto : kRunsEmptyState,
+                      Text(_coverageIncomplete
+                        ? (_rows.isNotEmpty ? 'No saved runs in this filter.' : 'No saved runs or walks to show yet.')
+                        : _rows.isNotEmpty ? 'No running activities within this filter.'
+                        : _connection == WorkoutConnectionStatus.connected ? kRunsEmptyStateWithAuto : kRunsEmptyState,
                         textAlign: TextAlign.center, style: TextStyle(color: NotelColors.textSecondary, fontSize: 14)),
                     ]),
                   ),
@@ -639,6 +701,12 @@ class _AutoRunRow extends StatelessWidget {
                         color: NotelColors.textSecondary,
                       ),
                     ),
+                    if (summary.distanceMeters == null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(workoutDistanceUnavailableLabel(summary.distanceStatus),
+                          style: TextStyle(fontSize: 11, color: NotelColors.textSecondary)),
+                      ),
                     const Padding(
                       padding: EdgeInsets.only(top: 6),
                       child: _SourceChip(kRunSourceHealthConnectChip),
@@ -755,3 +823,15 @@ class _RunImportPreviewDialogState extends State<RunImportPreviewDialog> {
     );
   }
 }
+
+List<RunsListRow> _mergeCachedRuns(({
+  List<RunRecord> records,
+  Map<String, WorkoutLink> links,
+  Map<String, WorkoutSessionSummary> summaries,
+}) input) =>
+    mergeRunsList(records: input.records, links: input.links, summaries: input.summaries);
+
+List<RunRecord> _runsWithoutGps(List<RunRecord> records) => [
+  for (final record in records)
+    record.routeSegments.isEmpty ? record : record.copyWith(routeSegments: const []),
+];
