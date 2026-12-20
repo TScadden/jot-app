@@ -62,9 +62,11 @@ jobs:
           disable-animations: true
           script: >-
             cd "$GITHUB_WORKSPACE/flutter" &&
-            flutter drive --driver=test_driver/run_flyover_android_proof_driver.dart
-            --target=integration_test/run_flyover_android_proof_test.dart
-            -d emulator-5554 --flavor lab --no-pub
+            flutter test integration_test/run_flyover_android_proof_test.dart -d emulator-5554 --flavor lab --reporter expanded &&
+            mkdir -p build/flyover-e2e &&
+            video="$(adb shell "find /sdcard/Movies/Tabs -maxdepth 1 -name 'Tabs-route-animation-*.mp4' -type f | head -n 1" | tr -d '\r')" &&
+            test -n "$video" &&
+            adb pull "$video" build/flyover-e2e/Tabs-Real-Monaco-Streets-Flyover.mp4
       - name: Verify all actual video frames contain the map attribution and inspect samples
         working-directory: flutter
         run: |
