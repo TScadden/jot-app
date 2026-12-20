@@ -14,9 +14,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.47.7'
           channel: stable
           cache: true
-      - run: flutter pub get
+      - run: flutter pub get --enforce-lockfile
       - run: flutter analyze
       - run: flutter test test/tools_team_b_test.dart test/tools_r48c_test.dart test/tools_r48fix_a_test.dart --reporter expanded
       - run: FOCUS_CAPTURE_OUT="$RUNNER_TEMP/project-focus" flutter test test/project_focus_redesign_capture_test.dart --reporter expanded
