@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/tools/health_coach_screen.dart';
 
@@ -42,7 +42,7 @@ CoachChatMessage draft(String content) =>
     CoachChatMessage(id: 'visible-card', sessionId: session, role: 'coach', content: content, timestamp: 1);
 
 Future<void> showBandit(WidgetTester tester, GuardBackend backend, String content) async {
-  SharedPreferences.setMockInitialValues({});
+  FlutterSecureStorage.setMockInitialValues({});
   await tester.pumpWidget(MaterialApp(home: CoachChatScreen(
     accountEmail: fixtureOwner, backend: backend, sessionId: session, banditDesign: true,
     calendarConnected: true, calendarEmail: fixtureOwner, initialMessages: [draft(content)],
