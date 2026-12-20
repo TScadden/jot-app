@@ -10,7 +10,7 @@ import 'package:tabs_lab/src/theme/notel_colors.dart';
 /// access grid).
 ///
 /// [rows] is the TRUE entitlement split, never copy-invented,
-/// per the Dec 9, 2026 free-tier audit (FREE-TIER.md): nine
+/// per the Dec 9, 2026 free-tier audit (FREE-TIER.md): eight
 /// headline free pillars, included in both tiers (the Free
 /// column carries these and only these — small free items stay
 /// out of this headline-only table), then nine Premium-only
@@ -36,15 +36,15 @@ import 'package:tabs_lab/src/theme/notel_colors.dart';
 class TierCompareTable extends StatelessWidget {
   const TierCompareTable({super.key});
 
-  /// (label, included in Free, included in Premium): the nine
+  /// (label, included in Free, included in Premium): the eight
   /// both-tiers pillars, then the five Membership grid rows in
   /// the grid's order, then the audit's four new Premium finds
   /// in audit order.
   static const rows = <(String, bool, bool)>[
-    ('Daily tracking', true, true),
+    ('Daily logging', true, true),
     ('Daily Score', true, true),
-    ('Heart tracking', true, true),
-    ('Sleep tracking', true, true),
+    // Heart and sleep remain included in both tiers; this is only a display row.
+    ('Health Tracking', true, true),
     ('Labs records', true, true),
     ('Streaks, gems & Badges', true, true),
     ('Medications & Med Scan', true, true),

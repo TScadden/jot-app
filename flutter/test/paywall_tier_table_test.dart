@@ -10,7 +10,7 @@ import 'package:tabs_lab/src/features/onboarding/membership_onboarding_screen.da
 /// feature rows on the onboarding paywall and the six-tile
 /// access grid on Settings → Membership. The rows are the TRUE
 /// entitlement split per the Dec 9, 2026 free-tier audit
-/// (FREE-TIER.md): nine headline free pillars (both tiers) and
+/// (FREE-TIER.md): eight headline free pillars (both tiers) and
 /// nine Premium-only rows. Juno removed the 'Clinician report'
 /// row on Dec 11, 2026 (no tier can reach the artifact).
 class _FakeBackend extends TabsBackend {
@@ -19,10 +19,9 @@ class _FakeBackend extends TabsBackend {
 }
 
 const _expectedRows = <(String, bool, bool)>[
-  ('Daily tracking', true, true),
+  ('Daily logging', true, true),
   ('Daily Score', true, true),
-  ('Heart tracking', true, true),
-  ('Sleep tracking', true, true),
+  ('Health Tracking', true, true),
   ('Labs records', true, true),
   ('Streaks, gems & Badges', true, true),
   ('Medications & Med Scan', true, true),
@@ -46,7 +45,7 @@ void main() {
 
   testWidgets('table renders a check or a dash in every cell',
       (tester) async {
-    // Test harness only: 18 rows outgrow the default 800x600
+    // Test harness only: 17 rows outgrow the default 800x600
     // surface, so the table sits in a scroll view here (the real
     // paywall surfaces scroll).
     await tester.pumpWidget(
@@ -69,10 +68,13 @@ void main() {
         );
       }
     }
-    // 27 checks total: each of the nine both-tiers rows twice,
+    // 25 checks total: each of the eight both-tiers rows twice,
     // plus one in the Premium column of each of the nine Premium
-    // rows (9 x 2 + 9 x 1).
-    expect(find.byIcon(Icons.check), findsNWidgets(27));
+    // rows (8 x 2 + 9 x 1).
+    expect(find.byIcon(Icons.check), findsNWidgets(25));
+    expect(find.text('Daily tracking'), findsNothing);
+    expect(find.text('Heart tracking'), findsNothing);
+    expect(find.text('Sleep tracking'), findsNothing);
     // Juno, Dec 11, 2026: the 'Clinician report' row is out.
     expect(find.text('Clinician report'), findsNothing);
   });
