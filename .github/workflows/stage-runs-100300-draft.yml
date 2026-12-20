@@ -1,0 +1,46 @@
+name: Stage verified Runs 100300 in Internal draft only
+on:
+  push:
+    branches: [rusty/phone-draft-100300]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/rusty/phone-draft-100300' && vars.PLAY_UPLOADS_LIVE == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: tabs-play-testing-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify exact archived run succeeded
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh api repos/TScadden/jot-app/actions/runs/50648069513 | jq -e '.head_sha == "d4f2096859ca4954b98cd1c40526b7675365d7fa" and .conclusion == "success" and .head_branch == "rusty/phone-staging-100300"' > /dev/null
+      - uses: actions/download-artifact@v4
+        with:
+          name: tabs-prod-aab-100300
+          path: verified-phone
+          run-id: 50648069513
+          github-token: ${{ github.token }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Recheck exact bundle signing key
+        run: |
+          set -eu
+          test -s verified-phone/app-prod-release.aab
+          SIGNER="$(keytool -printcert -jarfile verified-phone/app-prod-release.aab | awk '/SHA256:/ {print $2}')"
+          test "$SIGNER" = "3E:6A:0B:3B:0B:95:DD:4D:09:34:C0:04:CA:A9:43:6D:E4:52:62:6F:1D:3A:B8:73:A0:39:FA:06:E3:BA:AD:CE"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install google-auth requests
+      - name: Upload signed 100300 as internal DRAFT only and verify readback
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: python .github/play/stage_runs_100300.py
