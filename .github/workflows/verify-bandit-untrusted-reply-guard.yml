@@ -1,0 +1,21 @@
+name: Verify Bandit untrusted-reply guard (no upload)
+on:
+  push:
+    branches: [rusty/bandit-untrusted-reply-guard]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - name: Verify Bandit memory, approval, and metadata
+        working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test --reporter expanded test/tools_r55_test.dart test/tools_r48fix_c_test.dart test/coach_chat_design_test.dart test/coach_chat_metadata_store_test.dart
