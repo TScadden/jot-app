@@ -260,21 +260,23 @@ void main() {
             SnapshotMetric.sleepHours,
             SnapshotMetric.logs,
           ],
+          vitals: null,
           readTodayHealth: (_, _) => total.future,
           onMetricChanged: (_, metric) => chosen = metric,
         ),
       ),
     ));
 
-    final outline =
-        find.byKey(const ValueKey('home_total_calorie_outline'));
+    final outline = find.byKey(const ValueKey('home_total_calorie_outline'));
     final slot = find.byKey(const ValueKey('home_ring_0'));
     final paint = find.descendant(of: slot, matching: find.byType(CustomPaint));
     expect(outline, findsOneWidget);
     expect(paint, findsNothing);
     expect(find.descendant(of: slot, matching: find.text('--')), findsOneWidget);
     expect(
-      find.bySemanticsLabel('Total Calories Burned, No total available today. Tap to change'),
+      find.bySemanticsLabel(
+        'Total Calories Burned, No total available today. Tap to change',
+      ),
       findsOneWidget,
     );
 
@@ -284,14 +286,18 @@ void main() {
     expect(find.text('2,559'), findsOneWidget);
     expect(paint, findsNothing);
     expect(
-      find.bySemanticsLabel('Total Calories Burned, 2,559 kilocalories today. Tap to change'),
+      find.bySemanticsLabel(
+        'Total Calories Burned, 2,559 kilocalories today. Tap to change',
+      ),
       findsOneWidget,
     );
     expect(tester.takeException(), isNull);
 
     await tester.tap(outline);
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(ValueKey('home_ring_option_${SnapshotMetric.sleepHours.stableKey}')));
+    await tester.tap(find.byKey(
+      ValueKey('home_ring_option_${SnapshotMetric.sleepHours.stableKey}'),
+    ));
     await tester.pumpAndSettle();
     expect(chosen, SnapshotMetric.sleepHours);
   });
