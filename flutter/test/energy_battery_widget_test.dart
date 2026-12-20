@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -652,8 +651,6 @@ void main() {
     testWidgets(
       'Battery retries pending history in Home and stops on a completed check',
       (tester) async {
-        debugDefaultTargetPlatformOverride = TargetPlatform.android;
-        addTearDown(() => debugDefaultTargetPlatformOverride = null);
         final today = historyDateStr(DateTime.now());
         final batteryStore = await makeBatteryStore(
           today: today,
@@ -699,8 +696,6 @@ void main() {
     testWidgets(
       'Battery does not auto retry without heart-rate permission',
       (tester) async {
-        debugDefaultTargetPlatformOverride = TargetPlatform.android;
-        addTearDown(() => debugDefaultTargetPlatformOverride = null);
         final today = historyDateStr(DateTime.now());
         final batteryStore = await makeBatteryStore(
           today: today,

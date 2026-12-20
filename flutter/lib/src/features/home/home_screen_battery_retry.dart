@@ -48,7 +48,8 @@ extension _HomeBatteryRetry on _HomeScreenState {
         !_batteryRetryForeground ||
         _batteryToday?.breakdownData.canRetryHistory != true ||
         _batteryRetryPermissionBlocked ||
-        defaultTargetPlatform != TargetPlatform.android ||
+        (defaultTargetPlatform != TargetPlatform.android &&
+            !widget.debugEnableBatteryAutoRetry) ||
         (!widget.debugEnableBatteryAutoRetry &&
             (widget.dailyScoreSnapshotCapture != null ||
                 widget.healthHistoryStore != null ||
