@@ -1,0 +1,25 @@
+name: Capture actual Wrapped slides (no upload to Play)
+on:
+  push:
+    branches: [rusty/wrapped-catalog-capture]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          WRAPPED_CAPTURE_OUT="$RUNNER_TEMP/wrapped-catalog" flutter test --reporter expanded test/wrapped_catalog_capture_test.dart
+          test "$(find "$RUNNER_TEMP/wrapped-catalog" -maxdepth 1 -name '*.png' | wc -l)" -eq 19
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tabs-wrapped-real-screens
+          path: ${{ runner.temp }}/wrapped-catalog/*.png
+          if-no-files-found: error

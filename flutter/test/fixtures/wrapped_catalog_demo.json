@@ -1,0 +1,618 @@
+{
+  "userId": "wrapped-demo",
+  "year": 2026,
+  "tier": 1,
+  "generatedAtMs": 1798761600000,
+  "partial": false,
+  "windowStart": "2026-01-01",
+  "windowEnd": "2026-12-31",
+  "cards": [
+    {
+      "cardId": "framing",
+      "streamId": "framing",
+      "fieldId": "g1",
+      "kicker": "TABS PRESENTS",
+      "heroValue": "2026",
+      "heroUnit": null,
+      "heroLabel": "your Health Wrapped",
+      "body": "271 days of showing up and writing it down. January 1 to December 31, 2026.",
+      "rows": [
+        {
+          "label": "Member since",
+          "value": "January 1, 2026"
+        },
+        {
+          "label": "Days covered",
+          "value": "271"
+        },
+        {
+          "label": "Log entries",
+          "value": "658"
+        },
+        {
+          "label": "Cards in your Wrapped",
+          "value": "9"
+        }
+      ],
+      "forScale": null,
+      "sourceLine": null,
+      "shareable": true
+    },
+    {
+      "cardId": "logs",
+      "streamId": "logs",
+      "fieldId": "g2",
+      "kicker": "YOUR LOGGING ERA",
+      "heroValue": "658",
+      "heroUnit": null,
+      "heroLabel": "log entries this year",
+      "body": "Symptoms, sleep, moods, meds, workouts — if it happened, you wrote it down. August was your biggest month, with 78 entries.",
+      "rows": [
+        {
+          "label": "Biggest month",
+          "value": "August: 78"
+        },
+        {
+          "label": "Biggest day",
+          "value": "Aug 8: 12 entries"
+        },
+        {
+          "label": "Top category",
+          "value": "Habits: 203"
+        },
+        {
+          "label": "Days you logged",
+          "value": "271"
+        }
+      ],
+      "forScale": "A daily journal kept every single day for a year is 365 entries. You wrote 1.8 of those — in one year, on top of actually living the days you were writing about.",
+      "sourceLine": null,
+      "shareable": true
+    },
+    {
+      "cardId": "streaks",
+      "streamId": "streaks",
+      "fieldId": "g3",
+      "kicker": "THE STREAK",
+      "heroValue": "31",
+      "heroUnit": "days",
+      "heroLabel": "your year-end streak, still going",
+      "body": "Your best run was 54 days. You used 271 streak freezes all year — 271 days covered by a freeze, and every one of them counts, because you set it up before you needed it.",
+      "rows": [
+        {
+          "label": "Year-end streak",
+          "value": "31 days"
+        },
+        {
+          "label": "Best streak",
+          "value": "54 days"
+        },
+        {
+          "label": "Freezes used",
+          "value": "271"
+        },
+        {
+          "label": "Freeze-covered days",
+          "value": "271"
+        }
+      ],
+      "forScale": null,
+      "sourceLine": null,
+      "shareable": true
+    },
+    {
+      "cardId": "heart",
+      "streamId": "heart",
+      "fieldId": "g4",
+      "kicker": "YOUR HEART, THE HEADLINER",
+      "heroValue": "823",
+      "heroUnit": null,
+      "heroLabel": "heart-rate spikes this year",
+      "body": "That is your heart crossing 100 bpm about 4.3 times a day. Your heart does not do quiet — and you caught it, every time.",
+      "rows": [
+        {
+          "label": "Time over 100 bpm",
+          "value": "40 hours"
+        },
+        {
+          "label": "Time over 120 bpm",
+          "value": "15.2 hours"
+        },
+        {
+          "label": "Highest peak",
+          "value": "165 bpm, Jul 19"
+        }
+      ],
+      "forScale": "The hours are the racing-heart time of about 9 marathons. Yours happened standing, showering, and getting dressed.",
+      "sourceLine": null,
+      "shareable": true
+    },
+    {
+      "cardId": "sleep",
+      "streamId": "sleep",
+      "fieldId": "g5",
+      "kicker": "SLEEP",
+      "heroValue": "70",
+      "heroUnit": "full days",
+      "heroLabel": "spent asleep this year",
+      "body": "1,687 hours across 224 nights. Your average night ran 7h 32m — and you still got up and logged the next day.",
+      "rows": [
+        {
+          "label": "Average night",
+          "value": "7h 32m"
+        },
+        {
+          "label": "Longest night",
+          "value": "9h 31m, Sep 3"
+        },
+        {
+          "label": "Shortest night",
+          "value": "5h 2m, Mar 17"
+        }
+      ],
+      "forScale": "You spent 70 full days asleep — that is 42 standard 40-hour work weeks spent unconscious, or 210 full recommended nights. And your body still filed a request for more.",
+      "sourceLine": null,
+      "shareable": true
+    },
+    {
+      "cardId": "scores",
+      "streamId": "scores",
+      "fieldId": "g6",
+      "kicker": "DAILY SCORE",
+      "heroValue": "78.0",
+      "heroUnit": null,
+      "heroLabel": "your average Daily Score this year",
+      "body": "Across 224 scored days. 101 days landed at 70 or better. 8 landed under 40. You logged every single one of them anyway.",
+      "rows": [
+        {
+          "label": "Best day",
+          "value": "96, Sep 1"
+        },
+        {
+          "label": "Hardest day",
+          "value": "46, Mar 17"
+        },
+        {
+          "label": "Days at 70+",
+          "value": "101"
+        },
+        {
+          "label": "Days under 40",
+          "value": "8"
+        }
+      ],
+      "forScale": null,
+      "sourceLine": null,
+      "shareable": true
+    },
+    {
+      "cardId": "body",
+      "streamId": "body",
+      "fieldId": "g8",
+      "kicker": "THE BODY REPORT",
+      "heroValue": "49",
+      "heroUnit": "ms",
+      "heroLabel": "your average HRV this year",
+      "body": "Underneath everything else, your baseline stayed calm. Your resting heart rate averaged 61 bpm. The engine idles fine — it is the revving that costs you.",
+      "rows": [
+        {
+          "label": "Resting heart rate",
+          "value": "61 bpm avg"
+        },
+        {
+          "label": "Lowest resting HR",
+          "value": "52 bpm, Jun 2"
+        },
+        {
+          "label": "HRV",
+          "value": "49 ms avg"
+        },
+        {
+          "label": "Best HRV day",
+          "value": "73 ms, Aug 15"
+        }
+      ],
+      "forScale": null,
+      "sourceLine": null,
+      "shareable": true
+    },
+    {
+      "cardId": "feelings",
+      "streamId": "feelings",
+      "fieldId": "g2",
+      "kicker": "HOW IT FELT",
+      "heroValue": "3.8",
+      "heroUnit": null,
+      "heroLabel": "your average feeling this year, out of 5",
+      "body": "Across 103 check-ins. You gave the year 42 days at 4 or 5, and 9 at 1 or 2 — and on the low days, you still showed up to rate it. That counts.",
+      "rows": [
+        {
+          "label": "Check-ins",
+          "value": "103"
+        },
+        {
+          "label": "Most common rating",
+          "value": "7 (21 times)"
+        },
+        {
+          "label": "Days at 4 or 5",
+          "value": "42"
+        },
+        {
+          "label": "Days at 1 or 2",
+          "value": "9"
+        }
+      ],
+      "forScale": null,
+      "sourceLine": null,
+      "shareable": true
+    },
+    {
+      "cardId": "workouts",
+      "streamId": "workouts",
+      "fieldId": "g10",
+      "kicker": "THE GRIND",
+      "heroValue": "92.0",
+      "heroUnit": "miles",
+      "heroLabel": "moved this year",
+      "body": "Across 88 sessions — 70.5 hours of training in a body that does not always make it easy. You trained anyway.",
+      "rows": [
+        {
+          "label": "Sessions",
+          "value": "88"
+        },
+        {
+          "label": "Total training time",
+          "value": "70.5 hours"
+        },
+        {
+          "label": "Total distance",
+          "value": "92.0 miles"
+        }
+      ],
+      "forScale": "That is 3.5 marathons end to end — except yours did not come in one heroic morning. It came in 88 separate sessions, on days your body did not make it easy.",
+      "sourceLine": null,
+      "shareable": true
+    },
+    {
+      "cardId": "regimen",
+      "streamId": "meds",
+      "fieldId": "g9",
+      "kicker": "THE REGIMEN",
+      "heroValue": "120",
+      "heroUnit": null,
+      "heroLabel": "doses logged this year",
+      "body": "Your current roster is 2 medications, and you logged 120 doses this year. The paperwork stayed blank on this one — the roster still counts, exactly as it stands.",
+      "rows": [
+        {
+          "label": "Current medications",
+          "value": "2"
+        },
+        {
+          "label": "New this year",
+          "value": "0"
+        }
+      ],
+      "forScale": null,
+      "sourceLine": null,
+      "shareable": true,
+      "shareBody": "You logged 120 doses this year across 2 current medications. The roster is on your list, exactly as it stands.",
+      "shareRows": [
+        {
+          "label": "Total doses logged",
+          "value": "120"
+        },
+        {
+          "label": "Current medications",
+          "value": "2"
+        },
+        {
+          "label": "New medications this year",
+          "value": "0"
+        },
+        {
+          "label": "Days with a dose logged",
+          "value": "115"
+        }
+      ]
+    },
+    {
+      "cardId": "loot",
+      "streamId": "badges",
+      "fieldId": "g11",
+      "kicker": "THE LOOT",
+      "heroValue": "17",
+      "heroUnit": null,
+      "heroLabel": "badge rungs earned this year",
+      "body": "Across 4 ladders, and you climbed every one of them yourself. The loot is real because the days behind it are.",
+      "rows": [
+        {
+          "label": "Ladders climbed",
+          "value": "4"
+        },
+        {
+          "label": "Diamond ladders",
+          "value": "0"
+        },
+        {
+          "label": "Gems earned",
+          "value": "140"
+        }
+      ],
+      "forScale": null,
+      "sourceLine": null,
+      "shareable": true
+    },
+    {
+      "cardId": "water",
+      "streamId": "water",
+      "fieldId": "g13",
+      "kicker": "WATER",
+      "heroValue": "143.5",
+      "heroUnit": "L",
+      "heroLabel": "of drinks logged",
+      "body": "You logged drinks on 154 days and reached your goal on 103 of them.",
+      "rows": [
+        {
+          "label": "Days you logged",
+          "value": "154"
+        },
+        {
+          "label": "Goal reached",
+          "value": "103 days"
+        },
+        {
+          "label": "Drinks logged",
+          "value": "320"
+        }
+      ],
+      "forScale": "That is about 0.5 full bathtubs.",
+      "sourceLine": "Since you started logging on February 3, 2026 · Nothing is added for days with no logs.",
+      "shareable": true
+    },
+    {
+      "cardId": "mined_er",
+      "streamId": "mined",
+      "fieldId": "g4",
+      "kicker": "ER & URGENT CARE",
+      "heroValue": "2",
+      "heroUnit": null,
+      "heroLabel": "ER and urgent-care visits you logged this year",
+      "body": "Every one of those was a day that went sideways — and every one made it into your logs, receipts included. That paperwork is how the next visit goes better.",
+      "rows": [
+        {
+          "label": "First logged visit",
+          "value": "Apr 6"
+        },
+        {
+          "label": "Most recent",
+          "value": "Oct 5"
+        },
+        {
+          "label": "Months with a visit",
+          "value": "2"
+        },
+        {
+          "label": "Busiest month",
+          "value": "October: 2"
+        }
+      ],
+      "forScale": null,
+      "sourceLine": "Counted from what you wrote in your own logs this year.",
+      "shareable": true,
+      "shareBody": "Every one of those was a day that went sideways — and every one made it into your logs, receipts included. That paperwork is how the next visit goes better.",
+      "shareRows": [
+        {
+          "label": "ER and urgent-care visits you logged this year",
+          "value": "2"
+        },
+        {
+          "label": "Months with a logged visit",
+          "value": "2"
+        },
+        {
+          "label": "Your Tabs year",
+          "value": "2026"
+        }
+      ]
+    },
+    {
+      "cardId": "mined_imaging",
+      "streamId": "mined",
+      "fieldId": "g4",
+      "kicker": "THE SCAN COLLECTION",
+      "heroValue": "3",
+      "heroUnit": null,
+      "heroLabel": "scans you logged this year",
+      "body": "MRIs, CTs, X-rays — you collected scans the way other people collect concert tickets. Every one is in your logs because you put it there.",
+      "rows": [
+        {
+          "label": "First logged scan",
+          "value": "Apr 6"
+        },
+        {
+          "label": "Most recent",
+          "value": "Oct 5"
+        },
+        {
+          "label": "Months with a scan",
+          "value": "2"
+        },
+        {
+          "label": "Busiest month",
+          "value": "October: 2"
+        }
+      ],
+      "forScale": null,
+      "sourceLine": "Counted from what you wrote in your own logs this year.",
+      "shareable": true,
+      "shareBody": "MRIs, CTs, X-rays — you collected scans the way other people collect concert tickets. Every one is in your logs because you put it there.",
+      "shareRows": [
+        {
+          "label": "scans you logged this year",
+          "value": "3"
+        },
+        {
+          "label": "Months with a logged scan",
+          "value": "2"
+        },
+        {
+          "label": "Your Tabs year",
+          "value": "2026"
+        }
+      ]
+    },
+    {
+      "cardId": "mined_procedures",
+      "streamId": "mined",
+      "fieldId": "g4",
+      "kicker": "PROCEDURES & SURGERIES",
+      "heroValue": "4",
+      "heroUnit": null,
+      "heroLabel": "procedures and surgeries you logged this year",
+      "body": "Each one took planning, recovery, and a day that revolved around it. You logged every one — that is the record your care team works from.",
+      "rows": [
+        {
+          "label": "First logged procedure",
+          "value": "Apr 6"
+        },
+        {
+          "label": "Most recent",
+          "value": "Oct 5"
+        },
+        {
+          "label": "Months with a procedure",
+          "value": "2"
+        },
+        {
+          "label": "Busiest month",
+          "value": "October: 2"
+        }
+      ],
+      "forScale": null,
+      "sourceLine": "Counted from what you wrote in your own logs this year.",
+      "shareable": true,
+      "shareBody": "Each one took planning, recovery, and a day that revolved around it. You logged every one — that is the record your care team works from.",
+      "shareRows": [
+        {
+          "label": "procedures and surgeries you logged this year",
+          "value": "4"
+        },
+        {
+          "label": "Months with a logged procedure",
+          "value": "2"
+        },
+        {
+          "label": "Your Tabs year",
+          "value": "2026"
+        }
+      ]
+    },
+    {
+      "cardId": "mined_hospital",
+      "streamId": "mined",
+      "fieldId": "g4",
+      "kicker": "HOSPITAL STAYS",
+      "heroValue": "5",
+      "heroUnit": null,
+      "heroLabel": "hospital stays you logged this year",
+      "body": "A hospital stay is never just the days inside — it is the before, the after, and the paperwork avalanche. You logged them all, and the count is right here.",
+      "rows": [
+        {
+          "label": "First logged stay",
+          "value": "Apr 6"
+        },
+        {
+          "label": "Most recent",
+          "value": "Oct 5"
+        },
+        {
+          "label": "Months with a stay",
+          "value": "2"
+        },
+        {
+          "label": "Busiest month",
+          "value": "October: 2"
+        }
+      ],
+      "forScale": null,
+      "sourceLine": "Counted from what you wrote in your own logs this year.",
+      "shareable": true,
+      "shareBody": "A hospital stay is never just the days inside — it is the before, the after, and the paperwork avalanche. You logged them all, and the count is right here.",
+      "shareRows": [
+        {
+          "label": "hospital stays you logged this year",
+          "value": "5"
+        },
+        {
+          "label": "Months with a logged stay",
+          "value": "2"
+        },
+        {
+          "label": "Your Tabs year",
+          "value": "2026"
+        }
+      ]
+    },
+    {
+      "cardId": "mined_iv",
+      "streamId": "mined",
+      "fieldId": "g4",
+      "kicker": "IVS & INFUSIONS",
+      "heroValue": "6",
+      "heroUnit": null,
+      "heroLabel": "IVs and infusions you logged this year",
+      "body": "Session by session, drip by drip — you showed up, sat down, and logged it. 6 times. That is a routine most people never see, and you ran it all year.",
+      "rows": [
+        {
+          "label": "First logged infusion",
+          "value": "Apr 6"
+        },
+        {
+          "label": "Most recent",
+          "value": "Oct 5"
+        },
+        {
+          "label": "Months with a infusion",
+          "value": "2"
+        },
+        {
+          "label": "Busiest month",
+          "value": "October: 2"
+        }
+      ],
+      "forScale": null,
+      "sourceLine": "Counted from what you wrote in your own logs this year.",
+      "shareable": true,
+      "shareBody": "Session by session, drip by drip — you showed up, sat down, and logged it. 6 times. That is a routine most people never see, and you ran it all year.",
+      "shareRows": [
+        {
+          "label": "IVs and infusions you logged this year",
+          "value": "6"
+        },
+        {
+          "label": "Months with a logged infusion",
+          "value": "2"
+        },
+        {
+          "label": "Your Tabs year",
+          "value": "2026"
+        }
+      ]
+    },
+    {
+      "cardId": "closing",
+      "streamId": "closing",
+      "fieldId": "g12",
+      "kicker": "YOUR TOP GENRE",
+      "heroValue": "Showing up on the hard days",
+      "heroUnit": null,
+      "heroLabel": null,
+      "body": "658 entries logged, 271 days tracked. The data says the year was a lot. It also says you never stopped tracking it — and that is why your care team can actually help: you brought receipts. See you in Wrapped 2027.",
+      "rows": [],
+      "forScale": null,
+      "sourceLine": null,
+      "shareable": true
+    }
+  ]
+}
