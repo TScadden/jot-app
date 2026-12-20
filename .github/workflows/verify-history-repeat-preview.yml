@@ -1,0 +1,20 @@
+name: Verify History repeat preview (no upload)
+on:
+  push:
+    branches: [rusty/audit-history-repeat-preview]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze lib/src/features/quicklog/history_screen.dart lib/src/data/log_entry_outbox.dart test/history_repeat_preview_test.dart
+          flutter test --reporter expanded test/history_repeat_preview_test.dart test/history_search_clear_test.dart test/history_dialog_polish_test.dart test/history_edit_r42_test.dart test/history_owner_atomic_test.dart test/history_owner_atomic_r2_test.dart

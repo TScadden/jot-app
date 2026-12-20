@@ -276,7 +276,7 @@ class LogEntrySyncBadge extends StatelessWidget {
 /// `QuickLogViewModel.repeatLastEntry()` — it takes the single most
 /// recent log entry and inserts a DUPLICATE of it (same category, body,
 /// chips, new timestamp, source "Repeat Last Entry"). It is NOT an
-/// undo/delete. That exact behavior is preserved here.
+/// undo/delete. The duplicate now requires an explicit preview and confirmation.
 ///
 /// Data: the user's REAL history — sync-pull `entries[]` (the same
 /// source native syncs into its local DB; his ~580 entries). Native
@@ -316,6 +316,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   bool _loading = true;
   bool _focusHandled = false;
+  bool _repeatBusy = false;
+  late final Future<({String owner, int generation})?> _repeatScreenSession;
   String? _loadError;
   List<QuickLogEntry> _entries = const [];
 
@@ -348,6 +350,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   @override
   void initState() {
     super.initState();
+    _repeatScreenSession = _captureRepeatSession();
     _outbox.addListener(_onOutboxChanged);
     _load();
   }
@@ -631,69 +634,117 @@ class _HistoryScreenState extends State<HistoryScreen> {
     return _outbox.allocateEntryIdForBackend(backend: _backend);
   }
 
-  /// The moved circular-arrow button: native `repeatLastEntry()`
-  /// behavior, preserved exactly — duplicate the most recent entry.
-  Future<void> _repeatLastEntry() async {
-    if (_entries.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(duration: kAppSnackBarDuration, content: Text('No entries yet to repeat.')),
-      );
-      return;
-    }
-    final last = _entries.first; // server orders timestamp DESC
-    // C-01: the outbox allocator fails loudly when its disk load
-    // never succeeded — surface that as the try-again snackbar
-    // below instead of an uncaught throw.
-    final QuickLogEntry dupe;
+  Future<({String owner, int generation})?> _captureRepeatSession() async {
     try {
-      dupe = QuickLogEntry(
-        id: await _nextEntryId(),
+      return await _backend.captureCoachActionSession();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _repeatFailed() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        duration: kAppSnackBarDuration,
+        content: Text("Couldn't repeat that entry — try again."),
+      ),
+    );
+  }
+
+  Future<void> _repeatLastEntry() async {
+    if (_repeatBusy || _entries.isEmpty) return;
+    // Snapshot exactly what the dialog previews, even if a newer entry
+    // arrives from sync or the outbox while the dialog is open.
+    final last = _entries.first;
+    final category = _categories
+        .where((category) => category.id == last.categoryId)
+        .firstOrNull
+        ?.name;
+    setState(() => _repeatBusy = true);
+    try {
+      final session = await _repeatScreenSession;
+      if (!mounted) return;
+      if (session == null || await _captureRepeatSession() != session) {
+        _repeatFailed();
+        return;
+      }
+      if (!mounted) return;
+      final description =
+          last.body.trim().isNotEmpty ? last.body.trim() : last.manualText.trim();
+      final chips = parseEntryChips(last.chips);
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Repeat entry?'),
+          scrollable: true,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('This creates a new log with the current time.'),
+              const SizedBox(height: 12),
+              if (category != null) Text(category),
+              Text('Originally logged: ${_formatDateTime(last.timestamp)}'),
+              if (description.isNotEmpty) Text(description),
+              if (chips.isNotEmpty) Text(chips.join(' · ')),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Repeat entry'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+      if (await _captureRepeatSession() != session || !mounted) return;
+      final id = await _outbox.allocateEntryId(ownerEmail: session.owner);
+      if (await _captureRepeatSession() != session || !mounted) return;
+      final dupe = QuickLogEntry(
+        id: id,
         categoryId: last.categoryId,
         body: last.body,
         chips: last.chips,
         manualText: last.manualText,
         timestamp: DateTime.now().millisecondsSinceEpoch,
       );
+      final staged = await _outbox.stage(
+        dupe,
+        ownerEmail: session.owner,
+        serverKnown: false,
+        requireOwnerMatch: true,
+      );
+      if (!mounted || await _captureRepeatSession() != session || !mounted) {
+        return;
+      }
+      if (!staged) {
+        _repeatFailed();
+        return;
+      }
+      setState(() => _entries = _outbox.merge([dupe, ..._entries]));
+      final today = todayEntryCount(_entries);
+      _syncHomeEntryCount(today);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          duration: kAppSnackBarDuration,
+          content: Text('Entry repeated · $today today'),
+        ),
+      );
+      unawaited(TabsBackend.forSession(
+        session.generation,
+        _flushOutboxThenRevalidate,
+      ));
     } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          duration: kAppSnackBarDuration,
-          content: Text("Couldn't repeat that entry — try again."),
-        ),
-      );
-      return;
+      _repeatFailed();
+    } finally {
+      if (mounted) setState(() => _repeatBusy = false);
     }
-    // Local-first: the duplicate is staged durably, appears at the
-    // top immediately (its timestamp is now, and the list is
-    // timestamp-DESC), and pushes in the background. A failed push
-    // keeps it visible with a Not synced badge — no rollback of a
-    // saved local entry.
-    final staged = await _outbox.stageForBackend(
-      dupe,
-      backend: _backend,
-      serverKnown: false,
-    );
-    if (!mounted) return;
-    if (!staged) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          duration: kAppSnackBarDuration,
-          content: Text("Couldn't repeat that entry — try again."),
-        ),
-      );
-      return;
-    }
-    setState(() => _entries = _outbox.merge([dupe, ..._entries]));
-    final today = todayEntryCount(_entries);
-    // Round 59: a repeated entry is an entry creation — mirror
-    // the new today count into the Home snapshot + widget, same
-    // as the Quick Log save path.
-    _syncHomeEntryCount(today);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(duration: kAppSnackBarDuration, content: Text('Last entry repeated · $today today')),
-    );
-    unawaited(_flushOutboxThenRevalidate());
   }
 
   /// Round 59 — entry creation/deletion here changes today's count,
@@ -1155,18 +1206,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
           ],
         ),
         actions: [
-          // Founder addendum: the circular-arrow button moved here from
-          // the Quick Log input row. Behavior preserved exactly —
-          // duplicates the most recent entry (native repeatLastEntry).
-          // (Founder addendum #4, Oct 12 2026: the manual sync button
-          // that sat next to this was removed — sync runs automatically
-          // in the background; only the button/wiring went away.)
-          IconButton(
-            onPressed: _repeatLastEntry,
-            icon: const Icon(Icons.replay),
-            tooltip: 'Repeat last entry',
-            color: NotelColors.primary,
-          ),
+          if (_entries.isNotEmpty)
+            TextButton.icon(
+              onPressed: _repeatBusy ? null : _repeatLastEntry,
+              icon: const Icon(Icons.copy_outlined, size: 18),
+              label: const Text('Repeat entry'),
+            ),
         ],
       ),
       body: _loading

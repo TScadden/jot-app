@@ -712,6 +712,7 @@ class LogEntryOutbox extends ChangeNotifier {
     required bool serverKnown,
     String? ownerEmail,
     bool fromWatch = false,
+    bool requireOwnerMatch = false,
   }) async {
     await load(ownerEmail: ownerEmail);
     // C-01 — a stage that could not load the disk blob must not
@@ -720,11 +721,13 @@ class LogEntryOutbox extends ChangeNotifier {
     // fail here before mutating anything or notifying).
     if (!_loaded) return false;
     final ok = await _runLocked(() async {
-      if (fromWatch) {
+      if (fromWatch || requireOwnerMatch) {
         if (normalizeEmail(ownerEmail) == null ||
             normalizeEmail(ownerEmail) != _ownerEmail) {
           return false;
         }
+      }
+      if (fromWatch) {
         // The receipt and entry commit together. A crash before clearing the
         // native inbox must not recreate an entry that already synced.
         if (_watchNoteReceipts.contains(entry.id)) return true;
