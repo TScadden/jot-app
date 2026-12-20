@@ -13,6 +13,7 @@ import 'package:tabs_lab/src/data/hc_availability.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_queries.dart';
+import 'package:tabs_lab/src/data/surface_hrv.dart';
 import 'package:tabs_lab/src/data/medication_change_events.dart';
 import 'package:tabs_lab/src/data/medications.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
@@ -870,6 +871,8 @@ class CoachHealthSnapshot {
   final double? restingAvg7Bpm;
   final int? daytimeHrTodayBpm;
   final double? hrvLatestMs;
+  final String? hrvMethod;
+  final String? hrvDate;
   final int? spikesLast7Total;
   final int? spikesToday;
   final List<({String name, int streak})> habits;
@@ -885,6 +888,8 @@ class CoachHealthSnapshot {
     this.restingAvg7Bpm,
     this.daytimeHrTodayBpm,
     this.hrvLatestMs,
+    this.hrvMethod,
+    this.hrvDate,
     this.spikesLast7Total,
     this.spikesToday,
     this.habits = const [],
@@ -1139,7 +1144,9 @@ String buildCoachHealthContext({
             'daytime heart rate today (7am to 11pm) average ${health.daytimeHrTodayBpm} bpm');
       }
       if (health.hrvLatestMs != null && health.hrvLatestMs! > 0) {
-        hrParts.add('latest HRV ${health.hrvLatestMs!.round()} ms');
+        final method = health.hrvMethod == null ? '' : ' (${health.hrvMethod})';
+    final date = health.hrvDate == null ? '' : ' on ${health.hrvDate}';
+    hrParts.add('latest HRV$method ${health.hrvLatestMs!.round()} ms$date');
       }
       if (hrParts.isNotEmpty) {
         sections.add('Heart: ${hrParts.join('; ')}.');
@@ -2645,6 +2652,8 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       double? restingAvg;
       int? daytimeHr;
       double? hrv;
+      String? hrvMethod;
+      String? hrvDate;
       int? spikesTotal;
       int? spikesToday;
       var bpRecords = <BpRecord>[];
@@ -2705,12 +2714,32 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
                   const <HrSample>[];
           daytimeHr = daytimeHeartRateAvg(samples);
         }
-        if (attempt(hrvPermissions)) {
+        if (hc.isIOS) {
+          final data = await _coachGuarded(() => loadSurfaceSdnn(
+                hc: hc,
+                store: queries.store,
+                first: DateTime(now.year, now.month, now.day - 6),
+                last: DateTime(now.year, now.month, now.day),
+                now: now,
+                readTimeout: const Duration(seconds: 4),
+              ));
+          final dates = data?.values.keys.toList() ?? <String>[];
+          dates.sort();
+          if (dates.isNotEmpty) {
+            hrvDate = dates.last;
+            hrv = data!.values[hrvDate];
+            hrvMethod = 'SDNN';
+          }
+        } else if (attempt(hrvPermissions)) {
           for (var i = 0; i < 7 && hrv == null; i++) {
             final d = _coachDateStr(
                 DateTime(now.year, now.month, now.day - i));
             final v = await _coachGuarded(() => hc.readHrvRmssd(d));
-            if (v != null && v > 0) hrv = v;
+            if (v != null && v.isFinite && v > 0) {
+              hrv = v;
+              hrvMethod = 'RMSSD';
+              hrvDate = d;
+            }
           }
         }
         final spikeMap = hrUnion?.spikes ?? const <String, int>{};
@@ -2775,6 +2804,8 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
         restingAvg7Bpm: restingAvg,
         daytimeHrTodayBpm: daytimeHr,
         hrvLatestMs: hrv,
+        hrvMethod: hrvMethod,
+        hrvDate: hrvDate,
         spikesLast7Total: spikesTotal,
         spikesToday: spikesToday,
         habits: habitRows,

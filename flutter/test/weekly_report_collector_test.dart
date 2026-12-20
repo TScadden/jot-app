@@ -106,6 +106,7 @@ enum _ReadMode { healthy, failGeneric, failSecurity }
 /// Report Reliability Phase 1/2 fixture): a failed read returns
 /// [] and records its error code/detail on the instance first.
 class _FakeHc extends HealthConnectService {
+  _FakeHc({super.isIOSOverride});
   Set<String> missing = const {};
   _ReadMode sleepMode = _ReadMode.healthy;
 
@@ -164,6 +165,31 @@ class _FakeHc extends HealthConnectService {
       ];
 }
 
+class _AppleFakeHc extends _FakeHc {
+  _AppleFakeHc() : super(isIOSOverride: true);
+
+  int rmssdReads = 0;
+
+  @override
+  Future<List<({int t, double ms, int tier})>> readHrvSamples(
+    int days,
+  ) async {
+    rmssdReads++;
+    return const [];
+  }
+
+  @override
+  Future<HcReadOutcome<List<HrvSdnnSample>>> readHrvSdnnSamplesWithOutcome(
+    int days,
+  ) async =>
+      HcReadOutcome(value: [
+        HrvSdnnSample(
+          t: DateTime(2026, 11, 11, 12).millisecondsSinceEpoch,
+          ms: 45,
+        ),
+      ]);
+}
+
 QuickLogCategory _cat(String id, String name) => QuickLogCategory(
     id: id,
     name: name,
@@ -213,6 +239,21 @@ void main() {
       );
 
   group('weekly range mode', () {
+    test('Apple Health weekly HRV uses SDNN and never queries RMSSD', () async {
+      final apple = _AppleFakeHc();
+      hc = apple;
+      store.bindToAccount('synthetic@example.invalid');
+      await store.mergeRefresh(const [
+        DailyBiometrics(date: '2026-11-10', hrvRmssdMs: 99),
+      ]);
+
+      final snap = await collectWeekly();
+      expect(apple.rmssdReads, 0);
+      expect(snap.hrvSeries, [('2026-11-11', 45.0)]);
+      expect(snap.hrvMethod, 'SDNN');
+      expect(snap.sectionMetadata['hrv']?.recordCount, 1);
+    });
+
     test('collects exactly the Mon–Sun range in every section', () async {
       final snap = await collectWeekly();
       expect(snap.isWeekly, isTrue);
