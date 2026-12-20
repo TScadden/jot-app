@@ -1,0 +1,21 @@
+name: Verify Bandit Chats and Saved Preferences (no upload)
+on:
+  push:
+    branches: [rusty/bandit-chats-preferences]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test --reporter expanded test/bandit_chat_history_test.dart test/bandit_preference_store_test.dart test/bandit_preference_prompt_test.dart test/coach_crisis_resources_test.dart test/coach_chat_design_test.dart test/coach_scroll_label_test.dart test/coach_memory_store_failure_test.dart test/bandit_action_approval_guard_test.dart
+          flutter test --reporter expanded

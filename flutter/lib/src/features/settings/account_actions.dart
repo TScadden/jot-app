@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:tabs_lab/src/data/offline_sync.dart';
+import 'package:tabs_lab/src/data/bandit_preference_store.dart';
 import 'package:tabs_lab/src/data/coach_memory_store.dart';
 import 'package:tabs_lab/src/data/coach_chat_metadata_store.dart';
 import 'package:tabs_lab/src/data/daily_score_refresh_owner.dart';
@@ -200,6 +201,7 @@ class AccountActions {
     // Round 55: coach memory is account-bound device-local data —
     // the same wipe covers it.
     await _bounded(CoachMemoryStore.instance.clear(), cacheStepTimeout);
+    await _bounded(BanditPreferenceStore.instance.clearDevice(), cacheStepTimeout);
     // Audit 4e (Oct 27, 2026): migraine attack records are
     // account-bound device-local health data — the same wipe
     // covers them, the in-progress attack included.

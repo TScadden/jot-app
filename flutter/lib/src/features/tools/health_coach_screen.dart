@@ -7,6 +7,9 @@ import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 import 'package:tabs_lab/src/data/coach_chat_metadata_store.dart';
+import 'package:tabs_lab/src/data/bandit_preference_store.dart';
+import 'package:tabs_lab/src/features/tools/bandit_saved_preferences_screen.dart';
+import 'package:tabs_lab/src/features/tools/bandit_preference_prompt.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
 import 'package:tabs_lab/src/features/tools/ai_consent_gate.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -1759,7 +1762,7 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
         try {
           final store =
               widget.coachMemoryStore ?? CoachMemoryStore.instance;
-          _memoryFacts = store.cachedFacts;
+          _memoryFacts = store.cachedFactsFor(_resolvedAccountEmail);
           // Background warm: the tile count refreshes when the
           // disk read lands; nothing here awaits storage IO.
           unawaited(store.load(_resolvedAccountEmail).then((facts) {
@@ -1848,47 +1851,23 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
     return [for (final c in raw) if (c is Map<String, dynamic>) c];
   }
 
-  Widget _coachMemoryTile() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-      child: InkWell(
-        onTap: _openCoachMemory,
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: NotelColors.surfaceHigh,
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Row(
-            children: [
-              const Icon(Icons.psychology_outlined,
-                  color: NotelColors.primary),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Coach memory',
-                        style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                            color: NotelColors.textPrimary)),
-                    const SizedBox(height: 2),
-                    Text(
-                        _memoryFacts.isEmpty
-                            ? 'Stored on this device'
-                            : '${_memoryFacts.length} ${_memoryFacts.length == 1 ? 'fact' : 'facts'} stored on this device',
-                        style: TextStyle(
-                            fontSize: 12,
-                            color: NotelColors.textSecondary)),
-                  ],
-                ),
-              ),
-              Icon(Icons.chevron_right,
-                  size: 20, color: NotelColors.textSecondary),
-            ],
-          ),
+  Future<void> _openSavedPreferences() async {
+    final session = await _backend.captureCoachActionSession();
+    if (!mounted) return;
+    if (session == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not verify this account. Try again.')),
+      );
+      return;
+    }
+    await Navigator.of(context).push<void>(
+      SlidePageRoute<void>(
+        reducedMotion: animationsDisabled(context),
+        builder: (_) => BanditSavedPreferencesScreen(
+          owner: session.owner,
+          verifyOwner: () async =>
+              await _backend.captureCoachActionSession() == session,
+          onOpenLegacy: _memoryFacts.isEmpty ? null : _openCoachMemory,
         ),
       ),
     );
@@ -1977,27 +1956,21 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
         ),
         actions: [
           _SupportLink(onPressed: () => _showCoachSupport(context)),
+          if (_unlocked == true)
+            IconButton(
+              tooltip: 'Bandit settings',
+              icon: const Icon(Icons.settings_outlined),
+              onPressed: _openSavedPreferences,
+            ),
         ],
         title: Text(
-          _showDirectChat ? 'Talk with $kCoachName' : 'Tabs Coach History',
+          _showDirectChat ? 'Talk with $kCoachName' : 'Chats',
           style: TextStyle(
               fontSize: 22,
               fontWeight: FontWeight.bold,
               color: NotelColors.textPrimary),
         ),
       ),
-      floatingActionButton: _unlocked == true
-          ? Padding(
-              padding: const EdgeInsets.only(bottom: 72),
-              child: FloatingActionButton(
-                onPressed: () => _openChat(),
-                backgroundColor: NotelColors.primary,
-                foregroundColor: Colors.white,
-                tooltip: 'New Chat',
-                child: const Icon(Icons.add),
-              ),
-            )
-          : null,
       body: _buildBody(),
     );
   }
@@ -2072,41 +2045,18 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
         onStayFree: () => Navigator.of(context).maybePop(),
       );
     }
-    if (_sessions.isEmpty) {
-      return Column(
-        children: [
-          _coachMemoryTile(),
-          Expanded(
-            child: Center(
-              child: Padding(
-                padding: EdgeInsets.symmetric(horizontal: 32),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    CoachMascotFigure(
-                        height: 96, semanticLabel: '$kCoachName, Tabs Coach'),
-                    SizedBox(height: 16),
-                    Text('No chats yet.',
-                        style: TextStyle(
-                            fontSize: 16,
-                            color: NotelColors.textSecondary)),
-                    SizedBox(height: 4),
-                    Text('Tap the + button to start a conversation with '
-                        '$kCoachName.',
-                        style: TextStyle(
-                            fontSize: 14,
-                            color: NotelColors.textSecondary)),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      );
-    }
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _coachMemoryTile(),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          child: FilledButton.icon(
+            onPressed: () => _openChat(),
+            style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+            icon: const Icon(Icons.add),
+            label: const Text('New chat'),
+          ),
+        ),
         if (_actionError != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
@@ -2136,9 +2086,39 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
               ),
             ),
           ),
+        if (_sessions.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 22, 16, 0),
+            child: Text(
+              'Recent',
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    color: NotelColors.textSecondary,
+                  ),
+            ),
+          ),
         Expanded(
-          child: ListView.separated(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
+          child: _sessions.isEmpty
+              ? ListView(
+                  padding: const EdgeInsets.fromLTRB(24, 42, 24, 24),
+                  children: [
+                    CoachMascotFigure(
+                        height: 96, semanticLabel: '$kCoachName, Tabs Coach'),
+                    const SizedBox(height: 16),
+                    Text('No chats yet.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                            fontSize: 16,
+                            color: NotelColors.textSecondary)),
+                    const SizedBox(height: 4),
+                    Text('Start a new chat with $kCoachName.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                            fontSize: 14,
+                            color: NotelColors.textSecondary)),
+                  ],
+                )
+              : ListView.separated(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
             itemCount: _sessions.length,
             separatorBuilder: (context, _) => const SizedBox(height: 12),
             itemBuilder: (context, i) {
@@ -2151,9 +2131,13 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
                   decoration: BoxDecoration(
                     color: NotelColors.surfaceHigh,
                     borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: NotelColors.cardBorder),
                   ),
                   child: Row(
                     children: [
+                      const Icon(Icons.chat_bubble_outline,
+                          color: NotelColors.primary, size: 23),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -2173,14 +2157,28 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
                           ],
                         ),
                       ),
-                      IconButton(
-                        icon: Icon(Icons.delete_outline,
-                            color: NotelColors.error,
-                            semanticLabel: 'Delete Chat'),
-                        onPressed: () => _deleteSession(session),
+                      PopupMenuButton<String>(
+                        tooltip: 'Chat options for ${session.title}',
+                        icon: const Icon(Icons.more_horiz),
+                        onSelected: (value) {
+                          if (value == 'delete') {
+                            unawaited(_deleteSession(session));
+                          }
+                        },
+                        itemBuilder: (context) => [
+                          PopupMenuItem<String>(
+                            value: 'delete',
+                            child: Row(
+                              children: [
+                                Icon(Icons.delete_outline,
+                                    color: NotelColors.error),
+                                const SizedBox(width: 10),
+                                const Text('Delete chat'),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
-                      Icon(Icons.chevron_right,
-                          size: 20, color: NotelColors.textSecondary),
                     ],
                   ),
                 ),
@@ -2275,7 +2273,7 @@ class _CoachMemoryScreenState extends State<CoachMemoryScreen> {
           onPressed: () => Navigator.of(context).pop(),
         ),
         title: Text(
-          'Coach memory',
+          'Previous Coach activity',
           style: TextStyle(
               fontSize: 22,
               fontWeight: FontWeight.bold,
@@ -2299,7 +2297,8 @@ class _CoachMemoryScreenState extends State<CoachMemoryScreen> {
           Padding(
             padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
             child: Text(
-              'Coach memory is stored on this device. It is not synced to your other devices.',
+              'These are older Coach action records on this device. '
+              'Bandit does not use them as saved preferences.',
               style: TextStyle(
                   fontSize: 13,
                   height: 1.4,
@@ -2318,15 +2317,13 @@ class _CoachMemoryScreenState extends State<CoachMemoryScreen> {
                               size: 64,
                               color: NotelColors.textSecondary),
                           SizedBox(height: 16),
-                          Text('No coach memory yet.',
+                          Text('No older Coach activity.',
                               style: TextStyle(
                                   fontSize: 16,
                                   color: NotelColors.textSecondary)),
                           SizedBox(height: 4),
                           Text(
-                              'Facts the coach remembers from your '
-                              'chats and approved actions will appear '
-                              'here.',
+                              'Saved preferences are managed separately.',
                               style: TextStyle(
                                   fontSize: 14,
                                   color: NotelColors.textSecondary),
@@ -2496,6 +2493,7 @@ class CoachChatScreen extends StatefulWidget {
   /// and text actions (the Settings `urlLauncher` seam pattern).
   /// Null in production (url_launcher, external application).
   final Future<bool> Function(Uri uri)? urlLauncher;
+  final BanditPreferenceStore? preferenceStore;
 
   /// Injectable counter-tombstone resolver (correction round,
   /// Vera F4): returns the account's locally persisted
@@ -2540,6 +2538,7 @@ class CoachChatScreen extends StatefulWidget {
     this.accountEmail,
     this.calendarService,
     this.urlLauncher,
+    this.preferenceStore,
     this.counterTombstoneIds,
     this.calendarConnected = false,
     this.calendarEmail = '',
@@ -2602,6 +2601,64 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       const bool.fromEnvironment('TABS_COACH_MCP_INTERNAL');
   bool _actionBusy = false;
   Future<({String owner, int generation})?>? _presentedActionSession;
+  final _preferenceOutcomes = <String, String>{};
+  ({String replyId, String text, ({String owner, int generation}) session})?
+      _preferenceDraft;
+  bool _savingPreference = false;
+
+  BanditPreferenceStore get _preferences =>
+      widget.preferenceStore ?? BanditPreferenceStore.instance;
+
+  Future<bool> _matchesPreferenceSession(
+    ({String owner, int generation}) session,
+  ) async => await _captureActionSession() == session;
+
+  Future<void> _savePreference() async {
+    final draft = _preferenceDraft;
+    if (draft == null || _savingPreference || _sending) return;
+    setState(() => _savingPreference = true);
+    try {
+      await _preferences.save(
+        draft.session.owner,
+        draft.text,
+        verifyOwner: () => _matchesPreferenceSession(draft.session),
+      );
+      if (!mounted || !await _matchesPreferenceSession(draft.session)) return;
+      if (!mounted) return;
+      setState(() {
+        _preferenceDraft = null;
+        _preferenceOutcomes[draft.replyId] = 'Preference saved';
+      });
+    } catch (_) {
+      _snack('Could not save this preference. Try again.');
+    } finally {
+      if (mounted) setState(() => _savingPreference = false);
+    }
+  }
+
+  void _dismissPreference() {
+    final draft = _preferenceDraft;
+    if (draft == null || _savingPreference) return;
+    setState(() {
+      _preferenceDraft = null;
+      _preferenceOutcomes[draft.replyId] = 'Not saved';
+    });
+  }
+
+  Future<String> _currentBanditPreferences(
+    ({String owner, int generation})? session,
+  ) async {
+    if (session == null) return '';
+    try {
+      final rows = await _preferences.read(
+        session.owner,
+        verifyOwner: () => _matchesPreferenceSession(session),
+      ).timeout(const Duration(milliseconds: 650));
+      return buildBanditPreferenceContext(rows.map((row) => row.text));
+    } catch (_) {
+      return '';
+    }
+  }
 
   Future<({String owner, int generation})?> _captureActionSession() async {
     try {
@@ -3153,7 +3210,10 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
 
   Future<void> _send() async {
     final text = _input.text.trim();
-    if (text.isEmpty || _sending || _actionBusy || _loadingChatMetadata) return;
+    if (text.isEmpty || _sending || _actionBusy || _loadingChatMetadata ||
+        _savingPreference) {
+      return;
+    }
 
     // Native sendMessage: a typed approve/deny shortcut against the
     // last message's PENDING proposal resolves it without posting
@@ -3192,6 +3252,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     final now = DateTime.now().millisecondsSinceEpoch;
     setState(() {
       _sending = true;
+      _preferenceDraft = null;
       _sendPhase = 'Preparing your Tabs data…';
       _retryTurn = null;
       _retryAllowed = false;
@@ -3244,7 +3305,37 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     } else {
       persistFailed = !(await _persistMessages([userMsg]));
     }
+    if (!mounted) return;
     if (persistFailed) _notifySyncFailure();
+    final preferenceText = widget.banditDesign ? banditPreferenceDraft(text) : null;
+    if (preferenceText != null) {
+      final presented = await _presentedActionSession;
+      final session = await _captureActionSession();
+      if (!mounted) return;
+      if (session == null || session != presented) {
+        _failTurn(userMsg, 'Could not verify this account. Try again.');
+        return;
+      }
+      final reply = CoachChatMessage(
+        id: newUuid(),
+        sessionId: _sessionId,
+        role: 'coach',
+        content: 'Want me to save that for future chats?',
+        timestamp: DateTime.now().millisecondsSinceEpoch,
+      );
+      setState(() {
+        _sending = false;
+        _sendPhase = '';
+        _preferenceDraft = (replyId: reply.id, text: preferenceText, session: session);
+        _messages = [
+          for (final m in _messages)
+            if (!m.id.startsWith('loading-')) m,
+          reply,
+        ];
+      });
+      _scrollToBottom();
+      return;
+    }
 
     // CoachRequest body, matching JotApi.kt: messages, userContext
     // (native-enriched with the action-proposal instructions),
@@ -3274,16 +3365,21 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
           ? await _calendar.upcomingEventsContext()
           : 'Calendar was not queried for this request.';
     }
+    final timeZone = await timeZoneFuture;
+    final preferenceSession = widget.banditDesign
+        ? await _presentedActionSession : null;
+    final preferenceContext = widget.banditDesign
+        ? await _currentBanditPreferences(preferenceSession)
+        : _cachedMemoryContext;
+    if (!mounted) return;
     final contextText = coachEnrichedUserContext(
       widget.profile?['userContext']?.toString(),
       now: DateTime.now(),
       healthContext: _cachedHealthContext ?? '',
-      memoryContext: _cachedMemoryContext,
+      memoryContext: preferenceContext,
       calendarConnected: widget.calendarConnected,
       calendarEventsContext: calendarEventsContext,
     );
-    final timeZone = await timeZoneFuture;
-    if (!mounted) return;
     final body = {
       'messages': history,
       if (_pilot) 'coachEvidence': true,
@@ -3307,8 +3403,18 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
     };
 
     _setSendPhase('Writing a reply…');
-    final detailed = _pilot ? await _backend.postAiDetailed('/api/ai/coach', body) : null;
-    final res = _pilot ? detailed?.body : await _backend.postAi('/api/ai/coach', body);
+    final detailed = _pilot
+        ? preferenceSession == null
+            ? await _backend.postAiDetailed('/api/ai/coach', body)
+            : await TabsBackend.forSession(preferenceSession.generation,
+                () => _backend.postAiDetailed('/api/ai/coach', body))
+        : null;
+    final res = _pilot
+        ? detailed?.body
+        : preferenceSession == null
+            ? await _backend.postAi('/api/ai/coach', body)
+            : await TabsBackend.forSession(preferenceSession.generation,
+                () => _backend.postAi('/api/ai/coach', body));
     if (!mounted) return;
     final reply = res?['result'];
     final withoutLoading = _messages
@@ -3632,8 +3738,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
         parsed: parsed,
         now: DateTime.now(),
       );
-      if (memoryEvent != null &&
-          (!widget.banditDesign || (await _captureActionSession())?.generation == generation)) {
+      if (!widget.banditDesign && memoryEvent != null) {
         if (!mounted) return;
         await _captureMemory(memoryEvent, 'coach-action');
       }
@@ -4388,7 +4493,12 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
                     rawMessage, kind,
                      approve: approve, explicitTap: true),
               );
-                if (!widget.banditDesign || (i != 0 && supportLead == null)) {
+                final draft = _preferenceDraft;
+                final showPreference = draft != null && draft.replyId == rawMessage.id;
+                final preferenceOutcome = _preferenceOutcomes[rawMessage.id];
+                if (!widget.banditDesign ||
+                    (i != 0 && supportLead == null && !showPreference &&
+                      preferenceOutcome == null)) {
                   return bubble;
                 }
                 return Column(
@@ -4401,6 +4511,19 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
                         onLaunch: _launchCrisisResource,
                       ),
                     bubble,
+                    if (draft != null && showPreference)
+                      _PreferenceProposal(
+                        text: draft.text,
+                        locked: _savingPreference,
+                        onSave: _savePreference,
+                        onDismiss: _dismissPreference,
+                      ),
+                    if (preferenceOutcome != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(preferenceOutcome,
+                            style: TextStyle(color: NotelColors.textSecondary)),
+                      ),
                   ],
                 );
               },
@@ -4409,7 +4532,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
           _InputBar(
             controller: _input,
             sending: _sending,
-            actionBusy: _actionBusy || _loadingChatMetadata,
+            actionBusy: _actionBusy || _loadingChatMetadata || _savingPreference,
             banditDesign: widget.banditDesign,
             onSend: _send,
           ),
@@ -4417,6 +4540,54 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       ),
     );
   }
+}
+
+class _PreferenceProposal extends StatelessWidget {
+  const _PreferenceProposal({
+    required this.text, required this.locked,
+    required this.onSave, required this.onDismiss,
+  });
+
+  final String text;
+  final bool locked;
+  final VoidCallback onSave;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    margin: const EdgeInsets.only(top: 10, left: 24),
+    padding: const EdgeInsets.all(14),
+    decoration: BoxDecoration(
+      color: NotelColors.surfaceHigh,
+      borderRadius: BorderRadius.circular(16),
+      border: Border.all(color: NotelColors.primary.withValues(alpha: 0.60)),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Save a preference?',
+          style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 6),
+        Text(text, style: TextStyle(color: NotelColors.textPrimary)),
+        const SizedBox(height: 5),
+        Text('On this device', style: TextStyle(color: NotelColors.textSecondary)),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          children: [
+            FilledButton(
+              onPressed: locked ? null : onSave,
+              child: const Text('Save preference'),
+            ),
+            OutlinedButton(
+              onPressed: locked ? null : onDismiss,
+              child: const Text('Not now'),
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
 }
 
 class _DisclaimerBanner extends StatelessWidget {

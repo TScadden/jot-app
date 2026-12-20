@@ -13,6 +13,7 @@ import 'package:tabs_lab/src/data/bootstrap_batch.dart';
 import 'package:tabs_lab/src/data/billing_play_store.dart';
 import 'package:tabs_lab/src/data/revenuecat_purchases_store.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
+import 'package:tabs_lab/src/data/bandit_preference_store.dart';
 import 'package:tabs_lab/src/data/coach_memory_store.dart';
 import 'package:tabs_lab/src/data/cosmetics_service.dart';
 import 'package:tabs_lab/src/data/crash_reporting.dart';
@@ -1477,6 +1478,9 @@ class _AppFlowState extends State<AppFlow>
     // Round 55: coach memory is account-bound too — session expiry
     // wipes it like the other caches.
     unawaited(CoachMemoryStore.instance.clear());
+    unawaited(BanditPreferenceStore.instance.clearDevice().catchError((Object _) {
+      // The store retries the pending wipe before its next access.
+    }));
     // Audit 4e: migraine attack records are account-bound too —
     // session expiry wipes them like the other stores.
     unawaited(MigraineAttackStore.instance.clear());
