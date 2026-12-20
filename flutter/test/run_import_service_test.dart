@@ -285,7 +285,7 @@ void main() {
       expect(fresh.recordForEntry('900')!.id, record.id);
     });
 
-    test('tier 3: a candidate linked to an HC session is NOT adopted',
+    test('tier 3: an unrelated workout linked to Health Connect is not adopted',
         () async {
       final h = _Harness();
       await h.init();
@@ -303,6 +303,28 @@ void main() {
       final outcome = await h.service().importParsed(_run());
       expect(outcome, isA<RunImportCreated>());
       expect(h.staged, hasLength(1));
+    });
+
+    test('a matching Health Connect run shares History without owning it', () async {
+      final h = _Harness();
+      await h.init();
+      h.linkedElsewhere = {'900'};
+      h.pulled = [
+        QuickLogEntry(
+          id: '900', categoryId: '7', body: 'Running · 47 min',
+          chips: 'Workout, Health Connect', manualText: '', timestamp: _startMs,
+        ),
+      ];
+      final service = h.service();
+      final outcome = await service.importParsed(_run()) as RunImportAdopted;
+      expect(outcome.record.entryId, '900');
+      expect(h.staged, isEmpty);
+      final deleted = await service.deleteRun(outcome.record.id);
+      expect(deleted, isNotNull);
+      expect(h.serverDeleteCalls, 0);
+      expect(h.pulled.single.id, '900');
+      expect(await service.undoDelete(deleted!), isTrue);
+      expect(h.store.recordForEntry('900'), isNotNull);
     });
 
     test('tier 3: an entry outside the grace window does not adopt',
