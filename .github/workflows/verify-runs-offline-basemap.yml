@@ -27,11 +27,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/tabs-monaco-demo" "$RUNNER_TEMP/osm-source"
           base=https://download.geofabrik.de/europe/monaco-latest.osm.pbf
           curl -fL --retry 3 "$base" -o "$RUNNER_TEMP/osm-source/monaco.osm.pbf"
+          curl -fL --retry 3 https://download.geofabrik.de/europe/monaco.poly -o "$RUNNER_TEMP/tabs-monaco-demo/source-extent.poly"
           osmium fileinfo "$RUNNER_TEMP/osm-source/monaco.osm.pbf"
           sha256sum "$RUNNER_TEMP/osm-source/monaco.osm.pbf"
           osmium tags-filter "$RUNNER_TEMP/osm-source/monaco.osm.pbf" w/highway w/building r/building w/leisure r/leisure w/landuse r/landuse w/natural r/natural w/waterway -o "$RUNNER_TEMP/osm-source/filter.osm.pbf"
           osmium export "$RUNNER_TEMP/osm-source/filter.osm.pbf" -o "$RUNNER_TEMP/osm-source/monaco.geojson"
-          python3 tools/build_run_map_pack.py "$RUNNER_TEMP/osm-source/monaco.geojson" "$RUNNER_TEMP/tabs-monaco-demo/Tabs-Monaco.offline-map.json" --region Monaco --bbox 7.403 43.718 7.452 43.758
+          python3 tools/build_run_map_pack.py "$RUNNER_TEMP/osm-source/monaco.geojson" "$RUNNER_TEMP/tabs-monaco-demo/Tabs-Monaco.offline-map.json" --source-poly "$RUNNER_TEMP/tabs-monaco-demo/source-extent.poly" --region Monaco --bbox 7.4205 43.7285 7.4335 43.7395
           cp tools/build_run_map_pack.py "$RUNNER_TEMP/tabs-monaco-demo"
           cp docs/runs-offline-maps.md "$RUNNER_TEMP/tabs-monaco-demo"
           printf '%s\n' '© OpenStreetMap contributors' 'https://www.openstreetmap.org/copyright' 'Open Data Commons Open Database License 1.0' 'https://opendatacommons.org/licenses/odbl/1-0/' "Extract: $base" > "$RUNNER_TEMP/tabs-monaco-demo/ATTRIBUTION.txt"

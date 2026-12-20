@@ -65,11 +65,13 @@ public extract only, never a user's route or points:
 osmium tags-filter source.osm.pbf w/highway w/building r/building w/leisure r/leisure w/landuse r/landuse w/natural r/natural w/waterway -o filtered.osm.pbf
 osmium export filtered.osm.pbf -o filtered.geojson
 python3 tools/build_run_map_pack.py filtered.geojson Tabs-Area.offline-map.json \
-  --region 'Example civil region' --bbox WEST SOUTH EAST NORTH
+  --source-poly source-extent.poly --region 'Example civil region' --bbox WEST SOUTH EAST NORTH
 ```
 
-Use the pack and source receipt as the distributable database. Check source
-coverage before choosing the bbox. The converter keeps buildings, parks,
+Use the pack and source receipt as the distributable database. The generator refuses a bbox outside the source polygon. Supply the matching
+provider .poly exterior ring (multi-polygons/holes are fail-closed today).
+The Monaco demo bounds intentionally cover only the extract's central core,
+not the full country. The converter keeps buildings, parks,
 water and road/path classes and discards names and other attributes, apart
 from documented height. A vendor GeoJSON/OSM file is not accepted directly
 in app; filtering, bounding and license metadata are required for a safe

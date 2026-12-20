@@ -56,11 +56,54 @@ def groups(geometry):
             yield True, rings
 
 
+def certify_coverage(path, bbox):
+    """Require a curated rectangular viewport entirely inside a single source ring."""
+    rows = [row.strip() for row in path.read_text().splitlines() if row.strip()]
+    if len(rows) < 7 or rows[1].startswith("!") or rows[-2:] != ["END", "END"]:
+        raise SystemExit("Expected a single exterior ring in the source .poly file")
+    try:
+        ring = [tuple(map(float, row.split())) for row in rows[2:-2]]
+        if any(len(p) != 2 or not all(map(math.isfinite, p)) for p in ring):
+            raise ValueError("invalid vertex")
+    except ValueError as err:
+        raise SystemExit("Expected a single exterior ring in the source .poly file") from err
+    if ring[0] != ring[-1]:
+        ring.append(ring[0])
+    edges = list(zip(ring, ring[1:]))
+    w, s, e, n = bbox
+
+    def within(x, y):
+        intersections = sum((y1 > y) != (y2 > y) and
+                            x < x1 + (x2 - x1) * (y - y1) / (y2 - y1)
+                            for (x1, y1), (x2, y2) in edges)
+        return intersections % 2 == 1
+
+    def overlaps_rect(a, b):
+        lo, hi = 0.0, 1.0
+        for v1, v2, lower, upper in zip(a, b, (w, s), (e, n)):
+            delta = v2 - v1
+            if delta == 0:
+                if v1 < lower or v1 > upper:
+                    return False
+                continue
+            t0, t1 = sorted(((lower - v1) / delta, (upper - v1) / delta))
+            lo, hi = max(lo, t0), min(hi, t1)
+            if lo > hi:
+                return False
+        return True
+
+    if not all(within(*point) for point in ((w, s), (w, n), (e, s), (e, n))) or any(
+        overlaps_rect(a, b) for a, b in edges
+    ):
+        raise SystemExit("Map coverage must lie strictly inside the source extract boundary")
+
+
 def create_pack(args):
     w, s, e, n = args.bbox
     if not (-180 <= w < e <= 180 and -85 <= s < n <= 85 and
             e - w <= 20 and n - s <= 20):
         raise SystemExit("Pass a small non-wrapping bbox: west south east north")
+    certify_coverage(args.source_poly, args.bbox)
     features = []
     for row in json.loads(args.input.read_bytes())["features"]:
         tags = row.get("properties") or {}
@@ -107,6 +150,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("input", type=Path, help="local GeoJSON FeatureCollection from osmium export")
     p.add_argument("output", type=Path)
+    p.add_argument("--source-poly", type=Path, required=True)
     p.add_argument("--region", required=True)
     p.add_argument("--bbox", type=float, nargs=4, required=True)
     create_pack(p.parse_args())

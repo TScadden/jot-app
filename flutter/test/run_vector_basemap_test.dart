@@ -112,13 +112,14 @@ void main() {
     addTearDown(() => dir.delete(recursive: true));
     final p = LocalRunBasemapProvider(directory: () async => dir);
     expect(await p.install(await File(realPack!).readAsBytes()), 'Monaco');
-    final view = RunMapViewport.fit([point(43.725, 7.413), point(43.749, 7.440)]);
+    final view = RunMapViewport.fit([point(43.730, 7.422), point(43.7378, 7.4315)]);
     final data = (await p.load(view))!;
     expect(data.features.where((f) => f.kind == RunVectorKind.building).length,
         greaterThan(20));
     expect(data.features.where((f) => f.kind == RunVectorKind.street ||
        f.kind == RunVectorKind.mainRoad).length, greaterThan(5));
     expect(data.features.where((f) => f.heightMeters != null), isNotEmpty);
+    expect(await p.load(RunMapViewport.fit([point(43.742, 7.428)])), isNull);
     expect(await p.load(RunMapViewport.fit([point(51.501, -.141)])), isNull);
   }, skip: realPack == null);
 }
