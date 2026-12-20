@@ -740,20 +740,28 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Container(
-          width: 48,
-          height: 48,
-          decoration: BoxDecoration(
-            color: NotelColors.primary.withValues(alpha: 0.14),
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: const Icon(Icons.track_changes, color: NotelColors.primary,
-              size: 30),
+        Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: NotelColors.primary.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Icon(Icons.track_changes, color: NotelColors.primary,
+                  size: 24),
+            ),
+            const SizedBox(width: 10),
+            Text('YOUR GOAL', style: TextStyle(
+                color: NotelColors.primaryText, fontSize: 11,
+                letterSpacing: 1.1, fontWeight: FontWeight.w800)),
+          ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
         Text(
           'What are you trying to work towards?',
-          style: TextStyle(fontSize: 24, height: 1.17,
+          style: TextStyle(fontSize: 22, height: 1.17,
               fontWeight: FontWeight.w800, color: NotelColors.textPrimary),
         ),
         const SizedBox(height: 8),
@@ -908,44 +916,38 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
 
   Widget _focusHowItWorks() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 20, 4, 4),
+      padding: const EdgeInsets.fromLTRB(4, 18, 4, 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('How it works', style: TextStyle(fontSize: 16,
               fontWeight: FontWeight.w700, color: NotelColors.textPrimary)),
-          const SizedBox(height: 14),
-          _focusHowRow(Icons.auto_awesome_outlined, 'Personalized ideas',
-              'Choose a manageable change that fits your goal.'),
           const SizedBox(height: 12),
-          _focusHowRow(Icons.fact_check_outlined, 'Daily check-ins',
-              'Record whether you tried your change each day.'),
-          const SizedBox(height: 12),
-          _focusHowRow(Icons.insights_outlined, 'Review your progress',
-              'Look back on your check-ins and tracked metrics.'),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: _focusHowItem(Icons.auto_awesome_outlined, 'Pick a change')),
+              const SizedBox(width: 8),
+              Expanded(child: _focusHowItem(Icons.fact_check_outlined, 'Check in daily')),
+              const SizedBox(width: 8),
+              Expanded(child: _focusHowItem(Icons.insights_outlined, 'Review progress')),
+            ],
+          ),
         ],
       ),
     );
   }
 
-  Widget _focusHowRow(IconData icon, String title, String caption) => Row(
-    crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _focusHowItem(IconData icon, String title) => Column(
     children: [
       Container(width: 36, height: 36,
         decoration: BoxDecoration(color: NotelColors.primary.withValues(alpha: 0.12),
           borderRadius: BorderRadius.circular(12)),
         child: Icon(icon, size: 20, color: NotelColors.primaryText)),
-      const SizedBox(width: 12),
-      Expanded(child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title, style: TextStyle(fontWeight: FontWeight.w700,
-            fontSize: 14, color: NotelColors.textPrimary)),
-          const SizedBox(height: 3),
-          Text(caption, style: TextStyle(fontSize: 12,
-            height: 1.35, color: NotelColors.textSecondary)),
-        ],
-      )),
+      const SizedBox(height: 8),
+      Text(title, textAlign: TextAlign.center,
+        style: TextStyle(fontWeight: FontWeight.w600,
+          fontSize: 12, color: NotelColors.textSecondary)),
     ],
   );
 
@@ -964,7 +966,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
         ),
         const SizedBox(height: 6),
         Text(
-          'Pick one of the weekly tests compiled from your struggle to begin:',
+          'Choose one small change you’d like to try.',
           style: TextStyle(
             fontSize: 13,
             color: NotelColors.textSecondary,

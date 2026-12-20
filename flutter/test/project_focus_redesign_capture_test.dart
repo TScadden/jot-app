@@ -67,6 +67,7 @@ void main() {
     await tester.pumpWidget(RepaintBoundary(
       key: key,
       child: MaterialApp(
+        debugShowCheckedModeBanner: false,
         theme: ThemeData.dark(useMaterial3: true).copyWith(
           textTheme: ThemeData.dark().textTheme.apply(fontFamily: 'Roboto'),
         ),
