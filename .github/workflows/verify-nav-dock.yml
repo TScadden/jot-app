@@ -1,0 +1,26 @@
+name: Verify nav dock regression
+on:
+  push:
+    branches: ['rusty/nav-dock-gate-proof']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [ae223ba4de50663f30d86967e21455764b68b55e, 2e60e61010cbfd3af99388f6e708ce72cc6d189d]
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - run: flutter pub get
+      - run: flutter test --reporter expanded test/nav_dock_test.dart
