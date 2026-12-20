@@ -25,7 +25,10 @@ jobs:
           RUN_FLYOVER_VIDEO_CAPTURE_OUT="$PWD/build/route-frames" flutter test --reporter expanded test/run_flyover_screen_test.dart --plain-name 'capture real fifteen-second Tabs route playback'
       - name: Encode silent H.264 MP4 and verify duration, profile and distinct motion
         run: |
-          command -v ffmpeg && command -v ffprobe
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
           test "$(find build/route-frames -name 'frame-*.png' | wc -l)" -eq 225
           mkdir -p build/route-video
           ffmpeg -hide_banner -loglevel error -framerate 15 -i build/route-frames/frame-%04d.png -frames:v 225 -vf 'scale=720:-2:flags=lanczos,setsar=1' -an -c:v libx264 -crf 19 -preset fast -pix_fmt yuv420p -movflags +faststart build/route-video/Tabs-Route-Animation.mp4
