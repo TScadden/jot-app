@@ -1052,10 +1052,9 @@ void main() {
           contains('Name|Dose|Frequency|StartDate|EndDate|isPresent'));
       expect(ctx, contains('[PROPOSE_LOG_ENTRY:CategoryName|Entry text]'));
       expect(ctx, contains('[PROPOSE_COUNTER:Counter name|yyyy-MM-dd]'));
-      // Juno B2: the MEMORY instruction's exact wording.
+      // Untrusted model replies no longer carry a memory-write instruction.
       expect(ctx, isNot(contains('what they decided to start')));
-      expect(ctx, contains("starting with 'User reported', and not "
-          'as an established result'));
+      expect(ctx, isNot(contains('REMEMBER:')));
     });
 
     test('name-with-pipe and non-literal-flag tags fail safe', () {
