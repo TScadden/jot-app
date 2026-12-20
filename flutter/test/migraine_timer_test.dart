@@ -153,24 +153,25 @@ void main() {
     expect(saved.trendsEntryId, h.gateway.posted.single.id);
   });
 
-  test('manual draft survives reopen, never posts a timer, and retries one id',
+  test('manual end uses tap time, survives reopen, and retries one id',
       () async {
     final h = Harness();
     await h.controller.initialize();
     final start = h.now;
     expect(await h.controller.startGuidedAttack(pain: 0, autoTimer: false), isTrue);
-    h.now = h.now.add(const Duration(minutes: 30));
-    expect(await h.controller.finishGuidedTimer(), isFalse);
-    expect(await h.controller.finishGuidedTimer(
-        startedAt: start.subtract(const Duration(minutes: 10)),
-        endedAt: h.now), isTrue);
+    h.now = h.now.add(const Duration(minutes: 110));
+    await h.controller.onAppResumed();
+    expect(h.controller.activeAttack?.guidedEndTimestamp, isNull);
+    expect(await h.controller.finishGuidedTimer(), isTrue);
+    expect(h.controller.activeAttack?.startTimestamp, start.millisecondsSinceEpoch);
+    expect(h.controller.activeAttack?.guidedEndTimestamp, h.now.millisecondsSinceEpoch);
     expect(h.gateway.posted, isEmpty);
     expect(h.notifier.showCalls, isEmpty);
     h.gateway.postResult = false;
     final restored = MigraineController(store: h.store, notifier: h.notifier,
         gateway: h.gateway, clock: () => h.now);
     await restored.initialize();
-    expect(restored.elapsedMinutes(), 40);
+    expect(restored.elapsedMinutes(), 110);
     expect(await restored.completeGuidedAttack(reliefScore: null, medsTaken: []), isTrue);
     await Future<void>.delayed(Duration.zero);
     expect(h.gateway.posted, hasLength(1));
@@ -184,6 +185,57 @@ void main() {
     expect((await h.store.loadAll()).single.trendsEntryPending, isFalse);
     expect(h.notifier.showCalls, isEmpty);
     restored.dispose();
+  });
+
+  test('auto-end survives app restart and freezes at exactly 90 minutes',
+      () async {
+    final h = Harness();
+    await h.controller.initialize();
+    final start = h.now;
+    expect(await h.controller.startGuidedAttack(pain: 5, autoTimer: true), isTrue);
+    final deadline = start.add(const Duration(minutes: 90)).millisecondsSinceEpoch;
+    expect((await h.store.loadActive())?.guidedAutoEndAtMs, deadline);
+    h.now = start.add(const Duration(minutes: 89));
+    await h.controller.onAppResumed();
+    expect(h.controller.activeAttack?.guidedEndTimestamp, isNull);
+    h.controller.dispose();
+
+    h.now = start.add(const Duration(minutes: 103));
+    final restored = MigraineController(store: h.store, notifier: h.notifier,
+        gateway: h.gateway, clock: () => h.now);
+    addTearDown(restored.dispose);
+    await restored.initialize();
+    expect(restored.activeAttack?.guidedEndTimestamp, deadline);
+    expect(restored.elapsedMinutes(), 90);
+    expect(h.gateway.posted, isEmpty);
+    expect((await h.store.loadActive())?.guidedEndTimestamp, deadline);
+  });
+
+  testWidgets('auto-end off still times from Lock in with no time pickers',
+      (tester) async {
+    final h = Harness();
+    addTearDown(h.controller.dispose);
+    await h.controller.initialize();
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+      body: SingleChildScrollView(
+        child: GuidedMigraineFlow(controller: h.controller),
+      ),
+    )));
+    final toggle = find.byType(SwitchListTile);
+    await tester.ensureVisible(toggle);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Lock in & start'));
+    await tester.tap(find.text('Lock in & start'));
+    await tester.pumpAndSettle();
+    h.now = h.now.add(const Duration(minutes: 115));
+    await tester.ensureVisible(find.text('End attack'));
+    await tester.tap(find.text('End attack'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TimePickerDialog), findsNothing);
+    expect(find.text('How much relief do you feel now?'), findsOneWidget);
+    expect(h.controller.elapsedMinutes(), 115);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   test('guided notification tap freezes and signals an end form, without writing',

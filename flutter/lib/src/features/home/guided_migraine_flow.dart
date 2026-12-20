@@ -79,7 +79,7 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
 
   void _updateTick() {
     final attack = _controller.activeAttack;
-    if (attack != null && attack.isGuided && attack.guidedAutoTimer &&
+    if (attack != null && attack.isGuided &&
         attack.guidedEndTimestamp == null) {
       _tick ??= Timer.periodic(const Duration(seconds: 1), (_) {
         if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {
@@ -128,28 +128,10 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
         onSuccess: () => _justFinishedId = null,
       );
 
-  Future<void> _finish(bool auto, int startMs) => _submit(() async {
-    if (auto) return _controller.finishGuidedTimer();
-    final now = DateTime.fromMillisecondsSinceEpoch(_controller.nowMs());
-    final originalStart = DateTime.fromMillisecondsSinceEpoch(startMs);
-    final pickedStart = await showTimePicker(
-        context: context, initialTime: TimeOfDay.fromDateTime(originalStart),
-        helpText: 'When did it start?');
-    if (!mounted || pickedStart == null) return true;
-    final pickedEnd = await showTimePicker(
-        context: context, initialTime: TimeOfDay.fromDateTime(now),
-        helpText: 'When did it end?');
-    if (!mounted || pickedEnd == null) return true;
-    final start = DateTime(originalStart.year, originalStart.month, originalStart.day,
-        pickedStart.hour, pickedStart.minute);
-    var end = DateTime(now.year, now.month, now.day, pickedEnd.hour, pickedEnd.minute);
-    if (end.isAfter(now)) {
-      final yesterday = now.subtract(const Duration(days: 1));
-      end = DateTime(yesterday.year, yesterday.month, yesterday.day,
-          pickedEnd.hour, pickedEnd.minute);
-    }
-    return _controller.finishGuidedTimer(startedAt: start, endedAt: end);
-  }, 'Check that the end time is after the start time and not in the future.');
+  Future<void> _finish() => _submit(
+        () => _controller.finishGuidedTimer(),
+        'Could not end the timer. Try again.',
+      );
 
   Future<void> _save() async {
     final other = _other.text.trim();
@@ -204,8 +186,10 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
     ]);
   }
 
-  String _elapsed(int start) {
-    final seconds = math.max(0, (_controller.nowMs() - start) ~/ 1000);
+  String _elapsed(int start, int? deadline) {
+    final now = _controller.nowMs();
+    final end = deadline == null ? now : math.min(now, deadline);
+    final seconds = math.max(0, (end - start) ~/ 1000);
     String pad(int n) => '$n'.padLeft(2, '0');
     return '${pad(seconds ~/ 3600)}:${pad((seconds ~/ 60) % 60)}:${pad(seconds % 60)}';
   }
@@ -240,27 +224,28 @@ class _GuidedMigraineFlowState extends State<GuidedMigraineFlow> {
             key: const ValueKey('guided_migraine_pain')),
         const SizedBox(height: 14),
         SwitchListTile(contentPadding: EdgeInsets.zero,
-          title: const Text('Auto timer'),
-          subtitle: Text(_autoTimer ? 'Track elapsed time automatically'
-                : 'Enter the times when you finish'),
+          title: const Text('Auto-end after 90 minutes'),
+          subtitle: Text(_autoTimer ? 'Stops automatically unless you end it sooner.'
+                : 'Runs until you tap End attack.'),
           value: _autoTimer,
           onChanged: _busy ? null : (v) => setState(() => _autoTimer = v)),
         FilledButton(onPressed: _busy ? null : _start,
-          child: Text(_autoTimer ? 'Lock in & start' : 'Lock in without timer')),
+          child: const Text('Lock in & start')),
       ] else if (attack.guidedEndTimestamp == null) ...[
         Text('Migraine in progress', style: title),
         Text('Starting pain: ${attack.guidedInitialPain}/10'),
         const SizedBox(height: 20),
-        if (attack.guidedAutoTimer)
-          Semantics(label: 'Elapsed time', child: Text(_elapsed(attack.startTimestamp),
-            style: Theme.of(context).textTheme.displaySmall, textAlign: TextAlign.center))
-        else
-          const Text('Auto timer off'),
+        Semantics(label: 'Elapsed time', child: Text(
+          _elapsed(attack.startTimestamp, attack.guidedAutoEndAtMs),
+          style: Theme.of(context).textTheme.displaySmall,
+          textAlign: TextAlign.center,
+        )),
+        Text(attack.guidedAutoEndAtMs == null ? 'Ends when you tap End attack.' :
+            'Auto-ends at 90 minutes.'),
         if (attack.guidedAutoTimer && !_controller.notificationPosted)
           const Text('Notifications are off. You can end the attack here.'),
         const SizedBox(height: 22),
-        FilledButton(onPressed: _busy ? null :
-            () => _finish(attack.guidedAutoTimer, attack.startTimestamp),
+        FilledButton(onPressed: _busy ? null : _finish,
           child: const Text('End attack')),
       ] else ...[
         _scale(title: 'How much relief do you feel now?', value: _relief,
