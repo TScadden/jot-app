@@ -8,13 +8,8 @@ import 'package:tabs_lab/src/features/tools/run_flyover_export.dart';
 import 'package:tabs_lab/src/features/tools/run_flyover_scene.dart';
 import 'package:tabs_lab/src/features/tools/run_offline_map_dialog.dart';
 import 'package:tabs_lab/src/features/tools/run_vector_basemap.dart';
+import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:video_player/video_player.dart';
-
-const _paper = Color(0xFFF9F9FC);
-const _ink = Color(0xFF221C2C);
-const _muted = Color(0xFF625A70);
-const _accent = Color(0xFF7546D6);
-const _rule = Color(0xFFE4E2EE);
 
 class RunFlyoverButton extends StatelessWidget {
   const RunFlyoverButton({super.key, required this.route, required this.title,
@@ -75,6 +70,13 @@ class RunFlyoverScreen extends StatefulWidget {
 
 class _RunFlyoverScreenState extends State<RunFlyoverScreen>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  // App chrome follows Tabs; only the map canvas and exported film are light.
+  Color get _paper => NotelColors.palette.background;
+  Color get _ink => NotelColors.textPrimary;
+  Color get _muted => NotelColors.textSecondary;
+  Color get _accent => NotelColors.primaryText;
+  Color get _rule => NotelColors.cardBorder;
+
   late final AnimationController _time = AnimationController(
     vsync: this, duration: const Duration(seconds: runFlyoverVideoSeconds),
     value: widget.initialProgress.clamp(0.0, 1.0).toDouble(),
@@ -296,12 +298,7 @@ class _RunFlyoverScreenState extends State<RunFlyoverScreen>
   @override
   Widget build(BuildContext context) {
     final scene = _scene;
-    final light = ThemeData(colorScheme: ColorScheme.fromSeed(
-      seedColor: _accent, brightness: Brightness.light),
-      scaffoldBackgroundColor: _paper,
-      textTheme: ThemeData.light().textTheme.apply(bodyColor: _ink, displayColor: _ink),
-      useMaterial3: true);
-    return Theme(data: light, child: Scaffold(
+    return Scaffold(
       backgroundColor: _paper,
       appBar: AppBar(title: const Text('Route animation', style: TextStyle(fontWeight: FontWeight.w800)),
         backgroundColor: _paper, foregroundColor: _ink),
@@ -317,24 +314,24 @@ class _RunFlyoverScreenState extends State<RunFlyoverScreen>
               ? _notice('No route to play', 'This workout doesn’t include a usable GPS path.')
               : ListView(padding: const EdgeInsets.fromLTRB(16, 6, 16, 32),
                   children: _body(scene)),
-    ));
+    );
   }
 
   List<Widget> _body(RunFlyoverScene scene) {
     final video = _video;
     final map = _showMap && scene.hasVectorMap;
     return [
-      const Row(children: [
+      Row(children: [
         Icon(Icons.auto_awesome, size: 16, color: _accent), SizedBox(width: 7),
         Text('TABS PREMIUM', style: TextStyle(color: _accent, letterSpacing: 1.6,
           fontSize: 11, fontWeight: FontWeight.w800)),
       ]),
       const SizedBox(height: 10),
       Text(widget.title, maxLines: 2, overflow: TextOverflow.ellipsis,
-        style: const TextStyle(color: _ink, fontSize: 28, height: 1.15, fontWeight: FontWeight.w800)),
+        style: TextStyle(color: _ink, fontSize: 28, height: 1.15, fontWeight: FontWeight.w800)),
       const SizedBox(height: 6),
       Text(video == null ? 'On-device route replay' : 'Video preview · 15 seconds',
-        style: const TextStyle(color: _muted, fontSize: 14)),
+        style: TextStyle(color: _muted, fontSize: 14)),
       const SizedBox(height: 16),
       if (video != null) ...[
         Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 270),
@@ -353,7 +350,7 @@ class _RunFlyoverScreenState extends State<RunFlyoverScreen>
             },
             icon: Icon(state.isPlaying ? Icons.pause : Icons.play_arrow),
             label: Text(state.isPlaying ? 'Pause video' : 'Play video'))),
-        const Text('The video contains the visible route and these workout stats. It adds no GPS metadata.',
+        Text('The video contains the visible route and these workout stats. It adds no GPS metadata.',
           style: TextStyle(color: _muted, fontSize: 12)),
         const SizedBox(height: 10),
         FilledButton.icon(onPressed: _delivering ? null : () => unawaited(_deliver(save: false)),
@@ -383,7 +380,7 @@ class _RunFlyoverScreenState extends State<RunFlyoverScreen>
         if (map) Padding(padding: const EdgeInsets.only(top: 4),
           child: Text([scene.attribution, scene.attributionUrl]
             .whereType<String>().where((part) => part.isNotEmpty).join(' · '),
-            style: const TextStyle(color: _muted, fontSize: 10))),
+            style: TextStyle(color: _muted, fontSize: 10))),
         AnimatedBuilder(animation: _time, builder: (_, _) => Row(children: [
           IconButton.filled(
             onPressed: _rendering ? null : () => unawaited(_toggle()),
@@ -393,7 +390,7 @@ class _RunFlyoverScreenState extends State<RunFlyoverScreen>
             _time.stop(); _time.value = v;
           }, semanticFormatterCallback: (v) => '${(v * runFlyoverVideoSeconds).round()} seconds')),
           Text('0:${(_time.value * runFlyoverVideoSeconds).round().toString().padLeft(2, '0')} / 0:15',
-            style: const TextStyle(color: _muted, fontSize: 12)),
+            style: TextStyle(color: _muted, fontSize: 12)),
         ])),
         const SizedBox(height: 8),
         _stats(),
@@ -402,7 +399,7 @@ class _RunFlyoverScreenState extends State<RunFlyoverScreen>
           LinearProgressIndicator(value: _doneFrames / runFlyoverVideoFrames),
           const SizedBox(height: 8),
           Text('${(_doneFrames / runFlyoverVideoFrames * 100).round()}% · ${_renderElapsed.inSeconds}s elapsed',
-            style: const TextStyle(color: _muted, fontSize: 12)),
+            style: TextStyle(color: _muted, fontSize: 12)),
           OutlinedButton(onPressed: () => setState(() {
             _discard(); _exportMessage = 'Video cancelled.';
           }), child: const Text('Cancel video')),
@@ -410,31 +407,31 @@ class _RunFlyoverScreenState extends State<RunFlyoverScreen>
           FilledButton.icon(onPressed: () => unawaited(_createVideo()),
             icon: const Icon(Icons.movie_creation_outlined), label: const Text('Create video'))
         else if (_canEncode == false)
-          const Text('Video export isn’t available on this device.',
+          Text('Video export isn’t available on this device.',
             style: TextStyle(color: _muted, fontSize: 12)),
         const SizedBox(height: 8),
-        const Row(children: [
+        Row(children: [
           Icon(Icons.lock_outline, size: 15, color: _muted), SizedBox(width: 8),
           Expanded(child: Text('Rendered on this device. Nothing is shared automatically.',
             style: TextStyle(color: _muted, fontSize: 12))),
         ]),
       ],
       if (_exportMessage != null) Padding(padding: const EdgeInsets.only(top: 10),
-        child: Text(_exportMessage!, style: const TextStyle(color: _muted))),
+        child: Text(_exportMessage!, style: TextStyle(color: _muted))),
     ];
   }
 
   Widget _stats() => Container(
     padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
-    decoration: BoxDecoration(color: Colors.white, border: Border.all(color: _rule),
+    decoration: BoxDecoration(color: NotelColors.surface, border: Border.all(color: _rule),
       borderRadius: BorderRadius.circular(16)),
     child: Row(children: [
       for (final (label, value) in _displayStats())
         Expanded(child: Column(children: [
           Text(value, textAlign: TextAlign.center,
-            style: const TextStyle(color: _ink, fontSize: 16, fontWeight: FontWeight.w800)),
+            style: TextStyle(color: _ink, fontSize: 16, fontWeight: FontWeight.w800)),
           const SizedBox(height: 4),
-          Text(label, textAlign: TextAlign.center, style: const TextStyle(color: _muted, fontSize: 12)),
+          Text(label, textAlign: TextAlign.center, style: TextStyle(color: _muted, fontSize: 12)),
         ])),
     ]),
   );
@@ -442,11 +439,11 @@ class _RunFlyoverScreenState extends State<RunFlyoverScreen>
   Widget _notice(String title, String subtitle, {Widget? trailing}) => Center(
     child: Padding(padding: const EdgeInsets.all(28),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
-        const Icon(Icons.lock_outline, color: _accent, size: 32),
+        Icon(Icons.lock_outline, color: _accent, size: 32),
         const SizedBox(height: 12),
-        Text(title, style: const TextStyle(color: _ink, fontWeight: FontWeight.w800, fontSize: 20)),
+        Text(title, style: TextStyle(color: _ink, fontWeight: FontWeight.w800, fontSize: 20)),
         const SizedBox(height: 8),
-        Text(subtitle, textAlign: TextAlign.center, style: const TextStyle(color: _muted)),
+        Text(subtitle, textAlign: TextAlign.center, style: TextStyle(color: _muted)),
         if (trailing != null) ...[const SizedBox(height: 12), trailing],
       ]),
     ),
@@ -459,9 +456,9 @@ class _SceneLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-    decoration: BoxDecoration(color: Colors.white, border: Border.all(color: _rule),
+    decoration: BoxDecoration(color: Colors.white, border: Border.all(color: const Color(0xFFE4E2EE)),
       borderRadius: BorderRadius.circular(7)),
-    child: Text(text, style: const TextStyle(color: _muted, fontSize: 9,
+    child: Text(text, style: const TextStyle(color: Color(0xFF625A70), fontSize: 9,
       letterSpacing: .6, fontWeight: FontWeight.w800)),
   );
 }
