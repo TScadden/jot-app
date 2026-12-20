@@ -1,0 +1,140 @@
+name: Capture current Wear OS store screenshots (synthetic)
+on:
+  push:
+    branches: [rusty/wear-listing-captures]
+permissions:
+  contents: read
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Set up and isolate the Wear build
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-$RUNNER_TEMP/android-sdk}"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDK="$RUNNER_TEMP/android-sdk"
+            mkdir -p "$SDK/cmdline-tools"
+            curl -fsSL --retry 2 https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -o "$RUNNER_TEMP/android-cli.zip"
+            echo "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  $RUNNER_TEMP/android-cli.zip" | sha256sum -c -
+            unzip -q "$RUNNER_TEMP/android-cli.zip" -d "$SDK/cmdline-tools"
+            mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+            SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses > /dev/null || test "${PIPESTATUS[1]}" -eq 0
+          "$SDKMANAGER" --sdk_root="$SDK" "platforms;android-36" "build-tools;36.0.0"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          curl --fail --silent --show-error --location https://downloads.gradle.org/distributions/gradle-9.3.1-bin.zip -o "$RUNNER_TEMP/gradle.zip"
+          echo "b266d5ff6b90eada6dc3b20cb090e3731302e553a27c5d3e4df1f0d76beaff06  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          D="$RUNNER_TEMP/wear"
+          mkdir -p "$D/app"
+          cp flutter/android/app/debug.keystore "$D/app/"
+          cp -R flutter/android/wear "$D/wear"
+          cat > "$D/gradle.properties" <<'PROPS'
+          org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g
+          android.useAndroidX=true
+          android.builtInKotlin=false
+          android.newDsl=false
+          PROPS
+          cat > "$D/settings.gradle.kts" <<'SETTINGS'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          plugins {
+              id("com.android.application") version "9.1.0" apply false
+              id("org.jetbrains.kotlin.android") version "2.4.0" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.4.0" apply false
+          }
+          rootProject.name = "TabsWear"
+          include(":app", ":wear")
+          SETTINGS
+      - name: Install Wear OS emulator
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$SDKMANAGER" --list > "$RUNNER_TEMP/sdk-list.txt"
+          IMAGE=$(awk -F'|' '/system-images;android-[0-9]+;android-wear;x86_64/ {gsub(/^[ \t]+|[ \t]+$/, "", $1);print $1}' "$RUNNER_TEMP/sdk-list.txt" | sort -Vu | tail -1)
+          test -n "$IMAGE"
+          echo "Wear image: $IMAGE"
+          "$SDKMANAGER" "platform-tools" "emulator" "$IMAGE"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n tabswear -k "$IMAGE" --force
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -avd tabswear -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+      - name: Build capture-only debug fixture
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/wear/wear"
+          mkdir -p "$D/src/debug/kotlin/com/notel/notel"
+          cp .github/play/wear-listing-fixture/ListingCaptureActivity.kt "$D/src/debug/kotlin/com/notel/notel/"
+          # This entry point exists only in this temporary debug APK.
+          cat > "$D/src/debug/AndroidManifest.xml" <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application>
+              <activity android:name=".ListingCaptureActivity" android:exported="true"/>
+            </application>
+          </manifest>
+          XML
+          "$RUNNER_TEMP/gradle-9.3.1/bin/gradle" -p "$RUNNER_TEMP/wear" :wear:assembleDebug --no-daemon --max-workers=3
+      - name: Capture native Wear screens
+        run: |
+          set -euo pipefail
+          ADB="$ANDROID_HOME/platform-tools/adb"
+          timeout 120 "$ADB" wait-for-device
+          for i in $(seq 1 120); do
+            [ "$("$ADB" shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && break
+            sleep 3
+          done
+          test "$("$ADB" shell getprop sys.boot_completed | tr -d '\r')" = 1
+          "$ADB" shell wm size 454x454
+          "$ADB" shell wm density 320
+          "$ADB" shell settings put system time_12_24 12
+          "$ADB" shell input keyevent KEYCODE_WAKEUP
+          "$ADB" shell wm dismiss-keyguard
+          "$ADB" install -r "$RUNNER_TEMP/wear/wear/build/outputs/apk/debug/wear-debug.apk"
+          mkdir -p wear-listing
+          "$ADB" shell am start -W -n com.notel.notel/.ListingCaptureActivity --es scene today
+          sleep 4
+          "$ADB" exec-out screencap -p > wear-listing/Tabs-Wear-01-Today.png
+          "$ADB" shell input swipe 227 360 227 120 500
+          sleep 2
+          "$ADB" exec-out screencap -p > wear-listing/Tabs-Wear-02-Refresh.png
+          "$ADB" shell am force-stop com.notel.notel
+          "$ADB" shell am start -W -n com.notel.notel/.ListingCaptureActivity --es scene saved
+          sleep 3
+          "$ADB" exec-out screencap -p > wear-listing/Tabs-Wear-03-Quick-Log.png
+          python3 - <<'PY'
+          import pathlib,struct
+          for p in pathlib.Path("wear-listing").glob("*.png"):
+              b=p.read_bytes()
+              assert b[:8] == b"\x89PNG\r\n\x1a\n",p
+              w,h=struct.unpack(">II",b[16:24])
+              assert w==h and w>=384,p
+              print(p,w,h)
+          assert len(list(pathlib.Path("wear-listing").glob("*.png")))==3
+          PY
+      - name: Archive screenshots only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Tabs-Wear-Listing-Screens
+          path: wear-listing/*.png
+          if-no-files-found: error
+      - name: Archive emulator diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: emulator-diagnostics
+          path: ${{ runner.temp }}/emulator.log
+          if-no-files-found: ignore
