@@ -71,7 +71,8 @@ void main() {
     await _until(tester, find.byType(VideoPlayer));
     final preview = tester.widget<VideoPlayer>(find.byType(VideoPlayer));
     expect(preview.controller.value.duration.inMilliseconds, inInclusiveRange(14900,15100));
-    final file = File(preview.controller.dataSource);
+    final source = Uri.parse(preview.controller.dataSource);
+    final file = source.scheme == 'file' ? File.fromUri(source) : File(preview.controller.dataSource);
     final support = await getApplicationSupportDirectory();
     await file.copy('${support.path}/flyover-proof.mp4');
     debugPrint('Native flyover encoded plus Flutter preview in ${stopwatch.elapsedMilliseconds}ms');
