@@ -81,6 +81,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('A Tabs Premium feature'), findsOneWidget);
     expect(find.text('OFFLINE VECTOR MAP'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('verified member can play and scrub the actual route', (tester) async {
@@ -94,6 +95,7 @@ void main() {
     await tester.tap(find.byTooltip('Pause'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('offline map toggle keeps same route and falls back honestly', (tester) async {
@@ -107,6 +109,7 @@ void main() {
     expect(find.text('ROUTE ONLY · NO MAP IMAGERY'), findsOneWidget);
     expect(provider.loads, 1);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('unowned detail cannot open the animation', (tester) async {
@@ -151,5 +154,6 @@ void main() {
           .writeAsBytes(png!.buffer.asUint8List());
       });
     }
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

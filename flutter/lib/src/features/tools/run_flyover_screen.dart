@@ -6,6 +6,7 @@ import 'package:tabs_lab/src/data/run_file_parser.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/tools/run_flyover_export.dart';
 import 'package:tabs_lab/src/features/tools/run_flyover_scene.dart';
+import 'package:tabs_lab/src/features/tools/run_offline_map_dialog.dart';
 import 'package:tabs_lab/src/features/tools/run_vector_basemap.dart';
 import 'package:video_player/video_player.dart';
 
@@ -208,6 +209,12 @@ class _RunFlyoverScreenState extends State<RunFlyoverScreen>
     _delivering = false;
   }
 
+  Future<void> _manageMap() async {
+    if (_rendering || _video != null || !await _owner() || !mounted) return;
+    final changed = await manageOfflineRunMap(context);
+    if (changed && mounted && _foreground) unawaited(_verify());
+  }
+
   Future<void> _createVideo() async {
     if (_job != null || _rendering || _canEncode != true || !await _owner()) return;
     final scene = _scene;
@@ -355,10 +362,14 @@ class _RunFlyoverScreenState extends State<RunFlyoverScreen>
         TextButton(onPressed: _delivering ? null : () => setState(_discard),
           child: const Text('Discard preview')),
       ] else ...[
-        if (scene.hasVectorMap)
-          Align(alignment: Alignment.centerLeft,
-            child: FilterChip(label: const Text('Show offline map'), selected: _showMap,
-              onSelected: _rendering ? null : (value) => setState(() => _showMap = value))),
+        Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          if (scene.hasVectorMap)
+            FilterChip(label: const Text('Show offline map'), selected: _showMap,
+              onSelected: _rendering ? null : (value) => setState(() => _showMap = value)),
+          TextButton.icon(onPressed: _rendering ? null : () => unawaited(_manageMap()),
+            icon: const Icon(Icons.map_outlined, size: 17),
+            label: Text(scene.hasVectorMap ? 'Manage map' : 'Add offline map')),
+        ]),
         ClipRRect(borderRadius: BorderRadius.circular(20), child: SizedBox(
           height: 325, child: Stack(fit: StackFit.expand, children: [
             AnimatedBuilder(animation: _time, builder: (_, _) => CustomPaint(
