@@ -353,6 +353,7 @@ class _HomeScreenState extends State<HomeScreen>
   // ── Round 13: real health data ──────────────────────────────────────────
   late final HealthRepository _healthRepo;
   TodayVitals? _vitals;
+  int _localHealthRevision = 0;
   int? _currentStreak;
   int? _bestStreak;
 

@@ -33,6 +33,49 @@ class _Backend extends TabsBackend {
 String day(DateTime value) => value.toIso8601String().substring(0, 10);
 
 void main() {
+  testWidgets('late health rows fill the same mounted Weekly Snapshot card', (
+    tester,
+  ) async {
+    final cache = WeeklySnapshotCache.testInstance();
+    final refresh = Completer<WeeklySnapshotMetricData>();
+    var loads = 0;
+    WeeklySnapshotMetricData? local;
+    Widget app(int revision) => MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: WeeklySnapshotCard(
+                cache: cache,
+                localHealthRevision: revision,
+                localData: (_) => local,
+                loadData: (_) {
+                  loads++;
+                  return refresh.future;
+                },
+              ),
+            ),
+          ),
+        );
+    await tester.pumpWidget(app(0));
+    expect(loads, 1);
+    expect(find.text('Weekly Average: 7h'), findsNothing);
+    final empty = emptyMetricData(SnapshotMetric.sleepHours);
+    local = WeeklySnapshotMetricData(
+      metric: SnapshotMetric.sleepHours,
+      points: [
+        for (final p in empty.points)
+          DailySnapshotPoint(dateStr: p.dateStr, dayLabel: p.dayLabel, value: 7),
+      ],
+      averageOrTotalText: 'Weekly Average: 7h',
+    );
+    await tester.pumpWidget(app(1));
+    expect(find.text('Weekly Average: 7h'), findsOneWidget);
+    expect(loads, 1, reason: 'paint from capture without a second fetch');
+    refresh.complete(empty);
+    await tester.pumpAndSettle();
+    expect(find.text('Weekly Average: 7h'), findsOneWidget);
+  });
+
+
   test('saved weeks warm after reopening; owner checks never rebind', () async {
     final disk = <String, String>{};
     OfflineSyncSnapshot makeStore() =>

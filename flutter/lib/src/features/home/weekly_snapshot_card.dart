@@ -78,11 +78,15 @@ class WeeklySnapshotCard extends StatefulWidget {
   /// tests inject a fresh instance so entries never leak across cases.
   final WeeklySnapshotCache? cache;
 
+  /// Advances after the signed-in session's local health capture lands.
+  final int localHealthRevision;
+
   const WeeklySnapshotCard({
     super.key,
     this.loadData,
     this.localData,
     this.cache,
+    this.localHealthRevision = 0,
   });
 
   @override
@@ -156,6 +160,27 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
     } else {
       _loaded = cached;
       _scheduleRevalidation(_selected);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant WeeklySnapshotCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.localHealthRevision == widget.localHealthRevision ||
+        _requiresConfirmedSnapshot(_selected) ||
+        (_loaded != null && !_loaded!.isEmpty)) {
+      return;
+    }
+    // The first Health Connect results can arrive after the chart's
+    // initial read. Paint those local rows without waiting for a remount
+    // or launching another capture. An already good chart stays visible.
+    try {
+      final local = widget.localData?.call(_selected);
+      if (local != null && !local.isEmpty && local.metric == _selected) {
+        _loaded = local;
+      }
+    } catch (_) {
+      // A missing store leaves the existing in-flight or empty UI alone.
     }
   }
 

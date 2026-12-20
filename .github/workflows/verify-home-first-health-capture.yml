@@ -1,0 +1,20 @@
+name: Verify Home first health capture (no upload)
+on:
+  push:
+    branches: [rusty/home-first-health-capture]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test --reporter expanded test/weekly_snapshot_reopen_performance_test.dart test/home_rings_reload_test.dart test/home_data_cache_test.dart test/home_first_paint_test.dart

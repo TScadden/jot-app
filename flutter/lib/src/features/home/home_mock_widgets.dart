@@ -196,6 +196,7 @@ String homeRingText(SnapshotMetric m, HomeRingValue v) {
 class HomeVitalsRings extends StatefulWidget {
   final List<SnapshotMetric> metrics;
   final TodayVitals? vitals;
+  final int localHealthRevision;
   final Future<WeeklySnapshotMetricData> Function(SnapshotMetric)? loadData;
   final WeeklySnapshotMetricData? Function(SnapshotMetric)? localData;
   // Android's exact per-day Health Connect records, not chart estimates.
@@ -210,6 +211,7 @@ class HomeVitalsRings extends StatefulWidget {
     this.loadData,
     this.localData,
     this.readTodayHealth,
+    this.localHealthRevision = 0,
   });
 
   @override
@@ -271,6 +273,17 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings>
   @override
   void didUpdateWidget(covariant HomeVitalsRings oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.localHealthRevision != widget.localHealthRevision &&
+        widget.metrics.contains(SnapshotMetric.sleepHours) &&
+        _vitalsValue(SnapshotMetric.sleepHours) == null &&
+        _snapshotToday[SnapshotMetric.sleepHours]?.value == null) {
+      try {
+        final value = _todayOf(widget.localData?.call(SnapshotMetric.sleepHours));
+        if (value?.value != null) _snapshotToday[SnapshotMetric.sleepHours] = value!;
+      } catch (_) {
+        // A late store read must not break rendering or trigger another query.
+      }
+    }
     // Not loadData: Home passes a fresh closure on every build.
     if (!identical(oldWidget.vitals, widget.vitals)) {
       _reload(widget.metrics);
@@ -351,9 +364,14 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings>
     }
     final loader = widget.loadData;
     if (loader == null) return;
+    final revision = widget.localHealthRevision;
     try {
       final fresh = _todayOf(await loader(m));
       if (!mounted) return;
+      // An older empty read must not clear sleep filled by the newer capture.
+      if (m == SnapshotMetric.sleepHours &&
+          widget.localHealthRevision != revision &&
+          (fresh == null || fresh.value == null)) return;
       if (fresh != null && fresh.value != null) {
         setState(() => _snapshotToday[m] = fresh);
       } else if (_snapshotToday.containsKey(m)) {

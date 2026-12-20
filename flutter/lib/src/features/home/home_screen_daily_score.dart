@@ -225,9 +225,11 @@ extension _HomeDailyScore on _HomeScreenState {
           widget.energyBatteryStore ?? EnergyBatteryStore.instance;
       final batteryStampBefore = batteryStore.ownerStamp;
       final all = await store.readAll();
-      if (mounted) {
-        paintFrom(all, batteryStampBefore: batteryStampBefore);
-      }
+      if (!mounted) return;
+      final currentOwner = widget.email?.trim().toLowerCase();
+      if (store.ownerEmail != null && store.ownerEmail != currentOwner) return;
+      paintFrom(all, batteryStampBefore: batteryStampBefore);
+      if (all.isNotEmpty) _update(() => _localHealthRevision++);
     }
 
     Future<void> finish(Future<bool> snapshot,

@@ -225,10 +225,11 @@ extension _HomeLayout on _HomeScreenState {
                   : null,
               metrics: _ringMetrics,
               vitals: _vitals,
+              localHealthRevision: _localHealthRevision,
               onMetricChanged: _onRingMetricChanged,
               loadData: (metric) => _healthRepo.loadSnapshot(metric),
               localData: (metric) =>
-                  _healthRepo.peekLocalSnapshot(metric),
+                  _healthRepo.peekLocalSnapshot(metric, owner: widget.email),
             ),
           ),
           // Health Connect banner directly UNDER the band.
@@ -426,6 +427,8 @@ extension _HomeLayout on _HomeScreenState {
           // The chart is already ready when cached; don't hide it behind
           // another entrance fade while the person starts scrolling.
           WeeklySnapshotCard(
+            key: ValueKey(widget.email?.trim().toLowerCase()),
+            localHealthRevision: _localHealthRevision,
             loadData: (metric) =>
                 _healthRepo.loadHomeSnapshot(metric, owner: widget.email),
             localData: (metric) =>
