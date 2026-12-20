@@ -1,0 +1,37 @@
+name: Verify Patterns membership and layout
+on:
+  push:
+    branches: [rusty/patterns-membership-unblock]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - name: Exercise Patterns route and account isolation
+        run: |
+          flutter test --reporter expanded \
+            test/patterns_screen_test.dart \
+            test/patterns_surface_screen_test.dart \
+            test/wave_d_bandit_empty_state_test.dart \
+            test/correlation_insight_store_test.dart \
+            test/correlation_refresh_failed_pull_test.dart \
+            test/patterns_owner_claims_test.dart \
+            test/patterns_session_teardown_test.dart \
+            test/patterns_late_refresh_wipe_test.dart \
+            test/combine_100109_integration_test.dart \
+            test/r19c_instant_render_test.dart

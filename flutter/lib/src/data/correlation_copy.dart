@@ -101,6 +101,26 @@ String correlationCoOccurrenceSentence({
 
 // ── S6 — progress state ────────────────────────────────────────────
 
+// Compact progress presentation. The threshold is shared once above the
+// progress cards, and each card carries only actual cached group counts.
+const String correlationProgressRequirements =
+    'Not enough days yet. This pattern needs at least 5 days in each group, and 14 days in total.';
+const String correlationNoSavedAnalysis =
+    'No Daily Score comparisons are ready yet. Check back after Tabs has had a chance to analyze your records.';
+
+String correlationProgressTitle(String family, String split) => switch (family) {
+  'F1' when split == 'F1b' || split.contains('need') => 'Sleep need',
+  'F1' => 'Sleep duration',
+  'F2' => 'Salt and fluid intake',
+  'F3' => 'Flare days',
+  'F4' => 'Daily Ranking',
+  'F5' => 'Medication changes',
+  _ => 'Daily Score comparison',
+};
+
+String correlationObservedGroup(String label, int days) => '$days $label';
+String correlationObservedTotal(int days) => '$days days in total';
+
 /// `Not enough days yet. This pattern needs at least 5 days in
 /// each group, and 14 days in total. So far: {x} {group A label},
 /// {y} {group B label} — {t} days in total.` (em dash verbatim)
@@ -274,6 +294,8 @@ const List<String> correlationStaticStrings = [
   correlationLoadError,
   correlationLoadRetryLabel,
   correlationMembershipPendingLabel,
+  correlationProgressRequirements,
+  correlationNoSavedAnalysis,
   correlationFluidHeader,
   correlationSodiumHeader,
   f1aGroupALabel,

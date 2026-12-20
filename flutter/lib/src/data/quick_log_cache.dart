@@ -100,6 +100,7 @@ class QuickLogCache {
     _isUnlimited = false;
     _isAdmin = false;
     _membershipKnown = false;
+    _membershipVerifiedAt = null;
     _fetchedAt = null;
     _ownerEmail = null;
   }
@@ -156,7 +157,20 @@ class QuickLogCache {
   bool _isUnlimited = false;
   bool _isAdmin = false;
   bool _membershipKnown = false;
+  DateTime? _membershipVerifiedAt;
   DateTime? _fetchedAt;
+
+  /// Only a recent, actually answered membership check bound to the
+  /// signed-in owner. Logging a new entry does not renew membership.
+  bool? verifiedMembershipFor(String owner, {DateTime? now}) {
+    final email = _normalizeEmail(owner);
+    final verifiedAt = _membershipVerifiedAt;
+    if (email == null || email != _ownerEmail || !_membershipKnown ||
+        verifiedAt == null) return null;
+    final age = (now ?? DateTime.now()).difference(verifiedAt);
+    if (age.isNegative || age >= const Duration(minutes: 5)) return null;
+    return _isUnlimited || _isAdmin;
+  }
 
   /// Synchronous first-frame snapshot for `QuickLogScreen.initState`.
   ///
@@ -229,6 +243,7 @@ class QuickLogCache {
     _isUnlimited = isUnlimited;
     _isAdmin = isAdmin;
     _membershipKnown = true;
+    _membershipVerifiedAt = newOwner == null ? null : at;
     _fetchedAt = at;
     return changed;
   }
@@ -323,6 +338,8 @@ class QuickLogCache {
       _isUnlimited = map['isUnlimited'] == true;
       _isAdmin = map['isAdmin'] == true;
       _membershipKnown = true;
+      final verifiedAt = map['membershipVerifiedAt'];
+      _membershipVerifiedAt = verifiedAt is String ? DateTime.tryParse(verifiedAt) : null;
     }
     // Today's count is date-scoped: only a count computed today
     // (device-local) seeds the first frame.
@@ -376,6 +393,7 @@ class QuickLogCache {
         'countDate': _countDate,
         'membershipKnown': _membershipKnown,
         'isUnlimited': _isUnlimited,
+        'membershipVerifiedAt': _membershipVerifiedAt?.toIso8601String(),
         'isAdmin': _isAdmin,
       };
 
