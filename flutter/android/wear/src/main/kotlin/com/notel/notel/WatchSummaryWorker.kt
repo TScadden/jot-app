@@ -2,12 +2,15 @@ package com.notel.notel
 
 import android.content.ComponentName
 import android.content.Context
+import android.os.Build
 import androidx.wear.watchface.complications.datasource.ComplicationDataSourceUpdateRequester
 import androidx.wear.tiles.TileService
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OutOfQuotaPolicy
+import androidx.work.workDataOf
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -32,6 +35,8 @@ internal fun pokeScoreComplication(context: Context) {
 }
 
 private const val GLANCE_REQUEST = "watch_score_glance_refresh"
+private const val PHONE_POST_REQUEST = "watch_summary_phone_post"
+private const val PHONE_POST_DATE = "phonePostDate"
 private const val PERIODIC_REQUEST = "watch_summary_refresh"
 private val NETWORK_REQUIRED = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
@@ -73,6 +78,41 @@ internal object WatchScoreAutoRefresh {
             .putString("lastAttemptDate", today.toString()).apply()
     }
 
+    // The phone only sends this after its authenticated single-day POST
+    // succeeded. Treat it as invalidation, never as health data. Refetch
+    // using the watch's own wearable token (different-account safe).
+    @Synchronized
+    internal fun requestAfterPhonePost(
+        context: Context, paired: Boolean, date: String?, postedAtMs: Long,
+    ) {
+        if (!paired || date != LocalDate.now().toString() || postedAtMs <= 0L) return
+        val app = context.applicationContext
+        runCatching {
+            val prefs = prefs(app)
+            val last = if (prefs.getString("lastPhonePostDate", null) == date) {
+                prefs.getLong("lastPhonePostMs", 0L)
+            } else 0L
+            if (postedAtMs <= last) return
+            // A receipt during an already-running fetch must not get lost.
+            // The chain is normally one job; an arriving newer receipt gets
+            // a follow-up rather than a cooldown or a discarded KEEP.
+            val builder = OneTimeWorkRequestBuilder<WatchSummaryWorker>()
+                .addTag(PHONE_POST_REQUEST)
+                .setInputData(workDataOf(PHONE_POST_DATE to date))
+                .setConstraints(NETWORK_REQUIRED)
+            // API 30 expedited WorkManager jobs require a foreground service.
+            // Avoid introducing a new notification/permission on older watches.
+            if (Build.VERSION.SDK_INT >= 31) {
+                builder.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            }
+            WorkManager.getInstance(app).enqueueUniqueWork(
+                PHONE_POST_REQUEST, ExistingWorkPolicy.APPEND_OR_REPLACE, builder.build(),
+            )
+            prefs.edit().putString("lastPhonePostDate", date)
+                .putLong("lastPhonePostMs", postedAtMs).apply()
+        }
+    }
+
     internal fun request(context: Context, paired: Boolean, state: WatchSummaryState? = null) {
         if (!paired) return
         val app = context.applicationContext
@@ -110,12 +150,16 @@ class WatchSummaryWorker(context: Context, parameters: WorkerParameters) : Worke
         val today = LocalDate.now()
         val store = PrefsWatchSummaryStore(applicationContext)
         val glance = GLANCE_REQUEST in tags
+        val phonePost = PHONE_POST_REQUEST in tags
+        if (phonePost && inputData.getString(PHONE_POST_DATE) != today.toString()) {
+            return@synchronized Result.success()
+        }
         // Both automatic entry points obey the attempt cooldown. An already
         // completed app/phone refresh makes a queued glance read unnecessary.
         val lastAttempt = WatchScoreAutoRefresh.attemptedAt(applicationContext, today)
-        if ((!glance && lastAttempt != null &&
+        if (!phonePost && ((!glance && lastAttempt != null &&
                 clock - lastAttempt in 0 until WatchScoreAutoRefresh.PENDING_REFRESH_MS) ||
-            (glance && !WatchScoreAutoRefresh.shouldRefresh(store.state(), today, clock, lastAttempt))) {
+            (glance && !WatchScoreAutoRefresh.shouldRefresh(store.state(), today, clock, lastAttempt)))) {
             return@synchronized Result.success()
         }
         WatchScoreAutoRefresh.recordAttempt(applicationContext, today, clock)
@@ -127,7 +171,8 @@ class WatchSummaryWorker(context: Context, parameters: WorkerParameters) : Worke
                 pokeScoreComplication(applicationContext)
                 Result.success()
             }
-            FetchOutcome.FAILED -> if (glance) Result.success() else Result.retry()
+            FetchOutcome.FAILED -> if (glance || (phonePost && runAttemptCount >= 2))
+                Result.success() else Result.retry()
             // Redraw when a paired device became unpaired, so the complication
             // can use its existing phone fallback rather than a cached old score.
             FetchOutcome.TOKEN_INVALID -> {

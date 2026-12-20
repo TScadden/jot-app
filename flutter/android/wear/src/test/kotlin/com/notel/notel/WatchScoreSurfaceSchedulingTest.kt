@@ -18,6 +18,33 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class WatchScoreSurfaceSchedulingTest {
+    @Test fun newServerReceiptSchedulesAuthenticatedRefreshWithoutWaitingForCooldown() {
+        val context = RuntimeEnvironment.getApplication()
+        WorkManagerTestInitHelper.initializeTestWorkManager(
+            context,
+            Configuration.Builder().setExecutor(SynchronousExecutor())
+                .setTaskExecutor(SynchronousExecutor()).build(),
+        )
+        val manager = WorkManager.getInstance(context)
+        fun pending() = manager.getWorkInfosForUniqueWork("watch_summary_phone_post")
+            .get(5, TimeUnit.SECONDS).filterNot { it.state.isFinished }
+        val today = LocalDate.now()
+        val now = System.currentTimeMillis()
+        WatchScoreAutoRefresh.recordAttempt(context, today, now)
+        WatchScoreAutoRefresh.requestAfterPhonePost(context, false, today.toString(), now)
+        WatchScoreAutoRefresh.requestAfterPhonePost(context, true, today.minusDays(1).toString(), now)
+        assertTrue(pending().isEmpty())
+        WatchScoreAutoRefresh.requestAfterPhonePost(context, true, today.toString(), now)
+        assertEquals(1, pending().size)
+        assertEquals(NetworkType.CONNECTED, pending().single().constraints.requiredNetworkType)
+        WatchScoreAutoRefresh.requestAfterPhonePost(context, true, today.toString(), now)
+        assertEquals(1, pending().size)
+        // A second distinct server receipt queues a follow-up, even though
+        // the first one is still pending.
+        WatchScoreAutoRefresh.requestAfterPhonePost(context, true, today.toString(), now + 1)
+        assertEquals(2, pending().size)
+    }
+
     @Test fun signedOutIsQuietAndPairedSurfacesShareOneColdStartRefresh() {
         // Application context only. No Activity, pairing dialog, or app UI
         // is created. The tested gateway is the one the widget surfaces call.

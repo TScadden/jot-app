@@ -86,10 +86,19 @@ internal class WatchSummaryFetcher(
     private val summaryStore: WatchSummaryStore,
     private val nowMs: () -> Long,
 ) {
-    fun refresh(date: LocalDate): FetchOutcome {
-        val token = tokenStore.read() ?: return FetchOutcome.SIGNED_OUT
-        return when (val result = api.fetchSummary(token, date)) {
+    // A new receipt competes with the manual and periodic paths. Serialize
+    // authenticated fetch/save across instances so an older response cannot
+    // overwrite a later one. A sign-out or re-pair during HTTP discards it.
+    fun refresh(date: LocalDate): FetchOutcome = synchronized(fetchFlight) {
+        val token = tokenStore.read() ?: return@synchronized FetchOutcome.SIGNED_OUT
+        val result = api.fetchSummary(token, date)
+        if (tokenStore.read() != token) return@synchronized FetchOutcome.SIGNED_OUT
+        when (result) {
             is ApiResult.Ok -> {
+                if (result.value.date != date) {
+                    summaryStore.saveFailure()
+                    return@synchronized FetchOutcome.FAILED
+                }
                 val merged = SummaryMerge.merge(summaryStore.state().summary, result.value)
                 summaryStore.saveSuccess(merged.summary, nowMs(), merged.regression)
                 FetchOutcome.SUCCESS
@@ -103,5 +112,9 @@ internal class WatchSummaryFetcher(
                 FetchOutcome.FAILED
             }
         }
+    }
+
+    private companion object {
+        val fetchFlight = Any()
     }
 }

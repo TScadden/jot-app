@@ -79,6 +79,10 @@
                 <action android:name="com.google.android.gms.wearable.DATA_CHANGED" />
                 <data android:scheme="wear" android:host="*" android:path="/tabs/today" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.DATA_CHANGED" />
+                <data android:scheme="wear" android:host="*" android:path="/tabs/summary-changed" />
+            </intent-filter>
         </service>
         <service android:name=".TabsTodayTileService"
             android:label="@string/watch_tile"
