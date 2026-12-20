@@ -218,6 +218,7 @@ extension _HomeLayout on _HomeScreenState {
             child: HomeVitalsRings(
               metrics: _ringMetrics,
               vitals: _vitals,
+              showTotalCalories: !_healthRepo.hc.isIOS,
               onMetricChanged: _onRingMetricChanged,
               loadData: (metric) => _healthRepo.loadSnapshot(metric),
               localData: (metric) =>

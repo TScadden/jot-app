@@ -785,6 +785,7 @@ class _HomeScreenState extends State<HomeScreen>
         _vitals = TodayVitals(
           heartRate: _vitals?.heartRate,
           activeCalories: _vitals?.activeCalories,
+          totalCalories: _vitals?.totalCalories,
           sleepMinutes: stored,
           logCountToday: _vitals?.logCountToday ?? 0,
           coreReadWedged: _vitals?.coreReadWedged ?? false,

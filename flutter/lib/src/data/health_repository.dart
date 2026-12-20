@@ -36,6 +36,9 @@ class TodayVitals {
   /// Active calories today; null when missing or 0.
   final int? activeCalories;
 
+  /// Total calories burned today (resting plus active), never an active-only fallback.
+  final int? totalCalories;
+
   /// Sleep minutes last night; null when missing or 0.
   final int? sleepMinutes;
 
@@ -57,6 +60,7 @@ class TodayVitals {
   const TodayVitals({
     this.heartRate,
     this.activeCalories,
+    this.totalCalories,
     this.sleepMinutes,
     this.logCountToday = 0,
     this.coreReadWedged = false,
@@ -230,7 +234,10 @@ class HealthRepository {
         missing,
         anySufficient: true);
     final sleepAttempt = hcShouldAttemptRead(sleepPermissions, missing);
-    if (!hrAttempt && !calAttempt && !sleepAttempt) {
+    final totalCalAttempt = !hc.isIOS && hcShouldAttemptRead(const {
+      'android.permission.health.READ_TOTAL_CALORIES_BURNED',
+    }, missing);
+    if (!hrAttempt && !calAttempt && !sleepAttempt && !totalCalAttempt) {
       return TodayVitals(logCountToday: await logCountFuture);
     }
 
@@ -367,6 +374,9 @@ class HealthRepository {
     final vitals = TodayVitals(
       heartRate: heartRate,
       activeCalories: activeCalories,
+      // Keep this read after core wedge detection: the history read has
+      // its own outcome but can reset the bridge's shared diagnostic slots.
+      totalCalories: totalCalAttempt ? await _todayTotalCalories() : null,
       sleepMinutes: sleepMinutes,
       logCountToday: await logCountFuture,
       coreReadWedged: coreReadWedged,
@@ -400,6 +410,23 @@ class HealthRepository {
       return HcReadOutcome<List<HrSample>>(
           value: const [], errorCode: 'HR_SAMPLES_READ_FAILED');
     }
+  }
+
+  Future<int?> _todayTotalCalories() async {
+    final today = _dateStr(DateTime.now());
+    try {
+      final outcome = await hc.readTotalCaloriesHistoryWithOutcome(1);
+      if (outcome.errorCode != null || outcome.partialCode != null ||
+          today != _dateStr(DateTime.now())) {
+        return null;
+      }
+      for (final entry in outcome.value) {
+        if (entry.date == today && entry.kcal > 0) return entry.kcal;
+      }
+    } catch (_) {
+      // Missing total energy must not turn into active energy.
+    }
+    return null;
   }
 
   Future<int?> _caloriesOrNull(String today) async {

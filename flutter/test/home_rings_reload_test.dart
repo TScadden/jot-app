@@ -25,6 +25,39 @@ WeeklySnapshotMetricData _today(SnapshotMetric m, double? v) {
 }
 
 void main() {
+  testWidgets('total calorie ring never substitutes active or weekly data', (
+    tester,
+  ) async {
+    var fallbackReads = 0;
+    Widget rings(TodayVitals vitals) => MaterialApp(
+          theme: notelDarkTheme(),
+          home: Scaffold(
+            body: HomeVitalsRings(
+              metrics: const [SnapshotMetric.calories],
+              vitals: vitals,
+              showTotalCalories: true,
+              onMetricChanged: (_, _) {},
+              loadData: (metric) async {
+                fallbackReads++;
+                return _today(metric, 700);
+              },
+            ),
+          ),
+        );
+    await tester.pumpWidget(rings(const TodayVitals(activeCalories: 450)));
+    await tester.pumpAndSettle();
+    expect(find.text('TOTAL CAL'), findsOneWidget);
+    expect(find.text('--'), findsOneWidget);
+    await tester.pumpWidget(rings(const TodayVitals(
+      activeCalories: 450,
+      totalCalories: 2200,
+    )));
+    await tester.pumpAndSettle();
+    expect(find.text('2,200'), findsOneWidget);
+    expect(find.text('450'), findsNothing);
+    expect(fallbackReads, 0);
+  });
+
   testWidgets('an empty first read is retried when Home refreshes', (
     tester,
   ) async {

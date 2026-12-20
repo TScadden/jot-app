@@ -196,6 +196,7 @@ String homeRingText(SnapshotMetric m, HomeRingValue v) {
 class HomeVitalsRings extends StatefulWidget {
   final List<SnapshotMetric> metrics;
   final TodayVitals? vitals;
+  final bool showTotalCalories;
   final Future<WeeklySnapshotMetricData> Function(SnapshotMetric)? loadData;
   final WeeklySnapshotMetricData? Function(SnapshotMetric)? localData;
   final void Function(int index, SnapshotMetric metric) onMetricChanged;
@@ -207,6 +208,7 @@ class HomeVitalsRings extends StatefulWidget {
     required this.onMetricChanged,
     this.loadData,
     this.localData,
+    this.showTotalCalories = false,
   });
 
   @override
@@ -250,7 +252,7 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
   void _reload(Iterable<SnapshotMetric> metrics) {
     for (final m in metrics.toSet()) {
       // Home's live vitals already cover this ring: no snapshot read.
-      if (_vitalsValue(m) != null) continue;
+      if (_vitalsValue(m) != null || _totalCaloriesRing(m)) continue;
       if (_inFlight.contains(m)) continue;
       _inFlight.add(m);
       unawaited(_load(m).whenComplete(() => _inFlight.remove(m)));
@@ -291,12 +293,15 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
 
   /// The ring's value from Home's live [TodayVitals], or null when
   /// vitals don't cover it (then the snapshot loaders do).
+  bool _totalCaloriesRing(SnapshotMetric m) =>
+      widget.showTotalCalories && m == SnapshotMetric.calories;
+
   HomeRingValue? _vitalsValue(SnapshotMetric m) {
     final v = widget.vitals;
     if (!_fromVitals(m) || v == null) return null;
     switch (m) {
       case SnapshotMetric.calories:
-        final c = v.activeCalories;
+        final c = _totalCaloriesRing(m) ? v.totalCalories : v.activeCalories;
         return c == null ? null : HomeRingValue(c.toDouble());
       case SnapshotMetric.sleepHours:
         final s = v.sleepMinutes;
@@ -309,7 +314,9 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
   }
 
   HomeRingValue _valueFor(SnapshotMetric m) =>
-      _vitalsValue(m) ?? _snapshotToday[m] ?? const HomeRingValue(null);
+      _vitalsValue(m) ??
+      (_totalCaloriesRing(m) ? null : _snapshotToday[m]) ??
+      const HomeRingValue(null);
 
   Future<void> _pick(int index) async {
     final current = widget.metrics[index];
@@ -338,7 +345,7 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
                 ListTile(
                   key: ValueKey('home_ring_option_${m.stableKey}'),
                   leading: Icon(Icons.circle, size: 12, color: homeRingColor(m)),
-                  title: Text(m.displayName,
+                  title: Text(_totalCaloriesRing(m) ? 'Total Calories Burned' : m.displayName,
                       style: TextStyle(color: NotelColors.textPrimary)),
                   trailing: m == current
                       ? Icon(Icons.check, color: NotelColors.primaryText)
@@ -367,6 +374,7 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
                 key: ValueKey('home_ring_$i'),
                 metric: widget.metrics[i],
                 value: _valueFor(widget.metrics[i]),
+                totalCalories: _totalCaloriesRing(widget.metrics[i]),
                 onTap: () => unawaited(_pick(i)),
               ),
             ),
@@ -379,25 +387,31 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings> {
 class _Ring extends StatelessWidget {
   final SnapshotMetric metric;
   final HomeRingValue value;
+  final bool totalCalories;
   final VoidCallback onTap;
 
   const _Ring({
     super.key,
     required this.metric,
     required this.value,
+    required this.totalCalories,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final text = homeRingText(metric, value);
-    final label = homeRingLabel(metric);
+    final label = totalCalories ? 'TOTAL CAL' : homeRingLabel(metric);
+    final spokenLabel = totalCalories ? 'Total calories burned' : metric.displayName;
     final x = value.value;
-    final fraction =
-        x == null ? 0.0 : (x / homeRingReference(metric)).clamp(0.0, 1.0);
+    // Health Connect exports energy burned, not the user's Google Health goal.
+    // Keep the ring outline without displaying made-up progress toward a goal.
+    final fraction = x == null || totalCalories
+        ? 0.0
+        : (x / homeRingReference(metric)).clamp(0.0, 1.0);
     return Semantics(
       button: true,
-      label: '${metric.displayName}, $text. Tap to change',
+      label: '$spokenLabel, $text. Tap to change',
       excludeSemantics: true,
       child: InkWell(
         onTap: onTap,

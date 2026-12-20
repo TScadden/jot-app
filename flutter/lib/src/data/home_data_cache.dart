@@ -289,6 +289,7 @@ class HomeDataCache {
     final next = TodayVitals(
       heartRate: base?.heartRate,
       activeCalories: base?.activeCalories,
+      totalCalories: base?.totalCalories,
       sleepMinutes: base?.sleepMinutes,
       logCountToday: count,
     );
@@ -505,6 +506,7 @@ class HomeDataCache {
       _vitals = TodayVitals(
         heartRate: v?['heartRate'] as int?,
         activeCalories: v?['activeCalories'] as int?,
+        totalCalories: v?['totalCalories'] as int?,
         sleepMinutes: v?['sleepMinutes'] as int?,
         logCountToday: (v?['logCountToday'] as int?) ?? 0,
       );
@@ -570,6 +572,7 @@ class HomeDataCache {
             : {
                 'heartRate': _vitals!.heartRate,
                 'activeCalories': _vitals!.activeCalories,
+                'totalCalories': _vitals!.totalCalories,
                 'sleepMinutes': _vitals!.sleepMinutes,
                 'logCountToday': _vitals!.logCountToday,
               },
@@ -587,6 +590,7 @@ class HomeDataCache {
     if (a == null || b == null) return false;
     return a.heartRate == b.heartRate &&
         a.activeCalories == b.activeCalories &&
+        a.totalCalories == b.totalCalories &&
         a.sleepMinutes == b.sleepMinutes &&
         a.logCountToday == b.logCountToday;
   }

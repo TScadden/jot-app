@@ -68,7 +68,7 @@ HcAvailability _snap() => HcAvailability(
 HealthRepository _repo() => HealthRepository(
     hc: HealthConnectService(), backend: _FakeBackend(), historyQueries: null);
 
-void _mockFailedSleep() {
+void _mockFailedSleep({int? totalCalories}) {
   TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
       .setMockMethodCallHandler(_channel, (call) async {
     switch (call.method) {
@@ -76,6 +76,10 @@ void _mockFailedSleep() {
         return <Object>[];
       case 'readActiveCalories':
         return 210;
+      case 'readTotalCaloriesHistory':
+        return totalCalories == null
+            ? <Object>[]
+            : [<String, Object>{'date': _today(), 'kcal': totalCalories}];
       case 'readSleepMinutes':
         throw PlatformException(code: 'HC_READ_FAILED');
       default:
@@ -120,6 +124,20 @@ void main() {
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_channel, null);
+  });
+
+  _testVitals('today total energy is distinct from active calories', (
+    tester,
+  ) async {
+    await _store(null, 0);
+    _mockFailedSleep(totalCalories: 2200);
+    final present = await _repo().loadTodayVitals(snapshot: _snap());
+    expect(present.activeCalories, 210);
+    expect(present.totalCalories, 2200);
+    _mockFailedSleep();
+    final absent = await _repo().loadTodayVitals(snapshot: _snap());
+    expect(absent.activeCalories, 210);
+    expect(absent.totalCalories, isNull);
   });
 
   _testVitals('(e) resolved-null session: a standing unbound adoption of '

@@ -1,0 +1,21 @@
+name: Verify Home total energy (no upload)
+on:
+  push:
+    branches: [rusty/home-total-energy]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - name: Check calorie ring, cache and Health Connect vitals
+        working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test --reporter expanded test/home_rings_reload_test.dart test/home_data_cache_test.dart test/vitals_scope_fix_test.dart test/vitals_owner_fallback_test.dart test/hc_grant_hardening_test.dart test/health_data_test.dart test/home_screen_test.dart
