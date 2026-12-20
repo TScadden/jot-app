@@ -304,7 +304,7 @@ void main() {
       final fake = RecordingFake();
       final reminder = ReminderSync(fake);
       final t = makeTest(start: DateTime(2026, 11, 9, 9), days: 5);
-      fake.daily[ReminderIds.habit] = (19, 0);
+      fake.daily[ReminderIds.habit] = '19:00';
       fake.once[ReminderIds.checkIn] = now.add(const Duration(hours: 10));
       await reminder.syncProjectOnly(projectEnabled: true, focusTests: [t], now: now);
       final todayId = projectReminderIdForDate(now);
