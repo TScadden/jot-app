@@ -31,11 +31,12 @@ import 'package:tabs_lab/src/features/tools/tools_live.dart';
 import 'package:tabs_lab/src/features/tools/trends_screen.dart';
 import 'package:tabs_lab/src/features/tools/water_screen.dart';
 import 'package:tabs_lab/src/features/shell/tablet_content_shell.dart';
+import 'package:tabs_lab/src/features/wrapped/wrapped_entry_screen.dart';
+import 'package:tabs_lab/src/features/wrapped/wrapped_service.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/notel_glass.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
-import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
 /// Tools bento redesign (founder pick "C", Dec 18, 2026): the
 /// first [kFeaturedToolSlots] tools in the saved order fill the
@@ -45,8 +46,7 @@ import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 /// on another to SWAP them ([swapTiles]), so a tool dragged out of a
 /// featured card into More tools trades places with the tool it
 /// lands on, and each adapts to its new space. A wide "Wrapped"
-/// card sits between the two featured rows; it says "coming soon"
-/// for now (founder, Dec 18, 2026). A search field filters tools.
+/// card sits between the two featured rows. A search field filters tools.
 ///
 /// History — Round 17 — the Tools screen (native `InfoScreen.kt`):
 ///
@@ -291,6 +291,8 @@ class ToolsScreen extends StatefulWidget {
   /// Injectable readers for exercising the production progressive path.
   final Map<String, ToolsLiveRead>? liveReads;
 
+  final WrappedService? wrappedService;
+
   const ToolsScreen({
     super.key,
     this.orderStore,
@@ -300,6 +302,7 @@ class ToolsScreen extends StatefulWidget {
     this.revenueCatService,
     this.liveLoader,
     this.liveReads,
+    this.wrappedService,
   });
 
   @override
@@ -545,15 +548,11 @@ class _ToolsScreenState extends State<ToolsScreen>
 
 
   void _onWrappedTap() {
-    // Founder (Dec 18, 2026): Wrapped is not ready yet — the card
-    // stays on the page but only says it is coming soon.
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(const SnackBar(
-      key: ValueKey('tools_wrapped_coming_soon'),
-      duration: kAppSnackBarDuration,
-      content: Text('Wrapped, your year in review, is coming soon.'),
-    ));
+    final route = WrappedEntryScreen.routeForPushTap(
+      wrappedService: widget.wrappedService,
+      reducedMotion: animationsDisabled(context),
+    );
+    if (route != null) Navigator.of(context).push(route);
   }
 
   void _setQuery(String value) {
@@ -1206,7 +1205,7 @@ class _WrappedCardState extends State<_WrappedCard> {
       button: onTap != null,
       label: running
           ? 'Migraine in progress. $minutes minutes elapsed. Open attack.'
-          : 'Wrapped 2026, year in review. Coming soon.',
+          : 'Wrapped 2026, year in review.',
       excludeSemantics: true,
       child: Material(
         color: Colors.transparent,
