@@ -1028,7 +1028,9 @@ void main() {
       }));
       await pumpScreen(tester, HealthCoachScreen(backend: backend));
       expect(find.text('My Chat'), findsOneWidget);
-      await tester.tap(find.byIcon(Icons.delete_outline));
+      await tester.tap(find.byTooltip('Chat options for My Chat'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete chat'));
       await tester.pumpAndSettle();
       expect(find.text('Delete "My Chat"? This cannot be undone.'),
           findsOneWidget);
@@ -1065,7 +1067,9 @@ void main() {
         return http.Response('nope', 500);
       }));
       await pumpScreen(tester, HealthCoachScreen(backend: backend));
-      await tester.tap(find.byIcon(Icons.delete_outline));
+      await tester.tap(find.byTooltip('Chat options for My Chat'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete chat'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Delete'));
       await tester.pumpAndSettle();

@@ -476,7 +476,7 @@ void main() {
       await pumpHistory(tester, isUnlimited: false, isAdmin: true);
       expect(find.text('Health Coach is locked'), findsNothing);
       expect(find.text('No chats yet.'), findsOneWidget);
-      expect(find.text('Coach memory'), findsOneWidget);
+      expect(find.byTooltip('Bandit settings'), findsOneWidget);
     });
 
     testWidgets('neither flag opens the Premium gate', (tester) async {
@@ -1154,8 +1154,8 @@ void main() {
       ));
       await tester.pumpAndSettle();
       expect(
-          find.text('Coach memory is stored on this device. It is '
-              'not synced to your other devices.'),
+          find.text('These are older Coach action records on this device. '
+              'Bandit does not use them as saved preferences.'),
           findsOneWidget);
       expect(find.text('Fact one'), findsOneWidget);
       expect(find.text('Fact two'), findsOneWidget);
@@ -1169,7 +1169,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Clear all').last);
       await tester.pumpAndSettle();
-      expect(find.textContaining('No coach memory yet.'), findsOneWidget);
+      expect(find.text('No older Coach activity.'), findsOneWidget);
       expect(await store.load('user@example.com'), isEmpty);
     });
   });
