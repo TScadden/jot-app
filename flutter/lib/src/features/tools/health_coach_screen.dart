@@ -3989,7 +3989,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       if (profile == null) {
         return const CoachApprovalOutcome.failure();
       }
-      final rows = decodeCoachProfileBlobRaw(profile['userLists']);
+      final rows = List<dynamic>.of(decodeCoachProfileBlobRaw(profile['userLists']));
       rows.add({'name': parsed.listName, 'items': parsed.listItems});
       final saved = await _backend
           .postSyncProfile({'userLists': jsonEncode(rows)});
@@ -4053,7 +4053,7 @@ class _CoachChatScreenState extends State<CoachChatScreen> {
       backend.invalidateSyncPull();
       final profile = await backend.fetchProfile();
       if (profile == null || !await stillCurrent()) return unconfirmed;
-      final rows = decodeCoachProfileBlobRaw(profile['reminders']);
+      final rows = List<dynamic>.of(decodeCoachProfileBlobRaw(profile['reminders']));
       var confirmed = maps(rows);
       if (!hasReceipt(confirmed)) {
         if (widget.banditDesign) {
