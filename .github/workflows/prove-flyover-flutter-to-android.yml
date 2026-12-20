@@ -60,11 +60,11 @@ jobs:
           arch: x86_64
           profile: pixel_7
           disable-animations: true
-          script: |
-            cd flutter
-            flutter test integration_test/run_flyover_android_proof_test.dart -d emulator-5554 --flavor lab --reporter expanded
-            mkdir -p build/flyover-e2e
-            adb exec-out run-as com.notel.notel.playground.flutter cat files/flyover-proof.mp4 > build/flyover-e2e/Tabs-Light-Route-Animation.mp4
+          script: >-
+            cd "$GITHUB_WORKSPACE/flutter" &&
+            flutter test integration_test/run_flyover_android_proof_test.dart -d emulator-5554 --flavor lab --reporter expanded &&
+            mkdir -p build/flyover-e2e &&
+            adb exec-out run-as com.notel.notel.playground.flutter cat files/flyover-proof.mp4 > build/flyover-e2e/Tabs-Light-Route-Animation.mp4 &&
             adb shell run-as com.notel.notel.playground.flutter rm files/flyover-proof.mp4
       - name: Verify all actual video frames contain the map attribution and inspect samples
         working-directory: flutter
