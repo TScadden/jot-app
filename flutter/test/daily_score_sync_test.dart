@@ -1180,7 +1180,10 @@ void main() {
           write: rig.queueDisk.write,
           delete: rig.queueDisk.delete,
         );
-        expect(await restarted.pendingRecords(), [replacement]);
+        expect(
+          (await restarted.pendingRecords()).map((record) => record.toJson()),
+          [replacement.toJson()],
+        );
         expect(await sync.flush(), isTrue);
         expect(batches, [[original], [replacement]]);
       }
