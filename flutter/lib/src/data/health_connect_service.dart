@@ -3958,5 +3958,5 @@ String workoutExerciseTypeLabel(int exerciseType) =>
 
 List<WorkoutSession> _parseRichWorkoutRows(List<dynamic> items) => [
   for (final item in items)
-    if (WorkoutSession.tryParse(item) case final session?) session,
+    ?WorkoutSession.tryParse(item),
 ];

@@ -81,6 +81,9 @@ void main() {
     final runStore = await _makeRunStore({});
     final syncStore = await _makeSyncStore({});
     await runStore.addRun(_sampleFileRun());
+    tester.view.physicalSize = const Size(800, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final gate = Completer<bool>();
     var refreshes = 0;
     await tester.pumpWidget(MaterialApp(home: RunsToolScreen(
