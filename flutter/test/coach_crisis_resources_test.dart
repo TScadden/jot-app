@@ -198,6 +198,9 @@ An additional reply.''',
       timestamp: 1,
     );
     await _pumpChat(tester, bandit: true, initialMessages: [seed]);
+    // Let the asynchronous metadata read or its bounded fallback settle.
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
     expect(find.text('Find support in your country'), findsOneWidget);
     expect(find.textContaining('An additional reply.'), findsOneWidget);
     expect(find.textContaining('call 911'), findsNothing);
