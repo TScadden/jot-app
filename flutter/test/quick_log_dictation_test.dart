@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -10,6 +11,7 @@ import 'package:tabs_lab/src/data/quick_log_cache.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/widget_sync.dart';
+import 'package:tabs_lab/src/data/voice_input.dart';
 import 'package:tabs_lab/src/features/quicklog/quick_log_screen.dart';
 
 import 'test_helpers.dart';
@@ -21,18 +23,9 @@ import 'test_helpers.dart';
 /// ("feeling very") — his words: it "doesn't capture everything
 /// because it's typing too fast."
 ///
-/// Root cause pinned by this suite: the card renders
-/// `_composedText()` — a snapshot taken when the State last built.
-/// The `_manualController` listener in `_QuickLogScreenState` only
-/// calls `setState` when the empty/non-empty boolean flips, so the
-/// first dictation delivery builds the card with whatever text had
-/// arrived by then, and every later (faster-than-a-frame) delivery
-/// updates the controller — and the self-rendering field — without
-/// ever rebuilding the card. These tests drive the REAL screen with
-/// dictation-speed successive full-value deliveries (exactly how
-/// Android voice typing streams results into a field) and require
-/// the card to end up showing the complete final text.
-
+/// The preview listens to content independently of the rest of the form,
+/// so subsequent deliveries show the latest sentence without rebuilding
+/// the entire Quick Log page.
 const _cat = QuickLogCategory(
   id: '3',
   name: 'Symptoms',
@@ -42,8 +35,8 @@ const _cat = QuickLogCategory(
   sortOrder: 0,
 );
 
-TabsBackend _backend() {
-  final store = FakeSessionStore()..token = 'test-token';
+TabsBackend _backend({FakeSessionStore? session}) {
+  final store = session ?? (FakeSessionStore()..token = 'test-token');
   final client = MockClient((request) async {
     if (request.url.path == '/api/sync/pull') {
       return http.Response(
@@ -73,6 +66,20 @@ String? _cardText(WidgetTester tester) {
       .toList();
   if (texts.isEmpty) return null;
   return texts.single.data;
+}
+
+class _DelayedVoiceInput extends VoiceInput {
+  final result = Completer<String>();
+
+  @override
+  Future<String> startVoiceInput() => result.future;
+}
+
+class _DelayedSession extends FakeSessionStore {
+  Completer<String?>? pendingEmail;
+
+  @override
+  Future<String?> readEmail() => pendingEmail?.future ?? super.readEmail();
 }
 
 void main() {
@@ -111,13 +118,18 @@ void main() {
     WidgetSync.debugResetBridge();
   });
 
-  Future<void> pumpScreen(WidgetTester tester) async {
+  Future<void> pumpScreen(
+    WidgetTester tester, {
+    FakeSessionStore? session,
+    VoiceInput? voiceInput,
+  }) async {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(MaterialApp(
       home: QuickLogScreen(
-        backend: _backend(),
+        backend: _backend(session: session),
+        voiceInput: voiceInput,
         outbox: LogEntryOutbox.instance,
       ),
     ));
@@ -158,9 +170,13 @@ void main() {
       'feeling very tired after a long',
       'feeling very tired after a long week',
     ];
-    for (final chunk in deliveries) {
+    await tester.enterText(find.byType(TextField), deliveries.first);
+    await tester.pump();
+    final originalAppBar = tester.widget<AppBar>(find.byType(AppBar));
+    for (final chunk in deliveries.skip(1)) {
       await tester.enterText(find.byType(TextField), chunk);
       await tester.pump();
+      expect(tester.widget<AppBar>(find.byType(AppBar)), same(originalAppBar));
     }
     expect(find.text('Your quick note'), findsOneWidget);
     expect(
@@ -170,5 +186,43 @@ void main() {
           'the card froze at an early dictation delivery while the field '
           'itself holds the full sentence — the founder-reported loss',
     );
+  });
+
+  testWidgets('voice completion after leaving Quick Log is ignored',
+      (tester) async {
+    final voice = _DelayedVoiceInput();
+    await pumpScreen(tester, voiceInput: voice);
+    await tester.tap(find.byTooltip('Voice Input'));
+    await tester.pump();
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    voice.result.complete('late voice text');
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('tap Log saves that draft and preserves edits made while saving',
+      (tester) async {
+    const owner = 'fixture@example.test';
+    final session = _DelayedSession()
+      ..token = 'test-token'
+      ..email = owner;
+    await pumpScreen(tester, session: session);
+    final field = find.byType(TextField);
+    await tester.enterText(field, 'first draft');
+    await tester.pump();
+    final delayedOwner = Completer<String?>();
+    session.pendingEmail = delayedOwner;
+    await tester.tap(find.byTooltip('Log typed note'));
+    await tester.pump();
+
+    await tester.enterText(field, 'second draft');
+    session.pendingEmail = null;
+    delayedOwner.complete(owner);
+    await tester.pumpAndSettle();
+    final saved = LogEntryOutbox.instance.entries.single;
+    expect(saved.body, 'first draft');
+    expect(saved.manualText, 'first draft');
+    expect(tester.widget<TextField>(field).controller?.text, 'second draft');
+    expect(find.byTooltip('Log typed note'), findsOneWidget);
   });
 }
