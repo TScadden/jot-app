@@ -1,0 +1,29 @@
+name: Capture actual Runs screens
+on:
+  push:
+    branches: [rusty/runs-screen-captures]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: |
+          export RUNS_CAPTURE_OUT="$RUNNER_TEMP/runs-captures"
+          export MATERIAL_ICONS_OTF="$(dirname "$(readlink -f "$(which flutter)")")/cache/artifacts/material_fonts/MaterialIcons-Regular.otf"
+          flutter test --reporter expanded test/runs_flow_capture_test.dart
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: actual-runs-screens
+          path: ${{ runner.temp }}/runs-captures/*.png
+          if-no-files-found: error
