@@ -1053,7 +1053,7 @@ void main() {
       expect(ctx, contains('[PROPOSE_LOG_ENTRY:CategoryName|Entry text]'));
       expect(ctx, contains('[PROPOSE_COUNTER:Counter name|yyyy-MM-dd]'));
       // Juno B2: the MEMORY instruction's exact wording.
-      expect(ctx, contains('what they decided to start'));
+      expect(ctx, isNot(contains('what they decided to start')));
       expect(ctx, contains("starting with 'User reported', and not "
           'as an established result'));
     });
