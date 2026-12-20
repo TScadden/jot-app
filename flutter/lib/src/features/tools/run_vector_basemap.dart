@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:path_provider/path_provider.dart';
 
 const osmRunMapAttribution = '© OpenStreetMap contributors';
@@ -71,7 +71,9 @@ class RunMapViewport {
     double? anchor;
     for (final c in coordinates) {
       if (!c.latitude.isFinite || !c.longitude.isFinite ||
-          c.latitude.abs() > 90 || c.longitude.abs() > 180) continue;
+          c.latitude.abs() > 90 || c.longitude.abs() > 180) {
+        continue;
+      }
       anchor ??= c.longitude;
       final lng = _wrapNear(c.longitude, anchor);
       west = math.min(west, lng);
@@ -133,20 +135,19 @@ class RunMapViewport {
 /// provider offers no network operation, library, URL/tile protocol, cloud sync,
 /// logging, dynamic styles or telemetry. Install only a user-chosen pack.
 class LocalRunBasemapProvider implements RunBasemapProvider {
-  LocalRunBasemapProvider({required Future<Directory> Function() directory})
-      : _directory = directory;
+  LocalRunBasemapProvider({required this.directory});
 
   static final instance = LocalRunBasemapProvider(
     directory: getApplicationSupportDirectory,
   );
   static const maxPackBytes = 2 * 1024 * 1024;
 
-  final Future<Directory> Function() _directory;
+  final Future<Directory> Function() directory;
   Future<_RunMapPack?>? _current;
   Future<void> _writes = Future.value();
 
   Future<File> _file() async =>
-      File('${(await _directory()).path}/offline-run-maps/region-v1.json');
+      File('${(await directory()).path}/offline-run-maps/region-v1.json');
 
   Future<_RunMapPack?> _read() async {
     try {

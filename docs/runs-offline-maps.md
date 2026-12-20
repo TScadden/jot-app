@@ -74,3 +74,39 @@ water and road/path classes and discards names and other attributes, apart
 from documented height. A vendor GeoJSON/OSM file is not accepted directly
 in app; filtering, bounding and license metadata are required for a safe
 mobile install. No source or map pack is bundled with the app.
+
+## Public catalog proposal for a follow-up (not enabled)
+
+Host one static allowlisted manifest at a dedicated first-party HTTPS
+origin with no account cookies, ad/analytics scripts, SDK or personalized
+requests. Use stable hand-curated city IDs (e.g. `monaco-v1`), not search text
+or GPS; a broad catalog request should be identical for all users.
+
+Manifest example fields: `schemaVersion`, and per entry `id`, `regionLabel`,
+`revisionDate`, `packedBytes`, `sha256`, `bbox`, `packUrl` (versioned
+relative path on the same allowlisted origin), `sourceExtractUrl`,
+`sourceSha256` and `license = ODbL-1.0`. Publish the exact reusable database,
+attribution, conversion recipe and source reference together per revision.
+Hash plus verify downloaded length before parsing and installing. Limit
+downloads to the existing 2 MiB cap; do not redirect to arbitrary hosts or
+send auth headers, activity/session IDs, route coordinates or the viewport.
+List all published regions for manual selection; no nearby suggestions.
+Show size, provenance, coverage and “the host receives the region you
+choose and normal connection information” before **Download map**.
+Avoid event counts or downloads per user; use minimal host access logging
+and source-retention policy set before launch. No map downloads on launch,
+resume, route open or analytics.
+
+Exact JSON pack schema example (coordinates are [longitude, latitude] in
+decimal WGS84; this example is illustrative and not a distributable map):
+
+```json
+{"format":"tabs-osm-vector-1","source":"OpenStreetMap","license":"ODbL-1.0","region":"Example","bbox":[7.40,43.72,7.45,43.76],"features":[{"kind":"building","closed":true,"rings":[[[7.42,43.73],[7.421,43.73],[7.421,43.731]]],"heightMeters":12}]}
+```
+
+The first ring is a polyline or polygon exterior, later rings are holes for
+closed polygons. Supported kinds: park, water, street, mainRoad, path, building.
+Height is optional, only copied from an explicit numeric metre source tag.
+The region bbox is west, south, east, north without antimeridian wrapping.
+Rendering or exporting does not modify the map data or merge user tracks
+with OpenStreetMap records. Keep attribution in the view/export safe area.
