@@ -1,0 +1,24 @@
+name: Verify Sleep responsiveness audit (no upload)
+on:
+  push:
+    branches: [rusty/audit-sleep-responsiveness]
+    paths:
+      - 'flutter/lib/src/features/tools/sleep_screen.dart'
+      - 'flutter/test/sleep_screen_responsiveness_test.dart'
+      - '.github/workflows/verify-audit-sleep-responsiveness.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test --reporter expanded test/sleep_screen_responsiveness_test.dart test/sleep_need_v2_screen_test.dart test/sleep_format_r61_test.dart test/heart_sleep_toggle_test.dart
