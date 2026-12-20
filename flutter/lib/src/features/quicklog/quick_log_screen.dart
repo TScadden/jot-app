@@ -328,11 +328,39 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
 
   @override
   void dispose() {
+    for (final cancel in _cancelMembershipCaptures.toList()) {
+      cancel();
+    }
     widget.tabDraft?.removeListener(_onTabDraftChanged);
     _outbox.removeListener(_onOutboxChanged);
     _manualController.dispose();
     _previewText.dispose();
     super.dispose();
+  }
+
+  // Secure-storage reads cannot be canceled, but their deadlines and
+  // result delivery belong to this mount, not the next visit to Quick Log.
+  final _cancelMembershipCaptures = <VoidCallback>{};
+
+  Future<({String owner, int generation})?> _captureMembershipSession() {
+    if (!mounted) return Future.value(null);
+    final result = Completer<({String owner, int generation})?>();
+    late final Timer deadline;
+    late final VoidCallback cancel;
+    void finish(({String owner, int generation})? session) {
+      if (result.isCompleted) return;
+      deadline.cancel();
+      _cancelMembershipCaptures.remove(cancel);
+      result.complete(session);
+    }
+    cancel = () => finish(null);
+    deadline = Timer(const Duration(seconds: 2), cancel);
+    _cancelMembershipCaptures.add(cancel);
+    unawaited(Future.sync(_backend.captureCoachActionSession).then(
+      finish,
+      onError: (Object _, StackTrace _) => finish(null),
+    ));
+    return result.future;
   }
 
   // ── Load (round 19c: background refresh, never blocking) ─────────
@@ -397,10 +425,9 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       // Bind the membership verification to the same authenticated
       // generation at both ends of this completed Quick Log pull.
       final membershipSession = widget.backend == null
-          ? await _backend.captureCoachActionSession().timeout(
-                const Duration(seconds: 2), onTimeout: () => null)
-              .catchError((Object _) => null)
+          ? await _captureMembershipSession()
           : null;
+      if (!mounted) return;
       final pull = membershipSession == null
           ? await _backend.fetchSyncPull()
           : await TabsBackend.forSession(
@@ -436,10 +463,9 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       final profile = await _backend.fetchProfile();
       final verifiedSession = membershipSession != null &&
           pull['isUnlimited'] is bool && pull['isAdmin'] is bool
-          ? await _backend.captureCoachActionSession().timeout(
-                const Duration(seconds: 2), onTimeout: () => null)
-              .catchError((Object _) => null)
+          ? await _captureMembershipSession()
           : null;
+      if (!mounted) return;
       final verifiedOwner = verifiedSession != null &&
           verifiedSession == membershipSession &&
           membership.isUnlimited == (pull['isUnlimited'] == true || pull['isAdmin'] == true) &&
