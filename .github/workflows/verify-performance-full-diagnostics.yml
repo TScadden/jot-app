@@ -1,0 +1,31 @@
+name: Diagnose complete Flutter suite without uploads
+on:
+  push:
+    branches: [rusty/diagnose-full-performance-suite]
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ebc501471614ec03c8dbbcc1a2aa8628f108cefc
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - name: Complete suite with live per-test logs and fail-closed deadline
+        run: |
+          set -o pipefail
+          timeout --signal=TERM --kill-after=30s 18m flutter test --reporter expanded 2>&1 | tee "$RUNNER_TEMP/full-expanded.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: full-expanded-log
+          path: ${{ runner.temp }}/full-expanded.log
