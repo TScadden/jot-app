@@ -25,6 +25,12 @@ Uint8List pack({Object? replacementHeight = 16}) => Uint8List.fromList(utf8.enco
   }),
 ));
 
+class _EmptyMapProvider extends LocalRunBasemapProvider {
+  _EmptyMapProvider() : super(directory: () async => throw StateError('unused'));
+  @override
+  Future<String?> installedRegion() async => null;
+}
+
 void main() {
   test('Mercator projection keeps offscreen geometry and unwraps date line', () {
     final v = RunMapViewport.fit([point(43, 7), point(44, 8)], padding: 0);
@@ -82,9 +88,7 @@ void main() {
       requested++;
       return null;
     });
-    final dir = await tester.runAsync(() => Directory.systemTemp.createTemp('tabs-view-map'));
-    final provider = LocalRunBasemapProvider(directory: () async => dir!);
-    await tester.runAsync(provider.installedRegion);
+    final provider = _EmptyMapProvider();
     await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) =>
       TextButton(onPressed: () => manageOfflineRunMap(context,
         provider: provider, picker: RunFilePicker(channel: channel)),
@@ -100,7 +104,6 @@ void main() {
     await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
     expect(find.text('Offline maps'), findsNothing);
-    await tester.runAsync(() => dir!.delete(recursive: true));
   });
 
   final realPack = Platform.environment['TABS_REAL_OFFLINE_MAP_PACK'];
