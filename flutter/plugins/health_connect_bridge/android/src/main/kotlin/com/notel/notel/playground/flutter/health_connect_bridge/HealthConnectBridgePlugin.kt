@@ -1743,7 +1743,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     /// Dart shape (success): [{startMs, endMs, exerciseType, title,
     /// notes, hcId, clientRecordId, clientRecordVersion, dataOrigin,
     /// lastModifiedMs, recordingMethod, startZoneOffsetSec,
-    /// endZoneOffsetSec, kcalActive, kcalTotal, hrAvg, hrMax}]
+    /// endZoneOffsetSec, kcalActive, kcalTotal, hrAvg, hrMax,
+    /// distanceMeters, elevationGainM}]
     /// sorted ascending by startMs, ALL keys always present
     /// (null = data absent). Partial: {items: [...same maps...],
     /// partialError}.
@@ -1774,7 +1775,9 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 }
                 // nonMock BEFORE enrichment: never spend record
                 // reads on mock sessions.
-                val sessions = nonMock(records).sortedBy { it.startTime }
+                val sessions = withContext(Dispatchers.Default) {
+                    nonMock(records).sortedBy { it.startTime }
+                }
                 if (sessions.isEmpty()) {
                     result.success(emptyList<Map<String, Any?>>())
                     return@launch
@@ -1869,16 +1872,18 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                                 } while (pageToken != null && !deadlineHit())
                                 chunkStart = chunkEnd
                             }
-                            nonMock(recs)
-                                .flatMap { record ->
-                                    record.samples.map { sample ->
-                                        HrSamplePoint(
-                                            sample.time.toEpochMilli(),
-                                            sample.beatsPerMinute.toInt()
-                                        )
+                            withContext(Dispatchers.Default) {
+                                nonMock(recs)
+                                    .flatMap { record ->
+                                        record.samples.map { sample ->
+                                            HrSamplePoint(
+                                                sample.time.toEpochMilli(),
+                                                sample.beatsPerMinute.toInt()
+                                            )
+                                        }
                                     }
-                                }
-                                .sortedBy { it.timeMs }
+                                    .sortedBy { it.timeMs }
+                            }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -2001,19 +2006,20 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 // calls inside it); identical windows share one
                 // computed result.
                 val noEnrichment = EnrichmentResult(null, null, null, null)
-                val enrichmentByWindow =
-                    mutableMapOf<Pair<Instant, Instant>, EnrichmentResult>()
-                for (session in sessions) {
-                    val window = session.startTime to session.endTime
-                    if (enrichmentByWindow.containsKey(window)) continue
-                    enrichmentByWindow[window] =
-                        computeEnrichmentFromRecords(
+                val enrichmentByWindow = withContext(Dispatchers.Default) {
+                    val computed = mutableMapOf<Pair<Instant, Instant>, EnrichmentResult>()
+                    for (session in sessions) {
+                        val window = session.startTime to session.endTime
+                        if (computed.containsKey(window)) continue
+                        computed[window] = computeEnrichmentFromRecords(
                             startMs = session.startTime.toEpochMilli(),
                             endMs = session.endTime.toEpochMilli(),
                             hrSamples = hrSamples,
                             totalCalories = totalCalorieSpans,
                             activeCalories = activeCalorieSpans
                         )
+                    }
+                    computed
                 }
 
                 // Only Runs-supported types. Same-source time-window reads
@@ -2456,13 +2462,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     ///   because HC exposes no stage aggregate; no intraday
     ///   samples are read anywhere in this method (the R1 rule).
     /// - exerciseSessions: ExerciseSessionRecord spans only
-    ///   ({startMs, endMs}); distanceMeters is ONE aggregate()
-    ///   over DistanceRecord.DISTANCE_TOTAL for the window, in
-    ///   its own try/catch — READ_DISTANCE is not in the app's
-    ///   declared permission set today, so on current builds this
-    ///   leg fails its permission check and ships null (absent,
-    ///   never fabricated) until a future permission-batched
-    ///   release declares it.
+    ///   ({startMs, endMs}). Separate on-device Runs distance grants do not
+    ///   enable distance collection for the Wrapped upload.
     /// - hourlyHr: aggregateGroupByDuration on
     ///   HeartRateRecord.BPM_MAX with a 1-hour slicer, chunked
     ///   monthly — AGGREGATE buckets only, never raw HR samples.
@@ -2580,7 +2581,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 sleepOut.clear()
             }
 
-            // ── Exercise sessions + distance ────────────────────
+            // ── Exercise session spans ──────────────────────────
             val exerciseOut = mutableListOf<Map<String, Any?>>()
             try {
                 val records = mutableListOf<ExerciseSessionRecord>()
@@ -2616,26 +2617,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 if (partialError == null) partialError = hcErrorDetails(e)
                 exerciseOut.clear()
             }
-            var distanceMeters: Long? = null
-            if (!deadlineHit()) {
-                try {
-                    val agg = client.aggregate(
-                        AggregateRequest(
-                            metrics = setOf(DistanceRecord.DISTANCE_TOTAL),
-                            timeRangeFilter = TimeRangeFilter.between(start, end)
-                        )
-                    )
-                    val total = agg[DistanceRecord.DISTANCE_TOTAL]
-                    if (total != null && total.inMeters > 0) {
-                        distanceMeters = total.inMeters.roundToInt().toLong()
-                    }
-                } catch (e: Exception) {
-                    // No READ_DISTANCE grant (not yet declared) or no
-                    // distance data: absent, never an error.
-                    if (partialError == null) partialError = hcErrorDetails(e)
-                }
-            }
-
+            // Runs' optional distance grant is for on-device workout details.
+            // Do not make it enable the separate Wrapped distance upload.
             // ── Hourly heart-rate maxima (aggregate only) ───────
             val hourlyOut = mutableListOf<Map<String, Any?>>()
             try {
@@ -2674,7 +2657,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 mapOf(
                     "sleepSessions" to sleepOut,
                     "exerciseSessions" to exerciseOut,
-                    "distanceMeters" to distanceMeters,
+                    "distanceMeters" to null,
                     "hourlyHr" to hourlyOut,
                     "partialError" to partialError
                 )

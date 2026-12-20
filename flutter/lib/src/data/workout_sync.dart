@@ -44,6 +44,7 @@ import 'dart:async';
 
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+import 'package:tabs_lab/src/data/patterns_cache_session.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
@@ -171,9 +172,24 @@ class WorkoutSyncService {
       readRich: hc.readExerciseSessionsRich,
       fetchEntries: backend.fetchLogEntryDtos,
       fetchCategories: backend.fetchLogCategoriesOrNull,
-      allocateId: () => outbox.allocateEntryIdForBackend(backend: backend),
-      stageEntry: (entry) => outbox.stageForBackend(entry,
-          backend: backend, serverKnown: false),
+      allocateId: () async {
+        final account = await backend.captureCoachActionSession();
+        if (account == null) throw StateError('Workout account changed');
+        return outbox.allocateEntryId(ownerEmail: account.owner);
+      },
+      stageEntry: (entry) async {
+        final account = await backend.captureCoachActionSession();
+        if (account == null) return false;
+        var staged = false;
+        final current = await PatternsCacheSession.runIfCurrent(account, () async {
+          // Stage strictly to the starting owner, even after a sign-in race.
+          staged = await outbox.stage(
+            entry, serverKnown: false, ownerEmail: account.owner,
+            requireOwnerMatch: true,
+          );
+        });
+        return current && staged;
+      },
       flushOutbox: () async {
         await outbox.flush(backend);
       },
@@ -290,7 +306,7 @@ class WorkoutSyncService {
       }
       final link = store.linkForKey(key);
       final id = link?.hcId;
-      if (id == null || id.isEmpty || link == null || link.isTombstoned) {
+      if (link == null || link.isTombstoned || id == null || id.isEmpty) {
         return null;
       }
       final points = await readRoute(id);
@@ -476,7 +492,6 @@ class WorkoutSyncService {
       var createdAny = false;
       var repairedAny = false;
       for (final session in sessions) {
-        if (!await isCurrent()) return false;
         final key = session.dedupKey;
         try {
           // 1. Any link state → never create. This alone makes
@@ -554,6 +569,7 @@ class WorkoutSyncService {
           // 2. Manual-overlap match → link, don't create.
           final match = _overlapMatch(session, merged);
           if (match != null) {
+            if (!await isCurrent()) return false;
             final origin = isSyncedWorkoutEntry(match)
                 ? WorkoutLinkOrigin.synced
                 : WorkoutLinkOrigin.manual;
