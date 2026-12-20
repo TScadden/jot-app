@@ -626,14 +626,6 @@ class _HistoryScreenState extends State<HistoryScreen> {
     });
   }
 
-  /// F1 + GAP-18: the id is allocated by the outbox AFTER its
-  /// disk load settles (see [LogEntryOutbox.allocateEntryId]) —
-  /// a client-generated random v4 UUID, so two devices logging
-  /// offline can never allocate the same id.
-  Future<String> _nextEntryId() {
-    return _outbox.allocateEntryIdForBackend(backend: _backend);
-  }
-
   Future<({String owner, int generation})?> _captureRepeatSession() async {
     try {
       return await _backend.captureCoachActionSession();
