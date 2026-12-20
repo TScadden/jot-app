@@ -13,6 +13,9 @@ import 'package:tabs_lab/src/data/workout_sync.dart';
 import 'package:tabs_lab/src/data/workout_sync_store.dart';
 import 'package:tabs_lab/src/features/tools/run_auto_detail_screen.dart';
 import 'package:tabs_lab/src/features/tools/run_detail_screen.dart';
+import 'package:tabs_lab/src/features/tools/run_heat_map_screen.dart';
+import 'package:tabs_lab/src/features/tools/run_offline_map_dialog.dart';
+import 'package:tabs_lab/src/features/tools/run_vector_basemap.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 
@@ -47,6 +50,7 @@ const String kRunUploadLabel = 'Import run file';
 
 class RunsToolScreen extends StatefulWidget {
   final RunStore? store;
+  final RunBasemapProvider? basemapProvider;
   final RunImportService? service;
   final RunFilePicker? picker;
   final WorkoutSyncStore? syncStore;
@@ -60,6 +64,7 @@ class RunsToolScreen extends StatefulWidget {
   const RunsToolScreen({
     super.key,
     this.store,
+    this.basemapProvider,
     this.service,
     this.picker,
     this.syncStore,
@@ -326,6 +331,23 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
     );
   }
 
+  Future<void> _openHeatMap() async {
+    final epoch = _epoch;
+    final owner = epoch?.owner;
+    if (owner == null || !await _isCurrentOwner(epoch) || !mounted) return;
+    if (_store.ownerEmail != owner || !_store.canAccessRoutes) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => RunHeatMapScreen(
+        store: _store,
+        owner: owner,
+        verifyOwner: () => _isCurrentOwner(epoch),
+        now: widget.now ?? DateTime.now,
+        basemapProvider: widget.basemapProvider ?? LocalRunBasemapProvider.instance,
+        manageBasemap: widget.basemapProvider == null ? manageOfflineRunMap : null,
+      )),
+    );
+  }
+
   Future<void> _openDetail(RunRecord record) async {
     final epoch = _epoch;
     if (!await _isCurrentOwner(epoch) || !mounted) return;
@@ -465,6 +487,16 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
                 ),
                 Padding(padding: const EdgeInsets.only(top: 4), child: Text('GPX · TCX · FIT', textAlign: TextAlign.center,
                   style: TextStyle(color: NotelColors.textSecondary, fontSize: 11))),
+                if (_loaded && _owner != null && _store.canAccessRoutes)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: OutlinedButton.icon(
+                      key: const ValueKey('runs_personal_heat_map'),
+                      onPressed: () => unawaited(_openHeatMap()),
+                      icon: const Icon(Icons.map_outlined),
+                      label: const Text('Personal heat map'),
+                    ),
+                  ),
                 const SizedBox(height: 16),
                 if (_loaded && _rows.isNotEmpty)
                   Row(children: [

@@ -17,7 +17,7 @@ import 'dart:convert';
 
 import 'package:tabs_lab/src/data/workout_deletion_barrier.dart';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier, visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'package:tabs_lab/src/data/health_data.dart';
@@ -344,9 +344,15 @@ class RunStore {
     _verifiedOwnerForRoutes = null;
     _warmed = false;
     _warmLoadedUnownedData = false;
+    _changedRoutes();
   }
 
   final Map<String, RunRecord> _runs = {};
+  final _routeRevision = ValueNotifier<int>(0);
+
+  /// Notify route-only views to obscure and rebuild on any owner/data change.
+  ValueListenable<int> get routeChanges => _routeRevision;
+  void _changedRoutes() => _routeRevision.value++;
 
   /// Reverse index entryId → run id, for the History delete hook.
   final Map<String, String> _reverse = {};
@@ -497,6 +503,7 @@ class RunStore {
       }
     _warmLoadedUnownedData = _runs.isNotEmpty && _ownerEmail == null;
     _warmed = true;
+    _changedRoutes();
   }
 
   Future<void> _ensureWarmed() async {
@@ -513,18 +520,22 @@ class RunStore {
     await _ensureWarmed();
     final hasData = _runs.isNotEmpty;
     if (_ownerEmail == expected) {
+      final changed = _verifiedOwnerForRoutes != expected;
       _verifiedOwnerForRoutes = expected;
+      if (changed) _changedRoutes();
       return false;
     }
     if (_ownerEmail == null && !hasData) {
       _ownerEmail = expected;
       _verifiedOwnerForRoutes = expected;
       _ownerGeneration++;
+      _changedRoutes();
       return false;
     }
     await clear();
     _ownerEmail = expected;
     _verifiedOwnerForRoutes = expected;
+    _changedRoutes();
     return true;
   }
 
@@ -603,7 +614,12 @@ class RunStore {
     }
     final saved = await persist();
     if (generation != _ownerGeneration) return false;
-    if (saved) return true;
+    if (saved) {
+      if (capped.routeSegments.isNotEmpty || prior?.routeSegments.isNotEmpty == true) {
+        _changedRoutes();
+      }
+      return true;
+    }
     // Roll back: the run is NOT stored.
     if (prior == null) {
       _runs.remove(capped.id);
@@ -629,10 +645,14 @@ class RunStore {
     final generation = _ownerGeneration;
     final updated = prior.withoutRoute();
     _runs[id] = updated;
+    _changedRoutes();
     final saved = await persist();
     if (generation != _ownerGeneration) return false;
     if (saved) return true;
-    if (identical(_runs[id], updated)) _runs[id] = prior;
+    if (identical(_runs[id], updated)) {
+      _runs[id] = prior;
+      _changedRoutes();
+    }
     return false;
   }
 
@@ -649,12 +669,14 @@ class RunStore {
     final prior = _runs[id];
     if (prior == null) return null;
     _runs.remove(id);
+    if (prior.routeSegments.isNotEmpty) _changedRoutes();
     final entryId = prior.entryId;
     if (entryId != null) _reverse.remove(entryId);
     final saved = await persist();
     if (generation != _ownerGeneration) return null;
     if (saved) return prior;
     _runs[id] = prior;
+    if (prior.routeSegments.isNotEmpty) _changedRoutes();
     if (entryId != null) _reverse[entryId] = id;
     return null;
   }
@@ -681,7 +703,12 @@ class RunStore {
     }
     final saved = await persist();
     if (generation != _ownerGeneration) return false;
-    if (saved) return true;
+    if (saved) {
+      if (record.routeSegments.isNotEmpty || prior?.routeSegments.isNotEmpty == true) {
+        _changedRoutes();
+      }
+      return true;
+    }
     // Roll back: the restore is NOT stored.
     if (prior == null) {
       _runs.remove(record.id);
