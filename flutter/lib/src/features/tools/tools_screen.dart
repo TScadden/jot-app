@@ -994,13 +994,10 @@ class _RoundButton extends StatelessWidget {
                   border: Border.all(color: NotelColors.cardBorder),
                 ),
               ),
-              child: CustomPaint(
-                foregroundPainter: NotelGlass.rimPainter(22),
-                child: Icon(icon,
-                    size: 22,
-                    color: NotelColors.textPrimary,
-                    semanticLabel: semanticLabel),
-              ),
+              child: Icon(icon,
+                  size: 22,
+                  color: NotelColors.textPrimary,
+                  semanticLabel: semanticLabel),
             ),
           ),
         ),
@@ -1478,10 +1475,9 @@ class _FeaturedCard extends StatelessWidget {
     Widget card = Container(
       decoration: _cardDecoration(20, border: border),
       clipBehavior: Clip.antiAlias,
-      child: CustomPaint(
-        foregroundPainter: NotelGlass.rimPainter(20),
-        child: Stack(
-          children: [
+      // Tools keeps the dark glass fill and border, without the lit rim.
+      child: Stack(
+        children: [
             if (fill != null && fill > 0)
               Positioned.fill(
                 child: FractionallySizedBox(
@@ -1505,8 +1501,7 @@ class _FeaturedCard extends StatelessWidget {
               padding: EdgeInsets.all(tall ? 16 : 14),
               child: body,
             ),
-          ],
-        ),
+        ],
       ),
     );
     if (dragging) {
@@ -1572,11 +1567,9 @@ class _MoreTile extends StatelessWidget {
     Widget box = Container(
       decoration: _cardDecoration(18, border: border),
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
-      child: CustomPaint(
-        foregroundPainter: NotelGlass.rimPainter(18),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
             Icon(tile.icon, size: 26, color: NotelColors.primaryText),
             const SizedBox(height: 6),
             Text(
@@ -1591,8 +1584,7 @@ class _MoreTile extends StatelessWidget {
                 color: NotelColors.textPrimary,
               ),
             ),
-          ],
-        ),
+        ],
       ),
     );
     if (dragging) box = Transform.scale(scale: 1.08, child: box);
