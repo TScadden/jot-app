@@ -5293,23 +5293,32 @@ class _SettingsScreenState extends State<SettingsScreen>
                 TextStyle(color: NotelColors.textSecondary, fontSize: 11)),
       ]),
       const SizedBox(height: 24),
-      _sectionLabel('SOUND'),
+      _sectionLabel('HAPTICS'),
       _card([
-        // Opening sound (Dec 2, 2026): the opening splash's one
-        // heartbeat. Default ON; OFF persists through the store
-        // and the splash reads it at the next cold start — the
-        // animation is identical, only the sound is gone. (Label
-        // and subtitle are the working shape; Juno gives the
-        // final wording on her pass.)
+        // Preserve the saved opening preference. The splash is silent
+        // and uses it only to gate the haptic at the heartbeat peak.
         _toggleRow(
-          'Opening sound',
-          'Play the heartbeat sound when the app opens',
+          'Opening haptic',
+          'One quiet tap at the heartbeat peak when Tabs opens.',
           _openingSound,
           (v) async {
             setState(() => _openingSound = v);
             await _store.setOpeningSoundEnabled(v);
           },
           key: const ValueKey('opening_sound_toggle'),
+        ),
+        TextButton(
+          key: const ValueKey('opening_haptic_preview'),
+          onPressed: _openingSound
+              ? () async {
+                  try {
+                    // Same OS request as the current opening; it never
+                    // overrides touch-feedback settings or plays sound.
+                    await HapticFeedback.vibrate();
+                  } catch (_) {}
+                }
+              : null,
+          child: const Text('Test haptic'),
         ),
       ]),
     ];

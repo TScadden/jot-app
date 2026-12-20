@@ -9,7 +9,7 @@ import 'test_helpers.dart';
 
 /// Customize page grouping (Customize Organize package, Dec 6, 2026):
 /// the three look-and-feel controls sit under the APPEARANCE header and
-/// the Opening sound toggle sits under its own SOUND header (Juno-ruled
+/// the Opening haptic toggle sits under its own HAPTICS header (Juno-ruled
 /// strings). Each control must still write its real stored preference.
 /// Harness modeled on settings_opening_sound_test.dart.
 void main() {
@@ -102,18 +102,18 @@ void main() {
     await drainRealWork(tester);
   });
 
-  testWidgets('SOUND header sits above Opening sound; old header is gone', (
+  testWidgets('HAPTICS header sits above Opening haptic; old header is gone', (
     tester,
   ) async {
     await openCustomize(tester, <String, String>{});
-    final header = find.text('SOUND');
+    final header = find.text('HAPTICS');
     expect(header, findsOneWidget);
     expect(key('opening_sound_toggle'), findsOneWidget);
     expect(
       top(tester, header),
       lessThan(top(tester, key('opening_sound_toggle'))),
     );
-    // SOUND comes after every appearance control.
+    // HAPTICS comes after every appearance control.
     expect(top(tester, key('theme_LIGHT')), lessThan(top(tester, header)));
     expect(find.text('NAVIGATION & APPEARANCE'), findsNothing);
     await drainRealWork(tester);
