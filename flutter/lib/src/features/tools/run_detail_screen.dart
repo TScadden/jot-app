@@ -6,6 +6,7 @@ import 'package:tabs_lab/src/data/run_import_service.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/features/tools/run_hr_chart.dart';
 import 'package:tabs_lab/src/features/tools/run_route_card.dart';
+import 'package:tabs_lab/src/features/tools/run_vector_basemap.dart';
 import 'package:tabs_lab/src/features/tools/run_share_card.dart';
 import 'package:tabs_lab/src/features/tools/run_health_context.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -27,6 +28,7 @@ class RunDetailScreen extends StatelessWidget {
   final RunImportService? service;
   final Future<bool> Function()? verifyOwner;
   final String? healthOwner;
+  final RunBasemapProvider? routeMapProvider;
 
   const RunDetailScreen({
     super.key,
@@ -35,6 +37,7 @@ class RunDetailScreen extends StatelessWidget {
     this.service,
     this.verifyOwner,
     this.healthOwner,
+    this.routeMapProvider,
   });
 
   Future<void> _onDelete(BuildContext context) async {
@@ -164,7 +167,15 @@ class RunDetailScreen extends StatelessWidget {
           ],
           const SizedBox(height: 16),
           if (run.routeSegments.any((segment) => segment.length > 1)) ...[
-            RunRouteCard(segments: run.routeSegments),
+            RunRouteCard(
+              segments: run.routeSegments,
+              provider: routeMapProvider,
+              verifyOwner: verifyOwner == null ? null : () async {
+                if (!await verifyOwner!()) return false;
+                return (store ?? RunStore.instance).runById(run.id)
+                    ?.routeSegments.isNotEmpty ?? false;
+              },
+            ),
             Align(alignment: Alignment.centerRight, child: TextButton(
               onPressed: () => unawaited(_removeRoute(context)), child: const Text('Remove GPS route'))),
             const SizedBox(height: 8),

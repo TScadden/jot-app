@@ -1,0 +1,59 @@
+name: Verify integrated static private Runs maps (no release)
+on:
+  push:
+    branches: [rusty/runs-static-maps-integrated]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  flutter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50664077478
+          name: tabs-licensed-monaco-offline-map
+          path: flutter/build/proof-map
+      - name: Install dependencies and analyze entire app
+        working-directory: flutter
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze
+      - name: Verify static routes and personal heat map
+        working-directory: flutter
+        run: |
+          export MONACO_PACK="$PWD/build/proof-map/Tabs-Monaco.offline-map.json"
+          export MONACO_CAPTURE_OUT="$PWD/build/static-route-proof"
+          export MATERIAL_ICONS_OTF="$(dirname "$(command -v flutter)")/cache/artifacts/material_fonts/MaterialIcons-Regular.otf"
+          flutter test --reporter expanded test/run_static_offline_route_test.dart test/run_vector_basemap_test.dart test/run_heat_map_screen_test.dart test/run_file_parser_test.dart test/run_import_service_test.dart test/run_store_test.dart test/runs_auto_merge_test.dart test/runs_auto_widget_test.dart test/runs_tool_screen_test.dart test/runs_dashboard_test.dart test/run_workout_sync_tombstone_test.dart test/runs_auto_sync_summary_test.dart test/workout_sync_service_test.dart test/workout_sync_store_test.dart test/workout_sync_diagnostics_test.dart test/health_connect_r12b_test.dart test/health_connect_test.dart test/settings_r29_test.dart test/workout_deletion_barrier_test.dart test/r19c_instant_render_test.dart
+      - uses: actions/upload-artifact@v4
+        with:
+          name: integrated-static-route-proof
+          path: flutter/build/static-route-proof/
+          if-no-files-found: error
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - name: Verify Android build
+        working-directory: flutter
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter build apk --debug --flavor lab
+      - name: Native Health Connect regression
+        working-directory: flutter/android
+        run: ./gradlew :health_connect_bridge:testDebugUnitTest

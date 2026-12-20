@@ -151,7 +151,7 @@ class _RunAutoDetailScreenState extends State<RunAutoDetailScreen> {
           ),
           const SizedBox(height: 16),
           if (_route.isNotEmpty) ...[
-            RunRouteCard(segments: _route),
+            RunRouteCard(segments: _route, verifyOwner: widget.verifyOwner),
             const SizedBox(height: 16),
           ] else if (widget.canRequestRoute) ...[
             OutlinedButton.icon(
