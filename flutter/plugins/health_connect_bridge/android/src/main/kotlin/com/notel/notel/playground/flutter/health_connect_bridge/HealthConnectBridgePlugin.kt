@@ -817,7 +817,9 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     ///   aggregate values never substitute for samples.
     private fun readHeartRateSamples(dateStr: String?, result: MethodChannel.Result) {
         val client = hcClientOrError(result) ?: return
-        engineScope.launch {
+        // Pagination, grouping and channel encoding can process many samples.
+        // Keep it off the Android UI thread; MethodChannel.Result is thread-safe.
+        engineScope.launch(Dispatchers.Default) {
             val (dayStart, dayEnd) = dayRange(dateStr)
             val records = mutableListOf<HeartRateRecord>()
             val chunkErrors = mutableListOf<String>()
@@ -867,6 +869,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         pageToken = response.pageToken
                         pages++
                     } while (pageToken != null)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     chunkErrors.add(hcErrorDetails(e))
                 }
@@ -883,6 +887,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         )
                     )
                     "aggregate probe: OK"
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e2: Exception) {
                     "aggregate probe: failed (${hcErrorDetails(e2)})"
                 }
@@ -2543,7 +2549,9 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     private fun readSpikeCounts(days: Int?, result: MethodChannel.Result) {
         val client = hcClientOrError(result) ?: return
         val n = (days ?: 30).coerceIn(1, 365)
-        engineScope.launch {
+        // Pagination, grouping and channel encoding can process many samples.
+        // Keep it off the Android UI thread; MethodChannel.Result is thread-safe.
+        engineScope.launch(Dispatchers.Default) {
             val zone = ZoneId.systemDefault()
             val (start, end) = trailingCalendarWindow(LocalDate.now(zone), n, zone)
             val counts = mutableMapOf<String, Int>()
@@ -2595,6 +2603,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         }
                         counts[date] = count
                     }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     chunkErrors.add(hcErrorDetails(e))
                 }
@@ -2621,6 +2631,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         )
                     )
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 result.error("SPIKE_COUNTS_READ_FAILED", "Could not read heart rate spikes.", hcErrorDetails(e))
             }
@@ -2643,7 +2655,9 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     private fun readHrSamples(days: Int?, result: MethodChannel.Result) {
         val client = hcClientOrError(result) ?: return
         val n = (days ?: 30).coerceIn(1, 365)
-        engineScope.launch {
+        // Pagination, grouping and channel encoding can process many samples.
+        // Keep it off the Android UI thread; MethodChannel.Result is thread-safe.
+        engineScope.launch(Dispatchers.Default) {
             val zone = ZoneId.systemDefault()
             val (start, end) = trailingCalendarWindow(LocalDate.now(zone), n, zone)
             val samples = mutableListOf<Pair<Long, Int>>()
@@ -2673,6 +2687,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         }
                         pageToken = response.pageToken
                     } while (pageToken != null)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     chunkErrors.add(hcErrorDetails(e))
                 }
@@ -2699,6 +2715,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         )
                     )
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 result.error("HR_SAMPLES_READ_FAILED", "Could not read heart rate samples.", hcErrorDetails(e))
             }
@@ -2722,7 +2740,9 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             result.error("HR_SAMPLES_READ_FAILED", "Could not read heart rate samples.", "invalid range")
             return
         }
-        engineScope.launch {
+        // Pagination, grouping and channel encoding can process many samples.
+        // Keep it off the Android UI thread; MethodChannel.Result is thread-safe.
+        engineScope.launch(Dispatchers.Default) {
             try {
                 val start = Instant.ofEpochMilli(startMs)
                 val end = Instant.ofEpochMilli(endMs)
@@ -2767,6 +2787,8 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                     samples.sortedBy { it.first }
                         .map { (t, bpm) -> mapOf("t" to t, "bpm" to bpm) }
                 )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 result.error("HR_SAMPLES_READ_FAILED", "Could not read heart rate samples.", hcErrorDetails(e))
             }
