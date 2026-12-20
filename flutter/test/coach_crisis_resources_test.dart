@@ -13,10 +13,13 @@ import 'test_helpers.dart';
 /// with no dismiss or close affordance, carrying Juno's exact copy
 /// and dialing / texting exactly the numbers its labels show.
 
-TabsBackend _backend() {
+TabsBackend _backend({bool free = false}) {
   final store = FakeSessionStore()..token = 'tok';
   return TabsBackend(
-    client: MockClient((request) async => http.Response('{}', 200)),
+    client: MockClient((request) async => http.Response(
+      free ? '{"isUnlimited":false}' : '{}', 200,
+      headers: {'content-type': 'application/json'},
+    )),
     sessionStore: store,
   );
 }
@@ -29,10 +32,10 @@ Future<void> _pumpChat(
 }) async {
   await tester.pumpWidget(
     MaterialApp(
-      home: MediaQuery(
+      home: Builder(builder: (context) => MediaQuery(
         // Reduced motion: the mascot renders static, keeping the test
         // clock clean (same wrap as coach_mascot_bandit_test).
-        data: const MediaQueryData(disableAnimations: true),
+        data: MediaQuery.of(context).copyWith(disableAnimations: true),
         child: CoachChatScreen(
           backend: _backend(),
           notificationService: FakeReminderNotificationService(),
@@ -41,7 +44,7 @@ Future<void> _pumpChat(
           banditDesign: bandit,
           initialMessages: initialMessages,
         ),
-      ),
+      )),
     ),
   );
   await tester.pumpAndSettle();
@@ -216,5 +219,19 @@ An additional reply.''',
     expect(tester.getBottomLeft(find.byIcon(Icons.send)).dy, lessThanOrEqualTo(300));
     expect(find.text('Compare my sleep and logs this week.'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('verified free accounts can open support without entering chat',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(home: HealthCoachScreen(
+      backend: _backend(free: true),
+      openInChat: true,
+    )));
+    await tester.pumpAndSettle();
+    expect(find.text('View Premium plans'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.byTooltip('Get support'));
+    await tester.pumpAndSettle();
+    expect(find.text('Find support in your country'), findsOneWidget);
   });
 }
