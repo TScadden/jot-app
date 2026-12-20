@@ -338,7 +338,9 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              const OnboardingProgressBar(currentSegment: 2),
+              OnboardingProgressBar(
+                currentSegment: widget.flexibleTrackingProfile ? 3 : 2,
+              ),
               // Content block vertically centered between the bar
               // and the pinned button.
               Expanded(
@@ -564,8 +566,8 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                       const SizedBox(height: 4),
                       Text(
                         widget.flexibleTrackingProfile
-                            ? 'Bandit only uses this to personalize AI responses '
-                                'if you opt into AI.'
+                            ? 'Saved to your Tabs profile. Bandit can use this to '
+                                'personalize replies when you choose to chat.'
                             : 'Tabs builds your tracking categories from '
                                 'what you write here, and your coach uses it '
                                 'from day one.',

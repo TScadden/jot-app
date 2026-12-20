@@ -55,7 +55,7 @@ class UniversalHealthPicker extends StatelessWidget {
               Text(
                 'Choose where you already track your health. '
                 'Connected data helps power your trends, Daily Score, '
-                'and Bandit insights if you enable AI.',
+                'and Bandit insights when you choose to chat.',
                 style: TextStyle(color: NotelColors.textSecondary),
               ),
               const SizedBox(height: 18),

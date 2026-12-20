@@ -226,7 +226,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
     // Analytics (Nov 28, 2026): a FORWARD move completes the step
     // being left; back navigation (which also routes through _go)
     // completes nothing.
-    if (step.index > _step.index) {
+    if (step.index > _step.index && step != OnboardingStep.trackingGoals) {
       Analytics.capture(AnalyticsEvent.onboardingStepCompleted,
           properties: {'step': _analyticsStep(_step).wireName});
     }

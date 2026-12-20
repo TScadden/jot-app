@@ -1356,8 +1356,8 @@ class _RegistrationTermsScreenState extends State<_RegistrationTermsScreen> {
             const ListTile(
               title: Text('Health data and AI controls'),
               subtitle: Text('Tabs only receives wearable data if you connect '
-                  'a source and grant access. Bandit asks separately before '
-                  'using AI.'),
+                  'a source and grant access. Creating an account does not '
+                  'send your answers to Bandit.'),
             ),
             const SizedBox(height: 24),
             CheckboxListTile(
