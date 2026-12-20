@@ -208,6 +208,10 @@ extension _HomeLayout on _HomeScreenState {
   // Tools → Water). The scroll view stays only as a fallback
   // for short screens and the transient banners.
   Widget _buildHomeBody(BuildContext context) {
+    final cache = HomeDataCache.instance;
+    final owner = widget.email;
+    final generation = cache.ringGeneration;
+    final exactHealth = _healthRepo.hc.supportsExactHomeHealth;
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -217,11 +221,20 @@ extension _HomeLayout on _HomeScreenState {
             index: 0,
             child: HomeVitalsRings(
               key: ValueKey(widget.email?.trim().toLowerCase()),
-              readTodayHealth: _healthRepo.hc.supportsExactHomeHealth
+              readTodayHealth: exactHealth
                   ? (metric, date) => _healthRepo.hc.readHomeHealthValue(
                         date,
                         totalCalories: metric == SnapshotMetric.calories,
                       )
+                  : null,
+              cachedRing: (metric, date) => cache.peekRing(metric, date, owner),
+              saveRing: (metric, date, reading) =>
+                  cache.applyRing(metric, date, owner, generation, reading),
+              readTodaySpikes: exactHealth
+                  ? (date) => _healthRepo.readTodayHomeSpikes(date, owner)
+                  : null,
+              peekTodaySpikes: exactHealth
+                  ? (date) => _healthRepo.peekTodayHeartSpikes(date, owner)
                   : null,
               metrics: _ringMetrics,
               vitals: _vitals,

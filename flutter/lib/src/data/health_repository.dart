@@ -171,6 +171,47 @@ class HealthRepository {
     return out;
   }
 
+  int? peekTodayHeartSpikes(String date, String? owner) {
+    final email = owner?.trim().toLowerCase();
+    final heart = HeartDataCache.instance;
+    if (email == null || email.isEmpty || heart.ownerEmail != email) return null;
+    final day = heart.snapshot(date);
+    return day != null && day.samples.isNotEmpty ? day.spikesCard.spikeCount : null;
+  }
+
+  /// Only the ring's day, using the same series Heart actually paints.
+  /// A confirmed loss of access clears; incomplete reads do not erase a
+  /// displayed canonical value.
+  Future<({int? value, bool canonical})> readTodayHomeSpikes(
+      String date, String? owner) async {
+    final grants = await hc.probeGrantState();
+    if (grants.bridgeErrorCode != null && !grants.grantKnown) {
+      return (value: null, canonical: false);
+    }
+    if (!hcShouldAttemptRead(heartPermissions, _missingForGates(grants))) {
+      return (value: null, canonical: true);
+    }
+    final heart = peekTodayHeartSpikes(date, owner);
+    if (heart != null) return (value: heart, canonical: true);
+    final email = owner?.trim().toLowerCase();
+    if (email != null && email == _spikeOwner()?.trim().toLowerCase()) {
+      final fromStore = (await _heartSpikeCounts([date]))[date];
+      final latest = peekTodayHeartSpikes(date, owner) ?? fromStore;
+      if (latest != null) return (value: latest, canonical: true);
+    }
+    final outcome = await hc.readSpikeCountsWithOutcome(1);
+    if (outcome.failedWithSecurityException) return (value: null, canonical: true);
+    final latest = peekTodayHeartSpikes(date, owner);
+    if (latest != null) return (value: latest, canonical: true);
+    if (outcome.errorCode != null || outcome.partialCode != null) {
+      return (value: null, canonical: false);
+    }
+    return (
+      value: outcome.value.where((row) => row.date == date).firstOrNull?.count,
+      canonical: false,
+    );
+  }
+
   /// Fire-and-forget history capture after a successful connected
   /// load. Behind the sync's 6h throttle, unawaited, and never
   /// throws — home load latency and behavior are unchanged.
@@ -271,6 +312,8 @@ class HealthRepository {
       // two are single aggregate queries, so the overlap given up
       // is the two fast reads only; their own parallelism is
       // unchanged.
+      final hrStarted = DateTime.now();
+      final heartGeneration = HeartDataCache.instance.homeReadGeneration;
       final hrOutcome = hrAttempt
           ? await _hrOutcomeOrEmpty(today)
           : HcReadOutcome<List<HrSample>>(value: const <HrSample>[]);
@@ -308,7 +351,8 @@ class HealthRepository {
           hrOutcome.errorCode == null &&
           hrOutcome.partialCode == null) {
         try {
-          HeartDataCache.instance.apply(today, hrSamples);
+          HeartDataCache.instance.applyHomeRead(today, hrSamples, hrStarted,
+              owner: sessionEmail, generation: heartGeneration);
         } catch (_) {
           // Cache write-through is an optimization; never fail vitals.
         }
