@@ -1,0 +1,21 @@
+name: Verify compact watch biometrics retry (no upload)
+on:
+  push:
+    branches: [rusty/watch-biometrics-413]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - name: Check owner fencing, byte limits, and 413 fallback
+        working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test --reporter expanded test/watch_sync_post_test.dart
