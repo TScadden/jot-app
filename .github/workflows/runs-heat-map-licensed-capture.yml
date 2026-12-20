@@ -1,0 +1,43 @@
+name: Capture heat map on licensed Monaco street data
+on:
+  push:
+    branches: [rusty/runs-personal-heatmap]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - name: Wait for the separately validated public map pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run watch 50663769410 --exit-status --interval 5
+      - uses: actions/download-artifact@v4
+        with:
+          name: tabs-licensed-monaco-offline-map
+          path: ${{ runner.temp }}/licensed-map
+          run-id: 50663769410
+          github-token: ${{ github.token }}
+      - name: Render actual Flutter scene
+        working-directory: flutter
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile
+          export MATERIAL_ICONS_OTF="$(dirname "$(readlink -f "$(which flutter)")")/cache/artifacts/material_fonts/MaterialIcons-Regular.otf"
+          export TABS_LICENSED_HEAT_PACK="$(find "$RUNNER_TEMP/licensed-map" -name Tabs-Monaco.offline-map.json -print -quit)"
+          test -s "$TABS_LICENSED_HEAT_PACK"
+          flutter test test/run_heat_map_screen_test.dart --name 'capture licensed public Monaco streets with invented workouts' --dart-define=TABS_HEAT_CAPTURE=Tabs-Personal-Heat-Map.png
+          test -s Tabs-Personal-Heat-Map-Licensed-Monaco.png
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tabs-heat-map-licensed-monaco
+          path: flutter/Tabs-Personal-Heat-Map-Licensed-Monaco.png
+          if-no-files-found: error

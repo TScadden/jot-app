@@ -366,4 +366,100 @@ void main() {
       await writeCapture(capture.replaceFirst('.png', '-Route-Only.png'));
     }
   });
+  testWidgets('capture licensed public Monaco streets with invented workouts',
+      (tester) async {
+    final input = Platform.environment['TABS_LICENSED_HEAT_PACK'];
+    if (input == null || capture.isEmpty) return;
+    NotelColors.setBrightness(Brightness.dark);
+    await tester.runAsync(() async {
+      final fonts = FontLoader('Roboto')
+        ..addFont(rootBundle.load('assets/fonts/Roboto-Regular.ttf'))
+        ..addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf'));
+      await fonts.load();
+      final icons = await File(Platform.environment['MATERIAL_ICONS_OTF']!).readAsBytes();
+      await (FontLoader('MaterialIcons')
+        ..addFont(Future.value(ByteData.sublistView(icons)))).load();
+    });
+    final directory = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('tabs-monaco-heat-'),
+    ))!;
+    addTearDown(() => directory.delete(recursive: true));
+    final local = LocalRunBasemapProvider(directory: () async => directory);
+    final streets = (await tester.runAsync(() async {
+      await local.install(await File(input).readAsBytes());
+      return local.load(RunMapViewport.fit(const [
+        (longitude: 7.418, latitude: 43.729),
+        (longitude: 7.439, latitude: 43.747),
+      ], aspectRatio: heatMapAspectRatio));
+    }))!;
+    final nearby = <List<RunMapCoordinate>>[];
+    final paths = streets.features.where((f) =>
+      f.kind == RunVectorKind.mainRoad || f.kind == RunVectorKind.street);
+    for (final path in paths) {
+      var segment = <RunMapCoordinate>[];
+      for (final point in path.points) {
+        if (point.longitude >= 7.422 && point.longitude <= 7.435 &&
+            point.latitude >= 43.731 && point.latitude <= 43.742) {
+          segment.add(point);
+        } else {
+          if (segment.length >= 4) nearby.add(segment);
+          segment = [];
+        }
+      }
+      if (segment.length >= 4) nearby.add(segment);
+    }
+    final lengths = <List<RunMapCoordinate>, double>{
+      for (final path in nearby) path: [
+        for (var i = 1; i < path.length; i++)
+          (path[i].longitude - path[i-1].longitude).abs() +
+              (path[i].latitude - path[i-1].latitude).abs(),
+      ].fold(0.0, (a, b) => a + b),
+    };
+    nearby.sort((a, b) => lengths[b]!.compareTo(lengths[a]!));
+    expect(nearby.length, greaterThanOrEqualTo(4));
+    final store = newStore();
+    await store.warmFromDisk(currentEmail: owner);
+    for (var i = 0; i < 8; i++) {
+      final begin = now.subtract(Duration(days: i + 1)).millisecondsSinceEpoch;
+      final record = RunRecord.fromJson({
+        'id': 'invented-monaco-$i',
+        'startMs': begin,
+        'endMs': begin + 60000,
+        'elapsedSec': 60,
+        'distanceMeters': 1234,
+        // A frequently repeated main stretch, plus one alternative street.
+        'routeSegments': [
+          for (final line in [nearby.first, nearby[1 + i % 3]])
+            [for (final p in line) [p.latitude, p.longitude]],
+        ],
+      })!;
+      expect(await store.addRun(record), isTrue);
+    }
+    final loaded = (await tester.runAsync(() async {
+      final viewport = buildRunHeatMap([
+        for (final run in store.runs)
+          [for (final line in run.routeSegments)
+            [for (final point in line)
+              (latitude: point.latitude, longitude: point.longitude)]],
+      ]).viewport!;
+      return local.load(viewport);
+    }))!;
+    expect(loaded.features, isNotEmpty);
+    final key = GlobalKey();
+    await pumpMap(tester, store, captureKey: key, basemapProvider: _LoadedBasemap(loaded),
+      manageBasemap: (_) async => false);
+    await tester.pumpAndSettle();
+    expect(find.text(osmRunMapAttribution), findsOneWidget);
+    expect(find.text('8 saved routes'), findsOneWidget);
+    await tester.runAsync(() async {
+      final boundary = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      final image = await boundary.toImage(pixelRatio: 2);
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      await File(capture.replaceFirst('.png', '-Licensed-Monaco.png')).writeAsBytes(
+        data!.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+      );
+      image.dispose();
+    });
+  }, skip: Platform.environment['TABS_LICENSED_HEAT_PACK'] == null || capture.isEmpty);
+
 }
