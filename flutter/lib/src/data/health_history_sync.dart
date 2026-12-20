@@ -872,10 +872,14 @@ class HealthHistorySync {
 
   /// A foreground Battery retry uses the due-days pass, not a forced scan.
   /// Its Home caller owns the consent check and bounded backoff.
-  Future<bool> captureForBatteryHistory() {
+  Future<bool> captureForBatteryHistory({required bool Function() canStart}) {
     final inFlight = _liveInFlight();
     if (inFlight != null) return inFlight;
-    return _startCapture(force: false, batteryRetryDoor: true);
+    return _startCapture(
+      force: false,
+      batteryRetryDoor: true,
+      canStart: canStart,
+    );
   }
 
   Future<bool> _startCapture({
@@ -883,15 +887,28 @@ class HealthHistorySync {
     bool bypassThrottle = false,
     bool backgroundDoor = false,
     bool batteryRetryDoor = false,
+    bool Function()? canStart,
     Future<bool>? after,
   }) {
     final scalarLegs = Completer<bool>();
     final capture = Completer<bool>();
     final post = Completer<bool>();
     final coordinate = !backgroundDoor && usesAndroidHealthCaptureClaim;
+    void finishNotRun() {
+      if (!post.isCompleted) post.complete(false);
+      if (!capture.isCompleted) capture.complete(false);
+    }
     Future<void> start() async {
+      if (canStart?.call() == false) {
+        finishNotRun();
+        return;
+      }
       if (coordinate) {
         await adoptBackgroundCaptureFromDisk(history: _store, coverage: _coverage);
+      }
+      if (canStart?.call() == false) {
+        finishNotRun();
+        return;
       }
       final ran = await _captureFromHealthConnect(
         force: force,
@@ -920,8 +937,7 @@ class HealthHistorySync {
           await start();
         }
       } catch (_) {
-        if (!post.isCompleted) post.complete(false);
-        if (!capture.isCompleted) capture.complete(false);
+        finishNotRun();
       }
     }
 

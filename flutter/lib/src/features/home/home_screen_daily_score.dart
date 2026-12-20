@@ -289,7 +289,19 @@ extension _HomeDailyScore on _HomeScreenState {
                 : null),
       );
       // Uses the existing account-safe flight and reads only due history.
-      capture = sync.captureForBatteryHistory();
+      final store = widget.energyBatteryStore ?? EnergyBatteryStore.instance;
+      final owner = widget.email?.trim().toLowerCase();
+      final ownerStamp = store.ownerStamp;
+      final today = historyDateStr(DateTime.now());
+      capture = sync.captureForBatteryHistory(
+        canStart: () => mounted &&
+            _batteryRetryForeground &&
+            owner != null &&
+            owner == widget.email?.trim().toLowerCase() &&
+            owner == ownerStamp.email &&
+            store.stampIsCurrent(ownerStamp) &&
+            today == historyDateStr(DateTime.now()),
+      );
     }
     final finished = await capture;
     if (mounted) await _refreshEnergyBattery();

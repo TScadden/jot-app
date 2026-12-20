@@ -696,6 +696,38 @@ void main() {
     );
 
     testWidgets(
+      'Battery does not auto retry without heart-rate permission',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        final today = historyDateStr(DateTime.now());
+        final batteryStore = await makeBatteryStore(
+          today: today,
+          calibrationDays: 0,
+        );
+        final historyStore = await makeHistoryStore(today: today);
+        var retries = 0;
+        await pumpHome(
+          tester,
+          historyStore: historyStore,
+          batteryStore: batteryStore,
+          healthConnectService: _BatteryRetryHealthConnect(grantHeartRate: false),
+          snapshotCapture: ({bool force = false}) async {
+            if (force) retries++;
+            return false;
+          },
+        );
+        await tester.pump(const Duration(seconds: 76));
+        await tester.pump();
+        await tester.pump(const Duration(minutes: 35));
+        expect(retries, 0);
+        expect(find.text('Waiting for history'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
       'unchecked Battery history offers retry and shows the real check result',
       (tester) async {
         final today = historyDateStr(DateTime.now());
@@ -1357,11 +1389,15 @@ class _EmptyHrHealthConnect extends HealthConnectService {
 }
 
 class _BatteryRetryHealthConnect extends HealthConnectService {
+  _BatteryRetryHealthConnect({this.grantHeartRate = true});
+
+  final bool grantHeartRate;
+
   @override
   Future<bool> isAvailable() async => true;
 
   @override
-  Future<Set<String>> getGrantedPermissions() async => const {
-        'android.permission.health.READ_HEART_RATE',
-      };
+  Future<Set<String>> getGrantedPermissions() async => grantHeartRate
+      ? const {'android.permission.health.READ_HEART_RATE'}
+      : const {};
 }
