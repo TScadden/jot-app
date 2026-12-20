@@ -448,10 +448,14 @@ void main() {
       expect(find.text('PT'), findsOneWidget);
       expect(find.text('floor routine'), findsOneWidget);
 
-      // Add via the compose card.
-      await tester.enterText(find.byType(TextField).at(0), 'Call mom');
-      await tester.enterText(find.byType(TextField).at(1), 'sunday');
-      await tester.tap(find.byIcon(Icons.add));
+      // Add through the full-screen editor.
+      await tester.tap(find.text('New note'));
+      await tester.pumpAndSettle();
+      final newFields = find.descendant(of: find.byType(NotesEditorScreen), matching: find.byType(TextField));
+      await tester.enterText(newFields.first, 'Call mom');
+      await tester.enterText(newFields.last, 'sunday');
+      await tester.pump();
+      await tester.tap(find.text('Save'));
       await tester.pumpAndSettle();
       var rows = server.userListsRows();
       var items = ((rows[1] as Map)['items'] as List).cast<String>();
@@ -464,7 +468,7 @@ void main() {
       // Edit the original note; its timestamp must survive.
       await tester.tap(find.text('floor routine'));
       await tester.pumpAndSettle();
-      expect(find.text('Edit Note'), findsOneWidget);
+      expect(find.text('Edit note'), findsOneWidget);
       await tester.enterText(
           find.byType(TextField).last, 'floor routine + stretches');
       await tester.tap(find.text('Save'));
@@ -473,9 +477,19 @@ void main() {
       items = ((rows[1] as Map)['items'] as List).cast<String>();
       expect(items.first, 'PT_||_floor routine + stretches_||_1720100000000');
 
-      // Delete the edited note via its ✕ (it is the second card —
-      // the just-added "Call mom" note is newer and renders first).
-      await tester.tap(find.byIcon(Icons.close).last);
+      // Delete the edited note via its options menu and confirmation.
+      await tester.tap(find.byTooltip('Note options').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(server.posts, hasLength(2));
+      await tester.tap(find.byTooltip('Note options').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
       await tester.pumpAndSettle();
       rows = server.userListsRows();
       items = ((rows[1] as Map)['items'] as List).cast<String>();
@@ -486,8 +500,8 @@ void main() {
       await pumpScreen(tester, NotesScreen(backend: backend));
       await tester.tap(find.text('floor routine'));
       await tester.pumpAndSettle();
-      final dialog = find.byType(AlertDialog);
-      expect(find.descendant(of: dialog, matching: find.text('Edit Note')),
+      final dialog = find.byType(NotesEditorScreen);
+      expect(find.descendant(of: dialog, matching: find.text('Edit note')),
           findsOneWidget);
       return dialog;
     }
@@ -537,7 +551,9 @@ void main() {
       expect(find.textContaining('changed or was removed elsewhere'), findsOneWidget);
       expect(server.posts, isEmpty);
 
-      await tester.tap(find.text('Cancel'));
+      await tester.tap(find.byTooltip('Back').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Discard'));
       await tester.pumpAndSettle();
       expect(dialog, findsNothing);
       expect(find.text('a newer note'), findsOneWidget);
@@ -570,21 +586,102 @@ void main() {
         (tester) async {
       final server = serverWithNotes()..failPosts = true;
       await pumpScreen(tester, NotesScreen(backend: server.backend()));
-      await tester.enterText(find.byType(TextField).at(1), 'unsaved');
-      // One frame so the compose card rebuilds with Add enabled (its
-      // onPressed is gated on the just-typed text) before the tap.
+      await tester.tap(find.text('New note'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.descendant(of: find.byType(NotesEditorScreen), matching: find.byType(TextField)).last, 'unsaved');
       await tester.pump();
-      await tester.tap(find.byIcon(Icons.add));
+      await tester.tap(find.text('Save'));
       await tester.pumpAndSettle();
       expect(
           find.text(
-              'Could not save that change. Check your connection and try again.'),
+              'Could not save this note. Your edits are still here. Try again.'),
           findsOneWidget);
       final rows = server.userListsRows();
       expect(((rows[1] as Map)['items'] as List), hasLength(1));
-      // No note card renders the unsaved text (the compose field
-      // legitimately keeps the user's draft for a retry).
+      expect(find.text('unsaved'), findsOneWidget);
+      expect(find.byType(NotesEditorScreen), findsOneWidget);
+      server.failPosts = false;
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(find.byType(NotesEditorScreen), findsNothing);
       expect(find.text('PT'), findsOneWidget);
+      expect(find.text('unsaved'), findsOneWidget);
+    });
+
+    testWidgets('search matches title and body; sort uses creation dates',
+        (tester) async {
+      final server = serverWithNotes();
+      server.userLists = jsonEncode([
+        {'name': '__user_notes__', 'items': [
+          'Zebra_||_quiet reflection_||_1720100000000',
+          'Alpha_||_walk routine_||_1720200000000',
+        ]},
+      ]);
+      await pumpScreen(tester, NotesScreen(backend: server.backend()));
+      expect(tester.getTopLeft(find.text('Alpha')).dy,
+          lessThan(tester.getTopLeft(find.text('Zebra')).dy));
+      await tester.tap(find.byTooltip('Sort notes'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Oldest'));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(find.text('Zebra')).dy,
+          lessThan(tester.getTopLeft(find.text('Alpha')).dy));
+      await tester.enterText(find.byType(TextField), 'reflection');
+      await tester.pumpAndSettle();
+      expect(find.text('Zebra'), findsOneWidget);
+      expect(find.text('Alpha'), findsNothing);
+      await tester.enterText(find.byType(TextField), 'ALPHA');
+      await tester.pumpAndSettle();
+      expect(find.text('Alpha'), findsOneWidget);
+      expect(find.text('Zebra'), findsNothing);
+      await tester.enterText(find.byType(TextField), 'unmatched');
+      await tester.pumpAndSettle();
+      expect(find.text('No matching notes'), findsOneWidget);
+      expect(server.posts, isEmpty);
+      await tester.tap(find.byTooltip('Clear search'));
+      await tester.pumpAndSettle();
+      expect(find.text('Alpha'), findsOneWidget);
+      expect(find.text('Zebra'), findsOneWidget);
+    });
+
+    testWidgets('new draft cannot be saved after the account changes',
+        (tester) async {
+      final server = serverWithNotes();
+      final session = FakeSessionStore()
+        ..token = 'first'
+        ..email = 'first@example.test';
+      await pumpScreen(tester, NotesScreen(backend: server.backend(session: session)));
+      await tester.tap(find.text('New note'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.descendant(of: find.byType(NotesEditorScreen), matching: find.byType(TextField)).last, 'Private draft');
+      await tester.pump();
+      await session.saveSession(token: 'second', refreshToken: 'refresh-second', email: 'second@example.test');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(find.byType(NotesEditorScreen), findsNothing);
+      expect(find.text('Private draft'), findsNothing);
+      expect(server.posts, isEmpty);
+    });
+
+    testWidgets('cancelled discard keeps the draft without writing',
+        (tester) async {
+      final server = serverWithNotes();
+      await pumpScreen(tester, NotesScreen(backend: server.backend()));
+      await tester.tap(find.text('New note'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.descendant(of: find.byType(NotesEditorScreen), matching: find.byType(TextField)).last, 'Draft');
+      await tester.tap(find.byTooltip('Back').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Keep editing'));
+      await tester.pumpAndSettle();
+      expect(find.text('Draft'), findsOneWidget);
+      expect(server.posts, isEmpty);
+      await tester.tap(find.byTooltip('Back').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Discard'));
+      await tester.pumpAndSettle();
+      expect(find.byType(NotesEditorScreen), findsNothing);
+      expect(server.posts, isEmpty);
     });
   });
 
