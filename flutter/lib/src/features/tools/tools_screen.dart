@@ -956,10 +956,11 @@ class _MigraineAttackToolPageState extends State<_MigraineAttackToolPage> {
 
 enum _CardSize { tall, regular }
 
-/// Blend a muted gold with the ordinary outline so the difference is
-/// deliberate but barely noticeable, on both light and dark themes.
-Color get premiumToolBorderColor => Color.lerp(
-    NotelColors.cardBorder, const Color(0xffd7b65d), 0.28)!;
+/// Opaque, softly muted gold: avoiding blending with the violet
+/// theme outline prevents the accent from looking purple on dark cards.
+Color get premiumToolBorderColor => NotelColors.brightness == Brightness.dark
+    ? const Color(0xff5b4c32)
+    : const Color(0xffd7c9aa);
 
 BoxDecoration _cardDecoration(double radius, {Color? border, bool premium = false}) {
   final base = NotelGlass.decoration(

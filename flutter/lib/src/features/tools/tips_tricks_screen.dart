@@ -793,7 +793,7 @@ class _OnboardingView extends StatelessWidget {
                 border: Border.all(color: NotelColors.cardBorder),
               ),
               alignment: Alignment.center,
-              child: const Text('💡', style: TextStyle(fontSize: 42)),
+              child: const Icon(Icons.lightbulb_outline, size: 42, color: NotelColors.primary),
             ),
             const SizedBox(height: 32),
             Text(
