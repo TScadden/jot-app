@@ -23,25 +23,27 @@ example SDNN vs RMSSD), that is a separate, deliberately typed series
 decided in its own chunk, never a silent remapping onto the Android
 shape.
 
-## Chunk status
+## Current implementation
 
-- **Chunk 1 (skeleton):** the plugin registers on the shared
-  channel and implements only `isAvailable`, answered truthfully from
-  `HKHealthStore.isHealthDataAvailable()`. Every other bridge method
-  returns `FlutterMethodNotImplemented`, which Dart surfaces as a
-  `MissingPluginException` that `HealthConnectService` already maps
-  to its fail-closed `NO_CHANNEL` paths. No payloads are faked.
-- **Chunks 2+3 (reads):** real HealthKit queries behind the same
-  contract — heart rate, resting HR (+ history), steps (+ history),
-  active/total calories (+ histories), blood pressure correlations,
-  respiratory rate, oxygen saturation, latest weight/height, spike
-  counts, exercise sessions, sleep minutes/stages/history, and a
-  real-read `probeReadAccess`. HRV is SDNN-only on iOS and travels
-  through the separate `readHrvSdnnSamples` series (design §5);
-  `readHrvSamples` / `readHrvRmssd` stay unimplemented, as do
-  `getGrantedPermissions` (HealthKit never discloses read denial —
-  no fabricated grant list), `requestPermissions` (chunk 6), and the
-  Android-only file/settings/keep-alive methods.
+- Availability uses `HKHealthStore.isHealthDataAvailable()`. The Apple
+  authorization sheet requests health **reads only**, with no write types.
+  Successful completion does not prove that any metric was shared.
+- Native reads cover heart/resting heart rate, steps, calories, sleep,
+  exercise/workouts, blood pressure, oxygen saturation, respiratory rate,
+  height/weight, and heart-rate variability. Apple HRV is SDNN; it is not
+  reported as Android RMSSD. The same Flutter services normalize provider
+  results into Tabs' existing health paths.
+- Dart reports usable data only when it sees real samples. Apple does not
+  reveal individual read authorizations; no permission list is synthesized.
+  A provider check that returns nothing is not proof of a grant or denial.
+- Background observer/delta delivery is implemented with the source
+  entitlement, bounded Dart handling and owner-scoped app ingestion. The
+  delivery setting records Tabs' request, not proof of system delivery.
+  Check scheduling, permission changes and owner isolation on physical iOS.
+- Android-only channel methods remain unimplemented on iOS.
+
+See [iOS readiness and device verification](../../docs/ios-healthkit-readiness.md)
+for what can be validated before signing.
 
 The app's iOS build is Swift Package Manager based (no Podfile;
 `FlutterGeneratedPluginSwiftPackage`), so the SPM manifest at
