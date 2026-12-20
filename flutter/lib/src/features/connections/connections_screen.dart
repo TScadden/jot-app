@@ -5,6 +5,7 @@ import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/features/connections/health_connect_disclosure.dart';
+import 'package:tabs_lab/src/features/connections/tracker_setup_button.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
@@ -663,6 +664,14 @@ class _ConnectionsScreenState extends State<ConnectionsScreen>
                   textAlign: TextAlign.center,
                 ),
               ),
+            if (snapshot != null &&
+                state != IosHealthAvailabilityState.unavailable)
+              TrackerSetupButton(
+                isIOS: true,
+                canRequest: state == IosHealthAvailabilityState.notYetRequested &&
+                    !_requesting,
+                onContinue: _openIosSheet,
+              ),
             if (_error != null) ...[
               const SizedBox(height: 12),
               Text(
@@ -863,6 +872,13 @@ class _ConnectionsScreenState extends State<ConnectionsScreen>
                 ),
               ),
             ],
+            if (!showLoading && status != HealthConnectStatus.unavailable)
+              TrackerSetupButton(
+                isIOS: false,
+                canRequest: !_requesting && !_staleGrant &&
+                    effectiveStatus != HealthConnectStatus.connected,
+                onContinue: _onConnectTap,
+              ),
             const SizedBox(height: 24),
             _SectionLabel('Unavailable'),
             const SizedBox(height: 8),

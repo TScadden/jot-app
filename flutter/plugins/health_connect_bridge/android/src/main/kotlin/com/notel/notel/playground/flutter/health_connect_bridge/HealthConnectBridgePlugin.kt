@@ -23,6 +23,8 @@ import androidx.health.connect.client.records.HeightRecord
 import androidx.health.connect.client.records.OxygenSaturationRecord
 import androidx.health.connect.client.records.PowerRecord
 import androidx.health.connect.client.records.Record
+import androidx.health.connect.client.records.metadata.DataOrigin
+import kotlin.reflect.KClass
 import androidx.health.connect.client.records.RespiratoryRateRecord
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.DistanceRecord
@@ -390,6 +392,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             "cancelRequest" -> cancelPendingRequest(result)
             "getGrantedPermissions" -> getGrantedPermissions(result)
             "probeReadAccess" -> probeReadAccess(result)
+            "readRecentTrackerEvidence" -> readRecentTrackerEvidence(call.argument<String>("source"), result)
             "openHealthConnectSettings" -> openSettings(result)
             // Round 13: typed Health Connect reads.
             "readHeartRateSamples" -> readHeartRateSamples(call.argument<String>("dateStr"), result)
@@ -928,6 +931,68 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         "partialError" to chunkErrors.first()
                     )
                 )
+            }
+        }
+    }
+
+    // A real, recent, readable record from this writer is evidence of
+    // data availability, not of complete import or all permissions.
+    // Only a small status string leaves native; no values or identifiers.
+    private fun readRecentTrackerEvidence(source: String?, result: MethodChannel.Result) {
+        val origins = when (source) {
+            "phone" -> emptySet()
+            "oura" -> setOf(DataOrigin("com.ouraring.oura"))
+            "googleHealth" -> setOf(DataOrigin("com.fitbit.FitbitMobile"))
+            "garmin" -> setOf(DataOrigin("com.garmin.android.apps.connectmobile"))
+            "galaxy" -> setOf(DataOrigin("com.sec.android.app.shealth"))
+            else -> {
+                result.success("unverified")
+                return
+            }
+        }
+        val client = hcClientOrError(result) ?: return
+        engineScope.launch {
+            try {
+                val granted = client.permissionController.getGrantedPermissions()
+                val end = Instant.now()
+                val window = TimeRangeFilter.between(end.minusSeconds(7 * 86_400L), end)
+                var attempted = false
+                var failed = false
+                suspend fun <T : Record> found(type: KClass<T>): Boolean {
+                    if (HealthPermission.getReadPermission(type) !in granted) return false
+                    attempted = true
+                    return try {
+                        client.readRecords(
+                            ReadRecordsRequest(
+                                recordType = type,
+                                timeRangeFilter = window,
+                                dataOriginFilter = origins,
+                                pageSize = 1
+                            )
+                        ).records.isNotEmpty()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failed = true
+                        false
+                    }
+                }
+                val detected = found(StepsRecord::class) ||
+                    found(SleepSessionRecord::class) ||
+                    found(HeartRateRecord::class) ||
+                    found(RestingHeartRateRecord::class) ||
+                    found(ActiveCaloriesBurnedRecord::class) ||
+                    found(HeartRateVariabilityRmssdRecord::class) ||
+                    found(BloodPressureRecord::class)
+                result.success(when {
+                    detected -> "detected"
+                    attempted && !failed -> "noData"
+                    else -> "unverified"
+                })
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                result.success("unverified")
             }
         }
     }

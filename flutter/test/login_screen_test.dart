@@ -189,7 +189,7 @@ void main() {
     expect(store.emailVerified, isFalse);
   });
 
-  testWidgets('app flow reveals welcome after splash exit', (tester) async {
+  testWidgets('app flow reveals the configured entry after splash exit', (tester) async {
     await tester.pumpWidget(const TabsLabApp());
     // Splash visible first (the opening has no text at all — its
     // presence is the trace CustomPaint carrying the ship marker).
@@ -205,7 +205,12 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 650));
     await tester.pump();
-    expect(find.text('For the days that'), findsOneWidget);
+    if (const bool.fromEnvironment('TABS_UNIVERSAL_ONBOARDING')) {
+      expect(find.byType(LoginScreen), findsOneWidget);
+      expect(find.text('For the days that'), findsNothing);
+    } else {
+      expect(find.text('For the days that'), findsOneWidget);
+    }
     expect(find.byType(SplashScreen), findsNothing);
   });
 
@@ -354,4 +359,74 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(api.registerCalls, 1);
   });
+
+  testWidgets('explicit Terms gate sends no registration before acceptance',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(430, 940);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final api = _GatedAuthApi();
+    AuthSuccess? registration;
+    await tester.pumpWidget(MaterialApp(
+      home: LoginScreen(
+        registrationTermsGate: true,
+        authApi: api,
+        sessionStore: FakeSessionStore(),
+        onRegisterSuccess: (result) => registration = result,
+      ),
+    ));
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'new@tabs.app');
+    await tester.enterText(fields.at(1), 'long-test-password');
+    await tester.tap(find.text('I confirm I am 13 or older.'));
+    await tester.pumpAndSettle();
+
+    final signUp = find.widgetWithText(ElevatedButton, 'Sign Up');
+    await tester.ensureVisible(signUp);
+    await tester.tap(signUp);
+    await tester.pumpAndSettle();
+    expect(find.text('Terms and privacy'), findsOneWidget);
+    expect(api.registerCalls, 0);
+    final continueButton =
+        find.byKey(const ValueKey('registration_terms_continue'));
+    await tester.ensureVisible(continueButton);
+    expect(tester.widget<FilledButton>(continueButton).onPressed, isNull);
+
+    await tester.ensureVisible(find.text('Decline'));
+    await tester.tap(find.text('Decline'));
+    await tester.pumpAndSettle();
+    expect(api.registerCalls, 0);
+    expect(registration, isNull);
+
+    await tester.ensureVisible(signUp);
+    await tester.tap(signUp);
+    await tester.pumpAndSettle();
+    final checkbox =
+        find.byKey(const ValueKey('registration_terms_accept_checkbox'));
+    await tester.ensureVisible(checkbox);
+    await tester.tap(checkbox);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(continueButton);
+    expect(tester.widget<FilledButton>(continueButton).onPressed, isNull);
+    final dataConsent =
+        find.byKey(const ValueKey('registration_manual_data_consent'));
+    await tester.ensureVisible(dataConsent);
+    await tester.tap(dataConsent);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(continueButton);
+    await tester.tap(continueButton);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(api.registerCalls, 1);
+
+    api.registerGate.complete(const LoginSuccess(
+      token: 'test-token',
+      refreshToken: 'test-refresh',
+      email: 'new@tabs.app',
+      emailVerified: false,
+    ));
+    await tester.pumpAndSettle();
+    expect(registration?.emailVerified, false);
+  });
+
 }

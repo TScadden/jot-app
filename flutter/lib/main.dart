@@ -716,6 +716,8 @@ class AppFlow extends StatefulWidget {
   /// Injectable for tests; defaults to the real backend client.
   final AuthApiClient? authApi;
 
+  final bool universalOnboarding;
+
   /// Injectable for tests; defaults to flutter_secure_storage.
   final SessionStore? sessionStore;
 
@@ -731,6 +733,7 @@ class AppFlow extends StatefulWidget {
 
   /// Round 32 — injectable for tests; defaults to secure storage.
   final OnboardingStore? onboardingStore;
+  final OnboardingSyncOutbox? onboardingSyncOutbox;
 
   /// Round 32 — injectable for tests; defaults to a real backend
   /// bound to the flow's session store.
@@ -756,12 +759,15 @@ class AppFlow extends StatefulWidget {
   const AppFlow(
       {super.key,
       this.authApi,
+      this.universalOnboarding =
+          const bool.fromEnvironment('TABS_UNIVERSAL_ONBOARDING'),
       this.sessionStore,
       this.bootstrapSession,
       this.weatherApi,
       this.locationService,
       this.healthConnectService,
       this.onboardingStore,
+      this.onboardingSyncOutbox,
       this.tabsBackend,
       this.notificationService,
       this.migraineController,
@@ -776,7 +782,7 @@ enum _FlowStage { welcome, login, resolving, verifyEmail, onboarding, home }
 /// VC 100134 — which door entered the verifyEmail stage; the
 /// verify-success handler routes each origin to the destination
 /// that door would have reached unverified-free.
-enum _VerifyOrigin { register, login, restore, preAccountRegister }
+enum _VerifyOrigin { register, login, restore, preAccountRegister, compactRegister }
 
 class _AppFlowState extends State<AppFlow>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
@@ -1113,8 +1119,10 @@ class _AppFlowState extends State<AppFlow>
         final marker = await _onboardingStore.getStepMarker();
         if (marker != null && marker >= 0 && marker < OnboardingStep.values.length) {
           var step = OnboardingStep.values[marker];
-          // m1 clamp: never resume past Profile without profile text.
-          if (step.index > OnboardingStep.profileSetup.index) {
+          // The redesigned profile is optional; preserve it on resume.
+          // Keep the legacy minimum for legacy markers.
+          if (step.index > OnboardingStep.profileSetup.index &&
+              step.index < OnboardingStep.trackingProfile.index) {
             final context = await _onboardingStore.getUserContext();
             if (context.trim().isEmpty) {
               step = OnboardingStep.profileSetup;
@@ -1164,7 +1172,12 @@ class _AppFlowState extends State<AppFlow>
             // any onboarding screen can render, so a later Get
             // started can never mint the flag over it or carry
             // it into a new account. The app stays at Welcome.
-            await _onboardingStore.clearPreAccountState();
+            // Signed-out resumable steps were stamped for an account.
+            // Keep them private until the next login's owner check.
+            final keepOwnedStep = widget.universalOnboarding &&
+                await _onboardingStore.hasOwnedStepMarkerAtOrAfter(
+                  OnboardingStep.trackingProfile.index);
+            if (!keepOwnedStep) await _onboardingStore.clearPreAccountState();
           }
         } catch (_) {}
         return;
@@ -1542,7 +1555,8 @@ class _AppFlowState extends State<AppFlow>
   // same clear-on-mismatch for parity (Vera named it in the same
   // fix). Both calls also bind the new account, so subsequent loads
   // stamp their cache blobs with this owner.
-  void _onLoginSuccess(String email, bool emailVerified) async {
+  void _onLoginSuccess(String email, bool emailVerified,
+      {bool acceptedSignupTerms = false}) async {
     final accountId = await _readUserIdOrNull();
     if (!mounted || _stage != _FlowStage.login) return;
     // Push infrastructure (Dec 3, 2026) — login token
@@ -1729,7 +1743,7 @@ class _AppFlowState extends State<AppFlow>
       return;
     }
     setState(() => _stage = _FlowStage.resolving);
-    unawaited(_resolveLoginRoute(email));
+    unawaited(_resolveLoginRoute(email, acceptedSignupTerms: acceptedSignupTerms));
   }
 
   /// Founder fix (Oct 2026) — post-login routing. The reset state
@@ -1744,7 +1758,8 @@ class _AppFlowState extends State<AppFlow>
   /// reset takes effect at the next logout → login cycle instead —
   /// the server flag stays false until setup completes and pushes
   /// true, so the reset is deferred, never lost.)
-  Future<void> _resolveLoginRoute(String email) async {
+  Future<void> _resolveLoginRoute(String email,
+      {bool acceptedSignupTerms = false}) async {
     // Phase 1 item 6 (F2): the lean-test owner binding lands
     // SYNCHRONOUSLY here, ahead of the home landing below (whose
     // _kickFirstRunResync fires the pending-entry retry) — the
@@ -1766,11 +1781,13 @@ class _AppFlowState extends State<AppFlow>
     final knowledgeGeneration = knowledgeStore.generation;
     var documents = const <KnowledgeDocumentMeta>[];
     var serverReset = false;
+    var serverComplete = false;
     try {
       final body = await _tabsBackend.fetchSyncPull();
       final profile = body?['profile'];
       serverReset =
           profile is Map && profile['onboardingComplete'] == false;
+      serverComplete = profile is Map && profile['onboardingComplete'] == true;
       if (body != null) documents = KnowledgeDocumentMeta.listFromPull(body);
     } catch (_) {
       serverReset = false;
@@ -1796,6 +1813,30 @@ class _AppFlowState extends State<AppFlow>
         backend: _tabsBackend,
         store: knowledgeStore,
       ).restorePending(email, documents));
+    }
+    if (widget.universalOnboarding && !serverComplete) {
+      await _onboardingClaim;
+      if (!mounted || _stage != _FlowStage.resolving) return;
+      final marker = await _onboardingStore.getStepMarker() ?? -1;
+      final hasPendingNewSetup = marker >= OnboardingStep.trackingProfile.index &&
+          marker <= OnboardingStep.trackingConditions.index &&
+          !await _onboardingStore.getOnboardingComplete() &&
+          await _onboardingStore.getHasConsented();
+      if (hasPendingNewSetup || (acceptedSignupTerms && serverReset)) {
+        final step = hasPendingNewSetup
+            ? OnboardingStep.values[marker]
+            : OnboardingStep.trackingGoals;
+        if (!hasPendingNewSetup) {
+          await _stampFreshAccountOnboarding(acceptedTerms: true);
+        }
+        if (!mounted || _stage != _FlowStage.resolving) return;
+        setState(() {
+          _loggedInEmail = email;
+          _onboardingStep = step;
+          _stage = _FlowStage.onboarding;
+        });
+        return;
+      }
     }
     if (serverReset) {
       // Chained behind the login claim (Vera race (c)): the stamp
@@ -2304,6 +2345,22 @@ class _AppFlowState extends State<AppFlow>
       });
       return;
     }
+    if (widget.universalOnboarding) {
+      await _onboardingStore.clearIfOwnerMismatch(email);
+      await _stampFreshAccountOnboarding(acceptedTerms: true);
+      if (!mounted || _stage != _FlowStage.login) return;
+      setState(() {
+        _loggedInEmail = email;
+        _onboardingStep = OnboardingStep.trackingGoals;
+        if (emailVerified) {
+          _stage = _FlowStage.onboarding;
+        } else {
+          _verifyOrigin = _VerifyOrigin.compactRegister;
+          _stage = _FlowStage.verifyEmail;
+        }
+      });
+      return;
+    }
     unawaited(_onboardingStore
         .clearIfOwnerMismatch(email)
         .then((_) => _stampFreshAccountOnboarding()));
@@ -2347,6 +2404,11 @@ class _AppFlowState extends State<AppFlow>
     _verifyOrigin = null;
     final email = _loggedInEmail;
     switch (origin) {
+      case _VerifyOrigin.compactRegister:
+        setState(() {
+          _onboardingStep = OnboardingStep.trackingGoals;
+          _stage = _FlowStage.onboarding;
+        });
       case _VerifyOrigin.register:
         // The destination _onRegisterSuccess already computed:
         // onboarding at consent, flags stamped at register time.
@@ -2400,7 +2462,7 @@ class _AppFlowState extends State<AppFlow>
   // escape hatch. Local session destruction (token, refresh,
   // email, AND the verified flag — SessionStore.clear covers all
   // four), immediate welcome.
-  Future<void> _onVerificationEscape() async {
+  Future<void> _onVerificationEscape({bool changeEmail = false}) async {
     try {
       await _sessionStore.clear();
     } catch (_) {}
@@ -2411,14 +2473,18 @@ class _AppFlowState extends State<AppFlow>
     setState(() {
       _loggedInEmail = null;
       _verifyOrigin = null;
-      _stage = _FlowStage.welcome;
+      _loginIsRegister = changeEmail;
+      _stage = changeEmail ? _FlowStage.login : _FlowStage.welcome;
     });
   }
 
-  Future<void> _stampFreshAccountOnboarding() async {
+  Future<void> _stampFreshAccountOnboarding({bool acceptedTerms = false}) async {
     try {
-      await _onboardingStore.setHasConsented(false);
-      await _onboardingStore.setIntroConsultationSeen(false);
+      if (acceptedTerms) {
+        await _onboardingStore.setStepMarker(OnboardingStep.trackingGoals.index);
+      }
+      await _onboardingStore.setHasConsented(acceptedTerms);
+      await _onboardingStore.setIntroConsultationSeen(acceptedTerms);
       await _onboardingStore.setOnboardingComplete(false);
     } catch (_) {}
   }
@@ -3076,22 +3142,35 @@ class _AppFlowState extends State<AppFlow>
     final screenHeight = MediaQuery.sizeOf(context).height;
     return Stack(
       children: [
-        if (_stage == _FlowStage.welcome)
+        if (_stage == _FlowStage.welcome && !widget.universalOnboarding)
           WelcomeScreen(
             // "Get started" enters the pre-account value flow;
             // "Log In" is unchanged (plain login entry).
             onRegister: _enterPreAccountFlow,
             onLogin: () => _goLogin(false),
           )
-        else if (_stage == _FlowStage.login)
+        else if (_stage == _FlowStage.login || _stage == _FlowStage.welcome)
           LoginScreen(
-            initialRegisterMode: _loginIsRegister,
+            key: ValueKey(_stage),
+            initialRegisterMode: _stage == _FlowStage.login && _loginIsRegister,
             isPreAccountRegister: _loginPreAccountOrigin,
-            onBack: _goWelcome,
-            onLoginSuccess: (s) =>
-                _onLoginSuccess(s.email, s.emailVerified),
-            onRegisterSuccess: (s) =>
-                _onRegisterSuccess(s.email, s.emailVerified),
+            registrationTermsGate: widget.universalOnboarding,
+            onProviderSignupSuccess: widget.universalOnboarding
+                ? (s) {
+                    if (_stage == _FlowStage.welcome) _stage = _FlowStage.login;
+                    _onLoginSuccess(s.email, s.emailVerified,
+                        acceptedSignupTerms: true);
+                  }
+                : null,
+            onBack: _stage == _FlowStage.login ? _goWelcome : null,
+            onLoginSuccess: (s) {
+              if (_stage == _FlowStage.welcome) _stage = _FlowStage.login;
+              _onLoginSuccess(s.email, s.emailVerified);
+            },
+            onRegisterSuccess: (s) {
+              if (_stage == _FlowStage.welcome) _stage = _FlowStage.login;
+              _onRegisterSuccess(s.email, s.emailVerified);
+            },
             authApi: widget.authApi,
             sessionStore: widget.sessionStore,
           )
@@ -3102,6 +3181,10 @@ class _AppFlowState extends State<AppFlow>
             sessionStore: _sessionStore,
             onVerified: () => unawaited(_onVerificationSuccess()),
             onEscape: () => unawaited(_onVerificationEscape()),
+            onChangeEmail: widget.universalOnboarding &&
+                    _verifyOrigin == _VerifyOrigin.compactRegister
+                ? () => unawaited(_onVerificationEscape(changeEmail: true))
+                : null,
           )
         else if (_stage == _FlowStage.resolving)
           // Founder fix (Oct 2026) — post-login routing is resolving
@@ -3118,9 +3201,11 @@ class _AppFlowState extends State<AppFlow>
           OnboardingFlow(
             initialStep: _onboardingStep,
             onboardingStore: _onboardingStore,
+            onboardingSyncOutbox: widget.onboardingSyncOutbox,
             backend: _tabsBackend,
             healthConnectService: widget.healthConnectService,
             notificationService: widget.notificationService,
+            sessionStore: _sessionStore,
             billingService: _billingSync?.service,
             revenueCatService: _revenueCat,
             emailVerified: _sessionEmailVerified,
