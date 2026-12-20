@@ -103,13 +103,42 @@ String correlationCoOccurrenceSentence({
 
 // Compact progress presentation. The threshold is shared once above the
 // progress cards, and each card carries only actual cached group counts.
-const String correlationProgressRequirements =
-    'Not enough days yet. This pattern needs at least 5 days in each group, and 14 days in total.';
+const String correlationProgressRequirements = 'Comparison requirements';
+const String correlationCollectingData = 'Collecting data';
+const String correlationNoDataBadge = 'No data';
+const String correlationGroupMinimumNotMet = 'Group minimum not met';
+const String correlationUnavailableF2Compact =
+    'No intake logs available for this comparison.';
+const String correlationUnavailableF5Compact =
+    'No medication changes available for this comparison.';
+
+String correlationRequirementsDetail(int perGroup, int total) =>
+    '$perGroup days per group • $total days total';
+
+/// Concise labels for the approved card layout. Extensible/unknown record
+/// labels are displayed verbatim rather than paraphrased or guessed.
+String correlationCompactGroupLabel(String label) => switch (label) {
+  f1aGroupALabel => 'Under 6 hours',
+  f1aGroupBLabel => '6 hours or more',
+  f1bGroupALabel => 'Below sleep need',
+  f1bGroupBLabel => 'At or above need',
+  f2GroupALabel => 'Reached intake target',
+  f2GroupBLabel => 'Below intake target',
+  f3GroupALabel => 'Flare logged',
+  f3GroupBLabel => 'No flare logged',
+  f4GroupALabel => 'Rating 1 or 2',
+  f4GroupBLabel => 'Rating 4 or 5',
+  f5GroupALabel => 'Before the change',
+  f5GroupBLabel => 'After the change',
+  _ => label,
+};
+
+String correlationDayCount(int total, int target) => '$total / $target days';
 const String correlationNoSavedAnalysis =
     'No Daily Score comparisons are ready yet. Check back after Tabs has had a chance to analyze your records.';
 
 String correlationProgressTitle(String family, String split) => switch (family) {
-  'F1' when split == 'F1b' || split.contains('need') => 'Sleep need',
+  'F1' when split == 'F1b' || split.contains('need') => 'Personal sleep need',
   'F1' => 'Sleep duration',
   'F2' => 'Salt and fluid intake',
   'F3' => 'Flare days',
@@ -117,9 +146,6 @@ String correlationProgressTitle(String family, String split) => switch (family) 
   'F5' => 'Medication changes',
   _ => 'Daily Score comparison',
 };
-
-String correlationObservedGroup(String label, int days) => '$days $label';
-String correlationObservedTotal(int days) => '$days days in total';
 
 /// `Not enough days yet. This pattern needs at least 5 days in
 /// each group, and 14 days in total. So far: {x} {group A label},
@@ -295,6 +321,11 @@ const List<String> correlationStaticStrings = [
   correlationLoadRetryLabel,
   correlationMembershipPendingLabel,
   correlationProgressRequirements,
+  correlationCollectingData,
+  correlationNoDataBadge,
+  correlationGroupMinimumNotMet,
+  correlationUnavailableF2Compact,
+  correlationUnavailableF5Compact,
   correlationNoSavedAnalysis,
   correlationFluidHeader,
   correlationSodiumHeader,

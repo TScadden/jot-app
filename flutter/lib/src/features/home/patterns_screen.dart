@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show FontFeature;
 
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/correlation_copy.dart';
@@ -151,6 +152,7 @@ class _PatternsScreenState extends State<PatternsScreen> {
   int _membershipRequest = 0;
   bool _analysisRequested = false;
   bool _analysisInFlight = false;
+  final _deadlines = <Timer, VoidCallback>{};
   late final TabsBackend _membershipBackend =
       widget.membershipBackend ?? TabsBackend();
 
@@ -221,6 +223,36 @@ class _PatternsScreenState extends State<PatternsScreen> {
     }
   }
 
+  Future<T> _within<T>(Future<T> future, Duration bound) {
+    final result = Completer<T>();
+    void expire() {
+      if (!result.isCompleted) {
+        result.completeError(TimeoutException('Patterns request timed out', bound));
+      }
+    }
+    final timer = Timer(bound, expire);
+    _deadlines[timer] = expire;
+    unawaited(future.then<void>((value) {
+      if (!result.isCompleted) result.complete(value);
+    }, onError: (Object error, StackTrace stack) {
+      if (!result.isCompleted) result.completeError(error, stack);
+    }));
+    return result.future.whenComplete(() {
+      timer.cancel();
+      _deadlines.remove(timer);
+    });
+  }
+
+  @override
+  void dispose() {
+    for (final entry in _deadlines.entries) {
+      entry.key.cancel();
+      entry.value();
+    }
+    _deadlines.clear();
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -247,10 +279,12 @@ class _PatternsScreenState extends State<PatternsScreen> {
   /// Snapshot cache read only — never a compute.
   Future<void> _loadSurface() async {
     try {
-      final loaded = await (widget.surfaceLoader != null
-              ? widget.surfaceLoader!()
-              : PatternSurfaceStore.instance.readOrThrow(reload: true))
-          .timeout(_cacheResolveTimeout);
+      final loaded = await _within(
+        widget.surfaceLoader != null
+            ? widget.surfaceLoader!()
+            : PatternSurfaceStore.instance.readOrThrow(reload: true),
+        _cacheResolveTimeout,
+      );
       if (!mounted) return;
       setState(() {
         _surface = loaded;
@@ -275,10 +309,10 @@ class _PatternsScreenState extends State<PatternsScreen> {
   /// successful empty read does not imply zero matching days.
   Future<void> _loadCached() async {
     try {
-      final loaded = await (widget.recordsLoader != null
-              ? widget.recordsLoader!()
-              : _readStoreRecords())
-          .timeout(_cacheResolveTimeout);
+      final loaded = await _within(
+        widget.recordsLoader != null ? widget.recordsLoader!() : _readStoreRecords(),
+        _cacheResolveTimeout,
+      );
       if (!mounted) return;
       setState(() {
         _records = loaded;
@@ -347,9 +381,12 @@ class _PatternsScreenState extends State<PatternsScreen> {
   /// the Slot 1 error state (Juno's signed follow-up ruling).
   Future<void> _resolveMembership() async {
     final request = ++_membershipRequest;
-    final result = await _loadMembershipOrNull(request).timeout(
-      _membershipResolveTimeout, onTimeout: () => null,
-    );
+    bool? result;
+    try {
+      result = await _within(_loadMembershipOrNull(request), _membershipResolveTimeout);
+    } on TimeoutException {
+      result = null;
+    }
     if (!mounted || request != _membershipRequest) return;
     setState(() {
       // Failed revalidation may not turn an authenticated known tier into
@@ -493,13 +530,6 @@ class _PatternsScreenState extends State<PatternsScreen> {
             style: TextStyle(fontSize: 13, color: NotelColors.textSecondary),
           ),
           const SizedBox(height: 12),
-          // Juno item 5 R5: the disclaimer renders EXACTLY ONCE on
-          // this surface, below the intro.
-          Text(
-            correlationSurfaceDisclaimer,
-            style: TextStyle(fontSize: 11, color: NotelColors.textSecondary),
-          ),
-          const SizedBox(height: 16),
           if (_loadFailed) ...[
             // Slot 1 (Juno S1 + signed follow-up ruling): the
             // error state REPLACES the card list entirely — no
@@ -543,10 +573,7 @@ class _PatternsScreenState extends State<PatternsScreen> {
             if (!_loaded && !_membershipPending)
               const SkeletonGroup(child: SkeletonBox(height: 96, radius: 18)),
             if (visible.any((r) => r.state == InsightState.progress)) ...[
-              Text(
-                correlationProgressRequirements,
-                style: TextStyle(fontSize: 12, color: NotelColors.textSecondary),
-              ),
+              const _ComparisonRequirements(),
               const SizedBox(height: 12),
             ],
             for (var i = 0; i < visible.length; i++) ...[
@@ -572,6 +599,11 @@ class _PatternsScreenState extends State<PatternsScreen> {
               ),
             ],
           ],
+          const SizedBox(height: 10),
+          Text(
+            correlationSurfaceDisclaimer,
+            style: TextStyle(fontSize: 11, color: NotelColors.textSecondary),
+          ),
           const SizedBox(height: 94),
         ],
       ),
@@ -861,6 +893,84 @@ List<InsightRecord> collapseF2UnavailableRecords(
   return out;
 }
 
+Color _progressAccent() =>
+    Color.lerp(NotelColors.textPrimary, NotelColors.primary, 0.47)!;
+
+class _ComparisonRequirements extends StatelessWidget {
+  const _ComparisonRequirements();
+
+  @override
+  Widget build(BuildContext context) => Container(
+    key: const ValueKey('pattern_comparison_requirements'),
+    decoration: BoxDecoration(
+      color: Color.alphaBlend(
+          NotelColors.primary.withValues(alpha: 0.10), NotelColors.surface),
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(
+          color: NotelColors.primary.withValues(alpha: 0.35)),
+    ),
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(correlationProgressRequirements,
+            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700,
+                color: NotelColors.textPrimary)),
+        const SizedBox(height: 3),
+        Text(correlationRequirementsDetail(
+            correlationMinPerGroup, correlationMinTotal),
+            style: TextStyle(fontSize: 13, color: _progressAccent())),
+      ],
+    ),
+  );
+}
+
+class _ProgressPill extends StatelessWidget {
+  const _ProgressPill({required this.label, this.neutral = false});
+  final String label;
+  final bool neutral;
+
+  @override
+  Widget build(BuildContext context) {
+    final ink = neutral ? NotelColors.textSecondary : _progressAccent();
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: (neutral ? NotelColors.textSecondary : NotelColors.primary)
+            .withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        child: Text(label, style: TextStyle(
+            fontSize: 11, fontWeight: FontWeight.w700, color: ink)),
+      ),
+    );
+  }
+}
+
+class _GroupCount extends StatelessWidget {
+  const _GroupCount({required this.group});
+  final InsightGroup group;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: '${group.n} ${group.label}',
+    excludeSemantics: true,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('${group.n}', style: TextStyle(
+            fontFeatures: const [FontFeature.tabularFigures()],
+            fontSize: 23, height: 1.12, fontWeight: FontWeight.w800,
+            color: NotelColors.textPrimary)),
+        const SizedBox(height: 3),
+        Text(correlationCompactGroupLabel(group.label), style: TextStyle(
+            fontSize: 12, color: NotelColors.textSecondary)),
+      ],
+    ),
+  );
+}
+
 class _InsightCard extends StatefulWidget {
   final InsightRecord record;
   const _InsightCard({required this.record});
@@ -896,7 +1006,7 @@ class _InsightCardState extends State<_InsightCard> {
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: NotelColors.legacyDarkDivider),
       ),
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(_record.state == InsightState.numbers ? 16 : 13),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: _children(),
@@ -1102,35 +1212,99 @@ class _InsightCardState extends State<_InsightCard> {
     );
   }
 
+  // At large font sizes or on narrow screens the label stacks instead
+  // of reducing type size, truncating the title or overflowing the card.
+  Widget _cardHeading(String title, String status, {bool neutral = false}) =>
+      LayoutBuilder(builder: (context, constraints) {
+        final pill = _ProgressPill(label: status, neutral: neutral);
+        if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(238)) {
+          return Column(crossAxisAlignment: CrossAxisAlignment.start,
+            children: [_headerText(title), const SizedBox(height: 6), pill]);
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [Expanded(child: _headerText(title)),
+            const SizedBox(width: 8), pill],
+        );
+      });
+
+  Widget _groupCounts(List<InsightGroup> groups) =>
+      LayoutBuilder(builder: (context, constraints) {
+        if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(215)) {
+          return Column(crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _GroupCount(group: groups[0]),
+              const SizedBox(height: 9),
+              _GroupCount(group: groups[1]),
+            ]);
+        }
+        return IntrinsicHeight(
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Expanded(child: _GroupCount(group: groups[0])),
+            VerticalDivider(width: 20, thickness: 1, color: NotelColors.legacyDarkDivider),
+            Expanded(child: _GroupCount(group: groups[1])),
+          ]),
+        );
+      });
+
   List<Widget> _progressChildren() {
     final groups = _record.groups;
     final title = _splitHeader ?? _record.headerLabel ??
         correlationProgressTitle(_record.familyId, _record.splitId);
+    // Only engine-supplied count pairs render. Malformed/missing groups
+    // are unavailable, not a fabricated zero.
+    if (groups.length != 2 || groups.any((g) => g.n < 0)) {
+      return [
+        _cardHeading(title, correlationNoDataBadge, neutral: true),
+        const SizedBox(height: 5),
+        _captionText(correlationNoSavedAnalysis),
+      ];
+    }
+    final total = groups[0].n + groups[1].n;
+    final progress = (total / correlationMinTotal).clamp(0.0, 1.0).toDouble();
+    final count = correlationDayCount(total, correlationMinTotal);
     return [
-      _headerText(title),
-      const SizedBox(height: 7),
-      for (var i = 0; i < groups.length; i++) ...[
-        if (i > 0) const SizedBox(height: 3),
-        _captionText(correlationObservedGroup(
-          _isF5 && i < 2 ? (i == 0 ? f5GroupALabel : f5GroupBLabel) : groups[i].label,
-          groups[i].n,
-        )),
-      ],
-      if (groups.isNotEmpty) ...[
-        const SizedBox(height: 7),
-        _bodyText(correlationObservedTotal(groups.fold(0, (n, g) => n + g.n))),
-      ],
+      _cardHeading(title, correlationCollectingData),
+      const SizedBox(height: 8),
+      _groupCounts(groups),
+      Divider(height: 15, color: NotelColors.legacyDarkDivider),
+      SizedBox(
+        width: double.infinity,
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8, runSpacing: 4,
+          children: [
+            Text(count, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700,
+                color: _progressAccent())),
+            if (groups.any((group) => group.n < correlationMinPerGroup))
+              _captionText(correlationGroupMinimumNotMet),
+          ],
+        ),
+      ),
+      const SizedBox(height: 6),
+      LinearProgressIndicator(
+        key: ValueKey('patterns_progress_${_record.familyId}_${_record.splitId}'),
+        value: progress, semanticsLabel: correlationProgressRequirements,
+        semanticsValue: count, minHeight: 5,
+        borderRadius: BorderRadius.circular(6),
+        color: NotelColors.primary,
+        backgroundColor: NotelColors.primary.withValues(alpha: 0.17),
+      ),
       if (_s8Line() case final line?) ...[
-        const SizedBox(height: 6),
+        const SizedBox(height: 5),
         line,
       ],
     ];
   }
 
   List<Widget> _unavailableChildren() {
+    final title = _record.headerLabel ??
+        correlationProgressTitle(_record.familyId, _record.splitId);
     return [
-      _bodyText(_isF5 ? correlationUnavailableF5 : correlationUnavailableF2),
-      // No per-card S3 caption (Juno, Nov 29, 2026).
+      _cardHeading(title, correlationNoDataBadge, neutral: true),
+      const SizedBox(height: 5),
+      _captionText(_isF5 ? correlationUnavailableF5Compact : correlationUnavailableF2Compact),
     ];
   }
 }
