@@ -479,14 +479,11 @@ void main() {
       expect(find.text('Coach memory'), findsOneWidget);
     });
 
-    testWidgets('neither flag locks, with the unchanged copy',
-        (tester) async {
+    testWidgets('neither flag opens the Premium gate', (tester) async {
       await pumpHistory(tester, isUnlimited: false, isAdmin: false);
-      expect(find.text('Health Coach is locked'), findsOneWidget);
-      expect(
-          find.text('Health Coach requires a Tabs membership. '
-              'Upgrade in the native app to unlock it.'),
-          findsOneWidget);
+      expect(find.text('View Premium plans'), findsOneWidget);
+      expect(find.text('Keep using Tabs free'), findsOneWidget);
+      expect(find.text('No chats yet.'), findsNothing);
     });
   });
 

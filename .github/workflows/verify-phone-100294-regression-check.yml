@@ -1,0 +1,21 @@
+name: Verify 100294 regression updates (no upload)
+on:
+  push:
+    branches: [rusty/phone-100294-regression-check]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - name: Verify reported regressions
+        working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test --reporter expanded test/home_mock_redesign_test.dart test/tools_r54_coachcal_test.dart test/tools_r55_test.dart test/bandit_action_approval_guard_test.dart test/tools_team_c_test.dart test/settings_customize_groups_test.dart test/settings_opening_sound_test.dart
