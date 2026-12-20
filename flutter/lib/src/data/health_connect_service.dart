@@ -5,7 +5,7 @@ import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, debugPrint, defaultTargetPlatform, kIsWeb;
+    show TargetPlatform, compute, debugPrint, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
@@ -2127,11 +2127,9 @@ class HealthConnectService {
           lastReadErrorDetails = partial;
         }
       }
-      final out = <WorkoutSession>[];
-      for (final item in items) {
-        final session = WorkoutSession.tryParse(item);
-        if (session != null) out.add(session);
-      }
+      final out = items.length >= 64
+          ? await compute(_parseRichWorkoutRows, items)
+          : _parseRichWorkoutRows(items);
       return HcReadOutcome(
           value: out, errorDetails: partialDetails, partialCode: partialCode);
     } on PlatformException catch (e) {
@@ -3957,3 +3955,8 @@ const Map<int, String> kWorkoutExerciseTypeLabels = {
 /// (and 0, explicitly) render 'Workout'.
 String workoutExerciseTypeLabel(int exerciseType) =>
     kWorkoutExerciseTypeLabels[exerciseType] ?? 'Workout';
+
+List<WorkoutSession> _parseRichWorkoutRows(List<dynamic> items) => [
+  for (final item in items)
+    if (WorkoutSession.tryParse(item) case final session?) session,
+];

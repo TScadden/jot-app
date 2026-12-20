@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/run_file_parser.dart';
@@ -74,6 +76,36 @@ RunRecord _sampleFileRun() => RunRecord(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('cached Runs row opens while a workout read is held', (tester) async {
+    final runStore = await _makeRunStore({});
+    final syncStore = await _makeSyncStore({});
+    await runStore.addRun(_sampleFileRun());
+    final gate = Completer<bool>();
+    var refreshes = 0;
+    await tester.pumpWidget(MaterialApp(home: RunsToolScreen(
+      store: runStore, syncStore: syncStore,
+      exerciseGrantedProbe: () async => true,
+      refreshWorkouts: () { refreshes++; return gate.future; },
+    )));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(refreshes, 1);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    final row = find.text('Morning Run');
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text(kRunPreviewTitle), findsNothing);
+    expect(find.byType(RunsToolScreen, skipOffstage: false), findsOneWidget);
+    expect(gate.isCompleted, isFalse);
+    expect(find.byType(BackButton), findsOneWidget);
+    gate.complete(true);
+    await tester.pumpAndSettle();
+    expect(refreshes, 1);
+  });
+
 
 
   testWidgets('w1: unenriched type-79 auto row renders Walking and duration '

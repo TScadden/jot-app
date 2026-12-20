@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/patterns_cache_session.dart';
@@ -85,6 +86,8 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
   bool _loaded = false;
   bool _picking = false;
   bool _refreshing = false;
+  Future<void>? _refreshFlight;
+  int _loadRequest = 0;
   bool _refreshFailed = false;
   bool _filterWalks = false;
   String? _owner;
@@ -161,6 +164,7 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
   }
 
   Future<void> _load() async {
+    final request = ++_loadRequest;
     final owner = _owner;
     final epoch = _epoch;
     if (owner == null) {
@@ -168,7 +172,7 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
       return;
     }
     await _store.warmFromDisk(currentEmail: owner);
-    if (!await _isCurrentOwner(epoch)) return;
+    if (!await _isCurrentOwner(epoch) || request != _loadRequest) return;
     if (_store.ownerEmail == owner && !_loaded && mounted) {
       setState(() {
         _rows = mergeRunsList(records: _store.runs, links: const {}, summaries: const {});
@@ -176,15 +180,22 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
       });
     }
     await _syncStore.warmFromDisk(currentEmail: owner);
-    if (!await _isCurrentOwner(epoch)) return;
+    if (!await _isCurrentOwner(epoch) || request != _loadRequest) return;
     if (_store.ownerEmail != owner) {
       if (mounted) setState(() { _rows = const []; _loaded = true; });
       return;
     }
-    final rows = mergeRunsList(records: _store.runs,
-      links: _syncStore.ownerEmail == owner ? _syncStore.links : const {},
-      summaries: _syncStore.ownerEmail == owner ? _syncStore.summaries : const {});
-    if (mounted) setState(() { _rows = rows; _loaded = true; });
+    final snapshot = (
+      records: _store.runs,
+      links: _syncStore.ownerEmail == owner ? _syncStore.links : const <String, WorkoutLink>{},
+      summaries: _syncStore.ownerEmail == owner ? _syncStore.summaries
+          : const <String, WorkoutSessionSummary>{},
+    );
+    final rows = snapshot.records.length + snapshot.links.length >= 64
+        ? await compute(_mergeCachedRuns, snapshot)
+        : _mergeCachedRuns(snapshot);
+    if (!await _isCurrentOwner(epoch) || request != _loadRequest) return;
+    setState(() { _rows = rows; _loaded = true; });
   }
 
   Future<WorkoutConnectionStatus> _probe() async {
@@ -197,8 +208,19 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
     return WorkoutSyncService.instance.connectionStatus();
   }
 
-  Future<void> _refresh({bool force = false, bool request = false}) async {
-    if (_refreshing || !await _isCurrentOwner() || !mounted) return;
+  Future<void> _refresh({bool force = false, bool request = false}) {
+    final existing = _refreshFlight;
+    if (existing != null) return existing;
+    late final Future<void> flight;
+    flight = _performRefresh(force: force, request: request).whenComplete(() {
+      if (identical(_refreshFlight, flight)) _refreshFlight = null;
+    });
+    _refreshFlight = flight;
+    return flight;
+  }
+
+  Future<void> _performRefresh({required bool force, required bool request}) async {
+    if (!await _isCurrentOwner() || !mounted) return;
     final epoch = _epoch;
     if (request) {
       final consent = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
@@ -225,6 +247,12 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
       if (!await _isCurrentOwner(epoch)) return;
       setState(() => _connection = status);
       if (status == WorkoutConnectionStatus.connected) {
+        final last = _syncStore.lastSyncMs;
+        final age = last == null ? null : now.millisecondsSinceEpoch - last;
+        if (!_fixture && !force && !request && age != null && age >= 0 &&
+            age < const Duration(minutes: 2).inMilliseconds) {
+          return; // Cache-first reopen; manual Refresh can still ask now.
+        }
         final ok = widget.refreshWorkouts != null
           ? await widget.refreshWorkouts!()
           : _fixture ? true : await WorkoutSyncService.instance.refreshRuns();
@@ -755,3 +783,10 @@ class _RunImportPreviewDialogState extends State<RunImportPreviewDialog> {
     );
   }
 }
+
+List<RunsListRow> _mergeCachedRuns(({
+  List<RunRecord> records,
+  Map<String, WorkoutLink> links,
+  Map<String, WorkoutSessionSummary> summaries,
+}) input) =>
+    mergeRunsList(records: input.records, links: input.links, summaries: input.summaries);

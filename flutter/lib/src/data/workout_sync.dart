@@ -171,6 +171,7 @@ class WorkoutSyncService {
       readRoute: hc.readExerciseRoute,
       captureAccount: backend.captureCoachActionSession,
       withWorkoutClaim: hc.withWorkoutRefreshClaim,
+      incrementalReads: true,
       grantedPermissions: hc.getGrantedPermissions,
       readRich: hc.readExerciseSessionsRich,
       fetchEntries: backend.fetchLogEntryDtos,
@@ -228,6 +229,7 @@ class WorkoutSyncService {
     this._withWorkoutClaim,
     List<({int startMs, int endMs})> Function()? runTombstoneWindows,
     int Function()? nowMs,
+    this.incrementalReads = false,
   })  : _runTombstoneWindows = runTombstoneWindows ?? (() => const []),
         _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
@@ -261,12 +263,25 @@ class WorkoutSyncService {
   /// must not resurrect it. Empty by default in tests.
   final List<({int startMs, int endMs})> Function() _runTombstoneWindows;
   final int Function() _nowMs;
+  final bool incrementalReads;
 
-  /// The read window: always the native cap, the exact depth
-  /// badges already use (DESIGN §3.4). Sessions are sparse and
-  /// dedup is by session key, so a max window makes backfill,
-  /// gap recovery, and re-installs the same code path.
+  /// Full backfill is still performed initially, after a missing/failed
+  /// checkpoint, or after a weekly interval. Ordinary refreshes overlap
+  /// recent history even when the last successful refresh was yesterday.
   static const int readWindowDays = 400;
+  static const int recentReadWindowDays = 21;
+
+  int _readWindowFor(int nowMs) {
+    final lastFull = store.lastFullBackfillMs;
+    final lastSync = store.lastSyncMs;
+    if (!incrementalReads || lastFull == null || lastSync == null ||
+        nowMs < lastFull || nowMs < lastSync ||
+        nowMs - lastFull >= const Duration(days: 7).inMilliseconds ||
+        nowMs - lastSync >= const Duration(days: 14).inMilliseconds) {
+      return readWindowDays;
+    }
+    return recentReadWindowDays;
+  }
 
   Future<WorkoutConnectionStatus> connectionStatus() async {
     try {
@@ -473,9 +488,10 @@ class WorkoutSyncService {
 
       // ── Rich read ────────────────────────────────────────────
       stage = 'read';
+      final windowDays = _readWindowFor(_nowMs());
       final HcReadOutcome<List<WorkoutSession>> outcome;
       try {
-        outcome = await _readRich(readWindowDays);
+        outcome = await _readRich(windowDays);
       } catch (e) {
         // The read contract is total after ROUND 3 Build 3, but
         // any throw that still escapes becomes a failed read
@@ -512,6 +528,7 @@ class WorkoutSyncService {
         return false;
       }
       final merged = outbox.merge(pulled);
+      final byId = {for (final entry in merged) entry.id: entry};
       final categoryId = workoutCategoryId(categories);
       // GAP-18: no serverMaxId high-water is computed — entry ids
       // are random v4 UUIDs from the outbox allocator, so creation
@@ -528,7 +545,12 @@ class WorkoutSyncService {
       stage = 'loop';
       var createdAny = false;
       var repairedAny = false;
-      for (final session in sessions) {
+      for (var sessionIndex = 0; sessionIndex < sessions.length; sessionIndex++) {
+        if (sessionIndex > 0 && sessionIndex % 32 == 0) {
+          await Future<void>.delayed(Duration.zero);
+          if (!await isCurrent()) return false;
+        }
+        final session = sessions[sessionIndex];
         final key = session.dedupKey;
         try {
           // 1. Any link state → never create. This alone makes
@@ -567,9 +589,7 @@ class WorkoutSyncService {
             if (existingLink.state == WorkoutLinkState.linked &&
                 existingLink.origin == WorkoutLinkOrigin.synced &&
                 existingLink.entryId != null) {
-              final linkedEntry = merged
-                  .where((e) => e.id == existingLink.entryId)
-                  .firstOrNull;
+              final linkedEntry = byId[existingLink.entryId];
               if (linkedEntry != null) {
                 final targetLine = workoutMetricsLine(session);
                 final metricsFreeLine =
@@ -610,23 +630,10 @@ class WorkoutSyncService {
             final origin = isSyncedWorkoutEntry(match)
                 ? WorkoutLinkOrigin.synced
                 : WorkoutLinkOrigin.manual;
-            await store.recordLink(
-              key: key,
-              entryId: match.id,
-              state: WorkoutLinkState.adopted,
-              origin: origin,
-              hcId: session.hcId.isEmpty ? null : session.hcId,
-            );
+            final linked = await store.recordNewSession(session, entryId: match.id,
+                state: WorkoutLinkState.adopted, origin: origin);
             if (!await isCurrent()) return false;
-            await store.recordSummary(
-              key,
-              WorkoutSessionSummary.fromSession(
-                session,
-                entryId: match.id,
-                origin: origin,
-              ),
-            );
-            entriesAdopted++;
+            if (linked) entriesAdopted++;
             continue;
           }
 
@@ -651,23 +658,10 @@ class WorkoutSyncService {
             abortCode ??= 'STAGE_FAILED';
             continue;
           }
-          await store.recordLink(
-            key: key,
-            entryId: id,
-            state: WorkoutLinkState.linked,
-            origin: WorkoutLinkOrigin.synced,
-            hcId: session.hcId.isEmpty ? null : session.hcId,
-          );
+          final linked = await store.recordNewSession(session, entryId: id,
+              state: WorkoutLinkState.linked, origin: WorkoutLinkOrigin.synced);
           if (!await isCurrent()) return false;
-          await store.recordSummary(
-            key,
-            WorkoutSessionSummary.fromSession(
-              session,
-              entryId: id,
-              origin: WorkoutLinkOrigin.synced,
-            ),
-          );
-          entriesCreated++;
+          if (linked) entriesCreated++;
           createdAny = true;
         } catch (e) {
           sessionsSkipped++;
@@ -693,7 +687,8 @@ class WorkoutSyncService {
       // a partial enrichment stamps too: the read happened; its
       // missing fields stay missing.
       stage = 'done';
-      await store.markSynced(_nowMs());
+      await store.markSynced(_nowMs(), completedFullBackfill:
+          windowDays == readWindowDays && !readPartial && sessionsSkipped == 0);
       return await finish(true);
     } catch (e) {
       // Sync must never break a capture. Fail-closed: whatever
@@ -754,10 +749,21 @@ class WorkoutSyncService {
     QuickLogEntry? bestSynced;
     var bestManualDist = 1 << 62;
     var bestSyncedDist = 1 << 62;
-    for (final entry in merged) {
-      if (entry.timestamp < windowStart || entry.timestamp > windowEnd) {
-        continue;
+    // merge() is timestamp-descending. Enter the eligible range by binary
+    // search, then preserve the existing order/tie and live-link rules.
+    var low = 0;
+    var high = merged.length;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (merged[mid].timestamp > windowEnd) {
+        low = mid + 1;
+      } else {
+        high = mid;
       }
+    }
+    for (var i = low; i < merged.length; i++) {
+      final entry = merged[i];
+      if (entry.timestamp < windowStart) break;
       if (store.linkForEntry(entry.id) != null) continue;
       final dist = (entry.timestamp - session.startMs).abs();
       if (isSyncedWorkoutEntry(entry)) {
@@ -776,6 +782,3 @@ class WorkoutSyncService {
   }
 }
 
-extension<T> on Iterable<T> {
-  T? get firstOrNull => isEmpty ? null : first;
-}

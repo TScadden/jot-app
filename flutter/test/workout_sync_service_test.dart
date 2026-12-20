@@ -225,6 +225,8 @@ class _Harness {
   Object? readRichError;
 
   int readCalls = 0;
+  int storeWrites = 0;
+  final readWindows = <int>[];
   int allocateCalls = 0;
   int stageCalls = 0;
   int flushCalls = 0;
@@ -233,7 +235,7 @@ class _Harness {
     store = WorkoutSyncStore.testInstance();
     store.debugSetStore(
       read: (k) async => storeDisk[k],
-      write: (k, v) async => storeDisk[k] = v,
+      write: (k, v) async { storeWrites++; storeDisk[k] = v; },
       delete: (k) async => storeDisk.remove(k),
     );
     await store.warmFromDisk(currentEmail: _owner);
@@ -261,10 +263,12 @@ class _Harness {
     Future<void> Function()? askWorkoutPermissions,
     Future<List<List<double>>?> Function(String)? readRoute,
     Future<({String owner, int generation})?> Function()? captureAccount,
+    bool incremental = false,
   }) => WorkoutSyncService.withDeps(
         askWorkoutPermissions: askWorkoutPermissions,
         readRoute: readRoute,
         captureAccount: captureAccount,
+        incrementalReads: incremental,
         store: store,
         outbox: outbox,
         probe: () async => probeResult,
@@ -274,7 +278,8 @@ class _Harness {
         },
         readRich: (days) async {
           readCalls++;
-          expect(days, WorkoutSyncService.readWindowDays);
+          readWindows.add(days);
+          if (!incremental) expect(days, WorkoutSyncService.readWindowDays);
           final err = readRichError;
           if (err != null) throw err;
           return outcome;
@@ -323,6 +328,37 @@ class _ThrowingChannel extends MethodChannel {
 
 void main() {
   group('Runs connection and selected route', () {
+    test('partial history does not become the full checkpoint; then 21 days', () async {
+      final h = _Harness();
+      await h.init();
+      final svc = h.service(incremental: true);
+      h.outcome = const HcReadOutcome(value: [], partialCode: 'TEST_PARTIAL');
+      expect(await svc.refreshRuns(), isTrue);
+      expect(h.store.lastFullBackfillMs, isNull);
+      h.nowMsValue++;
+      h.outcome = const HcReadOutcome(value: []);
+      expect(await svc.refreshRuns(), isTrue);
+      expect(h.store.lastFullBackfillMs, h.nowMsValue);
+      h.nowMsValue++;
+      expect(await svc.refreshRuns(), isTrue);
+      h.nowMsValue += const Duration(days: 7).inMilliseconds;
+      expect(await svc.refreshRuns(), isTrue);
+      expect(h.readWindows, [400, 400, 21, 400]);
+    });
+
+    test('durable link and summary use one workout data write', () async {
+      final h = _Harness();
+      await h.init();
+      await h.outbox.load(ownerEmail: _owner);
+      h.outcome = HcReadOutcome(value: [_s(120000, 240000, 79, hcId: 'batch-test')]);
+      final baseline = h.storeWrites;
+      expect(await h.service().refreshRuns(), isTrue);
+      expect(h.store.links, hasLength(1));
+      expect(h.store.summaries, hasLength(1));
+      // One link+summary, one checkpoint, one diagnostic.
+      expect(h.storeWrites - baseline, 3);
+    });
+
     test('a joined refresh has one completion notification', () async {
       final h = _Harness();
       await h.init();
