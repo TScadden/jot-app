@@ -348,7 +348,8 @@ class CorrelationRefresher {
       return;
     }
     late final Future<void> flight;
-    flight = production(offloadCompute: true, expectedEpoch: liveEpoch)
+    flight = CorrelationRefresher.production(
+        offloadCompute: true, expectedEpoch: liveEpoch)
         .refreshIfStale().then<void>((outcome) {
       if (outcome.ran) _lastOnDemand = (epoch: liveEpoch, at: DateTime.now());
     }).whenComplete(() {
