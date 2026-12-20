@@ -22,7 +22,7 @@ library;
 
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show ValueNotifier, visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'package:tabs_lab/src/data/hc_coverage.dart';
@@ -63,16 +63,63 @@ class HcCoverageStore {
   void _resetMemory() {
     _generation++;
     _marks.clear();
+    _importTimes.clear();
     _ownerEmail = null;
     _lastPass = null;
     _warmed = false;
     _warmLoadedUnownedData = false;
+    importRevision.value++;
   }
 
   /// date → type → last successful read epoch ms.
   final Map<String, Map<String, int>> _marks = {};
 
   HcPassDiagnostics? _lastPass;
+
+  static const importTypes = {'sleep', 'restingHr', 'hrv', 'calories', 'spikeSummary'};
+  final Map<String, int> _importTimes = {};
+  final importRevision = ValueNotifier(0);
+
+  static Map<String, int> _parseImportTimes(Object? raw) => raw is Map
+      ? {
+          for (final entry in raw.entries)
+            if (importTypes.contains(entry.key) &&
+                entry.value is int &&
+                (entry.value as int) > 0 &&
+                (entry.value as int) <= 8640000000000000)
+              entry.key as String: entry.value as int,
+        }
+      : const {};
+
+  /// Local receipts only: a checked but empty provider read is not an import.
+  Map<String, int> importsFor(String? expectedOwner) {
+    final owner = _normalizeEmail(expectedOwner);
+    if (!_warmed || owner == null || owner != _ownerEmail) return const {};
+    return Map.unmodifiable(_importTimes);
+  }
+
+  /// Picks up a completed background import without binding ownership or
+  /// re-reading the health provider. Never adopts an unowned/foreign receipt.
+  Future<void> refreshImportsFromDisk(String? expectedOwner) async {
+    final owner = _normalizeEmail(expectedOwner);
+    if (!_warmed || owner == null || owner != _ownerEmail) return;
+    final generation = _generation;
+    try {
+      final raw = await _read(storageKey);
+      if (raw == null || owner != _ownerEmail || generation != _generation) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map || _normalizeEmail(decoded['ownerEmail']?.toString()) != owner) return;
+      var changed = false;
+      for (final entry in _parseImportTimes(decoded['lastImports']).entries) {
+        if (entry.value <= (_importTimes[entry.key] ?? 0)) continue;
+        _importTimes[entry.key] = entry.value;
+        changed = true;
+      }
+      if (changed) importRevision.value++;
+    } catch (_) {
+      // The same-owner memory receipts remain valid if disk is unavailable.
+    }
+  }
 
   /// The most recent completed due-days pass's diagnostics
   /// (counts only), or null when no pass has recorded one.
@@ -103,7 +150,10 @@ class HcCoverageStore {
 
   void bindToAccount(String? email) {
     final normalized = _normalizeEmail(email);
-    if (normalized != null) _ownerEmail = normalized;
+    if (normalized == null || normalized == _ownerEmail) return;
+    _importTimes.clear();
+    _ownerEmail = normalized;
+    importRevision.value++;
   }
 
   /// A deep, unmodifiable snapshot of the coverage marks
@@ -171,7 +221,8 @@ class HcCoverageStore {
     }
     final blobOwner = _normalizeEmail(map['ownerEmail']?.toString());
     final marksRaw = map['marks'];
-    final hasData = marksRaw is Map && marksRaw.isNotEmpty;
+    final importTimes = _parseImportTimes(map['lastImports']);
+    final hasData = (marksRaw is Map && marksRaw.isNotEmpty) || importTimes.isNotEmpty;
     if (expected != null &&
         blobOwner != expected &&
         (blobOwner != null || hasData)) {
@@ -201,11 +252,13 @@ class HcCoverageStore {
         }
       }
     }
+    if (blobOwner != null) _importTimes.addAll(importTimes);
     _lastPass = HcPassDiagnostics.fromJson(map['lastPass']);
     _ownerEmail = blobOwner;
     if (expected != null) _ownerEmail = expected;
     _warmLoadedUnownedData = _marks.isNotEmpty && _ownerEmail == null;
     _warmed = true;
+    if (_importTimes.isNotEmpty) importRevision.value++;
   }
 
   /// Coverage generation (RESUME round 3, Dec 9, 2026 —
@@ -392,6 +445,8 @@ class HcCoverageStore {
             },
         },
         if (_lastPass != null) 'lastPass': _lastPass!.toJson(),
+        if (_ownerEmail != null && _importTimes.isNotEmpty)
+          'lastImports': _importTimes,
       });
       await _chainDisk(() => _write(storageKey, payload));
     } catch (_) {
@@ -416,6 +471,7 @@ class HcCoverageStore {
     required String type,
     required int readAtMs,
     required DateTime now,
+    int? importedAtMs,
   }) async {
     if (!_readyToMark) return;
     final floor = hcPruneFloor(now: now);
@@ -435,7 +491,15 @@ class HcCoverageStore {
       _marks.remove(d);
       changed = true;
     }
-    if (changed) await persist();
+    final importTime = importedAtMs ?? 0;
+    final didImport = _ownerEmail != null &&
+        importTypes.contains(type) &&
+        importTime > (_importTimes[type] ?? 0);
+    if (didImport) {
+      _importTimes[type] = importTime;
+      importRevision.value++;
+    }
+    if (changed || didImport) await persist();
   }
 
   /// Records one completed pass's diagnostics (counts only)

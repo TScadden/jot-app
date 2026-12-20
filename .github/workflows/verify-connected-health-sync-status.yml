@@ -1,0 +1,20 @@
+name: Verify connected health sync status (no upload)
+on:
+  push:
+    branches: [rusty/audit-connected-health-sync-status]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - working-directory: flutter
+        run: |
+          flutter pub get
+          flutter analyze lib/src/data/hc_coverage_store.dart lib/src/data/health_history_sync.dart lib/src/features/connections/connections_screen.dart test/data_connections_tap_test.dart test/health_history_sync_cadence_test.dart
+          flutter test --reporter expanded test/data_connections_tap_test.dart test/healthkit_ios_availability_chunk56_test.dart test/hc_coverage_test.dart test/health_history_sync_cadence_test.dart test/health_history_sync_guard_test.dart test/health_history_capture_order_windows_test.dart test/energy_battery_widget_test.dart

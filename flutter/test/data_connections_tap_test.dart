@@ -2,8 +2,11 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/features/connections/connections_screen.dart';
+
+import 'test_helpers.dart';
 
 /// Nov 2, 2026 — founder report: tapping the "Android Health
 /// (Google Fit, Samsung)" row on the Data connections screen did
@@ -154,6 +157,56 @@ Future<void> _pump(WidgetTester tester, FakeHCService service) async {
 }
 
 void main() {
+  testWidgets('shows same-account import and does not call an empty check synced',
+      (tester) async {
+    final coverage = HcCoverageStore.testInstance();
+    final disk = <String, String>{};
+    coverage.debugSetStore(
+      read: (key) async => disk[key],
+      write: (key, value) async { disk[key] = value; },
+      delete: (key) async { disk.remove(key); },
+    );
+    const owner = 'first@example.test';
+    final now = DateTime.now();
+    final at = now.millisecondsSinceEpoch;
+    final today = now.toIso8601String().split('T').first;
+    await coverage.warmFromDisk(currentEmail: owner);
+    await coverage.markRead(dates: [today], type: 'sleep',
+        readAtMs: at, now: now, importedAtMs: at);
+    await coverage.markRead(dates: [today], type: 'calories',
+        readAtMs: at, now: now);
+    expect(coverage.importsFor(owner), {'sleep': at});
+    expect(coverage.importsFor('other@example.test'), isEmpty);
+
+    final reopened = HcCoverageStore.testInstance();
+    reopened.debugSetStore(
+      read: (key) async => disk[key],
+      write: (key, value) async { disk[key] = value; },
+      delete: (key) async { disk.remove(key); },
+    );
+    await reopened.warmFromDisk(currentEmail: owner);
+    final session = FakeSessionStore()
+      ..token = 'fixture-token'
+      ..email = owner;
+    await tester.pumpWidget(MaterialApp(home: ConnectionsScreen(
+      healthConnectService: FakeHCService(
+        persisted: true, statusResult: HealthConnectStatus.partiallyConnected,
+      ),
+      coverageStore: reopened,
+      sessionStore: session,
+    )));
+    await tester.pumpAndSettle();
+    expect(find.text('Last successful import'), findsOneWidget);
+    expect(find.textContaining('Synced today at'), findsOneWidget);
+    expect(find.text('No successful import recorded'), findsWidgets);
+    expect(find.text('Not shared'), findsOneWidget);
+
+    await reopened.clearIfOwnerMismatch('other@example.test');
+    await tester.pump();
+    expect(find.textContaining('Synced today at'), findsNothing);
+    expect(reopened.importsFor(owner), isEmpty);
+  });
+
   group('Data connections — Android Health row tap (Nov 2, 2026)', () {
     testWidgets(
         'REGRESSION: persisted Connected row, live status still '

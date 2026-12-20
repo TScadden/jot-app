@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
+import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
+import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/features/connections/health_connect_disclosure.dart';
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
@@ -40,7 +42,16 @@ class ConnectionsScreen extends StatefulWidget {
   final HealthConnectService? healthConnectService;
   final VoidCallback? onBack;
 
-  const ConnectionsScreen({super.key, this.healthConnectService, this.onBack});
+  final HcCoverageStore? coverageStore;
+  final SessionStore? sessionStore;
+
+  const ConnectionsScreen({
+    super.key,
+    this.healthConnectService,
+    this.onBack,
+    this.coverageStore,
+    this.sessionStore,
+  });
 
   @override
   State<ConnectionsScreen> createState() => _ConnectionsScreenState();
@@ -129,6 +140,11 @@ class IosHealthCopy {
 class _ConnectionsScreenState extends State<ConnectionsScreen>
     with WidgetsBindingObserver {
   late final HealthConnectService _service;
+  late final HcCoverageStore _coverage;
+  late final SessionStore _sessions;
+  ({int generation, String owner})? _initialImportSession;
+  String? _importOwner;
+  int _importRefresh = 0;
   HealthConnectStatus? _status;
   bool _persistedConnected = false;
   bool _requesting = false;
@@ -140,6 +156,7 @@ class _ConnectionsScreenState extends State<ConnectionsScreen>
   /// grant triggers the post-grant capture). Updated from
   /// every probe snapshot and every request result.
   Set<String> _grantedPermissions = const {};
+  bool _knownMetricPermissions = false;
 
   /// True while THIS screen's post-grant capture runs — the
   /// row mirrors the working state (Juno Part 2, Item 1).
@@ -183,6 +200,9 @@ class _ConnectionsScreenState extends State<ConnectionsScreen>
   void initState() {
     super.initState();
     _service = widget.healthConnectService ?? HealthConnectService();
+    _coverage = widget.coverageStore ?? HcCoverageStore.instance;
+    _sessions = widget.sessionStore ?? SessionStore();
+    _refreshImportReceipts();
     // Sync-settings package: re-probe on resume — a grant made
     // in the system Health Connect UI while this screen sat
     // underneath it must show on return, not on re-entry.
@@ -200,8 +220,46 @@ class _ConnectionsScreenState extends State<ConnectionsScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _loadStatus();
+      _refreshImportReceipts();
     }
   }
+
+  Future<({int generation, String owner})?> _readImportSession() =>
+      _sessions.withCredentials((generation) async {
+        if (generation == null) return null;
+        final email = (await _sessions.readEmail())?.trim().toLowerCase();
+        if (email == null || email.isEmpty) return null;
+        final token = await _sessions.readToken();
+        if (token == null || token.trim().isEmpty) return null;
+        return (generation: generation, owner: email);
+      });
+
+  Future<void> _refreshImportReceipts() async {
+    final request = ++_importRefresh;
+    if (_importOwner != null) setState(() => _importOwner = null);
+    try {
+      final session = await _readImportSession();
+      if (session == null || !mounted || request != _importRefresh) return;
+      _initialImportSession ??= session;
+      if (session != _initialImportSession) return;
+      await _coverage.refreshImportsFromDisk(session.owner);
+      if (await _readImportSession() != session ||
+          !mounted || request != _importRefresh) return;
+      setState(() => _importOwner = session.owner);
+    } catch (_) {
+      // A failed owner check must never show someone else's receipt.
+    }
+  }
+
+  Widget _buildSyncStatus() => ValueListenableBuilder<int>(
+    valueListenable: _coverage.importRevision,
+    builder: (context, value, child) => _HealthImportStatus(
+      imports: _coverage.importsFor(_importOwner),
+      canReadHistory: _importOwner != null &&
+          _coverage.isWarmed && _coverage.ownerEmail == _importOwner,
+      granted: _service.isIOS ? null : _grantedPermissions,
+    ),
+  );
 
   /// Phase 2 PR-2 — derives every presented state from ONE
   /// probeAvailability() snapshot (the snapshot never throws, so
@@ -216,6 +274,7 @@ class _ConnectionsScreenState extends State<ConnectionsScreen>
   void _applySnapshot(HcAvailability snapshot, {String? errorOverride}) {
     _persistedConnected = snapshot.persistedConnected;
     final granted = snapshot.grantedPermissions;
+    _knownMetricPermissions = granted != null;
     if (granted != null) _grantedPermissions = granted;
     if (snapshot.staleWedged) {
       // Stale grant (Juno ruling #3/#5): the live probe was
@@ -543,6 +602,10 @@ class _ConnectionsScreenState extends State<ConnectionsScreen>
                   ),
                 ),
               ),
+            if (inYourConnections) ...[
+              const SizedBox(height: 16),
+              _buildSyncStatus(),
+            ],
             const SizedBox(height: 24),
             _SectionLabel('Add connections'),
             const SizedBox(height: 8),
@@ -693,6 +756,12 @@ class _ConnectionsScreenState extends State<ConnectionsScreen>
                   ),
                 ),
               ),
+            if (_knownMetricPermissions && !_staleGrant &&
+                (status == HealthConnectStatus.connected ||
+                    status == HealthConnectStatus.partiallyConnected)) ...[
+              const SizedBox(height: 16),
+              _buildSyncStatus(),
+            ],
             const SizedBox(height: 24),
             _SectionLabel('Add connections'),
             const SizedBox(height: 8),
@@ -837,6 +906,85 @@ class _ConnectionsScreenState extends State<ConnectionsScreen>
       ),
     );
   }
+}
+
+class _HealthImportStatus extends StatelessWidget {
+  const _HealthImportStatus({
+    required this.imports,
+    required this.granted,
+    required this.canReadHistory,
+  });
+
+  final Map<String, int> imports;
+  final Set<String>? granted;
+  final bool canReadHistory;
+
+  static const _metrics = [
+    ('sleep', 'Sleep', 'READ_SLEEP'),
+    ('restingHr', 'Resting heart rate', 'READ_RESTING_HEART_RATE'),
+    ('hrv', 'Heart rate variability', 'READ_HEART_RATE_VARIABILITY'),
+    ('calories', 'Calories history', 'READ_ACTIVE_CALORIES_BURNED'),
+    ('spikeSummary', 'Heart rate spikes', 'READ_HEART_RATE'),
+  ];
+
+  String _label(BuildContext context, String key, String permission) {
+    final permissions = granted;
+    if (permissions != null &&
+        !permissions.contains('android.permission.health.$permission') &&
+        !(key == 'calories' && permissions.contains(
+          'android.permission.health.READ_TOTAL_CALORIES_BURNED',
+        ))) {
+      return 'Not shared';
+    }
+    final stamp = imports[key];
+    if (stamp == null) return 'No successful import recorded';
+    final date = DateTime.fromMillisecondsSinceEpoch(stamp);
+    final format = MaterialLocalizations.of(context);
+    final time = format.formatTimeOfDay(
+      TimeOfDay.fromDateTime(date),
+      alwaysUse24HourFormat: MediaQuery.of(context).alwaysUse24HourFormat,
+    );
+    return DateUtils.isSameDay(date, DateTime.now())
+        ? 'Synced today at $time'
+        : 'Synced ${format.formatShortDate(date)} at $time';
+  }
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: NotelColors.surface,
+      borderRadius: BorderRadius.circular(20),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Last successful import',
+            style: TextStyle(
+              color: NotelColors.textPrimary,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text('Recorded by Tabs on this device.',
+            style: TextStyle(color: NotelColors.textSecondary),
+          ),
+          if (!canReadHistory)
+            Text('Sync history unavailable',
+              style: TextStyle(color: NotelColors.textSecondary),
+            )
+          else for (final (key, name, permission) in _metrics) ...[
+            const SizedBox(height: 12),
+            Text(name, style: TextStyle(color: NotelColors.textPrimary)),
+            Text(_label(context, key, permission),
+              style: TextStyle(color: NotelColors.textSecondary),
+            ),
+          ],
+        ],
+      ),
+    ),
+  );
 }
 
 class _SectionLabel extends StatelessWidget {
