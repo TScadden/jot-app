@@ -11,6 +11,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/clinician_report_pdf.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
@@ -1104,6 +1105,12 @@ void main() {
       required bool devAccess,
       _LabsOutcomePipeline? pipeline,
     }) async {
+      if (pipeline != null) {
+        // This fixture generates a real PDF. Resolve bundled fonts in real
+        // async time before driving UI animations with the fake widget clock.
+        final fonts = await tester.runAsync(loadClinicianPdfFonts);
+        expect(fonts, isNotNull);
+      }
       final mem = <String, String>{};
       final store = SettingsStore.withStorage(
         read: (k) async => mem[k],

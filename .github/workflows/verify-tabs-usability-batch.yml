@@ -17,5 +17,5 @@ jobs:
         run: |
           flutter pub get
           flutter analyze
-          flutter test --reporter expanded test/tools_live_progressive_test.dart test/quick_log_dictation_test.dart test/history_search_clear_test.dart test/energy_battery_widget_test.dart test/energy_battery_capture_test.dart test/energy_battery_isolation_test.dart test/home_rings_reload_test.dart test/home_data_cache_test.dart test/energy_battery_backfill_calibration_test.dart test/settings_r65_knowledge_test.dart test/sleep_screen_responsiveness_test.dart test/report_asset_font_cache_test.dart test/bandit_concurrent_preparation_test.dart test/bandit_preference_prompt_test.dart
+          flutter test --reporter expanded test/tools_live_progressive_test.dart test/quick_log_dictation_test.dart test/history_search_clear_test.dart test/energy_battery_widget_test.dart test/energy_battery_capture_test.dart test/energy_battery_isolation_test.dart test/home_rings_reload_test.dart test/home_data_cache_test.dart test/energy_battery_backfill_calibration_test.dart test/settings_r65_knowledge_test.dart test/sleep_screen_responsiveness_test.dart test/report_asset_font_cache_test.dart test/bandit_concurrent_preparation_test.dart test/bandit_preference_prompt_test.dart test/labs_ai_integration_test.dart
           flutter test --reporter expanded
