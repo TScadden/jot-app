@@ -271,8 +271,11 @@ class WorkoutSyncService {
   static const int readWindowDays = 400;
   static const int recentReadWindowDays = 21;
 
-  int _readWindowFor(int nowMs) {
-    final lastFull = store.lastFullBackfillMs;
+  int _readWindowFor(int nowMs, bool? historyAccess) {
+    final changedAccess = store.lastRun?.historyAccess != historyAccess;
+    final lastFull = changedAccess ? null : historyAccess == true
+        ? store.lastFullBackfillMs
+        : store.lastBroadAttemptMs;
     final lastSync = store.lastSyncMs;
     if (!incrementalReads || lastFull == null || lastSync == null ||
         nowMs < lastFull || nowMs < lastSync ||
@@ -406,6 +409,8 @@ class WorkoutSyncService {
     var entriesRepaired = 0;
     var sessionsSkipped = 0;
     var readPartial = false;
+    bool? historyAccess;
+    var recentFallback = false;
     String? abortCode;
 
     Future<bool> finish(bool result) async {
@@ -424,6 +429,8 @@ class WorkoutSyncService {
           entriesRepaired: entriesRepaired,
           sessionsSkipped: sessionsSkipped,
           readPartial: readPartial,
+          historyAccess: historyAccess,
+          recentFallback: recentFallback,
           abortCode: abortCode,
         ));
       } catch (_) {}
@@ -467,9 +474,9 @@ class WorkoutSyncService {
       stage = 'gate';
       bool? exerciseGranted;
       try {
-        exerciseGranted =
-            (await _grantedPermissions().timeout(const Duration(seconds: 8)))
-                .contains(kReadExercisePermission);
+        final grants = await _grantedPermissions().timeout(const Duration(seconds: 8));
+        exerciseGranted = grants.contains(kReadExercisePermission);
+        historyAccess = grants.contains('android.permission.health.READ_HEALTH_DATA_HISTORY');
       } catch (_) {
         exerciseGranted = null;
       }
@@ -488,10 +495,19 @@ class WorkoutSyncService {
 
       // ── Rich read ────────────────────────────────────────────
       stage = 'read';
-      final windowDays = _readWindowFor(_nowMs());
-      final HcReadOutcome<List<WorkoutSession>> outcome;
+      final windowDays = _readWindowFor(_nowMs(), historyAccess);
+      HcReadOutcome<List<WorkoutSession>> outcome;
       try {
         outcome = await _readRich(windowDays);
+        // Some Health Connect providers return an error rather than trimming
+        // unauthorized history. Try an independent bounded recent read;
+        // never use rows from the failed query or stamp a full checkpoint.
+        if (incrementalReads && outcome.failed && historyAccess == false &&
+            windowDays > recentReadWindowDays) {
+          if (!await isCurrent()) return false;
+          outcome = await _readRich(recentReadWindowDays);
+          recentFallback = !outcome.failed;
+        }
       } catch (e) {
         // The read contract is total after ROUND 3 Build 3, but
         // any throw that still escapes becomes a failed read
@@ -687,8 +703,12 @@ class WorkoutSyncService {
       // a partial enrichment stamps too: the read happened; its
       // missing fields stay missing.
       stage = 'done';
-      await store.markSynced(_nowMs(), completedFullBackfill:
-          windowDays == readWindowDays && !readPartial && sessionsSkipped == 0);
+      await store.markSynced(_nowMs(),
+        completedFullBackfill: windowDays == readWindowDays && historyAccess == true &&
+            !recentFallback && !readPartial && sessionsSkipped == 0,
+        attemptedBroadRead: windowDays == readWindowDays && historyAccess == false &&
+            (recentFallback || (!readPartial && sessionsSkipped == 0)),
+      );
       return await finish(true);
     } catch (e) {
       // Sync must never break a capture. Fail-closed: whatever

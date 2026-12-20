@@ -429,13 +429,31 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
     _ => false,
   };
 
+  bool get _coverageIncomplete {
+    if (_refreshing || _refreshFailed) return true;
+    if (_connection != WorkoutConnectionStatus.connected) return false;
+    final run = _syncStore.lastRun;
+    if (run == null && _fixture) return false;
+    return run == null || run.stage != 'done' || run.historyAccess != true ||
+        run.recentFallback || run.readPartial;
+  }
+
+  String get _workoutConnectionDescription {
+    if (_refreshFailed) return 'Couldn’t refresh. Showing saved activities.';
+    if (_refreshing) return 'Syncing workouts. You can still open saved activities.';
+    final run = _syncStore.lastRun;
+    if (run?.historyAccess == false || run?.recentFallback == true) {
+      return 'Showing runs and walks shared with Tabs. Health Connect may limit older activity.';
+    }
+    if (run?.readPartial == true) return 'Some workout details couldn’t be loaded.';
+    return 'Runs and walks from Health Connect';
+  }
+
   Widget _connectionCard() {
     final (icon, title, subtitle, action) = switch (_connection) {
       WorkoutConnectionStatus.connected => (
         Icons.check_circle_outline, 'Workouts connected',
-        _refreshFailed ? 'Couldn’t refresh. Showing saved activities.' : _refreshing
-            ? 'Syncing workouts. You can still open saved activities.'
-            : 'Runs and walks from Health Connect',
+        _workoutConnectionDescription,
         'Refresh'),
       WorkoutConnectionStatus.permissionNeeded => (
         Icons.link, 'Connect workouts', 'Allow exercise access to sync runs and walks.', 'Connect'),
@@ -494,7 +512,10 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
                 _connectionCard(),
                 const SizedBox(height: 12),
                 if (_loaded && _rows.isNotEmpty) ...[
-                  RunsDashboard(summary: RunsWeekSummary.fromRows(_rows, widget.now?.call() ?? DateTime.now())),
+                  RunsDashboard(
+                    summary: RunsWeekSummary.fromRows(_rows, widget.now?.call() ?? DateTime.now()),
+                    coverageIncomplete: _coverageIncomplete,
+                  ),
                   const SizedBox(height: 12),
                 ],
                 OutlinedButton.icon(
@@ -520,8 +541,10 @@ class _RunsToolScreenState extends State<RunsToolScreen> with WidgetsBindingObse
                     child: Column(children: [
                       Icon(Icons.directions_run, size: 40, color: NotelColors.textSecondary),
                       const SizedBox(height: 12),
-                      Text(_rows.isNotEmpty ? 'No running activities within this filter.' :
-                        _connection == WorkoutConnectionStatus.connected ? kRunsEmptyStateWithAuto : kRunsEmptyState,
+                      Text(_coverageIncomplete
+                        ? (_rows.isNotEmpty ? 'No saved runs in this filter.' : 'No saved runs or walks to show yet.')
+                        : _rows.isNotEmpty ? 'No running activities within this filter.'
+                        : _connection == WorkoutConnectionStatus.connected ? kRunsEmptyStateWithAuto : kRunsEmptyState,
                         textAlign: TextAlign.center, style: TextStyle(color: NotelColors.textSecondary, fontSize: 14)),
                     ]),
                   ),
@@ -678,6 +701,12 @@ class _AutoRunRow extends StatelessWidget {
                         color: NotelColors.textSecondary,
                       ),
                     ),
+                    if (summary.distanceMeters == null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(workoutDistanceUnavailableLabel(summary.distanceStatus),
+                          style: TextStyle(fontSize: 11, color: NotelColors.textSecondary)),
+                      ),
                     const Padding(
                       padding: EdgeInsets.only(top: 6),
                       child: _SourceChip(kRunSourceHealthConnectChip),

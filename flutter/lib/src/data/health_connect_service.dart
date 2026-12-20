@@ -3731,6 +3731,13 @@ class FlutterSecureStore implements SecureStore {
 /// window — an aggregate of 0 is a failed/absent read under the
 /// founder's biometric zero-value rule, so 0 parses to null here
 /// and is never rendered downstream.
+enum WorkoutDistanceStatus {
+  notShared, notRecorded, pending, readFailed;
+
+  static WorkoutDistanceStatus? parse(Object? value) =>
+      values.where((status) => status.name == value).firstOrNull;
+}
+
 class WorkoutSession {
   final int startMs;
   final int endMs;
@@ -3779,6 +3786,7 @@ class WorkoutSession {
 
   /// Distance from recorded laps or same-source Health Connect metrics.
   final double? distanceMeters;
+  final WorkoutDistanceStatus? distanceStatus;
 
   /// Measured ascent. A reported zero is valid; absence is null.
   final double? elevationGainM;
@@ -3802,6 +3810,7 @@ class WorkoutSession {
     this.hrAvg,
     this.hrMax,
     this.distanceMeters,
+    this.distanceStatus,
     this.elevationGainM,
   });
 
@@ -3853,6 +3862,7 @@ class WorkoutSession {
       hrAvg: positiveOrNull(item['hrAvg']),
       hrMax: positiveOrNull(item['hrMax']),
       distanceMeters: metric('distanceMeters'),
+      distanceStatus: WorkoutDistanceStatus.parse(item['distanceStatus']),
       elevationGainM: metric('elevationGainM', allowZero: true),
     );
   }

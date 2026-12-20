@@ -54,7 +54,8 @@ class RunsWeekSummary {
 
 class RunsDashboard extends StatelessWidget {
   final RunsWeekSummary summary;
-  const RunsDashboard({super.key, required this.summary});
+  final bool coverageIncomplete;
+  const RunsDashboard({super.key, required this.summary, this.coverageIncomplete = false});
 
   @override
   Widget build(BuildContext context) => Container(
@@ -68,13 +69,13 @@ class RunsDashboard extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(children: [
-          Expanded(child: Text('LAST 7 DAYS', style: TextStyle(fontSize: 12,
+          Expanded(child: Text(coverageIncomplete ? 'SAVED · LAST 7 DAYS' : 'LAST 7 DAYS', style: TextStyle(fontSize: 12,
             color: NotelColors.textSecondary, fontWeight: FontWeight.bold, letterSpacing: 1.4))),
           Icon(Icons.directions_run, color: NotelColors.primary, size: 22),
         ]),
         const SizedBox(height: 10),
         Text(summary.recordedDistance == null
-          ? 'No recorded mileage'
+          ? (coverageIncomplete ? 'Mileage not available yet' : 'No recorded mileage')
           : formatRunDistance(summary.recordedDistance!),
           style: TextStyle(color: NotelColors.textPrimary, fontSize: 29, fontWeight: FontWeight.w800)),
         Text(summary.partialDistance ? 'Recorded distance · some runs have no distance' : 'Recorded running distance',
@@ -83,7 +84,8 @@ class RunsDashboard extends StatelessWidget {
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(child: _stat('Runs', '${summary.count}')),
+            Expanded(child: _stat(coverageIncomplete ? 'Saved runs' : 'Runs',
+              coverageIncomplete && summary.count == 0 ? '—' : '${summary.count}')),
             Expanded(child: _stat('Elapsed', summary.count == 0 ? '—' : formatRunDuration(summary.elapsedSeconds))),
             Expanded(child: _stat('Elapsed pace',
               summary.elapsedPace == null ? '—' : formatRunPace(summary.elapsedPace!))),

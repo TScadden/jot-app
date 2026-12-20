@@ -1829,6 +1829,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                     partialError = hcErrorDetails(e)
                     emptySet()
                 }
+                val workoutGrantsKnown = partialError == null
                 val includeHr = granted.contains(
                     HealthPermission.getReadPermission(HeartRateRecord::class)
                 )
@@ -2093,10 +2094,23 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                     HealthPermission.getReadPermission(ElevationGainedRecord::class)
                 )
                 val runMetrics = mutableMapOf<String, RunMetrics>()
+                val distanceStatus = mutableMapOf<String, String>()
+                for (session in sessions) {
+                    if (session.exerciseType !in runTypes) continue
+                    val lapDistance = completeLapDistance(session)
+                    if (lapDistance != null) {
+                        runMetrics[session.metadata.id] = RunMetrics(lapDistance, null)
+                    } else {
+                        distanceStatus[session.metadata.id] = when {
+                            !workoutGrantsKnown -> "readFailed"
+                            !distanceGranted -> "notShared"
+                            else -> "pending"
+                        }
+                    }
+                }
                 val completedRunMetrics = withTimeoutOrNull(if (n <= 28) 6_000L else 12_000L) {
                     for (session in recentRunSessions) {
-                        val lapDistance = completeLapDistance(session)
-                        runMetrics[session.metadata.id] = RunMetrics(lapDistance, null)
+                        val lapDistance = runMetrics[session.metadata.id]?.distanceMeters
                         val aggregateMetrics = buildSet<AggregateMetric<*>> {
                             if (distanceGranted && lapDistance == null) add(DistanceRecord.DISTANCE_TOTAL)
                             if (elevationGranted) add(ElevationGainedRecord.ELEVATION_GAINED_TOTAL)
@@ -2117,11 +2131,18 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                             val elevation = rows[ElevationGainedRecord.ELEVATION_GAINED_TOTAL]?.inMeters
                                 ?.takeIf { it.isFinite() && it >= 0 }
                             runMetrics[session.metadata.id] = RunMetrics(lapDistance ?: distance, elevation)
+                            if (distanceGranted && lapDistance == null) {
+                                if (distance == null) distanceStatus[session.metadata.id] = "notRecorded"
+                                else distanceStatus.remove(session.metadata.id)
+                            }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
                             // No provider diagnostics or workout identifiers here.
                             partialError = partialError ?: "RUN_METRICS_UNAVAILABLE"
+                            if (distanceGranted && lapDistance == null) {
+                                distanceStatus[session.metadata.id] = "readFailed"
+                            }
                         }
                     }
                     true
@@ -2153,6 +2174,7 @@ class HealthConnectBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                         "hrAvg" to enrichment.hrAvg,
                         "hrMax" to enrichment.hrMax,
                         "distanceMeters" to run?.distanceMeters,
+                        "distanceStatus" to distanceStatus[session.metadata.id],
                         "elevationGainM" to run?.elevationGainM
                     )
                 }

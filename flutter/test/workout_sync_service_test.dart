@@ -208,6 +208,7 @@ class _Harness {
   late final WorkoutSyncStore store;
   late final LogEntryOutbox outbox;
 
+  HcReadOutcome<List<WorkoutSession>> Function(int)? readByWindow;
   List<QuickLogEntry> pulled = [];
   List<QuickLogCategory>? categories = const [_exerciseCat, _generalCat];
   HcReadOutcome<List<WorkoutSession>> outcome =
@@ -282,7 +283,7 @@ class _Harness {
           if (!incremental) expect(days, WorkoutSyncService.readWindowDays);
           final err = readRichError;
           if (err != null) throw err;
-          return outcome;
+          return readByWindow?.call(days) ?? outcome;
         },
         fetchEntries: () async => pulled,
         fetchCategories: () async => categories,
@@ -332,6 +333,7 @@ void main() {
       final h = _Harness();
       await h.init();
       final svc = h.service(incremental: true);
+      h.granted = const {kReadExercisePermission, 'android.permission.health.READ_HEALTH_DATA_HISTORY'};
       h.outcome = const HcReadOutcome(value: [], partialCode: 'TEST_PARTIAL');
       expect(await svc.refreshRuns(), isTrue);
       expect(h.store.lastFullBackfillMs, isNull);
@@ -344,6 +346,24 @@ void main() {
       h.nowMsValue += const Duration(days: 7).inMilliseconds;
       expect(await svc.refreshRuns(), isTrue);
       expect(h.readWindows, [400, 400, 21, 400]);
+    });
+
+    test('restricted history retries recent and never claims complete history', () async {
+      final h = _Harness();
+      await h.init();
+      h.readByWindow = (days) => days == 400
+          ? const HcReadOutcome(value: [], errorCode: 'TEST_HISTORY_RESTRICTED')
+          : const HcReadOutcome(value: []);
+      final svc = h.service(incremental: true);
+      expect(await svc.refreshRuns(), isTrue);
+      expect(h.readWindows, [400, 21]);
+      expect(h.store.lastFullBackfillMs, isNull);
+      expect(h.store.lastRun?.historyAccess, isFalse);
+      expect(h.store.lastRun?.recentFallback, isTrue);
+      expect(h.store.lastBroadAttemptMs, h.nowMsValue);
+      h.nowMsValue++;
+      expect(await svc.refreshRuns(), isTrue);
+      expect(h.readWindows, [400, 21, 21]);
     });
 
     test('durable link and summary use one workout data write', () async {
@@ -372,6 +392,27 @@ void main() {
       expect(notified, 1);
       expect(h.readCalls, 1);
     });
+    test('walking keeps recorded distance and does not convert time to distance', () {
+      final missing = WorkoutSession.tryParse({
+        'startMs': 0, 'endMs': 600000, 'exerciseType': 79,
+        'distanceStatus': 'notShared',
+      })!;
+      final saved = WorkoutSessionSummary.fromSession(missing, entryId: 'walking',
+          origin: WorkoutLinkOrigin.synced);
+      expect(saved.distanceMeters, isNull);
+      expect(WorkoutSessionSummary.fromJson(saved.toJson())?.distanceStatus,
+          WorkoutDistanceStatus.notShared);
+      final measured = WorkoutSession.tryParse({
+        'startMs': 0, 'endMs': 600000, 'exerciseType': 79, 'distanceMeters': 870.5,
+      })!;
+      final enriched = saved.withSessionEnrichment(measured);
+      expect(enriched.distanceMeters, 870.5);
+      expect(enriched.distanceStatus, isNull);
+      final laterMissing = enriched.withSessionEnrichment(missing);
+      expect(laterMissing.distanceMeters, 870.5);
+      expect(laterMissing.distanceStatus, isNull);
+    });
+
     test('missing metrics stay absent and recorded zero ascent survives', () {
       final run = WorkoutSession.tryParse({
         'startMs': 0,

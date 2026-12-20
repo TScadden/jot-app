@@ -11,6 +11,13 @@ import 'package:tabs_lab/src/features/tools/run_share_card.dart';
 import 'package:tabs_lab/src/features/tools/run_health_context.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
+String workoutDistanceUnavailableLabel(WorkoutDistanceStatus? status) => switch (status) {
+  WorkoutDistanceStatus.notShared => 'Distance permission not granted',
+  WorkoutDistanceStatus.pending => 'Distance not checked yet',
+  WorkoutDistanceStatus.readFailed => 'Couldn’t load distance from Health Connect',
+  WorkoutDistanceStatus.notRecorded || null => 'Distance unavailable from Health Connect',
+};
+
 /// Health Connect details with measured metrics and an individually requested route.
 class RunAutoDetailScreen extends StatefulWidget {
   final WorkoutSessionSummary summary;
@@ -57,7 +64,9 @@ class _RunAutoDetailScreenState extends State<RunAutoDetailScreen> {
     final summary = widget.summary;
     final durationSec = ((summary.endMs - summary.startMs) / 1000).round();
     final stats = <(String, String)>[
-      if (summary.distanceMeters != null) ('Distance', formatRunDistance(summary.distanceMeters!)),
+      ('Distance', summary.distanceMeters != null
+          ? formatRunDistance(summary.distanceMeters!)
+          : workoutDistanceUnavailableLabel(summary.distanceStatus)),
       ('Duration', formatRunDuration(durationSec)),
       if (summary.paceSecPerMile != null) ('Elapsed pace', formatRunPace(summary.paceSecPerMile!)),
       if (summary.elevationGainM != null) ('Elevation gain', '${(summary.elevationGainM! * 3.28084).round()} ft'),

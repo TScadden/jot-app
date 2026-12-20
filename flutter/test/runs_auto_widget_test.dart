@@ -95,7 +95,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 16));
     expect(refreshes, 1);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
-    final row = find.text('Morning Run');
+    expect(find.text('SAVED · LAST 7 DAYS'), findsOneWidget);
+    final row = find.text(kRunSourceFileChip);
     await tester.ensureVisible(row);
     await tester.tap(row);
     await tester.pump();
@@ -150,6 +151,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('Walking'), findsOneWidget);
+    expect(find.text('Distance unavailable from Health Connect'), findsOneWidget);
     expect(find.textContaining(formatRunDuration(2700)), findsOneWidget);
 
     final texts = _allTextStrings(tester).where((t) => t.contains('Walking') || t.contains(formatRunDuration(2700)));
