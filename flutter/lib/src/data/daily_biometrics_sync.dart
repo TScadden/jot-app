@@ -89,12 +89,10 @@ class DailyBiometricsSync {
     required this.store,
     this._poster,
     this._rowPoster,
-    Future<DailyBiometricsPostOutcome> Function(List<Map<String, dynamic>> rows)?
-        outcomePoster,
+    this._outcomePoster,
     required Future<List<DailyBiometrics>> Function() this._fetcher,
     required Future<String?> Function() this._ownerProvider,
-  })  : _backend = null,
-        _outcomePoster = outcomePoster;
+  }) : _backend = null;
 
   final HealthHistoryStore store;
   final TabsBackend? _backend;
