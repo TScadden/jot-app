@@ -257,7 +257,14 @@ class _Harness {
     _wireOutboxDisk();
   }
 
-  WorkoutSyncService service() => WorkoutSyncService.withDeps(
+  WorkoutSyncService service({
+    Future<void> Function()? askWorkoutPermissions,
+    Future<List<List<double>>?> Function(String)? readRoute,
+    Future<({String owner, int generation})?> Function()? captureAccount,
+  }) => WorkoutSyncService.withDeps(
+        askWorkoutPermissions: askWorkoutPermissions,
+        readRoute: readRoute,
+        captureAccount: captureAccount,
         store: store,
         outbox: outbox,
         probe: () async => probeResult,
@@ -315,6 +322,79 @@ class _ThrowingChannel extends MethodChannel {
 }
 
 void main() {
+  group('Runs connection and selected route', () {
+    test('permission status is based on live grants, not launcher result', () async {
+      final h = _Harness();
+      await h.init();
+      h.granted = {};
+      final svc = h.service(askWorkoutPermissions: () async {
+        h.granted = {kReadExercisePermission};
+      });
+      expect(await svc.connectionStatus(), WorkoutConnectionStatus.permissionNeeded);
+      expect(await svc.requestWorkoutPermissions(), WorkoutConnectionStatus.connected);
+      h.grantedThrows = true;
+      expect(await svc.connectionStatus(), WorkoutConnectionStatus.unknown);
+      expect(h.readCalls, 0);
+    });
+
+    test('linked metrics enrich locally without writing into History', () async {
+      final h = _Harness();
+      await h.init();
+      const run = WorkoutSession(
+        startMs: 0, endMs: 600000, exerciseType: 56, hcId: 'run1',
+        distanceMeters: 1609.344, elevationGainM: 0,
+      );
+      await h.store.recordLink(
+        key: run.dedupKey, entryId: 'entry1', state: WorkoutLinkState.linked,
+        origin: WorkoutLinkOrigin.synced, hcId: 'run1',
+      );
+      h.outcome = const HcReadOutcome(value: [run]);
+      expect(await h.service().refreshRuns(), isTrue);
+      final summary = h.store.summaryForKey(run.dedupKey)!;
+      expect(summary.distanceMeters, 1609.344);
+      expect(summary.paceSecPerMile, closeTo(600, 0.001));
+      expect(summary.elevationGainM, 0);
+      expect(h.stageCalls, 0);
+    });
+
+    test('route belongs to the live joined record and auth epoch', () async {
+      final h = _Harness();
+      await h.init();
+      await h.store.recordLink(
+        key: 'hc:run1', entryId: 'entry1', state: WorkoutLinkState.linked,
+        origin: WorkoutLinkOrigin.synced, hcId: 'run1',
+      );
+      const summary = WorkoutSessionSummary(
+        exerciseType: 56, startMs: 0, endMs: 60, entryId: 'entry1',
+        origin: WorkoutLinkOrigin.synced,
+      );
+      await h.store.recordSummary('hc:run1', summary);
+      var generation = 1;
+      var routeCalls = 0;
+      final route = Completer<List<List<double>>?>();
+      final requested = Completer<void>();
+      final svc = h.service(
+        captureAccount: () async => (owner: _owner, generation: generation),
+        readRoute: (id) {
+          expect(id, 'run1');
+          routeCalls++;
+          requested.complete();
+          return route.future;
+        },
+      );
+      expect(await svc.readRunRoute(const WorkoutSessionSummary(
+        exerciseType: 56, startMs: 0, endMs: 60, entryId: 'other',
+        origin: WorkoutLinkOrigin.synced,
+      )), isNull);
+      final running = svc.readRunRoute(h.store.summaryForKey('hc:run1')!);
+      await requested.future;
+      generation++;
+      route.complete(const [[1, 2], [3, 4]]);
+      expect(await running, isNull);
+      expect(routeCalls, 1);
+      expect(h.storeDisk.toString(), isNot(contains('[1, 2]')));
+    });
+  });
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('dedup over the founder fixture (28 sessions)', () {
