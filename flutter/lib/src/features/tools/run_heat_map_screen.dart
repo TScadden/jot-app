@@ -32,6 +32,7 @@ class RunHeatMapScreen extends StatefulWidget {
     this.now = DateTime.now,
     this.calculate = _backgroundHeatMap,
     this.basemapProvider,
+    this.manageBasemap,
   });
 
   final RunStore store;
@@ -40,6 +41,7 @@ class RunHeatMapScreen extends StatefulWidget {
   final DateTime Function() now;
   final Future<RunHeatMapGeometry> Function(List<HeatRoute>) calculate;
   final RunBasemapProvider? basemapProvider;
+  final Future<bool> Function(BuildContext)? manageBasemap;
 
   @override
   State<RunHeatMapScreen> createState() => _RunHeatMapScreenState();
@@ -191,6 +193,13 @@ class _RunHeatMapScreenState extends State<RunHeatMapScreen>
     }
   }
 
+  Future<void> _manageOfflineMaps() async {
+    final manage = widget.manageBasemap;
+    if (manage == null || !_bound || !await widget.verifyOwner() || !mounted) return;
+    final changed = await manage(context);
+    if (changed && mounted) _routesChanged();
+  }
+
   @override
   Widget build(BuildContext context) {
     final heat = _bound && _authorized ? _geometry : null;
@@ -201,6 +210,15 @@ class _RunHeatMapScreenState extends State<RunHeatMapScreen>
         backgroundColor: scheme.background,
         title: Text('Personal heat map',
           style: TextStyle(fontWeight: FontWeight.w700, color: NotelColors.textPrimary)),
+        actions: [
+          if (widget.manageBasemap != null)
+            IconButton(
+              key: const ValueKey('heat_offline_maps'),
+              tooltip: 'Offline maps',
+              onPressed: _bound ? () => unawaited(_manageOfflineMaps()) : null,
+              icon: const Icon(Icons.layers_outlined),
+            ),
+        ],
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
@@ -299,7 +317,7 @@ class _MapCard extends StatelessWidget {
             image: true,
             label: 'Private route density for $count saved routes, with north at the top. Warmer colors show more repeated stretches.',
             child: AspectRatio(
-              aspectRatio: 1.06,
+              aspectRatio: heatMapAspectRatio,
               child: CustomPaint(
                 key: const ValueKey('personal_heat_map_canvas'),
                 painter: _HeatPainter(heat, basemap),

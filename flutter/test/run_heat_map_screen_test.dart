@@ -113,6 +113,14 @@ class _DemoBasemap implements RunBasemapProvider {
   }
 }
 
+class _LoadedBasemap implements RunBasemapProvider {
+  _LoadedBasemap(this.value);
+  final RunVectorBasemap value;
+
+  @override
+  Future<RunVectorBasemap?> load(RunMapViewport viewport) async => value;
+}
+
 class _DelayedBasemap implements RunBasemapProvider {
   final result = Completer<RunVectorBasemap?>();
 
@@ -125,6 +133,7 @@ Future<void> pumpMap(WidgetTester tester, RunStore store, {
   Future<bool> Function()? verify,
   Future<RunHeatMapGeometry> Function(List<HeatRoute>)? calculate,
   RunBasemapProvider? basemapProvider,
+  Future<bool> Function(BuildContext)? manageBasemap,
 }) async {
   tester.view.devicePixelRatio = 2;
   tester.view.physicalSize = const Size(824, 1780);
@@ -144,6 +153,7 @@ Future<void> pumpMap(WidgetTester tester, RunStore store, {
         now: () => now,
         calculate: calculate ?? (routes) async => buildRunHeatMap(routes),
         basemapProvider: basemapProvider,
+        manageBasemap: manageBasemap,
       ),
     ),
   ));
@@ -248,14 +258,18 @@ void main() {
     })));
     await tester.runAsync(() => provider.install(fixtureBytes));
     final reopened = LocalRunBasemapProvider(directory: () async => directory);
-    await tester.runAsync(() async {
-      final view = RunMapViewport.fit(const [
-        (longitude: -101.0, latitude: 34.98),
-        (longitude: -100.98, latitude: 35.0),
-      ]);
-      expect((await reopened.load(view))?.features, hasLength(1));
+    final installed = await tester.runAsync(() async {
+      final view = buildRunHeatMap([
+        [for (final line in store.runs.single.routeSegments)
+          [for (final p in line) (latitude: p.latitude, longitude: p.longitude)]],
+      ]).viewport!;
+      final map = await reopened.load(view);
+      expect(map?.features, hasLength(1));
+      return map;
     });
-    await pumpMap(tester, store, basemapProvider: reopened);
+    // Use the real decoded file result, without letting FakeAsync own the
+    // provider's Flutter isolate callback during this paint assertion.
+    await pumpMap(tester, store, basemapProvider: _LoadedBasemap(installed!));
     await tester.pumpAndSettle();
     expect(find.byKey(chart), findsOneWidget);
     expect(find.text(osmRunMapAttribution), findsOneWidget);
@@ -280,6 +294,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(chart), findsNothing);
     expect(find.text('Demo basemap · fictional streets'), findsNothing);
+  });
+
+  testWidgets('changing offline packs reloads the same private route', (tester) async {
+    final store = newStore();
+    await store.warmFromDisk(currentEmail: owner);
+    await store.addRun(fixture('run'));
+    final provider = _DemoBasemap();
+    var managed = false;
+    await pumpMap(tester, store, basemapProvider: provider,
+      manageBasemap: (_) async { managed = true; return true; });
+    await tester.pumpAndSettle();
+    expect(provider.requests, 1);
+    await tester.tap(find.byTooltip('Offline maps'));
+    await tester.pumpAndSettle();
+    expect(managed, isTrue);
+    expect(provider.requests, 2);
+    expect(find.byKey(chart), findsOneWidget);
   });
 
   const capture = String.fromEnvironment('TABS_HEAT_CAPTURE');
@@ -307,7 +338,8 @@ void main() {
       await store.addRun(fixture('demo-$i', daysAgo: i + 1, variant: i));
     }
     final provider = _DemoBasemap();
-    await pumpMap(tester, store, captureKey: key, basemapProvider: provider);
+    await pumpMap(tester, store, captureKey: key, basemapProvider: provider,
+      manageBasemap: (_) async => false);
     await tester.pumpAndSettle();
     expect(find.text('8 saved routes'), findsOneWidget);
     expect(find.text('Demo basemap · fictional streets'), findsOneWidget);
@@ -327,7 +359,8 @@ void main() {
       await writeCapture(capture);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
-      await pumpMap(tester, store, captureKey: key);
+      await pumpMap(tester, store, captureKey: key,
+        manageBasemap: (_) async => false);
       await tester.pumpAndSettle();
       expect(find.text('Route only · no offline street map here'), findsOneWidget);
       await writeCapture(capture.replaceFirst('.png', '-Route-Only.png'));

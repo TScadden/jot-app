@@ -22,11 +22,11 @@ jobs:
         run: |
           export MATERIAL_ICONS_OTF="$(dirname "$(readlink -f "$(which flutter)")")/cache/artifacts/material_fonts/MaterialIcons-Regular.otf"
           test -s "$MATERIAL_ICONS_OTF"
-          flutter test test/run_heat_map_screen_test.dart --dart-define=TABS_HEAT_CAPTURE=Tabs-Personal-Heat-Map.png
+          flutter test test/run_heat_map_screen_test.dart --name 'capture actual Tabs private heat map' --dart-define=TABS_HEAT_CAPTURE=Tabs-Personal-Heat-Map.png
       - uses: actions/upload-artifact@v7
         with:
           name: tabs-actual-light-heat-map
           path: flutter/Tabs-Personal-Heat-Map*.png
           if-no-files-found: error
       - run: dart analyze --fatal-infos lib/src/features/tools/run_heat_map_geometry.dart lib/src/features/tools/run_heat_map_screen.dart lib/src/features/tools/runs_tool_screen.dart lib/src/data/run_store.dart test/run_heat_map_screen_test.dart
-      - run: flutter test test/runs_tool_screen_test.dart test/run_store_test.dart test/run_import_service_test.dart
+      - run: flutter test test/run_heat_map_screen_test.dart test/runs_tool_screen_test.dart test/run_store_test.dart test/run_import_service_test.dart

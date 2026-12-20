@@ -10,6 +10,7 @@ typedef HeatCell = ({int column, int row, int visits});
 typedef HeatEdge = ({int start, int end, int visits});
 
 const int heatGridSize = 72;
+const double heatMapAspectRatio = 1.06;
 const int heatRouteLimit = 160;
 const int _pointLimit = 512;
 
@@ -44,7 +45,8 @@ RunHeatMapGeometry buildRunHeatMap(List<HeatRoute> routes) {
     if (segments.isNotEmpty) valid.add(segments);
   }
   if (points.isEmpty) return empty;
-  final viewport = RunMapViewport.fit(points, padding: .13);
+  final viewport = RunMapViewport.fit(points, padding: .13,
+    aspectRatio: heatMapAspectRatio);
   final traces = <List<HeatPoint>>[];
   final tally = List<int>.filled(heatGridSize * heatGridSize, 0);
   final edgeSet = <(int, int)>{};
