@@ -237,7 +237,7 @@ class WorkoutSyncService {
   final Future<_WorkoutAccount?> Function()? _captureAccount;
   final Future<bool> Function(Future<bool> Function())? _withWorkoutClaim;
 
-  final ChangeNotifier _changes = ChangeNotifier();
+  final ValueNotifier<int> _changes = ValueNotifier(0);
 
   /// One notification per completed flight; listeners only reread cached rows.
   /// Separate Flutter engines share the secure blob, not this notifier.
@@ -344,7 +344,7 @@ class WorkoutSyncService {
     late final Future<bool> future;
     future = _startRun().whenComplete(() {
       if (identical(_inFlight, future)) _inFlight = null;
-      _changes.notifyListeners();
+      _changes.value++;
     });
     _inFlight = future;
     return future;
