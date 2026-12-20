@@ -118,9 +118,9 @@ BatteryResolvedToday resolveTodayBattery({
     final historyStatus = clampedValidDays != 0
         ? null
         : switch (historyComplete) {
-            null => 'Rebuilding',
+            null => 'Waiting for history',
             false => 'Recent data incomplete',
-            true => null,
+            true => 'Not enough history',
           };
     return BatteryResolvedToday(
       stackState: BatteryStackState.learning(
@@ -131,11 +131,12 @@ BatteryResolvedToday resolveTodayBattery({
         zoneMinutesSteady: zoneSteady,
         zoneMinutesHigh: zoneHigh,
         zoneMinutesPeak: zonePeak,
+        canRetryHistory: clampedValidDays == 0 && historyComplete != true,
         sentence: clampedValidDays != 0
             ? 'We are learning your personal pattern.'
             : switch (historyComplete) {
-                null => 'Checking recent Health Connect data for qualifying days.',
-                false => 'Some recent Health Connect days could not be checked yet.',
+                null => 'Battery needs a completed check of your recent heart-rate history.',
+                false => 'Some recent heart-rate days could not be checked. Sync your tracker, then try again.',
                 true => 'No recent days met the Battery learning requirements.',
               },
       ),

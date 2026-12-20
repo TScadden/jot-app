@@ -20,6 +20,7 @@ class BatteryBreakdownData {
     required this.zoneMinutesPeak,
     required this.sentence,
     this.paceTickPercent,
+    this.canRetryHistory = false,
   });
 
   factory BatteryBreakdownData.fromSummary(
@@ -114,6 +115,7 @@ class BatteryBreakdownData {
   final double zoneMinutesHigh;
   final double zoneMinutesPeak;
   final String sentence;
+  final bool canRetryHistory;
 
   bool get isActive => mode == BatteryStackMode.active;
 
@@ -153,7 +155,12 @@ class BatteryBreakdownData {
 
 /// Visual-first Energy Battery breakdown screen.
 class EnergyBatteryScreen extends StatelessWidget {
-  const EnergyBatteryScreen({super.key, required this.data});
+  const EnergyBatteryScreen({
+    super.key,
+    required this.data,
+    this.onRetryHistory,
+    this.retryingHistory = false,
+  });
 
   static const startedKey = ValueKey('energy-battery-started');
   static const spentKey = ValueKey('energy-battery-spent');
@@ -161,6 +168,8 @@ class EnergyBatteryScreen extends StatelessWidget {
   static const stripKey = ValueKey('energy-battery-zone-strip');
 
   final BatteryBreakdownData data;
+  final VoidCallback? onRetryHistory;
+  final bool retryingHistory;
 
   static String _paceLabel(BatteryPace pace) => switch (pace) {
     BatteryPace.ahead => 'Ahead',
@@ -275,6 +284,18 @@ class EnergyBatteryScreen extends StatelessWidget {
                   color: NotelColors.textSecondary,
                 ),
               ),
+              if (data.canRetryHistory && onRetryHistory != null) ...[
+                const SizedBox(height: 8),
+                Center(
+                  child: TextButton.icon(
+                    onPressed: retryingHistory ? null : onRetryHistory,
+                    icon: const Icon(Icons.sync),
+                    label: Text(
+                      retryingHistory ? 'Syncing history…' : 'Retry history sync',
+                    ),
+                  ),
+                ),
+              ],
               if (isActive) ...[
                 const SizedBox(height: 28),
                 Container(
