@@ -8,8 +8,10 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
+import 'package:tabs_lab/src/data/workout_sync_store.dart';
 import 'package:tabs_lab/src/features/tools/run_heat_map_geometry.dart';
 import 'package:tabs_lab/src/features/tools/run_heat_map_screen.dart';
+import 'package:tabs_lab/src/features/tools/runs_tool_screen.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/notel_theme.dart';
 
@@ -98,6 +100,24 @@ void main() {
     ]);
     expect(map.peak, 2);
     expect(map.cells.map((c) => c.visits), everyElement(2));
+  });
+
+  testWidgets('the actual Runs dashboard opens the private heat map', (tester) async {
+    final store = newStore();
+    final workoutStore = WorkoutSyncStore.testInstance()..debugSetStore(
+      read: (_) async => null,
+      write: (_, _) async {},
+    );
+    await store.warmFromDisk(currentEmail: owner);
+    await workoutStore.warmFromDisk(currentEmail: owner);
+    await tester.pumpWidget(MaterialApp(
+      home: RunsToolScreen(store: store, syncStore: workoutStore, now: () => now),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('runs_personal_heat_map')));
+    await tester.pumpAndSettle();
+    expect(find.byType(RunHeatMapScreen), findsOneWidget);
+    expect(find.text('No saved routes in this range'), findsOneWidget);
   });
 
   testWidgets('empty saved routes and date filters are honest', (tester) async {
