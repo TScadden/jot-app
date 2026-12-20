@@ -272,6 +272,41 @@ void main() {
   });
 
   group('ToolsScreen widget', () {
+    test('only core Premium AI tools have golden outlines', () {
+      expect(defaultToolTiles.where((t) => t.hasPremiumActions).map((t) => t.id),
+          ['project_focus', 'tips_and_tricks', 'health_coach', 'food']);
+      expect(labsToolTile.hasPremiumActions, isFalse);
+    });
+
+    testWidgets('Premium outline follows the tile in featured, grid and search',
+        (tester) async {
+      final store = _memoryStore();
+      await store.saveOrder(['tips_and_tricks', 'habits']);
+      await _pumpTools(tester, store);
+      bool hasGold(String title) {
+        final boxes = tester.widgetList<Container>(find.ancestor(
+            of: find.text(title), matching: find.byType(Container)));
+        return boxes.any((box) {
+          final d = box.decoration;
+          return d is BoxDecoration && d.border is Border &&
+              (d.border as Border).top.color == premiumToolBorderColor &&
+              (d.border as Border).top.width == 1;
+        });
+      }
+      expect(hasGold('Tips and Tricks'), isTrue);
+      expect(hasGold('Habits'), isFalse);
+      await tester.scrollUntilVisible(find.text('Project Focus'), 300,
+          scrollable: _toolsScroll);
+      expect(hasGold('Project Focus'), isTrue);
+      await tester.scrollUntilVisible(find.text('Notes'), -200, scrollable: _toolsScroll);
+      expect(hasGold('Notes'), isFalse);
+      await tester.scrollUntilVisible(find.byKey(const ValueKey('tools_search')),
+          -400, scrollable: _toolsScroll);
+      await tester.enterText(find.byKey(const ValueKey('tools_search')), 'tips');
+      await tester.pumpAndSettle();
+      expect(hasGold('Tips and Tricks'), isTrue);
+    });
+
     testWidgets('dark Tools buttons keep glass decoration without top rim', (tester) async {
       final old = NotelColors.brightness;
       NotelColors.setBrightness(Brightness.dark);

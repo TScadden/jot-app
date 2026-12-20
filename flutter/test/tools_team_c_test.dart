@@ -133,17 +133,22 @@ void main() {
   });
 
   group('TipsTricksScreen', () {
-    testWidgets('verified free account shows the Bandit Premium gate', (tester) async {
+    testWidgets('verified free account can explore Tips and open Premium plans', (tester) async {
       final backend = backendWith(
         MockClient((_) async =>
             http.Response(jsonEncode({'isUnlimited': false}), 200)),
         token: 't',
       );
-      await pumpScreen(tester, TipsTricksScreen(backend: backend));
-      expect(find.text('Tips & Insights is locked'), findsOneWidget);
-      expect(find.textContaining('requires a Tabs membership'), findsOneWidget);
-      // No onboarding CTA when locked.
-      expect(find.text('Generate Custom Tips'), findsNothing);
+      await pumpScreen(tester, TipsTricksScreen(backend: backend, cacheStore: emptyTipsCacheStore()));
+      expect(find.text('Personalized Insights'), findsOneWidget);
+      expect(find.text('Personalized tips require Tabs Premium'), findsOneWidget);
+      expect(find.text('View Premium plans'), findsOneWidget);
+      expect(find.text('Tips & Insights is locked'), findsNothing);
+      final plans = find.text('View Premium plans');
+      await tester.ensureVisible(plans);
+      await tester.tap(plans);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SettingsScreen>(find.byType(SettingsScreen)).openMembership, isTrue);
     });
 
     testWidgets('auth failure stays unknown instead of showing a free lock',
@@ -151,11 +156,12 @@ void main() {
       final backend = backendWith(
         MockClient((_) async => http.Response('{"error":"bad"}', 401)),
       );
-      await pumpScreen(tester, TipsTricksScreen(backend: backend));
+      await pumpScreen(tester, TipsTricksScreen(backend: backend, cacheStore: emptyTipsCacheStore()));
       expect(find.text('Could not check membership'), findsOneWidget);
       expect(find.text('Try again'), findsOneWidget);
       expect(find.text('Tips & Insights is locked'), findsNothing);
-      expect(find.text('Generate Custom Tips'), findsNothing);
+      expect(find.text('Generate Custom Tips'), findsOneWidget);
+      expect(find.text('Personalized Insights'), findsOneWidget);
     });
 
     testWidgets('malformed sync retries automatically and unlocks Premium',
@@ -218,11 +224,67 @@ void main() {
       );
       await pumpScreen(tester, TipsTricksScreen(
           backend: backend, cacheStore: emptyTipsCacheStore()));
-      expect(find.text('Tips & Insights is locked'), findsOneWidget);
+      expect(find.text('Personalized Insights'), findsOneWidget);
+      expect(find.text('View Premium plans'), findsOneWidget);
       premium = true;
       await tester.tap(find.text('Check again'));
       await tester.pumpAndSettle();
       expect(find.text('Generate Custom Tips'), findsOneWidget);
+    });
+
+    testWidgets('unknown membership never sends AI requests; landing stays visible',
+        (tester) async {
+      var advice = 0;
+      final backend = backendWith(MockClient((request) async {
+        if (request.url.path == '/api/ai/advice') advice++;
+        return http.Response('{}', 503);
+      }), token: 't');
+      await pumpScreen(tester, TipsTricksScreen(
+          backend: backend, cacheStore: emptyTipsCacheStore()));
+      expect(find.text('Personalized Insights'), findsOneWidget);
+      expect(find.text('View Premium plans'), findsNothing);
+      await tester.ensureVisible(find.text('Generate Custom Tips'));
+      await tester.tap(find.text('Generate Custom Tips'));
+      await tester.pumpAndSettle();
+      expect(advice, 0);
+      expect(find.text('Could not check membership'), findsOneWidget);
+      expect(find.text('Personalized Insights'), findsOneWidget);
+    });
+
+    testWidgets('free member never reads private cached topics or calls AI',
+        (tester) async {
+      var cacheReads = 0;
+      var advice = 0;
+      final cache = TipsCacheStore()..debugSetIO(
+        read: (key) async { cacheReads++; return '["PRIVATE TOPIC"]'; },
+        write: (key, value) async {},
+        delete: (key) async {},
+      );
+      final backend = backendWith(MockClient((request) async {
+        if (request.url.path == '/api/ai/advice') advice++;
+        return http.Response('{"isUnlimited":false}', 200);
+      }), token: 't');
+      await pumpScreen(tester, TipsTricksScreen(backend: backend, cacheStore: cache));
+      expect(find.text('Personalized Insights'), findsOneWidget);
+      expect(find.text('PRIVATE TOPIC'), findsNothing);
+      expect(cacheReads, 0);
+      expect(advice, 0);
+    });
+
+    testWidgets('server premium refusal returns to visible landing page',
+        (tester) async {
+      final backend = backendWith(MockClient((request) async {
+        if (request.url.path == '/api/ai/advice') {
+          return http.Response('{"error":"Premium membership required for this feature."}', 403);
+        }
+        return http.Response('{"isUnlimited":true,"entries":[]}', 200);
+      }), token: 't');
+      await pumpScreen(tester, TipsTricksScreen(
+          backend: backend, cacheStore: emptyTipsCacheStore()));
+      await tester.tap(find.text('Generate Custom Tips'));
+      await tester.pumpAndSettle();
+      expect(find.text('Personalized Insights'), findsOneWidget);
+      expect(find.text('View Premium plans'), findsOneWidget);
     });
 
     testWidgets('unlimited + no topics → onboarding empty state', (tester) async {
@@ -256,7 +318,7 @@ void main() {
         }),
         token: 't',
       );
-      await pumpScreen(tester, TipsTricksScreen(backend: backend));
+      await pumpScreen(tester, TipsTricksScreen(backend: backend, cacheStore: emptyTipsCacheStore()));
       await tester.tap(find.text('Generate Custom Tips'));
       await tester.pumpAndSettle();
       expect(find.text('How can I sleep better?'), findsOneWidget);

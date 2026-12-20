@@ -75,6 +75,12 @@ class ToolTile {
   final String description;
 
   const ToolTile(this.id, this.title, this.icon, this.description);
+
+  /// The outline describes a tool's core Premium AI actions, not its
+  /// accessibility or the current user's membership.
+  bool get hasPremiumActions => const {
+    'project_focus', 'tips_and_tricks', 'health_coach', 'food',
+  }.contains(id);
 }
 
 /// The native `DEFAULT_INFO_TILES` order, verbatim — minus
@@ -508,7 +514,10 @@ class _ToolsScreenState extends State<ToolsScreen>
       'notes' => const NotesScreen(),
       'project_focus' => const ProjectFocusScreen(),
       'body_info' => const BodyInfoScreen(),
-      'tips_and_tricks' => const TipsTricksScreen(),
+      'tips_and_tricks' => TipsTricksScreen(
+          billingService: widget.billingService,
+          revenueCatService: widget.revenueCatService,
+        ),
       'health_coach' => HealthCoachScreen(
           billingService: widget.billingService,
           revenueCatService: widget.revenueCatService,
@@ -947,7 +956,12 @@ class _MigraineAttackToolPageState extends State<_MigraineAttackToolPage> {
 
 enum _CardSize { tall, regular }
 
-BoxDecoration _cardDecoration(double radius, {Color? border}) {
+/// Blend a muted gold with the ordinary outline so the difference is
+/// deliberate but barely noticeable, on both light and dark themes.
+Color get premiumToolBorderColor => Color.lerp(
+    NotelColors.cardBorder, const Color(0xffd7b65d), 0.28)!;
+
+BoxDecoration _cardDecoration(double radius, {Color? border, bool premium = false}) {
   final base = NotelGlass.decoration(
     radius: radius,
     lightFallback: BoxDecoration(
@@ -956,8 +970,14 @@ BoxDecoration _cardDecoration(double radius, {Color? border}) {
       border: Border.all(color: NotelColors.cardBorder),
     ),
   );
-  if (border == null) return base;
-  return base.copyWith(border: Border.all(color: border, width: 2));
+  if (border != null) {
+    return base.copyWith(border: Border.all(color: border, width: 2));
+  }
+  if (!premium) return base;
+  return base.copyWith(border: Border.all(
+    color: premiumToolBorderColor,
+    width: 1,
+  ));
 }
 
 class _RoundButton extends StatelessWidget {
@@ -1473,7 +1493,7 @@ class _FeaturedCard extends StatelessWidget {
 
     final fill = l?.fill;
     Widget card = Container(
-      decoration: _cardDecoration(20, border: border),
+      decoration: _cardDecoration(20, border: border, premium: tile.hasPremiumActions),
       clipBehavior: Clip.antiAlias,
       // Tools keeps the dark glass fill and border, without the lit rim.
       child: Stack(
@@ -1524,7 +1544,7 @@ class _FeaturedCard extends StatelessWidget {
     }
     return Semantics(
       button: !editMode,
-      label: _semantics,
+      label: tile.hasPremiumActions ? '$_semantics, Premium features' : _semantics,
       excludeSemantics: true,
       child: GestureDetector(
         onTap: editMode || dragging ? null : onTap,
@@ -1565,7 +1585,7 @@ class _MoreTile extends StatelessWidget {
             ? NotelColors.primary.withValues(alpha: 0.45)
             : null;
     Widget box = Container(
-      decoration: _cardDecoration(18, border: border),
+      decoration: _cardDecoration(18, border: border, premium: tile.hasPremiumActions),
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
@@ -1590,7 +1610,7 @@ class _MoreTile extends StatelessWidget {
     if (dragging) box = Transform.scale(scale: 1.08, child: box);
     return Semantics(
       button: !editMode,
-      label: '${tile.title}, ${tile.description}',
+      label: '${tile.title}, ${tile.description}${tile.hasPremiumActions ? ', Premium features' : ''}',
       excludeSemantics: true,
       child: GestureDetector(
         onTap: editMode || dragging ? null : onTap,
@@ -1616,7 +1636,7 @@ class _ResultRow extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: _cardDecoration(18),
+        decoration: _cardDecoration(18, premium: tile.hasPremiumActions),
         child: Row(
           children: [
             _Badge(tile.icon, size: 40),

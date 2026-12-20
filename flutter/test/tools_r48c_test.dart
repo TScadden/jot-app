@@ -1526,6 +1526,7 @@ void main() {
             .setMockMethodCallHandler(secureChannel, null);
       });
       final mem = <String, String>{
+        TipsCacheStore.ownerKey: 'fixture@example.invalid',
         TipsCacheStore.topicsKey: '["How can I sleep better?"]',
         TipsCacheStore.answersKey:
             '{"How can I sleep better?": ["Keep a consistent wake time"]}',
