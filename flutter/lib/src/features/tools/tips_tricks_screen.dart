@@ -10,9 +10,8 @@ import 'package:tabs_lab/src/theme/skeleton.dart';
 /// Round 18 (Team C) — Tips & Tricks, Flutter port of the native
 /// `TipsAndTricksScreen.kt` + `TipsAndTricksViewModel.kt`.
 ///
-/// Membership-gated like native: when [TabsBackend.fetchIsUnlimited] is
-/// false (or the check fails), an honest locked state is shown — no
-/// paywall is built, just the lock. When unlocked, topic generation and
+/// Membership-gated like native: a confirmed free account sees the lock;
+/// an unavailable membership check is distinct and can be retried. When unlocked, topic generation and
 /// per-topic tips go through `POST api/ai/advice` with the same
 /// `AiRequest`-shaped body the native `GeminiService.getAdvice` sends.
 ///
@@ -186,7 +185,7 @@ Map<String, List<String>> decodeCachedAnswers(String raw) {
 }
 
 class _TipsTricksScreenState extends State<TipsTricksScreen> {
-  TabsBackend get _backend => widget.backend ?? TabsBackend();
+  late final TabsBackend _backend = widget.backend ?? TabsBackend();
   late final TipsCacheStore _cacheStore =
       widget.cacheStore ?? TipsCacheStore();
 
@@ -206,24 +205,45 @@ class _TipsTricksScreenState extends State<TipsTricksScreen> {
     _checkGate();
   }
 
-  Future<void> _checkGate() async {
+  /// Only a positively answered server membership flag can decide the gate.
+  /// An absent or malformed field, including a failed sync, is not Free.
+  Future<bool?> _readMembership() async {
     try {
-      final unlimited = await _backend.fetchIsUnlimited();
-      if (!mounted) return;
-      setState(() {
-        _unlocked = unlimited;
-        if (!unlimited) {
-          _gateError = null;
-        }
-      });
-      if (unlimited) await _loadCache();
+      final pull = await _backend.fetchSyncPull();
+      if (pull?['isAdmin'] == true || pull?['isUnlimited'] == true) {
+        return true;
+      }
+      if (pull?['isUnlimited'] == false) return false;
     } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _unlocked = false;
-        _gateError = 'Could not verify membership. Check your connection and try again.';
-      });
+      // A failed request is indeterminate, never a membership denial.
     }
+    return null;
+  }
+
+  Future<void> _checkGate({bool refresh = false}) async {
+    if (refresh) {
+      setState(() {
+        _unlocked = null;
+        _gateError = null;
+      });
+      _backend.invalidateSyncPull();
+    }
+    var unlimited = await _readMembership();
+    if (!mounted) return;
+    // One bounded automatic retry for a failed/malformed pull. The retry
+    // cannot reuse the malformed cache entry.
+    if (unlimited == null && !refresh) {
+      _backend.invalidateSyncPull();
+      unlimited = await _readMembership();
+    }
+    if (!mounted) return;
+    setState(() {
+      _unlocked = unlimited;
+      _gateError = unlimited == null
+          ? 'Could not verify membership. Check your connection and try again.'
+          : null;
+    });
+    if (unlimited == true) await _loadCache();
   }
 
   /// Loads the persisted topics/answers (native shows cached topics
@@ -498,6 +518,13 @@ Example format:
   }
 
   Widget _buildBody() {
+    if (_gateError != null) {
+      return _ErrorView(
+        title: 'Could not check membership',
+        message: _gateError!,
+        onRetry: () => _checkGate(refresh: true),
+      );
+    }
     if (_unlocked == null) {
       return const SkeletonGroup(
         child: Padding(
@@ -518,9 +545,9 @@ Example format:
     if (_unlocked == false) {
       return _LockedView(
         title: 'Tips & Insights',
-        message: _gateError ??
-            'Tips & Insights requires a Tabs membership. '
-                'Upgrade in the native app to unlock personalized AI tips.',
+        message: 'Tips & Insights requires a Tabs membership. '
+            'Open Membership in Settings to view your plan.',
+        onRetry: () => _checkGate(refresh: true),
       );
     }
     if (_error != null && _topics.isEmpty && !_loadingTopics) {
@@ -566,7 +593,9 @@ class _LockedView extends StatelessWidget {
   final String title;
   final String message;
 
-  const _LockedView({required this.title, required this.message});
+  final VoidCallback onRetry;
+
+  const _LockedView({required this.title, required this.message, required this.onRetry});
 
   @override
   Widget build(BuildContext context) {
@@ -603,6 +632,8 @@ class _LockedView extends StatelessWidget {
                   fontSize: 14, height: 1.5, color: NotelColors.textSecondary),
               textAlign: TextAlign.center,
             ),
+            const SizedBox(height: 20),
+            TextButton(onPressed: onRetry, child: const Text('Check again')),
           ],
         ),
       ),
@@ -614,7 +645,9 @@ class _ErrorView extends StatelessWidget {
   final String message;
   final VoidCallback onRetry;
 
-  const _ErrorView({required this.message, required this.onRetry});
+  final String title;
+
+  const _ErrorView({this.title = 'Could not load your data', required this.message, required this.onRetry});
 
   @override
   Widget build(BuildContext context) {
@@ -628,7 +661,7 @@ class _ErrorView extends StatelessWidget {
                 size: 56, color: NotelColors.textSecondary),
             const SizedBox(height: 16),
             Text(
-              'Could not load your data',
+              title,
               style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,

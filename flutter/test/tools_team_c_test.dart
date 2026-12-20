@@ -146,12 +146,83 @@ void main() {
       expect(find.text('Generate Custom Tips'), findsNothing);
     });
 
-    testWidgets('auth failure → locked state (honest, no crash)', (tester) async {
+    testWidgets('auth failure stays unknown instead of showing a free lock',
+        (tester) async {
       final backend = backendWith(
         MockClient((_) async => http.Response('{"error":"bad"}', 401)),
       );
       await pumpScreen(tester, TipsTricksScreen(backend: backend));
+      expect(find.text('Could not check membership'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+      expect(find.text('Tips & Insights is locked'), findsNothing);
+      expect(find.text('Generate Custom Tips'), findsNothing);
+    });
+
+    testWidgets('malformed sync retries automatically and unlocks Premium',
+        (tester) async {
+      var pulls = 0;
+      final backend = backendWith(
+        MockClient((_) async {
+          pulls++;
+          return http.Response(
+              pulls == 1 ? '{}' : '{"isUnlimited":true}', 200);
+        }),
+        token: 't',
+      );
+      await pumpScreen(tester, TipsTricksScreen(
+          backend: backend, cacheStore: emptyTipsCacheStore()));
+      expect(pulls, 2);
+      expect(find.text('Generate Custom Tips'), findsOneWidget);
+      expect(find.text('Tips & Insights is locked'), findsNothing);
+    });
+
+    testWidgets('unavailable check lets a member retry and unlock',
+        (tester) async {
+      var online = false;
+      final backend = backendWith(
+        MockClient((_) async => online
+            ? http.Response('{"isUnlimited":true}', 200)
+            : http.Response('{}', 503)),
+        token: 't',
+      );
+      await pumpScreen(tester, TipsTricksScreen(
+          backend: backend, cacheStore: emptyTipsCacheStore()));
+      expect(find.text('Could not check membership'), findsOneWidget);
+      expect(find.text('Tips & Insights is locked'), findsNothing);
+      online = true;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Generate Custom Tips'), findsOneWidget);
+    });
+
+    testWidgets('admin entitlement is accepted even without unlimited flag',
+        (tester) async {
+      final backend = backendWith(
+        MockClient((_) async =>
+            http.Response('{"isAdmin":true,"isUnlimited":false}', 200)),
+        token: 't',
+      );
+      await pumpScreen(tester, TipsTricksScreen(
+          backend: backend, cacheStore: emptyTipsCacheStore()));
+      expect(find.text('Generate Custom Tips'), findsOneWidget);
+      expect(find.text('Tips & Insights is locked'), findsNothing);
+    });
+
+    testWidgets('confirmed free can recheck after entitlement updates',
+        (tester) async {
+      var premium = false;
+      final backend = backendWith(
+        MockClient((_) async =>
+            http.Response(jsonEncode({'isUnlimited': premium}), 200)),
+        token: 't',
+      );
+      await pumpScreen(tester, TipsTricksScreen(
+          backend: backend, cacheStore: emptyTipsCacheStore()));
       expect(find.text('Tips & Insights is locked'), findsOneWidget);
+      premium = true;
+      await tester.tap(find.text('Check again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Generate Custom Tips'), findsOneWidget);
     });
 
     testWidgets('unlimited + no topics → onboarding empty state', (tester) async {
