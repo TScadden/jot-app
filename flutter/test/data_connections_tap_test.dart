@@ -156,8 +156,21 @@ Future<void> _pump(WidgetTester tester, FakeHCService service) async {
   );
 }
 
+class _ConnectedAppleHealth extends HealthConnectService {
+  _ConnectedAppleHealth() : super(isIOSOverride: true);
+
+  @override
+  Future<IosHealthAvailability> probeIosAvailability() async =>
+      const IosHealthAvailability(
+        state: IosHealthAvailabilityState.connected,
+        requested: true,
+        hasData: true,
+      );
+}
+
 void main() {
-  testWidgets('shows same-account import and does not call an empty check synced',
+  for (final ios in [false, true]) {
+    testWidgets('import receipts exclude empty and foreign reads (iOS: $ios)',
       (tester) async {
     final coverage = HcCoverageStore.testInstance();
     final disk = <String, String>{};
@@ -189,9 +202,12 @@ void main() {
       ..token = 'fixture-token'
       ..email = owner;
     await tester.pumpWidget(MaterialApp(home: ConnectionsScreen(
-      healthConnectService: FakeHCService(
-        persisted: true, statusResult: HealthConnectStatus.partiallyConnected,
-      ),
+      healthConnectService: ios
+          ? _ConnectedAppleHealth()
+          : FakeHCService(
+              persisted: true,
+              statusResult: HealthConnectStatus.partiallyConnected,
+            ),
       coverageStore: reopened,
       sessionStore: session,
     )));
@@ -199,13 +215,14 @@ void main() {
     expect(find.text('Last successful import'), findsOneWidget);
     expect(find.textContaining('Synced today at'), findsOneWidget);
     expect(find.text('No successful import recorded'), findsWidgets);
-    expect(find.text('Not shared'), findsOneWidget);
+    expect(find.text('Not shared'), ios ? findsNothing : findsOneWidget);
 
     await reopened.clearIfOwnerMismatch('other@example.test');
     await tester.pump();
     expect(find.textContaining('Synced today at'), findsNothing);
     expect(reopened.importsFor(owner), isEmpty);
-  });
+    });
+  }
 
   group('Data connections — Android Health row tap (Nov 2, 2026)', () {
     testWidgets(

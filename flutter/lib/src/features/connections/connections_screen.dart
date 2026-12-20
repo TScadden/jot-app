@@ -244,7 +244,9 @@ class _ConnectionsScreenState extends State<ConnectionsScreen>
       if (session != _initialImportSession) return;
       await _coverage.refreshImportsFromDisk(session.owner);
       if (await _readImportSession() != session ||
-          !mounted || request != _importRefresh) return;
+          !mounted || request != _importRefresh) {
+        return;
+      }
       setState(() => _importOwner = session.owner);
     } catch (_) {
       // A failed owner check must never show someone else's receipt.
