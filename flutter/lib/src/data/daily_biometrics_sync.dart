@@ -92,10 +92,10 @@ class DailyBiometricsSync {
     this._poster,
     this._rowPoster,
     this._outcomePoster,
-    Future<void> Function(String date, int postedAtMs)? watchHint,
+    this._watchHint,
     required Future<List<DailyBiometrics>> Function() this._fetcher,
     required Future<String?> Function() this._ownerProvider,
-  }) : _backend = null, _watchHint = watchHint;
+  }) : _backend = null;
 
   final HealthHistoryStore store;
   final TabsBackend? _backend;
@@ -236,7 +236,9 @@ class DailyBiometricsSync {
     }
     final priorRead = spikeInputs.recordedAtMs(date);
     if (spikeInputs.isForOwner(date, stamp) &&
-        priorRead != null && priorRead > readAtMs) return Future.value(false);
+        priorRead != null && priorRead > readAtMs) {
+      return Future.value(false);
+    }
     spikeInputs.record(date, highMs, atMs: readAtMs, count: spikeCount,
         owner: stamp);
     final prior = _fastTodayFlight;
@@ -254,14 +256,18 @@ class DailyBiometricsSync {
             !store.stampIsCurrent(stamp) || store.ownerEmail != stamp.email ||
             store.warmLoadedUnownedData ||
             date != DateTime.now().toIso8601String().substring(0, 10) ||
-            (spikeInputs.recordedAtMs(date) ?? 0) > readAtMs) return false;
+            (spikeInputs.recordedAtMs(date) ?? 0) > readAtMs) {
+          return false;
+        }
         // Keep Home/Weekly/Synced storage on the same examined count.
         // This memory merge schedules persistence; no disk round-trip gates
         // the small server write. A later bulk flight sees this count too.
         if (!store.applyRefreshMergeNow(
           [DailyBiometrics(date: date, spikeCount: spikeCount)],
           stamp: stamp, obtainedAtMs: readAtMs,
-        )) return false;
+        )) {
+          return false;
+        }
         final receipt = _fastReceipt;
         final nowMs = DateTime.now().millisecondsSinceEpoch;
         if (receipt != null && receipt.date == date &&
@@ -274,7 +280,9 @@ class DailyBiometricsSync {
         ]);
         if (!landed || !store.stampIsCurrent(stamp) ||
             _normalizeEmail(await _sessionEmail()) != stamp.email ||
-            !store.stampIsCurrent(stamp)) return false;
+            !store.stampIsCurrent(stamp)) {
+          return false;
+        }
         _fastReceipt = (date: date, stamp: stamp, count: spikeCount, atMs: nowMs);
         await _notifyWatch(date);
         return true;

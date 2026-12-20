@@ -38,7 +38,7 @@ void main() {
     final sync = DailyBiometricsSync.withDeps(store: store,
       ownerProvider: () async => owner, fetcher: () async => [],
       rowPoster: (_) async => ++attempts == 2,
-      watchHint: (_,__) async { hints++; });
+      watchHint: (_,_) async { hints++; });
     Future<bool> send(int at) => sync.sendFreshTodaySpikes(today,
       spikeCount: 3, highMs: [1,2], stamp: store.ownerStamp, readAtMs: at);
     expect(await send(1), isFalse); expect(hints, 0);
@@ -73,7 +73,7 @@ void main() {
           oldStarted.complete(); return releaseOld.future;
         }
         return true;
-      }, watchHint: (_,__) async { hint.complete(); });
+      }, watchHint: (_,_) async { hint.complete(); });
     final bulk = sync.syncAfterCapture();
     await oldStarted.future.timeout(const Duration(seconds: 2));
     final fresh = sync.sendFreshTodaySpikes(today, spikeCount: 3, highMs: [1,2,3],
