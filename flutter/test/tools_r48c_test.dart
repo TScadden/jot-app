@@ -1137,7 +1137,7 @@ void main() {
             return http.Response(
                 jsonEncode({
                   'result': [
-                    {'title': 'Magnesium wind-down', 'desc': 'Take magnesium before bed'},
+                    {'title': 'Evening wind-down', 'desc': 'Log your evening routine before bed'},
                     {'title': 'Morning light', 'desc': 'Sunlight within an hour of waking'},
                   ],
                 }),
@@ -1189,7 +1189,7 @@ void main() {
           {'struggle': 'my sleep is bad'});
       expect(find.text('Select a Test'), findsOneWidget);
 
-      await tester.tap(find.text('Magnesium wind-down'));
+      await tester.tap(find.text('Evening wind-down'));
       await tester.pumpAndSettle();
       expect(find.text('Target Metric'), findsOneWidget);
 
@@ -1224,7 +1224,7 @@ void main() {
       final tests = blob['activeTests'] as List;
       expect(tests, hasLength(1));
       final test = tests.single as Map<String, dynamic>;
-      expect(test['title'], 'Magnesium wind-down');
+      expect(test['title'], 'Evening wind-down');
       expect(test['durationDays'], 7);
       expect(test['measureMetric'], 'sleepMins');
       expect(test['id'], startsWith('test_'));
@@ -1260,9 +1260,79 @@ void main() {
       await tester.pumpAndSettle();
       expect(
           find.text(
-              'Could not load suggestions. Check your connection and try again.'),
+              'Could not generate Focus suggestions right now. Try again.'),
           findsOneWidget);
       expect(find.text('Select a Test'), findsNothing);
+    });
+
+    for (final refusal in <(int, String, String)>[
+      (403, 'AUTH_FORBIDDEN',
+          'AI consent is required. Review your AI settings and try again.'),
+      (403, 'Premium membership required for this feature.',
+          'New Focus suggestions require Tabs Premium.'),
+      (403, 'Email verification required.',
+          'Verify your email before requesting Focus suggestions.'),
+      (403, 'PRIVATE_SERVER_MARKER',
+          'Focus suggestions are not available for your account. Check your membership and AI settings.'),
+      (429, 'RATE_LIMITED',
+          'Focus suggestions are busy right now. Try again in a few minutes.'),
+      (504, 'timeout',
+          'Focus suggestions timed out. Your goal is still here; try again.'),
+      (503, 'quota',
+          'Focus suggestions are temporarily unavailable. Try again later.'),
+      (502, 'invalid model response',
+          'Could not generate Focus suggestions right now. Try again.'),
+    ]) {
+      testWidgets('suggestion error ${refusal.$1} / ${refusal.$2} preserves goal and retries',
+          (tester) async {
+        var requests = 0;
+        final backend = backendWith(MockClient((request) async {
+          if (request.url.path == '/api/sync/pull') {
+            return http.Response(jsonEncode({
+              'profile': {'focusState': '{}'}, 'entries': [], 'categories': [],
+            }), 200);
+          }
+          if (request.url.path == '/api/ai/focus-suggestions') {
+            requests++;
+            if (requests == 1) {
+              return http.Response(jsonEncode({'error': refusal.$2}), refusal.$1);
+            }
+            return http.Response(jsonEncode({'result': [
+              {'title': 'Log energy', 'desc': 'Record how you feel each day.'},
+              {'title': 'Review routines', 'desc': 'Note your daily routine.'},
+              {'title': 'Compare sleep', 'desc': 'Note your sleep each night.'},
+            ]}), 200);
+          }
+          return http.Response('{}', 200);
+        }));
+        await pumpScreen(tester, ProjectFocusScreen(backend: backend));
+        await tester.enterText(find.byType(TextField), 'stress');
+        await tester.pump();
+        await tester.tap(find.byIcon(Icons.send));
+        await tester.pumpAndSettle();
+        expect(find.text(refusal.$3), findsOneWidget);
+        expect(find.text('PRIVATE_SERVER_MARKER'), findsNothing);
+        expect(find.text('stress'), findsOneWidget);
+        expect(find.text('Select a Test'), findsNothing);
+        await tester.tap(find.byIcon(Icons.send));
+        await tester.pumpAndSettle();
+        expect(requests, 2);
+        expect(find.text('Select a Test'), findsOneWidget);
+      });
+    }
+
+    testWidgets('oversized focus stays local and is not sent to AI',
+        (tester) async {
+      final log = <http.BaseRequest>[];
+      await pumpScreen(tester, ProjectFocusScreen(backend: backendWith(
+          focusClient(log, profile: {'focusState': '{}'}))));
+      await tester.enterText(find.byType(TextField), List.filled(1001, 'a').join());
+      await tester.pump();
+      await tester.ensureVisible(find.byIcon(Icons.send));
+      await tester.tap(find.byIcon(Icons.send));
+      await tester.pumpAndSettle();
+      expect(find.text('Keep your focus to 1,000 characters or fewer.'), findsOneWidget);
+      expect(log.where((r) => r.url.path == '/api/ai/focus-suggestions'), isEmpty);
     });
 
     testWidgets('check-in Yes logs today; Undo removes it',

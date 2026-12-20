@@ -391,6 +391,10 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
   Future<void> _submitStruggle() async {
     final struggle = _struggleController.text.trim();
     if (struggle.isEmpty || _suggestionsLoading) return;
+    if (struggle.length > 1000) {
+      setState(() => _flowError = 'Keep your focus to 1,000 characters or fewer.');
+      return;
+    }
     setState(() {
       _suggestionsLoading = true;
       _flowError = null;
@@ -398,16 +402,23 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
     try {
       final session = _session;
       if (!await _isCurrent(session)) throw StateError('Account changed');
-      final res = await TabsBackend.forSession(session!.generation,
-          () => _backend.postAi('/api/ai/focus-suggestions', {'struggle': struggle}));
+      final res = await TabsBackend.forSession(
+          session!.generation,
+          () => _backend.postAiDetailed(
+                '/api/ai/focus-suggestions',
+                {'struggle': struggle},
+                timeoutOverride: const Duration(seconds: 30),
+              ));
       if (!await _isCurrent(session)) throw StateError('Account changed');
-      final parsed = parseFocusSuggestions(res?['result']);
+      final parsed = res.statusCode == 200
+          ? parseFocusSuggestions(res.body?['result'])
+          : const <FocusSuggestion>[];
       if (!mounted) return;
       if (parsed.isEmpty) {
         setState(() {
           _suggestionsLoading = false;
-          _flowError =
-              'Could not load suggestions. Check your connection and try again.';
+          _flowError = _focusSuggestionError(
+              res.statusCode, res.serverError, res.transportFailure);
         });
         return;
       }
@@ -425,6 +436,43 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
             'Could not load suggestions. Check your connection and try again.';
       });
     }
+  }
+
+  // Do not render arbitrary server/model error text. Match only known
+  // server contract values; unknown refusals remain generic.
+  String _focusSuggestionError(int? status, String? code,
+      AiTransportFailure? transport) {
+    if (status == 403) {
+      if (code == 'AUTH_FORBIDDEN') {
+        return 'AI consent is required. Review your AI settings and try again.';
+      }
+      if (code == 'Premium membership required for this feature.') {
+        return 'New Focus suggestions require Tabs Premium.';
+      }
+      if (code == 'Email verification required.') {
+        return 'Verify your email before requesting Focus suggestions.';
+      }
+      return 'Focus suggestions are not available for your account. Check your membership and AI settings.';
+    }
+    if (status == 401 || transport == AiTransportFailure.noSession) {
+      return 'Your session needs attention. Sign in again and retry.';
+    }
+    if (status == 429) {
+      return 'Focus suggestions are busy right now. Try again in a few minutes.';
+    }
+    if (status == 504 || transport == AiTransportFailure.timeout) {
+      return 'Focus suggestions timed out. Your goal is still here; try again.';
+    }
+    if (status == 400) {
+      return 'Check your focus and try again.';
+    }
+    if (status == 503) {
+      return 'Focus suggestions are temporarily unavailable. Try again later.';
+    }
+    if (status != null || transport == AiTransportFailure.preDispatch) {
+      return 'Could not generate Focus suggestions right now. Try again.';
+    }
+    return 'Could not load suggestions. Check your connection and try again.';
   }
 
   void _selectSuggestion(FocusSuggestion suggestion) {
