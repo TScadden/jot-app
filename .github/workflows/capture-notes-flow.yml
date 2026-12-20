@@ -1,0 +1,29 @@
+name: Capture actual Notes screens
+on:
+  push:
+    branches: [rusty/notes-screen-captures]
+permissions:
+  contents: read
+jobs:
+  capture:
+    notes-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: |
+          export NOTES_CAPTURE_OUT="$RUNNER_TEMP/notes-captures"
+          export MATERIAL_ICONS_OTF="$(dirname "$(readlink -f "$(which flutter)")")/cache/artifacts/material_fonts/MaterialIcons-Regular.otf"
+          flutter test --reporter expanded test/notes_concept_capture_test.dart
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: actual-notes-screens
+          path: ${{ runner.temp }}/notes-captures/*.png
+          if-no-files-found: error
