@@ -466,7 +466,7 @@ class WorkoutSyncStore {
   int? _lastBroadAttemptMs;
   int? get lastBroadAttemptMs => _lastBroadAttemptMs;
   int? get lastFullBackfillMs => _lastFullBackfillMs;
-  Future<void> _writeTail = Future.value();
+  Future<void>? _writeTail;
 
   /// Epoch ms of the last completed sync run (a successful rich
   /// read, including a genuinely-empty one). Never stamped on a
@@ -808,16 +808,31 @@ class WorkoutSyncStore {
         links: Map<String, WorkoutLink>.of(_links),
         summaries: Map<String, WorkoutSessionSummary>.of(_summaries),
       );
-      final pending = _deletion.trackWrite(() => _writeTail.then((_) async {
+      final previous = _writeTail;
+      Future<void> writeSnapshot() async {
+        // Only chain genuinely pending work: completed futures can belong to
+        // a previous scheduler/zone and need not retain its lifecycle.
+        if (previous != null) await previous;
         if (generation != _ownerEpoch || _deletion.blocked) return;
         final encoded = snapshot.links.length + snapshot.summaries.length >= 64
             ? await compute(_encodeWorkoutSnapshot, snapshot)
             : _encodeWorkoutSnapshot(snapshot);
         if (generation != _ownerEpoch || _deletion.blocked) return;
         await _write(storageKey, encoded);
-      }));
-      _writeTail = pending.then<void>((_) {}, onError: (Object _, StackTrace _) {});
-      await pending;
+      }
+      final pending = _deletion.trackWrite(writeSnapshot);
+      late final Future<void> tail;
+      tail = pending.then<void>((_) {}, onError: (Object _, StackTrace _) {})
+          .whenComplete(() {
+        if (identical(_writeTail, tail)) _writeTail = null;
+      });
+      _writeTail = tail;
+      // Await the queue cleanup before returning, while preserving failures.
+      try {
+        await pending;
+      } finally {
+        await tail;
+      }
       if (generation == _ownerEpoch) _failedWrite = false;
     } catch (_) {
       // Memory stays; a reload must not undo a failed-write tombstone.
