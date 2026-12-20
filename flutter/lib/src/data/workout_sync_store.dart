@@ -22,6 +22,8 @@ library;
 
 import 'dart:convert';
 
+import 'package:tabs_lab/src/data/workout_deletion_barrier.dart';
+
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart'
@@ -386,6 +388,8 @@ class WorkoutSyncStore {
   /// never leak across cases through the shared singleton.
   factory WorkoutSyncStore.testInstance() => WorkoutSyncStore._internal();
 
+  final _deletion = WorkoutDeletionBarrier();
+
   Future<String?> Function(String key) _read =
       (key) => const FlutterSecureStorage().read(key: key);
   Future<void> Function(String key, String value) _write = (key, value) =>
@@ -408,6 +412,7 @@ class WorkoutSyncStore {
   void debugReset() => _resetMemory();
 
   void _resetMemory() {
+    _ownerEpoch++;
     _mutationEpoch++;
     _failedWrite = false;
     _links.clear();
@@ -422,6 +427,7 @@ class WorkoutSyncStore {
 
   final Map<String, WorkoutLink> _links = {};
   int _mutationEpoch = 0;
+  int _ownerEpoch = 0;
   int _pendingWrites = 0;
   bool _failedWrite = false;
 
@@ -549,6 +555,8 @@ class WorkoutSyncStore {
   /// transient failure can never be mistaken for an empty blob
   /// and overwritten. The next warm retries the read.
   Future<void> warmFromDisk({String? currentEmail}) async {
+    if (_deletion.blocked && !await _deletion.ready()) return;
+    final generation = _mutationEpoch;
     final expected = _normalizeEmail(currentEmail);
     if (_warmed) {
       if (currentEmail != null) await clearIfOwnerMismatch(currentEmail);
@@ -560,6 +568,7 @@ class WorkoutSyncStore {
     } catch (_) {
       return; // stay unwarmed; persist stays gated (see doc)
     }
+    if (_deletion.blocked || generation != _mutationEpoch) return;
     if (raw == null || raw.isEmpty) {
       // No blob exists to adopt: bind to the known session
       // account (the R70 fix D reasoning — otherwise the first
@@ -706,6 +715,7 @@ class WorkoutSyncStore {
   /// known account → no drop. Never throws. Returns true when a
   /// populated foreign/unowned store was dropped.
   Future<bool> clearIfOwnerMismatch(String? email) async {
+    if (_deletion.blocked && !await _deletion.ready()) return false;
     final expected = _normalizeEmail(email);
     if (expected == null) return false;
     await _ensureWarmed();
@@ -720,8 +730,23 @@ class WorkoutSyncStore {
     return true;
   }
 
+  /// Deletes only the departing account's locally retained workouts.
+  Future<bool> eraseDeletedAccount(String email) {
+    final owner = _normalizeEmail(email);
+    if (owner == null) return Future.value(false);
+    return _deletion.erase(
+      owner: owner,
+      currentOwner: _ownerEmail,
+      resetMemory: _resetMemory,
+      read: () => _read(storageKey),
+      delete: () => _delete(storageKey),
+      writeEmpty: () => _write(storageKey, ''),
+    );
+  }
+
   /// Wipes memory + disk (owner-mismatch drop). Never throws.
   Future<void> clear() async {
+    if (_deletion.blocked && !await _deletion.ready()) return;
     _resetMemory();
     _warmed = true; // memory is authoritative-empty until next write
     try {
@@ -738,7 +763,8 @@ class WorkoutSyncStore {
   /// re-arms writes explicitly over an authoritative-empty
   /// memory.
   Future<void> persist() async {
-    if (!_warmed) return;
+    if (!_warmed || _deletion.blocked) return;
+    final generation = _ownerEpoch;
     _mutationEpoch++;
     _pendingWrites++;
     try {
@@ -746,7 +772,7 @@ class WorkoutSyncStore {
         for (final e in _summaries.entries)
           if (_hasLiveLink(e.key)) e.key: e.value.toJson(),
       };
-      await _write(
+      await _deletion.trackWrite(() => _write(
         storageKey,
         jsonEncode({
           'ownerEmail': _ownerEmail,
@@ -757,11 +783,11 @@ class WorkoutSyncStore {
           },
           if (liveSummaries.isNotEmpty) 'summaries': liveSummaries,
         }),
-      );
-      _failedWrite = false;
+      ));
+      if (generation == _ownerEpoch) _failedWrite = false;
     } catch (_) {
       // Memory stays; a reload must not undo a failed-write tombstone.
-      _failedWrite = true;
+      if (generation == _ownerEpoch) _failedWrite = true;
     } finally {
       _pendingWrites--;
     }
@@ -781,7 +807,9 @@ class WorkoutSyncStore {
     required WorkoutLinkOrigin origin,
     String? hcId,
   }) async {
+    final generation = _ownerEpoch;
     await _ensureWarmed();
+    if (_deletion.blocked || generation != _ownerEpoch) return;
     final prior = _links[key];
     if (prior?.entryId != null && prior!.entryId != entryId) {
       _reverse.remove(prior.entryId);
@@ -804,7 +832,9 @@ class WorkoutSyncStore {
   /// never linked.
   Future<({String key, WorkoutLink link})?> tombstoneForEntry(
       String entryId) async {
+    final generation = _ownerEpoch;
     await _ensureWarmed();
+    if (_deletion.blocked || generation != _ownerEpoch) return null;
     final key = _reverse[entryId];
     if (key == null) return null;
     final prior = _links[key];
@@ -821,7 +851,9 @@ class WorkoutSyncStore {
   /// that itself failed and restored the entry restores the link
   /// with it — DESIGN §1.4 failure symmetry).
   Future<void> restoreLink(String key, WorkoutLink prior) async {
+    final generation = _ownerEpoch;
     await _ensureWarmed();
+    if (_deletion.blocked || generation != _ownerEpoch) return;
     _links[key] = prior;
     final entryId = prior.entryId;
     if (entryId != null) _reverse[entryId] = key;
@@ -831,7 +863,9 @@ class WorkoutSyncStore {
   /// Records (or replaces) the session summary for [key] and
   /// persists. Never throws.
   Future<void> recordSummary(String key, WorkoutSessionSummary summary) async {
+    final generation = _ownerEpoch;
     await _ensureWarmed();
+    if (_deletion.blocked || generation != _ownerEpoch) return;
     _summaries[key] = summary;
     await persist();
   }
@@ -841,7 +875,9 @@ class WorkoutSyncStore {
   /// Never throws.
   Future<void> updateSummaryFromSession(
       String key, WorkoutSession session) async {
+    final generation = _ownerEpoch;
     await _ensureWarmed();
+    if (_deletion.blocked || generation != _ownerEpoch) return;
     final existing = _summaries[key];
     if (existing == null) return;
     _summaries[key] = existing.withSessionEnrichment(session);
@@ -887,14 +923,18 @@ class WorkoutSyncStore {
   /// persists (ROUND 3). Counts/codes only — see
   /// [WorkoutSyncRunRecord].
   Future<void> recordRun(WorkoutSyncRunRecord record) async {
+    final generation = _ownerEpoch;
     await _ensureWarmed();
+    if (_deletion.blocked || generation != _ownerEpoch) return;
     _lastRun = record;
     await persist();
   }
 
   /// Stamps the last completed sync run and persists.
   Future<void> markSynced(int nowMs) async {
+    final generation = _ownerEpoch;
     await _ensureWarmed();
+    if (_deletion.blocked || generation != _ownerEpoch) return;
     _lastSyncMs = nowMs;
     await persist();
   }

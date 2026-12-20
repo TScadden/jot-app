@@ -18,7 +18,7 @@ jobs:
           cache: true
       - run: flutter pub get --enforce-lockfile
       - run: flutter analyze
-      - run: flutter test --reporter expanded test/run_file_parser_test.dart test/run_import_service_test.dart test/run_store_test.dart test/runs_auto_merge_test.dart test/runs_auto_widget_test.dart test/runs_tool_screen_test.dart test/runs_dashboard_test.dart test/run_workout_sync_tombstone_test.dart test/runs_auto_sync_summary_test.dart test/workout_sync_service_test.dart test/workout_sync_store_test.dart test/workout_sync_diagnostics_test.dart test/health_connect_r12b_test.dart test/health_connect_test.dart
+      - run: flutter test --reporter expanded test/run_file_parser_test.dart test/run_import_service_test.dart test/run_store_test.dart test/runs_auto_merge_test.dart test/runs_auto_widget_test.dart test/runs_tool_screen_test.dart test/runs_dashboard_test.dart test/run_workout_sync_tombstone_test.dart test/runs_auto_sync_summary_test.dart test/workout_sync_service_test.dart test/workout_sync_store_test.dart test/workout_sync_diagnostics_test.dart test/health_connect_r12b_test.dart test/health_connect_test.dart test/nav_dock_test.dart test/settings_r29_test.dart test/workout_deletion_barrier_test.dart test/patterns_screen_test.dart test/r19c_instant_render_test.dart
   android:
     runs-on: ubuntu-latest
     defaults:
