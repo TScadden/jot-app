@@ -373,8 +373,10 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings>
         final heart = widget.peekTodaySpikes?.call(date);
         if (heart != null) reading = (value: heart, canonical: true);
       }
+      final previous = _readingFor(m, date);
       if (!reading.canonical &&
-          (reading.value == null || _readingFor(m, date)?.canonical == true)) {
+          (reading.value == null ||
+              (previous?.canonical == true && previous?.value != null))) {
         return;
       }
       setState(() => _exactToday[m] = (date: date, reading: reading));

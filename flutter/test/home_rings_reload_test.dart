@@ -364,13 +364,25 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('15'), findsNothing);
 
-    // Account change stays isolated even before the next provider response.
+    // A genuine provider read after re-grant may recover an empty ring,
+    // even if no canonical Heart day has loaded yet.
     currentHeart = null;
+    pendingCalories = Completer<int?>();
+    pendingSpikes = Completer<HomeRingReading>();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    pendingCalories.complete(null);
+    pendingSpikes.complete((value: 12, canonical: false));
+    await tester.pumpAndSettle();
+    expect(find.text('12'), findsOneWidget);
+
+    // Account change stays isolated even before the next provider response.
     pendingCalories = Completer<int?>();
     pendingSpikes = Completer<HomeRingReading>();
     await tester.pumpWidget(home(email: 'other-ring@example.test'));
     expect(find.text('1,432'), findsNothing);
     expect(find.text('18'), findsNothing);
+    expect(find.text('12'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

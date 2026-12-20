@@ -197,7 +197,10 @@ class HomeDataCache {
     }
     final previous = peekRing(metric, date, owner);
     if (!reading.canonical &&
-        (reading.value == null || previous?.canonical == true)) return;
+        (reading.value == null ||
+            (previous?.canonical == true && previous?.value != null))) {
+      return;
+    }
     _ownerEmail = email;
     if (date != _ringDate) {
       _ringDate = date;
