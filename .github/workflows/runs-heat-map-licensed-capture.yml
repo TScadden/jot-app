@@ -34,7 +34,7 @@ jobs:
           export MATERIAL_ICONS_OTF="$(dirname "$(readlink -f "$(which flutter)")")/cache/artifacts/material_fonts/MaterialIcons-Regular.otf"
           export TABS_LICENSED_HEAT_PACK="$(find "$RUNNER_TEMP/licensed-map" -name Tabs-Monaco.offline-map.json -print -quit)"
           test -s "$TABS_LICENSED_HEAT_PACK"
-          flutter test test/run_heat_map_screen_test.dart --name 'capture licensed public Monaco streets with invented workouts' --dart-define=TABS_HEAT_CAPTURE=Tabs-Personal-Heat-Map.png
+          timeout 150s flutter test --reporter expanded test/run_heat_map_screen_test.dart --name 'capture licensed public Monaco streets with invented workouts' --dart-define=TABS_HEAT_CAPTURE=Tabs-Personal-Heat-Map.png
           test -s Tabs-Personal-Heat-Map-Licensed-Monaco.png
       - uses: actions/upload-artifact@v7
         with:

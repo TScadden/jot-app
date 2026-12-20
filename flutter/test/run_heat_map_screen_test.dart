@@ -367,32 +367,20 @@ void main() {
       await writeCapture(capture.replaceFirst('.png', '-Route-Only.png'));
     }
   });
-  testWidgets('capture licensed public Monaco streets with invented workouts',
-      (tester) async {
-    final input = Platform.environment['TABS_LICENSED_HEAT_PACK'];
-    if (input == null || capture.isEmpty) return;
-    NotelColors.setBrightness(Brightness.dark);
-    await tester.runAsync(() async {
-      final fonts = FontLoader('Roboto')
-        ..addFont(rootBundle.load('assets/fonts/Roboto-Regular.ttf'))
-        ..addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf'));
-      await fonts.load();
-      final icons = await File(Platform.environment['MATERIAL_ICONS_OTF']!).readAsBytes();
-      await (FontLoader('MaterialIcons')
-        ..addFont(Future.value(ByteData.sublistView(icons)))).load();
-    });
-    final directory = (await tester.runAsync(
-      () => Directory.systemTemp.createTemp('tabs-monaco-heat-'),
-    ))!;
-    addTearDown(() => directory.delete(recursive: true));
-    final local = LocalRunBasemapProvider(directory: () async => directory);
-    final streets = (await tester.runAsync(() async {
-      await local.install(await File(input).readAsBytes());
-      return local.load(RunMapViewport.fit(const [
+  final licensedInput = Platform.environment['TABS_LICENSED_HEAT_PACK'];
+  final capturesLicensed = licensedInput != null && capture.isNotEmpty;
+  late List<RunRecord> licensedRuns;
+  late RunVectorBasemap licensedBasemap;
+  if (licensedInput != null && capture.isNotEmpty) {
+    setUpAll(() async {
+      final directory = await Directory.systemTemp.createTemp('tabs-monaco-heat-');
+      addTearDown(() => directory.delete(recursive: true));
+      final local = LocalRunBasemapProvider(directory: () async => directory);
+      await local.install(await File(licensedInput).readAsBytes());
+      final streets = (await local.load(RunMapViewport.fit(const [
         (longitude: 7.423, latitude: 43.731),
         (longitude: 7.431, latitude: 43.737),
-      ], aspectRatio: heatMapAspectRatio));
-    }))!;
+      ], aspectRatio: heatMapAspectRatio)))!;
     final nearby = <List<RunMapCoordinate>>[];
     final paths = streets.features.where((f) =>
       f.kind == RunVectorKind.mainRoad || f.kind == RunVectorKind.street);
@@ -418,8 +406,8 @@ void main() {
     };
     nearby.sort((a, b) => lengths[b]!.compareTo(lengths[a]!));
     expect(nearby.length, greaterThanOrEqualTo(4));
-    final store = newStore();
-    await store.warmFromDisk(currentEmail: owner);
+
+      licensedRuns = [];
     for (var i = 0; i < 8; i++) {
       final begin = now.subtract(Duration(days: i + 1)).millisecondsSinceEpoch;
       final record = RunRecord.fromJson({
@@ -434,20 +422,39 @@ void main() {
             [for (final p in line) [p.latitude, p.longitude]],
         ],
       })!;
-      expect(await store.addRun(record), isTrue);
+      licensedRuns.add(record);
     }
-    final loaded = (await tester.runAsync(() async {
+
       final viewport = buildRunHeatMap([
-        for (final run in store.runs)
+        for (final run in licensedRuns)
           [for (final line in run.routeSegments)
             [for (final point in line)
               (latitude: point.latitude, longitude: point.longitude)]],
       ]).viewport!;
-      return local.load(viewport);
-    }))!;
-    expect(loaded.features, isNotEmpty);
+      licensedBasemap = (await local.load(viewport))!;
+      expect(licensedBasemap.features, isNotEmpty);
+    });
+  }
+
+  testWidgets('capture licensed public Monaco streets with invented workouts',
+      (tester) async {
+    NotelColors.setBrightness(Brightness.dark);
+    await tester.runAsync(() async {
+      final fonts = FontLoader('Roboto')
+        ..addFont(rootBundle.load('assets/fonts/Roboto-Regular.ttf'))
+        ..addFont(rootBundle.load('assets/fonts/Roboto-Bold.ttf'));
+      await fonts.load();
+      final icons = await File(Platform.environment['MATERIAL_ICONS_OTF']!).readAsBytes();
+      await (FontLoader('MaterialIcons')
+        ..addFont(Future.value(ByteData.sublistView(icons)))).load();
+    });
+    final store = newStore();
+    await store.warmFromDisk(currentEmail: owner);
+    for (final record in licensedRuns) {
+      expect(await store.addRun(record), isTrue);
+    }
     final key = GlobalKey();
-    await pumpMap(tester, store, captureKey: key, basemapProvider: _LoadedBasemap(loaded),
+    await pumpMap(tester, store, captureKey: key, basemapProvider: _LoadedBasemap(licensedBasemap),
       manageBasemap: (_) async => false);
     await tester.pumpAndSettle();
     expect(find.text(osmRunMapAttribution), findsOneWidget);
@@ -462,6 +469,6 @@ void main() {
       );
       image.dispose();
     });
-  }, skip: Platform.environment['TABS_LICENSED_HEAT_PACK'] == null || capture.isEmpty);
+  }, skip: !capturesLicensed);
 
 }
