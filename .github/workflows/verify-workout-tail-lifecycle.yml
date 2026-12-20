@@ -1,0 +1,38 @@
+name: Pin workout singleton queue across widget test lifetimes
+on:
+  push:
+    branches: [rusty/workout-store-tail-lifecycle]
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ebc501471614ec03c8dbbcc1a2aa8628f108cefc
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: timeout --signal=TERM --kill-after=15s 2m flutter test --reporter expanded test/workout_sync_history_test.dart
+  fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze lib/src/data/workout_sync_store.dart
+      - run: timeout --signal=TERM --kill-after=15s 2m flutter test --reporter expanded test/workout_sync_history_test.dart test/workout_sync_store_test.dart test/workout_deletion_barrier_test.dart test/workout_sync_service_test.dart
