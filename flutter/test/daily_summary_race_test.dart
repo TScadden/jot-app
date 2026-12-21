@@ -664,7 +664,10 @@ void main() {
 
       // Leaving Home disposes the old card and its sheet. The new
       // card must project all staged rows, not the stale server pull.
-      await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('dailySummaryFullList')), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
       await mount();
       await tester.pumpAndSettle();

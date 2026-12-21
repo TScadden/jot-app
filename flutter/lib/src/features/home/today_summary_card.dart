@@ -188,9 +188,8 @@ class TodaySummaryCard extends StatefulWidget {
   final String? checkInAnnouncement;
 
   /// Celebration-delay fix (Nov 23, 2026) — invoked after each
-  /// plan write LANDS through the card's action chain (habit
-  /// toggle, med action: every completing write
-  /// funnels through `_enqueueAction`). Home passes this so a
+  /// plan write lands, either a serialized habit write or a locally
+  /// staged medication log. Home passes this so a
   /// write from THIS surface queues a Home completion evaluation
   /// immediately: before this seam, the card's writes bypassed
   /// Home's outbox listener and no other Home trigger knew the
@@ -1113,11 +1112,8 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     });
   }
 
-  /// Failure rollback for habit toggles: the optimistic
-  /// exit is undone so the row honestly returns — no phantom
-  /// completion. (Medication actions have no rollback: they
-  /// return void and land device-locally first by design — the
-  /// local dose record governs the plan.)
+  /// If local persistence fails, restore the row rather than leaving
+  /// an optimistic check-off visible as a completed action.
   void _restoreItem(TodayPlanItem item) {
     if (!mounted) return;
     setState(() {
