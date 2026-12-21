@@ -106,6 +106,43 @@ void main() {
     expect(requests, 0);
   });
 
+  test('failed durable queue write is not reported saved', () async {
+    outbox.debugSetStore(
+      read: (key) async => null,
+      write: (key, value) async => throw StateError('disk unavailable'),
+    );
+    final b = backend(MockClient((r) async => http.Response('{}', 503)));
+    final active = await b.captureCoachActionSession();
+    expect(await b.stageHabitDisplayCheckIn(PendingHabitLog(
+      habitId: '2', title: 'Journal', date: today,
+      completed: true, at: DateTime.now(),
+    ), active!), isFalse);
+    expect(await outbox.pending(owner: owner), isEmpty);
+  });
+
+  test('late delivery cannot remove a newer queued check-in', () async {
+    final gate = Completer<http.Response>();
+    final sent = Completer<void>();
+    final b = backend(MockClient((r) {
+      if (r.url.path == '/api/habits/log') {
+        if (!sent.isCompleted) sent.complete();
+        return gate.future;
+      }
+      return Future.value(http.Response('{}', 503));
+    }));
+    final active = (await b.captureCoachActionSession())!;
+    PendingHabitLog log(bool checked) => PendingHabitLog(
+        habitId: '2', title: 'Journal', date: today,
+        completed: checked, at: DateTime.now());
+    expect(await b.stageHabitDisplayCheckIn(log(true), active), isTrue);
+    final flushing = outbox.flush(b, owner: owner);
+    await sent.future;
+    expect(await b.stageHabitDisplayCheckIn(log(false), active), isTrue);
+    gate.complete(http.Response('{}', 200));
+    await flushing;
+    expect((await outbox.pending(owner: owner)).single.completed, isFalse);
+  });
+
   test('offline check-in overlays saved row and remains pending', () async {
     final b = backend(MockClient((r) async => http.Response('{}', 503)));
     final ownerSession = await b.captureCoachActionSession();

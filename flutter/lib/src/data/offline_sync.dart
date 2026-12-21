@@ -166,15 +166,23 @@ abstract class _OwnedBlobStore {
   }
 
   Future<void> _persist() async {
+    await _persistConfirmed();
+  }
+
+  Future<bool> _persistConfirmed() async {
     final owner = _owner;
-    if (owner == null) return;
+    if (owner == null) return false;
     final raw = jsonEncode({'ownerEmail': owner, ...encodeData()});
-    if (raw == _lastWritten) return;
+    if (raw == _lastWritten) return true;
     try {
       await _write(storageKey, raw);
+      if (_owner != owner) return false;
       _lastWritten = raw;
+      return true;
     } catch (_) {
-      // Memory copy stands; the next change retries the write.
+      // Display memory stands; callers needing durable queue receipts
+      // must check the explicit result.
+      return false;
     }
   }
 
@@ -607,9 +615,17 @@ class HabitLogOutbox extends _OwnedBlobStore {
   /// readable account).
   Future<bool> stage(PendingHabitLog log, {String? owner}) async {
     if (!await _ensureFor(owner)) return false;
+    final previous = _pending[log.key];
     _pending[log.key] = log;
-    await _persist();
-    return true;
+    if (await _persistConfirmed()) return true;
+    if (identical(_pending[log.key], log)) {
+      if (previous == null) {
+        _pending.remove(log.key);
+      } else {
+        _pending[log.key] = previous;
+      }
+    }
+    return false;
   }
 
   /// The habits list as it will read once every queued check-in has
@@ -660,28 +676,40 @@ class HabitLogOutbox extends _OwnedBlobStore {
     _flushing = true;
     var delivered = 0;
     try {
-      for (final p in await pending(owner: owner)) {
+      final session = await backend.captureCoachActionSession();
+      if (session == null || session.owner != _normalizeOwner(owner)) return 0;
+      Future<bool> stillCurrent() async =>
+          await backend.captureCoachActionSession() == session;
+      for (final p in await pending(owner: session.owner)) {
+        if (!await stillCurrent()) break;
+        if (!identical(_pending[p.key], p)) continue;
         HabitWriteOutcome outcome;
         try {
-          outcome = await backend.logHabitDetailed(
-            habitId: p.habitId,
-            date: p.date,
-            completed: p.completed,
-          );
+          outcome = await TabsBackend.forSession(session.generation,
+              () => backend.logHabitDetailed(
+                habitId: p.habitId,
+                date: p.date,
+                completed: p.completed,
+              ));
         } catch (_) {
           outcome = HabitWriteOutcome.noAnswer;
         }
-        if (outcome == HabitWriteOutcome.noAnswer) break;
-        _pending.remove(p.key);
-        await _persist();
+        if (!await stillCurrent() || outcome == HabitWriteOutcome.noAnswer) {
+          break;
+        }
+        if (identical(_pending[p.key], p)) {
+          _pending.remove(p.key);
+          if (!await _persistConfirmed() && !_pending.containsKey(p.key)) {
+            _pending[p.key] = p;
+          }
+        }
         if (outcome == HabitWriteOutcome.success) {
           delivered++;
-          if (mirror != null) {
+          if (mirror != null && await stillCurrent()) {
             try {
-              await mirror(p);
+              await TabsBackend.forSession(session.generation, () => mirror(p));
             } catch (_) {
-              // The habit log landed; the History row self-heals on
-              // the next mirror (PR #320's rule).
+              // The primary habit write has landed; mirror is best effort.
             }
           }
         }

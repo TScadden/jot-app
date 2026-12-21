@@ -1290,8 +1290,10 @@ class TabsBackend {
             cached.habits.where((habit) => habit.id != id).toList());
       }
       invalidateHabits();
-      if (key != null) await _changeSavedHabitRoster(key.generation,
-          _habitsMutationEpoch, (saved) => saved.where((h) => h.id != id).toList());
+      if (key != null) {
+        await _changeSavedHabitRoster(key.generation, _habitsMutationEpoch,
+            (saved) => saved.where((h) => h.id != id).toList());
+      }
     }
     return ok;
   }
@@ -2626,7 +2628,9 @@ class TabsBackend {
         final owner = (await readEmail())?.trim().toLowerCase();
         final token = await readToken();
         if (owner == null || owner.isEmpty || token == null ||
-            token.trim().isEmpty) return null;
+            token.trim().isEmpty) {
+          return null;
+        }
         final key = (baseUrl: _baseUrl, generation: generation, token: token);
         final habits = _habitsCacheBySession[key]?.habits ??
             await OfflineSyncSnapshot.instance.habits(owner: owner);
@@ -2660,12 +2664,16 @@ class TabsBackend {
   Future<bool> stageHabitDisplayCheckIn(PendingHabitLog log,
       ({String owner, int generation}) session) async {
     if (!HabitLogOutbox.instance.isEnabled ||
-        !OfflineSyncSnapshot.instance.isEnabled) return false;
+        !OfflineSyncSnapshot.instance.isEnabled) {
+      return false;
+    }
     try {
       return await _sessionStore.withCredentials((generation) async {
         if (generation != session.generation ||
             (await readEmail())?.trim().toLowerCase() != session.owner ||
-            (await readToken())?.trim().isNotEmpty != true) return false;
+            (await readToken())?.trim().isNotEmpty != true) {
+          return false;
+        }
         final saved = await OfflineSyncSnapshot.instance.habits(
             owner: session.owner);
         if (saved == null || !saved.any((habit) => habit.id == log.habitId)) {
@@ -2688,7 +2696,9 @@ class TabsBackend {
         if (current != generation || epoch != _habitsMutationEpoch) return;
         final owner = (await readEmail())?.trim().toLowerCase();
         if (owner == null || owner.isEmpty ||
-            (await readToken())?.trim().isNotEmpty != true) return;
+            (await readToken())?.trim().isNotEmpty != true) {
+          return;
+        }
         await OfflineSyncSnapshot.instance.saveHabits([
           for (final h in habits)
             {'id': h.id, 'title': h.title, 'logs': h.logs,
@@ -2710,7 +2720,9 @@ class TabsBackend {
         if (current != generation || epoch != _habitsMutationEpoch) return;
         final owner = (await readEmail())?.trim().toLowerCase();
         if (owner == null || owner.isEmpty ||
-            (await readToken())?.trim().isNotEmpty != true) return;
+            (await readToken())?.trim().isNotEmpty != true) {
+          return;
+        }
         final saved = await OfflineSyncSnapshot.instance.habits(owner: owner);
         if (saved == null || epoch != _habitsMutationEpoch) return;
         await OfflineSyncSnapshot.instance.saveHabits([

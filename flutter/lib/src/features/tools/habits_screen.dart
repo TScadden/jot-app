@@ -402,8 +402,15 @@ class _HabitsScreenState extends State<HabitsScreen> {
       _failed = false;
     });
     try {
+      final guarded = OfflineSyncSnapshot.instance.isEnabled;
+      final session = guarded ? await _backend.captureCoachActionSession() : null;
+      Future<bool> current() async => !guarded ||
+          (session != null && await _backend.captureCoachActionSession() == session);
       final saved = await _backend.readHabitsDisplaySnapshot();
-      if (!mounted) return;
+      if (!mounted || !await current()) {
+        if (mounted) setState(() { _habits = const []; _loading = false; _failed = true; });
+        return;
+      }
       if (saved != null) {
         setState(() {
           _habits = saved;
@@ -413,6 +420,11 @@ class _HabitsScreenState extends State<HabitsScreen> {
       }
       final fresh = await _backend.fetchHabitsOrNull();
       if (!mounted || _writing) return;
+      if (!await current()) {
+        if (mounted) setState(() { _habits = const []; _loading = false; _failed = true; });
+        return;
+      }
+      if (!mounted) return;
       if (fresh == null) {
         setState(() {
           _loading = false;
@@ -422,7 +434,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
         return;
       }
       final habits = await _backend.overlayHabitDisplay(fresh);
-      if (!mounted || _writing) return;
+      if (!mounted || _writing || !await current() || !mounted) return;
       setState(() {
         _habits = habits;
         _loading = false;
