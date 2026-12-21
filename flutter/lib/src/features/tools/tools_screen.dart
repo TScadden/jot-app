@@ -7,6 +7,7 @@ import 'package:tabs_lab/src/data/billing_service.dart';
 import 'package:tabs_lab/src/data/labs_api.dart';
 import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/patterns_cache_session.dart';
+import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/home/guided_migraine_flow.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
 import 'package:tabs_lab/src/data/revenuecat_service.dart';
@@ -76,8 +77,8 @@ class ToolTile {
 
   const ToolTile(this.id, this.title, this.icon, this.description);
 
-  /// The outline describes a tool's core Premium AI actions, not its
-  /// accessibility or the current user's membership.
+  /// Identifies tools with core Premium AI actions. The outline is shown
+  /// only to a confirmed free account; it is not an authorization gate.
   bool get hasPremiumActions => const {
     'project_focus', 'tips_and_tricks', 'health_coach', 'food',
   }.contains(id);
@@ -276,6 +277,12 @@ class ToolsBrowseState {
   double _offset = 0;
 }
 
+/// A positive Premium/admin flag wins; missing or malformed membership
+/// never labels an account as free.
+bool isConfirmedFreeToolsMembership(Map<String, dynamic>? pull) =>
+    pull?['isUnlimited'] == false &&
+    (pull?['isAdmin'] == null || pull?['isAdmin'] == false);
+
 class ToolsScreen extends StatefulWidget {
   final ToolsBrowseState? browseState;
   final MigraineController? migraineController;
@@ -299,6 +306,9 @@ class ToolsScreen extends StatefulWidget {
 
   final WrappedService? wrappedService;
 
+  /// Injectable membership response for widget tests only.
+  final Future<Map<String, dynamic>?> Function()? membershipReader;
+
   const ToolsScreen({
     super.key,
     this.orderStore,
@@ -309,6 +319,7 @@ class ToolsScreen extends StatefulWidget {
     this.liveLoader,
     this.liveReads,
     this.wrappedService,
+    this.membershipReader,
   });
 
   @override
@@ -316,10 +327,12 @@ class ToolsScreen extends StatefulWidget {
 }
 
 class _ToolsScreenState extends State<ToolsScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final ToolOrderStore _store;
   List<ToolTile> _tiles = defaultToolTiles;
   bool _editMode = false;
+  bool _showPremiumOutlines = false;
+  int _membershipRequest = 0;
 
   /// Labs (DRAFT): founder display gate, resolved async ([LabsGate]).
   bool _labsEnabled = false;
@@ -341,6 +354,7 @@ class _ToolsScreenState extends State<ToolsScreen>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final browse = widget.browseState;
     _query = browse?._query ?? '';
     _search = TextEditingController(text: _query);
@@ -369,6 +383,48 @@ class _ToolsScreenState extends State<ToolsScreen>
     }
     _loadOrder();
     _loadLabsGate();
+    unawaited(_loadMembership());
+  }
+
+  Future<void> _loadMembership({bool refresh = false}) async {
+    final request = ++_membershipRequest;
+    if (_showPremiumOutlines && mounted) {
+      setState(() => _showPremiumOutlines = false);
+    }
+    bool free = false;
+    try {
+      final fixture = widget.membershipReader;
+      if (fixture != null) {
+        free = isConfirmedFreeToolsMembership(await fixture());
+      } else {
+        final owner = await _captureLiveOwner();
+        if (owner == null || !mounted || request != _membershipRequest) return;
+        final backend = TabsBackend();
+        try {
+          // The normal read shares the existing session-scoped pull with
+          // Labs and featured glances. Only a relevant route return or
+          // resume after a possible upgrade asks for fresh membership.
+          if (refresh) backend.invalidateSyncPull();
+          final pull = await backend.fetchSyncPull();
+          free = isConfirmedFreeToolsMembership(pull) &&
+              await _captureLiveOwner() == owner;
+        } finally {
+          backend.close();
+        }
+      }
+    } catch (_) {
+      // The Tools screen remains responsive; unknown never gets gold.
+    }
+    if (mounted && request == _membershipRequest && free != _showPremiumOutlines) {
+      setState(() => _showPremiumOutlines = free);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_loadMembership(refresh: _showPremiumOutlines));
+    }
   }
 
   Future<void> _loadBatchFixture(ToolsLiveLoader loader) async {
@@ -479,6 +535,7 @@ class _ToolsScreenState extends State<ToolsScreen>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _enter.dispose();
     _scroll.dispose();
     _search.dispose();
@@ -535,12 +592,17 @@ class _ToolsScreenState extends State<ToolsScreen>
       'water' => const WaterScreen(),
       _ => ToolPlaceholderScreen(tile: tile),
     };
-    Navigator.of(context).push(
+    final route = Navigator.of(context).push(
       SlidePageRoute(
         reducedMotion: animationsDisabled(context),
         builder: (_) => screen,
       ),
     );
+    if (tile.hasPremiumActions || tile.id == 'research') {
+      unawaited(route.then<void>((_) async {
+        if (mounted) await _loadMembership(refresh: true);
+      }));
+    }
   }
 
   void _reorder(String draggedId, String targetId) {
@@ -727,6 +789,7 @@ class _ToolsScreenState extends State<ToolsScreen>
           padding: const EdgeInsets.only(bottom: 10),
           child: _ResultRow(
             tile: t,
+            showPremiumOutline: _showPremiumOutlines && t.hasPremiumActions,
             live: _live[t.id],
             onTap: () => _onTileTap(t),
           ),
@@ -757,6 +820,7 @@ class _ToolsScreenState extends State<ToolsScreen>
           tile,
           (dragging, highlighted) => _FeaturedCard(
             tile: tile,
+            showPremiumOutline: _showPremiumOutlines && tile.hasPremiumActions,
             live: _live[tile.id],
             size: size,
             editMode: _editMode,
@@ -831,6 +895,7 @@ class _ToolsScreenState extends State<ToolsScreen>
                 tile,
                 (dragging, highlighted) => _MoreTile(
                   tile: tile,
+                  showPremiumOutline: _showPremiumOutlines && tile.hasPremiumActions,
                   editMode: _editMode,
                   dragging: dragging,
                   highlighted: highlighted,
@@ -1297,6 +1362,7 @@ class _Badge extends StatelessWidget {
 
 class _FeaturedCard extends StatelessWidget {
   final ToolTile tile;
+  final bool showPremiumOutline;
   final ToolLive? live;
   final _CardSize size;
   final bool editMode;
@@ -1306,6 +1372,7 @@ class _FeaturedCard extends StatelessWidget {
 
   const _FeaturedCard({
     required this.tile,
+    this.showPremiumOutline = false,
     required this.live,
     required this.size,
     required this.editMode,
@@ -1494,7 +1561,7 @@ class _FeaturedCard extends StatelessWidget {
 
     final fill = l?.fill;
     Widget card = Container(
-      decoration: _cardDecoration(20, border: border, premium: tile.hasPremiumActions),
+      decoration: _cardDecoration(20, border: border, premium: showPremiumOutline),
       clipBehavior: Clip.antiAlias,
       // Tools keeps the dark glass fill and border, without the lit rim.
       child: Stack(
@@ -1545,7 +1612,7 @@ class _FeaturedCard extends StatelessWidget {
     }
     return Semantics(
       button: !editMode,
-      label: tile.hasPremiumActions ? '$_semantics, Premium features' : _semantics,
+      label: showPremiumOutline ? '$_semantics, Premium features' : _semantics,
       excludeSemantics: true,
       child: GestureDetector(
         onTap: editMode || dragging ? null : onTap,
@@ -1564,6 +1631,7 @@ class _FeaturedCard extends StatelessWidget {
 /// before they tap it).
 class _MoreTile extends StatelessWidget {
   final ToolTile tile;
+  final bool showPremiumOutline;
   final bool editMode;
   final bool dragging;
   final bool highlighted;
@@ -1572,6 +1640,7 @@ class _MoreTile extends StatelessWidget {
   const _MoreTile({
     super.key,
     required this.tile,
+    this.showPremiumOutline = false,
     required this.editMode,
     required this.dragging,
     required this.highlighted,
@@ -1586,7 +1655,7 @@ class _MoreTile extends StatelessWidget {
             ? NotelColors.primary.withValues(alpha: 0.45)
             : null;
     Widget box = Container(
-      decoration: _cardDecoration(18, border: border, premium: tile.hasPremiumActions),
+      decoration: _cardDecoration(18, border: border, premium: showPremiumOutline),
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
@@ -1611,7 +1680,7 @@ class _MoreTile extends StatelessWidget {
     if (dragging) box = Transform.scale(scale: 1.08, child: box);
     return Semantics(
       button: !editMode,
-      label: '${tile.title}, ${tile.description}${tile.hasPremiumActions ? ', Premium features' : ''}',
+      label: '${tile.title}, ${tile.description}${showPremiumOutline ? ', Premium features' : ''}',
       excludeSemantics: true,
       child: GestureDetector(
         onTap: editMode || dragging ? null : onTap,
@@ -1624,10 +1693,11 @@ class _MoreTile extends StatelessWidget {
 
 class _ResultRow extends StatelessWidget {
   final ToolTile tile;
+  final bool showPremiumOutline;
   final ToolLive? live;
   final VoidCallback onTap;
 
-  const _ResultRow({required this.tile, required this.live, required this.onTap});
+  const _ResultRow({required this.tile, required this.showPremiumOutline, required this.live, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -1637,7 +1707,7 @@ class _ResultRow extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: _cardDecoration(18, premium: tile.hasPremiumActions),
+        decoration: _cardDecoration(18, premium: showPremiumOutline),
         child: Row(
           children: [
             _Badge(tile.icon, size: 40),

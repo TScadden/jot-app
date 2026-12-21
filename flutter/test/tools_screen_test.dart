@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -58,13 +60,15 @@ ToolOrderStore _memoryStore([Map<String, String>? backing]) {
 }
 
 Future<void> _pumpTools(WidgetTester tester, ToolOrderStore store,
-    {Map<String, ToolLive> live = const {}, WrappedService? wrapped}) async {
+    {Map<String, ToolLive> live = const {}, WrappedService? wrapped,
+    Future<Map<String, dynamic>?> Function()? membershipReader}) async {
   await tester.pumpWidget(
     MaterialApp(
       home: ToolsScreen(
         orderStore: store,
         liveLoader: () async => live,
         wrappedService: wrapped,
+        membershipReader: membershipReader ?? (() async => null),
       ),
     ),
   );
@@ -272,7 +276,7 @@ void main() {
   });
 
   group('ToolsScreen widget', () {
-    test('only core Premium AI tools have golden outlines', () {
+    test('only core Premium AI tools are eligible for golden outlines', () {
       expect(defaultToolTiles.where((t) => t.hasPremiumActions).map((t) => t.id),
           ['project_focus', 'tips_and_tricks', 'health_coach', 'food']);
       expect(labsToolTile.hasPremiumActions, isFalse);
@@ -282,7 +286,7 @@ void main() {
         (tester) async {
       final store = _memoryStore();
       await store.saveOrder(['tips_and_tricks', 'habits']);
-      await _pumpTools(tester, store);
+      await _pumpTools(tester, store, membershipReader: () async => {'isUnlimited':false});
       bool hasGold(String title) {
         final boxes = tester.widgetList<Container>(find.ancestor(
             of: find.text(title), matching: find.byType(Container)));
@@ -306,6 +310,76 @@ void main() {
       await tester.pumpAndSettle();
       expect(hasGold('Tips and Tricks'), isTrue);
     });
+
+    test('membership requires an explicit free verdict and no admin flag', () {
+      expect(isConfirmedFreeToolsMembership({'isUnlimited': false}), isTrue);
+      expect(isConfirmedFreeToolsMembership({'isUnlimited': false, 'isAdmin': false}), isTrue);
+      for (final response in <Map<String,dynamic>?>[
+        null, {}, {'isUnlimited': 'false'}, {'isUnlimited': true},
+        {'isUnlimited': false, 'isAdmin': true},
+        {'isUnlimited': false, 'isAdmin': 'true'},
+      ]) {
+        expect(isConfirmedFreeToolsMembership(response), isFalse);
+      }
+    });
+
+    testWidgets('no gold while checking, after upgrade, or on offline error', (tester) async {
+      final store = _memoryStore();
+      await store.saveOrder(['tips_and_tricks', 'habits']);
+      final pending = Completer<Map<String,dynamic>?>();
+      var reads = 0;
+      await _pumpTools(tester, store, membershipReader: () {
+        reads++;
+        if (reads == 1) return pending.future;
+        if (reads == 2) return Future.value({'isUnlimited': true});
+        return Future.error(StateError('offline'));
+      });
+      bool hasGold() => tester.widgetList<Container>(find.ancestor(
+        of: find.text('Tips and Tricks'), matching: find.byType(Container),
+      )).any((box) {
+        final decoration = box.decoration;
+        return decoration is BoxDecoration && decoration.border is Border &&
+            (decoration.border as Border).top.color == premiumToolBorderColor;
+      });
+      expect(hasGold(), isFalse);
+      pending.complete({'isUnlimited': false});
+      await tester.pumpAndSettle();
+      expect(hasGold(), isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(hasGold(), isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(hasGold(), isFalse);
+      expect(reads, 3);
+    });
+
+    for (final response in <Map<String,dynamic>?>[
+      {'isUnlimited': true}, {'isUnlimited': false, 'isAdmin': true}, null
+    ]) {
+      testWidgets('no gold in featured, grid or search for $response', (tester) async {
+        final store = _memoryStore();
+        await store.saveOrder(['tips_and_tricks', 'habits']);
+        await _pumpTools(tester, store, membershipReader: () async => response);
+        bool hasGold(String title) => tester.widgetList<Container>(find.ancestor(
+          of: find.text(title), matching: find.byType(Container),
+        )).any((box) {
+          final d = box.decoration;
+          return d is BoxDecoration && d.border is Border &&
+              (d.border as Border).top.color == premiumToolBorderColor;
+        });
+        expect(hasGold('Tips and Tricks'), isFalse);
+        await tester.scrollUntilVisible(find.text('Project Focus'), 300, scrollable: _toolsScroll);
+        expect(hasGold('Project Focus'), isFalse);
+        await tester.scrollUntilVisible(find.byKey(const ValueKey('tools_search')),
+            -400, scrollable: _toolsScroll);
+        await tester.enterText(find.byKey(const ValueKey('tools_search')), 'tips');
+        await tester.pumpAndSettle();
+        expect(hasGold('Tips and Tricks'), isFalse);
+      });
+    }
 
     testWidgets('dark Tools buttons keep glass decoration without top rim', (tester) async {
       final old = NotelColors.brightness;

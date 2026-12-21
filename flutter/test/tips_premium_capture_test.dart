@@ -77,15 +77,18 @@ void main() {
     await order.saveOrder(['habits','reminders','water','labs','blood_pressure',
        'notes','project_focus','body_info','tips_and_tricks','health_coach',
        'key_metrics','trends','lists','food','research','runs']);
-    await screen(ToolsScreen(orderStore: order,
-        liveLoader: () async => const {'water':ToolLive(value:'17', unit:' / 128 fl oz', caption:'today')}));
+    for (final isPremium in [false, true]) {
+      await screen(ToolsScreen(orderStore: order,
+          membershipReader: () async => {'isUnlimited': isPremium},
+          liveLoader: () async => const {'water':ToolLive(value:'17', unit:' / 128 fl oz', caption:'today')}));
     final scroll = find.descendant(of: find.byKey(const ValueKey('tools_scroll')),
         matching: find.byType(Scrollable)).first;
     await tester.scrollUntilVisible(find.text('Food'), 250, scrollable: scroll);
     await tester.pumpAndSettle();
     expect(find.text('Tips and Tricks'), findsOneWidget);
     expect(find.text('Health Coach'), findsOneWidget);
-    await capture('tools-premium-gold');
+      await capture(isPremium ? 'tools-premium-normal' : 'tools-free-gold');
+    }
     for (final state in ['free', 'unknown', 'premium']) {
       final cache = <String,String>{};
       final store = TipsCacheStore()..debugSetIO(
