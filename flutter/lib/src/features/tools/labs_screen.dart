@@ -298,7 +298,8 @@ class _LabsScreenState extends State<LabsScreen> {
                       style: TextStyle(
                           fontSize: 12, color: NotelColors.textSecondary)),
                 ),
-                if (_mcpDelegates) LabsMcpPeopleSection(api: _api),
+                ],
+                if (_mcpDelegates && !_savedView) LabsMcpPeopleSection(api: _api),
                 const LabSectionLabel(LabsCopy.reportsSection),
                 for (final r in reports)
                   Padding(
@@ -311,7 +312,7 @@ class _LabsScreenState extends State<LabsScreen> {
           ),
         ),
         const SizedBox(height: 8),
-        _ImportButton(onTap: _import),
+        if (!_savedView) _ImportButton(onTap: _import),
       ],
     );
   }
