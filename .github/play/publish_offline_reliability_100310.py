@@ -60,7 +60,7 @@ try:
     assert str(uploaded["versionCode"]) == NEXT, "Unexpected bundle version"
     assert uploaded.get("sha256", "").lower() == digest, "Uploaded bundle digest mismatch"
     print(f"Bundle validated as version {NEXT}, SHA-256 {digest}")
-    release = {"name": "Tabs 100310 (Complete spike timing and offline recovery)", "versionCodes": [NEXT], "status": "completed", "releaseNotes": [{"language": "en-US", "text": "All detected spike start hours are recorded locally during existing health captures, Key Metrics shows available device data without waiting for the server, and medication retries keep the original entry identity to prevent duplicates."}]}
+    release = {"name": "Tabs 100310 (Spike timing and offline fixes)", "versionCodes": [NEXT], "status": "completed", "releaseNotes": [{"language": "en-US", "text": "All detected spike start hours are recorded locally during existing health captures, Key Metrics shows available device data without waiting for the server, and medication retries keep the original entry identity to prevent duplicates."}]}
     for target in ("internal", "alpha"):
         checked("PUT", f"{root}/{edit}/tracks/{target}", f"set {target} release", json={"track": target, "releases": [release]})
     proposed = tracks(edit)
