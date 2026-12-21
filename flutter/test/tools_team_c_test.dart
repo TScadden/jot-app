@@ -595,22 +595,16 @@ void main() {
       expect(find.text('78'), findsOneWidget);
       expect(find.text('bpm'), findsWidgets); // R53 B12: unit typeset lowercase per Mira rulings §8
       expect(find.text('154'), findsOneWidget); // 70kg → lbs
-      // The tile grid is lazy. With HC disconnected the night
-      // metrics (Breathing Rate, Blood Oxygen, HRV) show their
-      // calculated-at-night note, so Resting HR — in the last row,
-      // outside the initial build range — is the tile carrying
-      // "No Data Recorded" (native renders exactly this label on
-      // every empty tile). The tiles are ~482px tall at this
-      // surface (376 wide / 0.78 aspect), so a single drag leaves
-      // the last row — and the label at its bottom — still
-      // offstage; drive the grid until the label is on screen,
-      // the scrollUntilVisible pattern the Trends tests below use.
+      // Metric cards are now content-sized equal-height row pairs.
+      // They remain in a lazy vertical list. Scroll to the final row
+      // and verify the same honest missing-data label, without
+      // depending on the old fixed-aspect GridView implementation.
       await tester.scrollUntilVisible(
         find.text('No Data Recorded'),
         300,
         scrollable: find
             .descendant(
-                of: find.byType(GridView),
+                of: find.byType(ListView),
                 matching: find.byType(Scrollable))
             .first,
       );
