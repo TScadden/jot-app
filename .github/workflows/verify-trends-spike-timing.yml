@@ -1,0 +1,23 @@
+name: Verify recurring spike timing (no release)
+on:
+  push:
+    branches: [rusty/trends-spike-timing]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - run: flutter test test/spike_timing_trend_test.dart test/trends_r20b_test.dart test/trends_r36_test.dart test/trends_category_name_fallback_test.dart test/trends_reserved_tags_test.dart --reporter expanded
+      - run: TZ=America/Denver flutter test test/spike_timing_trend_test.dart --reporter expanded

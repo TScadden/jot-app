@@ -1,0 +1,135 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tabs_lab/src/data/health_data.dart';
+import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/spike_timing_trend.dart';
+import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/features/tools/trends_screen.dart';
+
+DateTime _at(int day, int hour, [int minute = 0]) =>
+    DateTime(2026, 12, day, hour, minute);
+
+HrSpikeEvent _event(int day, int hour, int minute, [int peak = 109]) =>
+    HrSpikeEvent(
+      startMs: _at(day, hour, minute).millisecondsSinceEpoch,
+      peakBpm: peak,
+      durationMinutes: 1,
+    );
+
+DailyBiometrics _row(int day, List<HrSpikeEvent>? events, {int? count}) =>
+    DailyBiometrics(
+      date: '2026-12-${day.toString().padLeft(2, '0')}',
+      spikeEvents: events,
+      spikeCount: count ?? events?.length,
+    );
+
+class _DelayedLogs extends TabsBackend {
+  final result = Completer<Map<String, dynamic>?>();
+
+  @override
+  Future<Map<String, dynamic>?> fetchSyncPull() => result.future;
+}
+
+SpikeTimingTrend _repeated() => computeSpikeTimingTrend([
+  _row(17, [_event(17, 3, 42)]),
+  _row(18, [_event(18, 4, 2)]),
+  _row(19, [_event(19, 3, 49)]),
+  _row(20, [_event(20, 4, 23)]),
+], now: _at(21, 6));
+
+void main() {
+  test('adjacent hours use distinct dates, not the count of events', () {
+    final result = computeSpikeTimingTrend([
+      _row(18, [_event(18, 3, 21), _event(18, 4, 45), _event(18, 3, 35)],
+          count: 28),
+      _row(19, [_event(19, 3, 55)], count: 21),
+      _row(20, [_event(20, 4, 23)], count: 5),
+      _row(21, []),
+      _row(16, null, count: 8),
+    ], now: _at(21, 6));
+    expect(result.daysWithTiming, 4);
+    expect(result.retainedEventCount, 5);
+    expect(result.datesByHour[3], 2);
+    expect(result.datesByHour[4], 2);
+    expect(result.repeatedWindowStartHour, 3);
+    expect(result.repeatedWindowHours, 2);
+    expect(result.repeatedWindowDates, 3);
+  });
+
+  test('narrower hour is preferred rather than widening a tied window', () {
+    final result = computeSpikeTimingTrend([
+      _row(18, [_event(18, 3, 20)]),
+      _row(19, [_event(19, 3, 55)]),
+      _row(20, [_event(20, 3, 23)]),
+    ], now: _at(21, 6));
+    expect(result.repeatedWindowStartHour, 3);
+    expect(result.repeatedWindowHours, 1);
+    expect(result.repeatedWindowDates, 3);
+  });
+
+  test('one night and duplicate events do not establish repetition', () {
+    final event = _event(20, 3, 30);
+    final result = computeSpikeTimingTrend([
+      _row(20, [event, event, _event(20, 3, 45), _event(20, 4, 18)]),
+    ], now: _at(21, 6));
+    expect(result.retainedEventCount, 3);
+    expect(result.repeatedWindowDates, 1);
+    expect(result.repeatedWindowStartHour, isNull);
+  });
+
+  test('out-of-window, wrong-date, future, absent and invalid records ignored', () {
+    final old = DateTime(2026, 11, 21, 3);
+    final result = computeSpikeTimingTrend([
+      DailyBiometrics(date: '2026-11-21', spikeCount: 1, spikeEvents: [
+        HrSpikeEvent(startMs: old.millisecondsSinceEpoch, peakBpm: 110,
+            durationMinutes: 1),
+      ]),
+      _row(18, [_event(18, 3, 21, 99)]),
+      _row(19, [_event(20, 3, 21)]),
+      _row(20, []),
+      _row(21, [_event(21, 7, 0)]),
+      _row(22, [_event(22, 3, 0)]),
+      _row(17, null, count: 10),
+    ], now: _at(21, 6));
+    expect(result.daysWithTiming, 1); // exactly one sampled zero.
+    expect(result.retainedEventCount, 0);
+    expect(result.repeatedWindowStartHour, isNull);
+    expect(result.datesByHour, everyElement(0));
+  });
+
+  testWidgets('saved timing paints before slow logs and remains on offline failure',
+      (tester) async {
+    final backend = _DelayedLogs();
+    await tester.pumpWidget(MaterialApp(home: TrendsScreen(
+      backend: backend,
+      spikeTimingLoader: () async => _repeated(),
+    )));
+    await tester.pump();
+    expect(find.text('Saved heart-rate spike timing'), findsOneWidget);
+    expect(find.text('3 AM–5 AM'), findsOneWidget);
+    expect(find.textContaining('4 different dates'), findsOneWidget);
+    expect(find.textContaining('five highest-peak events per day'), findsOneWidget);
+    expect(find.text('Try again'), findsNothing);
+    backend.result.complete(null);
+    await tester.pumpAndSettle();
+    expect(find.text('Saved heart-rate spike timing'), findsOneWidget);
+    expect(find.text('3 AM–5 AM'), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('timing card independently renders even with zero log entries',
+      (tester) async {
+    final backend = _DelayedLogs()..result.complete({'entries': [], 'categories': []});
+    await tester.pumpWidget(MaterialApp(home: TrendsScreen(
+      backend: backend,
+      spikeTimingLoader: () async => _repeated(),
+    )));
+    await tester.pumpAndSettle();
+    expect(find.text('Saved heart-rate spike timing'), findsOneWidget);
+    expect(find.text('No logs yet'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+}
