@@ -22,3 +22,14 @@ Responsive wrapping, strict read/write guards, and owner-fenced Lists writes; re
 ## Third walkthrough (50835911102)
 
 All 15 actual standard tool routes opened and returned with no render overflows, and compact Key Metrics with 1.4× text passed. Nine of ten scenarios passed; the only failure was a pending 60-second timer from an unmocked notification plugin after the final route (no product assertion failed). The fixture now simulates the actual local notification channel, including the pending list, rather than leaving an unanswered platform call. The two archive-only regression fixture repairs are carried forward; test assertions are unchanged or stronger.
+
+
+## Final walkthrough (50839439024, exact tested source bd75bbff2e47c568c7ffc15b4269c56d1a8ce30c)
+
+- Flutter analyzer: no issues.
+- Actual screen user journeys: **10/10**. The full 15-route loop passed, as did note/habit creation/revisit, missing-field reads and write refusal, retained draft and confirmed saved list, compact 320dp/1.4x text, offline Quick Log and History. The notification test fixture now initializes its platform and provides matching channel responses; no product behavior or test assertion was weakened.
+- Related Tools, Focus, Body Info, offline profile/read/write, Quick Log and upload-retry suites: **245/245**.
+- Onboarding, initial email verification, navigation, water, Key Metrics and multi-size suites: **137/137**.
+- Combined: **392/392**. No production user records, credentials, live AI or server mutations were used. All four reproducible product findings are repaired in this candidate.
+- Android Lab emulator attempt 50836423167 lacked SDK tools. Second attempt 50838065767 installed SDK, booted API 35, but Gradle build could not download Kotlin artifacts from Maven Central (429, including built-in retry). The app never installed or executed in the native emulator. Native-device test status remains unverified, not a product regression. No actual device claim.
+- Rollout: apply the verified product/test changes to a separate candidate following full signed 100311, then sign/verify and release only to Internal and Closed Alpha. No production rollout.
