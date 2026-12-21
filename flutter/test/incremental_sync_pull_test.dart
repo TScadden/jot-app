@@ -36,7 +36,12 @@ class Harness {
   static const scope = 'https://qa.invalid/account-a';
 
   void answer(String cursor, SyncJson result, {int status = 200}) {
-    responses[cursor] = (status: status, body: result);
+    // Use decoded JSON, just like TabsBackend's HTTP transport. An
+    // untyped empty Dart map in a fixture is not a decoded JSON object.
+    responses[cursor] = (
+      status: status,
+      body: jsonDecode(jsonEncode(result)) as SyncJson,
+    );
   }
 
   Future<SyncJson?> run({int maxPages = 100, String owner = scope}) =>
