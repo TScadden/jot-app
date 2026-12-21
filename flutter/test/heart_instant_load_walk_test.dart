@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
@@ -30,6 +32,26 @@ class _WalkHc extends HealthConnectService {
   _WalkHc({required this.samples});
   final List<HrSample> samples;
   bool Function(int startMs, int endMs)? failWhen;
+  final walkedDates = <String>[];
+
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrDayChunked({
+    required DateTime day,
+    void Function(List<HrSample> accumulated, HrWindowLedger ledger)? onProgress,
+    Duration windowTimeout = HealthConnectService.chunkedWindowTimeout,
+    Duration budget = HealthConnectService.chunkedDayBudget,
+    DateTime Function()? clock,
+    int? fromMs,
+    int? untilMs,
+    bool runToCompletion = false,
+  }) {
+    walkedDates.add(_ds(day));
+    return super.readHrDayChunked(
+      day: day, onProgress: onProgress, windowTimeout: windowTimeout,
+      budget: budget, clock: clock, fromMs: fromMs, untilMs: untilMs,
+      runToCompletion: runToCompletion,
+    );
+  }
 
   @override
   Future<List<({String date, int bpm})>> readRestingHrHistory(
@@ -67,6 +89,19 @@ class _WalkHc extends HealthConnectService {
   }
 }
 
+class _HeldTimingStore extends SpikeCaptureTimingStore {
+  final started = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> recordBatch(PatternsCacheEpoch epoch,
+      List<SpikeCaptureTimingDay> days, {required DateTime now}) async {
+    started.complete();
+    await release.future;
+    await super.recordBatch(epoch, days, now: now);
+  }
+}
+
 void main() {
   setUp(HealthHistorySync.debugResetFlight);
   tearDown(HealthHistorySync.debugResetFlight);
@@ -77,7 +112,7 @@ void main() {
       'complete, today capped); the unclean day persists nothing',
       () async {
     FlutterSecureStorage.setMockInitialValues({'auth_token': 'fixture', 'user_email': 'a@b.c'});
-    final timingStore = SpikeCaptureTimingStore();
+    final timingStore = _HeldTimingStore();
     final storeDisk = <String, String>{};
     final store = HealthHistoryStore.testInstance();
     store.debugSetStore(
@@ -149,6 +184,9 @@ void main() {
     );
 
     expect(await sync.capture(), isTrue);
+    await timingStore.started.future;
+    expect(timingStore.release.isCompleted, isFalse);
+    expect(hc.walkedDates, unorderedEquals(keepDue));
 
     final past = await seriesStore.readDay(_ds(nov19));
     expect(past, isNotNull);
@@ -169,6 +207,7 @@ void main() {
 
     // The same clean walk publishes compact hour counts on its optional
     // async cache lane; it does not certify the failed read.
+    timingStore.release.complete();
     await sync.debugPendingSpikeTimingWrite;
     final epoch = (await PatternsCacheSession.capture())!;
     final saved = (await timingStore.readForEpoch(epoch))!;

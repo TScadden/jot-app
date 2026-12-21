@@ -140,7 +140,7 @@ class SpikeCaptureTimingStore {
   Future<Map<String, SpikeCaptureTimingDay>?> readForEpoch(
       PatternsCacheEpoch epoch) async {
     try {
-      return await PatternsCacheSession.read((current) async {
+      return await PatternsCacheSession.read<Map<String, SpikeCaptureTimingDay>?>((current) async {
         if (current != epoch || current.owner == null) return null;
         return _readForOwner(current.owner!);
       });
