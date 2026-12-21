@@ -40,6 +40,9 @@ class _LabsTrendScreenState extends State<LabsTrendScreen> {
   late final LabsApi _api = widget.api ?? LabsApi();
   LabTrend? _trend;
   bool _failed = false;
+  bool _savedView = false;
+  bool _refreshing = false;
+  int _loadVersion = 0;
 
   @override
   void initState() {
@@ -48,14 +51,38 @@ class _LabsTrendScreenState extends State<LabsTrendScreen> {
   }
 
   Future<void> _load() async {
-    setState(() => _failed = false);
+    final version = ++_loadVersion;
+    setState(() {
+      _failed = false;
+      _refreshing = true;
+      _savedView = _trend != null;
+    });
+    final saved = await _api.lastKnownTrend(widget.resultId);
+    if (!mounted || version != _loadVersion) return;
+    setState(() {
+      _trend = saved;
+      _savedView = saved != null;
+    });
     try {
-      final t = await _api.fetchTrend(widget.resultId);
-      if (!mounted) return;
-      setState(() => _trend = t);
+      final value = await _api.fetchTrend(widget.resultId);
+      if (!mounted || version != _loadVersion) return;
+      setState(() {
+        _trend = value;
+        _savedView = false;
+        _failed = false;
+        _refreshing = false;
+      });
     } catch (_) {
-      if (!mounted) return;
-      setState(() => _failed = true);
+      // Re-read after failure: authorization loss, acknowledged deletion,
+      // or account switch may have invalidated the saved copy during GET.
+      final fallback = await _api.lastKnownTrend(widget.resultId);
+      if (!mounted || version != _loadVersion) return;
+      setState(() {
+        _trend = fallback;
+        _savedView = fallback != null;
+        _failed = fallback == null;
+        _refreshing = false;
+      });
     }
   }
 
@@ -74,7 +101,10 @@ class _LabsTrendScreenState extends State<LabsTrendScreen> {
                 color: NotelColors.textPrimary)),
       ),
       body: SafeArea(
-        child: _failed
+        child: Column(children: [
+          if (_savedView)
+            LabsSavedViewBanner(refreshing: _refreshing, onRetry: _load),
+          Expanded(child: _failed
             ? Center(
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
                   Text(LabsCopy.trendLoadFailed,
@@ -100,7 +130,8 @@ class _LabsTrendScreenState extends State<LabsTrendScreen> {
                         child: Text(LabsCopy.trendLoadFailed,
                             style:
                                 TextStyle(color: NotelColors.textSecondary)))
-                    : _body(t),
+                    : _body(t)),
+        ]),
       ),
     );
   }

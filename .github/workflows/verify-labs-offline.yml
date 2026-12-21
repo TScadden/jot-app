@@ -1,0 +1,24 @@
+name: Verify Labs offline display snapshots
+on:
+  push:
+    branches: [rusty/labs-offline-cache]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - name: Dependencies
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+      - name: Analyze
+        working-directory: flutter
+        run: flutter analyze
+      - name: Labs offline and existing UI/AI/sharing regressions
+        working-directory: flutter
+        run: flutter test --reporter expanded test/labs_offline_cache_test.dart test/labs_total_count_test.dart test/labs_sharing_master_test.dart test/labs_canary_sink_test.dart test/labs_ai_integration_test.dart test/tools_screen_test.dart
