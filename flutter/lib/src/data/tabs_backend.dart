@@ -2747,6 +2747,15 @@ class TabsBackend {
     _habitsMutationEpoch++;
   }
 
+  /// Display readers don't paint an older response that arrives after a
+  /// local write. The existing nullable API still returns its requested
+  /// same-session snapshot to its original caller without caching it.
+  Future<List<HabitDto>?> fetchHabitsDisplayFresh() async {
+    final epoch = _habitsMutationEpoch;
+    final habits = await fetchHabitsOrNull();
+    return epoch == _habitsMutationEpoch ? habits : null;
+  }
+
   Future<List<HabitDto>?> fetchHabitsOrNull() async {
     final key = await _sessionKey();
     if (key == null) return _fetchHabitsUncached();
@@ -2771,7 +2780,9 @@ class TabsBackend {
     future = (() async {
       final pulled = await _fetchHabitsUncached(generation: key.generation);
       if (pulled == null || await _sessionKey() != key) return null;
-      if (epoch != _habitsMutationEpoch) return null;
+      // Preserve the original in-flight caller's same-session snapshot,
+      // but never reconcile or stamp it after a newer mutation.
+      if (epoch != _habitsMutationEpoch) return pulled;
       final replacements = <String, String>{...?entry?.replacements};
       var result = pulled;
       if (entry != null) {
@@ -2786,9 +2797,8 @@ class TabsBackend {
           }
         }
       }
-      if (epoch != _habitsMutationEpoch || await _sessionKey() != key) {
-        return null;
-      }
+      if (await _sessionKey() != key) return null;
+      if (epoch != _habitsMutationEpoch) return pulled;
       _habitsCacheBySession[key] = _HabitSnapshot(result, DateTime.now(),
           epoch, replacements);
       unawaited(_saveHabitDisplaySnapshot(result, key.generation, epoch));

@@ -102,7 +102,7 @@ class _FlakyRefreshBackend extends TabsBackend {
         );
 
   @override
-  Future<List<HabitDto>> fetchHabits() async {
+  Future<List<HabitDto>?> fetchHabitsOrNull() async {
     fetches++;
     if (fetches > 1) throw StateError('refetch failed');
     return const [

@@ -418,7 +418,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
           _loading = false;
         });
       }
-      final fresh = await _backend.fetchHabitsOrNull();
+      final fresh = await _backend.fetchHabitsDisplayFresh();
       if (!mounted || _writing) return;
       if (!await current()) {
         if (mounted) setState(() { _habits = const []; _loading = false; _failed = true; });
@@ -470,7 +470,7 @@ class _HabitsScreenState extends State<HabitsScreen> {
   /// already on screen; only a successful fetch replaces it.
   Future<void> _refresh() async {
     try {
-      final habits = await _backend.fetchHabitsOrNull();
+      final habits = await _backend.fetchHabitsDisplayFresh();
       if (!mounted) return;
       if (habits == null) {
         _showError(
