@@ -10,6 +10,7 @@ import 'package:tabs_lab/src/data/auth_api.dart';
 import 'package:tabs_lab/src/data/daily_score_sync.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/incremental_sync_pull.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/medication_change_events.dart';
 import 'package:tabs_lab/src/data/offline_sync.dart';
@@ -804,6 +805,103 @@ class TabsBackend {
   /// from this method always started at the current epoch.
   static const int _maxPullReissues = 3;
 
+  // Staging-only experiment. BOTH the non-production HTTPS origin and
+  // the explicit synthetic QA account ID must match. Store releases
+  // do not define these, and a production URL is refused even if set.
+  static const _cursorStagingOrigin =
+      String.fromEnvironment('TABS_INCREMENTAL_SYNC_STAGING_URL');
+  static const _cursorTestAccount =
+      String.fromEnvironment('TABS_INCREMENTAL_SYNC_TEST_USER_ID');
+  static final Map<({String origin, int generation, String userId}),
+      Future<Map<String, dynamic>?>> _cursorFlights = {};
+
+  Future<Map<String, dynamic>?> _readPullBody(int? generation) async {
+    final staging = Uri.tryParse(_cursorStagingOrigin);
+    if (generation == null ||
+        _cursorStagingOrigin.isEmpty || _cursorTestAccount.isEmpty ||
+        staging == null || staging.scheme != 'https' ||
+        staging.host.isEmpty || staging.userInfo.isNotEmpty ||
+        staging.path.isNotEmpty || staging.hasQuery || staging.hasFragment ||
+        staging.host.toLowerCase() == Uri.parse(defaultBaseUrl).host ||
+        _baseUrl != _cursorStagingOrigin) {
+      return _getJson('/api/sync/pull', expectedGeneration: generation,
+          timeout: generation == null ? requestTimeout : syncPullNetworkTimeout);
+    }
+    final account = await _sessionStore.withCredentials((current) async {
+      if (current != generation || !_matchesExpectedGeneration(generation)) {
+        return null;
+      }
+      return _sessionStore.readUserId();
+    });
+    if (account != _cursorTestAccount) {
+      return _getJson('/api/sync/pull', expectedGeneration: generation,
+          timeout: syncPullNetworkTimeout);
+    }
+
+    final key = (origin: _baseUrl, generation: generation,
+        userId: _cursorTestAccount);
+    final existing = _cursorFlights[key];
+    if (existing != null) return existing;
+
+    // The session lock is held only for secure-storage operations, not
+    // network I/O. A different account/generation can never read or
+    // commit the checkpoint, including after auth token rotation.
+    Future<T?> fenced<T>(Future<T> Function() operation) =>
+        _sessionStore.withCredentials((current) async {
+          if (current != generation ||
+              !_matchesExpectedGeneration(generation) ||
+              await _sessionStore.readUserId() != _cursorTestAccount ||
+              (await _sessionStore.readToken())?.isNotEmpty != true) {
+            return null;
+          }
+          return operation();
+        });
+
+    final driver = CursorPullDriver(
+      scope: jsonEncode([key.origin, key.userId]),
+      stillCurrent: () async => await fenced(() async => true) == true,
+      readCheckpoint: () async {
+        final raw = await fenced(_sessionStore.readIncrementalCheckpoint);
+        if (raw == null) return null;
+        try {
+          final decoded = jsonDecode(raw);
+          return decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+        } catch (_) {
+          return <String, dynamic>{};
+        }
+      },
+      commitCheckpoint: (checkpoint) async =>
+          await fenced(() => _sessionStore.writeIncrementalCheckpoint(
+              jsonEncode(checkpoint))) == true,
+      clearCheckpoint: () async =>
+          await fenced(_sessionStore.clearIncrementalCheckpoint) == true,
+      readPage: (cursor) async {
+        final path = '/api/sync/pull?cursor=${Uri.encodeQueryComponent(cursor)}';
+        final response = await _sendAuthed(
+          (token) => _client.get(Uri.parse('$_baseUrl$path'),
+            headers: {'Authorization': 'Bearer $token'}),
+          expectedGeneration: generation,
+          timeout: syncPullNetworkTimeout,
+        );
+        if (response == null) return null;
+        Map<String, dynamic>? body;
+        try {
+          final decoded = jsonDecode(response.body);
+          if (decoded is Map<String, dynamic>) body = decoded;
+        } catch (_) {}
+        return (status: response.statusCode, body: body);
+      },
+    );
+    late final Future<Map<String, dynamic>?> future;
+    future = driver.pull().whenComplete(() {
+      if (identical(_cursorFlights[key], future)) _cursorFlights.remove(key);
+    });
+    _cursorFlights[key] = future;
+    return future;
+  }
+
+
+
   Future<({Map<String, dynamic>? body, int fetchEpoch})>
       _getSyncPullEpochChecked(int? generation) async {
     // Analytics (Nov 28, 2026): this is the one place a sync run
@@ -814,16 +912,14 @@ class TabsBackend {
     // `partial` value is never emitted from here.
     final syncWatch = Stopwatch()..start();
     var fetchEpoch = _pullMutationEpoch;
-    var body = await _getJson('/api/sync/pull', expectedGeneration: generation,
-        timeout: generation == null ? requestTimeout : syncPullNetworkTimeout);
+    var body = await _readPullBody(generation);
     var reissues = 0;
     while (body != null &&
         _pullMutationEpoch != fetchEpoch &&
         reissues < _maxPullReissues) {
       reissues++;
       fetchEpoch = _pullMutationEpoch;
-      body = await _getJson('/api/sync/pull', expectedGeneration: generation,
-          timeout: generation == null ? requestTimeout : syncPullNetworkTimeout);
+      body = await _readPullBody(generation);
     }
     if (body != null && _pullMutationEpoch != fetchEpoch) {
       Analytics.capture(AnalyticsEvent.syncCompleted, properties: {

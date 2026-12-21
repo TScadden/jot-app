@@ -33,6 +33,25 @@ class SessionStore {
   /// never an email or any other personal data. Written only when
   /// the caller carries one, like the verified flag below.
   static const _userIdKey = 'user_id';
+  // Cursor checkpoint is encrypted with the existing credential store and
+  // removed with credentials, including account deletion. A single value
+  // keeps the cursor and its associated data inseparable.
+  static const _incrementalCheckpointKey = 'incremental_sync_checkpoint_v1';
+
+  // Call these only inside withCredentials after checking account and epoch.
+  Future<String?> readIncrementalCheckpoint() =>
+      _storage.read(key: _incrementalCheckpointKey);
+
+  Future<bool> writeIncrementalCheckpoint(String encoded) async {
+    await _storage.write(key: _incrementalCheckpointKey, value: encoded);
+    return await readIncrementalCheckpoint() == encoded;
+  }
+
+  Future<bool> clearIncrementalCheckpoint() async {
+    await _storage.delete(key: _incrementalCheckpointKey);
+    return !await _storage.containsKey(key: _incrementalCheckpointKey);
+  }
+
 
   final FlutterSecureStorage _storage;
 
@@ -193,6 +212,7 @@ class SessionStore {
       _emailKey,
       _emailVerifiedKey,
       _userIdKey,
+      _incrementalCheckpointKey,
     ])
       () async {
         await _storage.delete(key: key);
