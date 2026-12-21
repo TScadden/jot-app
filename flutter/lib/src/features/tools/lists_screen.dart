@@ -293,6 +293,7 @@ class _ListsScreenState extends State<ListsScreen> {
   bool get _canWrite => !_writing && !_readOnly && !_loading && !_failed && !_loadFailed;
   bool _failed = false;
   bool _loadFailed = false; // profile itself was null (auth/network)
+  ToolProfileRead? _liveRead;
   bool _writing = false;
   List<dynamic> _rows = const [];
   final Set<int> _expanded = {};
@@ -316,6 +317,7 @@ class _ListsScreenState extends State<ListsScreen> {
       _readOnly = false;
       _failed = false;
       _loadFailed = false;
+      _liveRead = null;
         _rows = const [];
         _expanded.clear();
         _editing = null;
@@ -354,10 +356,12 @@ class _ListsScreenState extends State<ListsScreen> {
         });
         return;
       }
-      if (profile == null || decodeConfirmedUserLists(profile['userLists']) == null) {
+      if (profile == null || !profile.containsKey('userLists') ||
+          decodeConfirmedUserLists(profile['userLists']) == null) {
         throw StateError('Profile unavailable');
       }
 
+      _liveRead = read;
       show(profile['userLists'], cached: false);
 
     } catch (_) {
@@ -396,16 +400,26 @@ class _ListsScreenState extends State<ListsScreen> {
     int? expandIndex,
   }) async {
     if (!_canWrite) return;
+    final read = _liveRead;
     setState(() => _writing = true);
     try {
+      if (read == null || !await read.isCurrent) {
+        if (mounted) await _load();
+        return;
+      }
       _backend.invalidateSyncPull();
-      final profile = await _backend.fetchProfile();
-      if (profile == null) {
+      final profile = await read.fetch();
+      if (!mounted || !await read.isCurrent) {
+        if (mounted) await _load();
+        return;
+      }
+      final fresh = profile == null || !profile.containsKey('userLists')
+          ? null : decodeConfirmedUserLists(profile['userLists']);
+      if (fresh == null) {
         _showSaveError();
         await _load();
         return;
       }
-      final fresh = decodeUserListsRaw(profile['userLists']);
       final next = splice(fresh);
       if (next == null) {
         // The target moved or vanished in the freshest data — abort
@@ -419,9 +433,19 @@ class _ListsScreenState extends State<ListsScreen> {
         }
         return;
       }
-      final ok = await _backend
-          .postSyncProfile({'userLists': jsonEncode(next)});
-      if (!mounted) return;
+      Future<bool> write() =>
+          _backend.postSyncProfile({'userLists': jsonEncode(next)});
+      final session = read.session;
+      if (!await read.isCurrent) {
+        if (mounted) await _load();
+        return;
+      }
+      final ok = session == null ? await write() :
+          await TabsBackend.forSession(session.generation, write);
+      if (!mounted || !await read.isCurrent) {
+        if (mounted) await _load();
+        return;
+      }
       if (ok) {
         _backend.invalidateSyncPull();
         setState(() {

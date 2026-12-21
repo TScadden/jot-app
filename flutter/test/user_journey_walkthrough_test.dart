@@ -264,6 +264,83 @@ void main(){
     },server.client);
   });
 
+  testWidgets('server loses notes field mid-edit: do not overwrite and keep draft', (t)async{
+    phone(t);
+    await http.runWithClient(()async{
+      await tools(t);
+      await _openTool(t,'Notes',NotesScreen);
+      await _tap(t,find.text('New note'));
+      await t.enterText(find.byType(TextField).at(0),'Keep my note');
+      await t.enterText(find.byType(TextField).at(1),'Keep my draft body');
+      server.partialProfile=true;
+      await _tap(t,find.text('Save'));
+      expect(server.profileWrites,0);
+      expect(find.text('Could not save this note. Your edits are still here. Try again.'),findsOneWidget);
+      expect(t.widget<TextField>(find.byType(TextField).first).controller!.text,'Keep my note');
+      await t.pumpWidget(const SizedBox());
+      await _frames(t);
+    },server.client);
+  });
+
+  testWidgets('create list refuses partial fresh response and preserves existing notes', (t)async{
+    phone(t);
+    final original=jsonEncode([{'name':'__user_notes__','items':['fixture private note']}]);
+    server.profile['userLists']=original;
+    await http.runWithClient(()async{
+      await tools(t);
+      await _openTool(t,'Lists',ListsScreen);
+      await _tap(t,find.text('New List'));
+      await t.enterText(find.byType(TextField).last,'New checklist');
+      server.partialProfile=true;
+      await _tap(t,find.text('Create'));
+      expect(server.profileWrites,0);
+      expect(server.profile['userLists'],original);
+      await t.pumpWidget(const SizedBox());
+      await _frames(t);
+    },server.client);
+  });
+
+  testWidgets('partial response keeps previously saved lists visible read-only', (t)async{
+    phone(t);
+    server.profile['userLists']=jsonEncode([{'name':'Saved example','items':['Synthetic task']}]);
+    await http.runWithClient(()async{
+      await tools(t);
+      await _openTool(t,'Lists',ListsScreen);
+      expect(find.text('Saved example'),findsOneWidget);
+      await _back(t);
+      server.partialProfile=true;
+      for(var visit=0;visit<2;visit++){
+        TabsBackend.debugResetSharedCaches(); // next visit must query the partial live response
+        await _openTool(t,'Lists',ListsScreen);
+        expect(find.text('Saved example'),findsOneWidget);
+        expect(find.textContaining('Showing saved data'),findsOneWidget);
+        await _back(t);
+      }
+      expect(server.profileWrites,0);
+      await t.pumpWidget(const SizedBox());
+      await _frames(t);
+    },server.client);
+  });
+
+  testWidgets('missing fields in a successful profile cannot fake empty Tools', (t)async{
+    phone(t);
+    server.partialProfile=true;
+    await http.runWithClient(()async{
+      await tools(t);
+      await _openTool(t,'Lists',ListsScreen);
+      expect(find.text('No lists yet'),findsNothing);
+      await _back(t);
+      await _openTool(t,'Reminders',RemindersScreen);
+      expect(find.text('No reminders yet'),findsNothing);
+      await _back(t);
+      await _openTool(t,'Project Focus',ProjectFocusScreen);
+      expect(find.text('Try again'),findsOneWidget);
+      expect(server.profileWrites,0);
+      await t.pumpWidget(const SizedBox());
+      await _frames(t);
+    },server.client);
+  });
+
   testWidgets('real dock, quick log while offline, draft survives tab changes, history shows pending', (t)async{
     phone(t);
     await http.runWithClient(()async{

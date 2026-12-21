@@ -1754,8 +1754,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   ),
                 ],
                 const SizedBox(height: 10),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 4,
                   children: [
                     Text(
                       _formatDateTime(entry.timestamp),

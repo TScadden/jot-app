@@ -608,7 +608,8 @@ class _RemindersScreenState extends State<RemindersScreen> {
         });
         return;
       }
-      if (profile == null || decodeConfirmedUserLists(profile['reminders']) == null) {
+      if (profile == null || !profile.containsKey('reminders') ||
+          decodeConfirmedUserLists(profile['reminders']) == null) {
         throw StateError('Profile unavailable');
       }
       // Only a fresh server list may cause alarm reconciliation.

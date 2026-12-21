@@ -229,7 +229,8 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
       }
       final profile = await TabsBackend.forSession(
           session.generation, _backend.fetchProfile);
-      if (profile == null || await _backend.captureCoachActionSession() != session) {
+      if (profile == null || !profile.containsKey('focusState') ||
+          await _backend.captureCoachActionSession() != session) {
         throw StateError('Project data unavailable');
       }
       final decoded = _decodeFocus(profile['focusState']);
@@ -381,7 +382,8 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
     try {
       _backend.invalidateSyncPull();
       final profile = await _backend.fetchProfile();
-      if (profile == null || !await _isCurrent(session)) {
+      if (profile == null || !profile.containsKey('focusState') ||
+          !await _isCurrent(session)) {
         return (ok: false, tests: _tests);
       }
       final decoded = _decodeFocus(profile['focusState']);

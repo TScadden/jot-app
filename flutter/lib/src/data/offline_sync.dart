@@ -326,7 +326,10 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
       _cachedMorning = null;
     }
     if (profile is Map<String, dynamic>) {
-      _profile = _displayProfile(profile);
+      // A partial response is not evidence that an absent or malformed
+      // plan field was cleared. Keep each previous confirmed value
+      // until a new response explicitly includes that field.
+      _profile = {...?_profile, ..._displayProfile(profile)};
       if (profile.containsKey('userLists')) {
         final rows = decodeConfirmedUserLists(profile['userLists']);
         if (rows != null) _notesRows = _notesOnly(rows);

@@ -447,7 +447,9 @@ class _NotesScreenState extends State<NotesScreen> {
           _discardOldSessionView();
           return;
         }
-        if (profile != null) rows = decodeConfirmedUserLists(profile['userLists']);
+        if (profile != null && profile.containsKey('userLists')) {
+          rows = decodeConfirmedUserLists(profile['userLists']);
+        }
         if (rows != null) break;
         // Retry once, not an endless network loop. A null pull is not
         // cached; an invalid blob needs a genuinely fresh response.
@@ -521,7 +523,7 @@ class _NotesScreenState extends State<NotesScreen> {
         if (!mounted || beforeWrite != session || _notesSession != session) {
           return (outcome: NotesSaveOutcome.sessionChanged, rows: null);
         }
-        if (profile == null) {
+        if (profile == null || !profile.containsKey('userLists')) {
           return (outcome: NotesSaveOutcome.retry, rows: null);
         }
         final fresh = decodeConfirmedUserLists(profile['userLists']);
