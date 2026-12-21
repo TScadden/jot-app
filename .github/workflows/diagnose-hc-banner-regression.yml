@@ -1,0 +1,21 @@
+name: Diagnose Health Connect release regression (no release)
+on:
+  push:
+    branches: [rusty/hc-banner-release-regression]
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter test --reporter expanded test/hc_status_surfaces_phase2_test.dart
