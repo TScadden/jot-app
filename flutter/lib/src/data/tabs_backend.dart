@@ -840,7 +840,7 @@ class TabsBackend {
       // Offline-streak package: keep the answered pull on disk so
       // History and the Daily Summary still have real data with no
       // connection. Signed-in sessions only; never awaited.
-      _saveOfflineSnapshot(body, key.generation);
+      _saveOfflineSnapshot(body, key.generation, result.fetchEpoch);
       // A pull in flight across a sign-out (or account switch)
       // must not record the previous account's age: the generation
       // captured above no longer matches, so the record no-ops.
@@ -2849,14 +2849,15 @@ class TabsBackend {
 
   /// Offline-streak package: writes the answered pull's offline
   /// fields to [OfflineSyncSnapshot]. Fire-and-forget; never throws.
-  void _saveOfflineSnapshot(Map<String, dynamic> body, int generation) {
+  void _saveOfflineSnapshot(
+      Map<String, dynamic> body, int generation, int epoch) {
     if (!persistOfflineSnapshot || !OfflineSyncSnapshot.instance.isEnabled) {
       return;
     }
     unawaited(() async {
       try {
         await _sessionStore.withCredentials((current) async {
-          if (current != generation) return;
+          if (current != generation || epoch != _pullMutationEpoch) return;
           final owner = await readEmail();
           if (owner == null) return;
           await OfflineSyncSnapshot.instance.savePull(body, owner: owner);
@@ -3269,10 +3270,68 @@ class TabsBackend {
   /// — any sync pull that started before this push is discarded on
   /// landing and re-issued once, and every TTL-cached pull body from
   /// before this push becomes unservable on every instance.
-  Future<bool> postSyncProfile(Map<String, dynamic> fields) async {
-    final ok = await _postJson('/api/sync/profile', fields);
-    if (ok) _profileMutationEpoch++;
-    return ok;
+  Future<bool> postSyncProfile(Map<String, dynamic> fields) async =>
+      (await _postProfileMutation(fields))?.statusCode == 200;
+
+  /// Freeze exactly the request body, and only update display snapshots
+  /// from the generation and owner whose server accepted that mutation.
+  Future<http.Response?> _postProfileMutation(
+      Map<String, dynamic> fields) async {
+    final String encoded;
+    try {
+      encoded = jsonEncode(fields);
+    } catch (_) {
+      return null;
+    }
+    ({String owner, int generation})? session;
+    if (persistOfflineSnapshot && OfflineSyncSnapshot.instance.isEnabled &&
+        fields.keys.any((k) => OfflineSyncSnapshot.profileKeys.contains(k) ||
+            k == 'userLists')) {
+      try {
+        session = await captureCoachActionSession();
+      } catch (_) {}
+    }
+    final response = await _sendAuthed((token) => _client.post(
+          Uri.parse('$_baseUrl/api/sync/profile'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json',
+          },
+          body: encoded,
+        ), expectedGeneration: session?.generation);
+    if (response?.statusCode == 200) {
+      final mutation = ++_profileMutationEpoch;
+      final captured = session;
+      if (captured != null) {
+        bool accepted = true;
+        try {
+          final body = jsonDecode(response!.body);
+          if (body is Map && body['success'] == false) accepted = false;
+        } catch (_) {}
+        if (accepted) {
+          unawaited(_applyConfirmedProfileSnapshot(
+              jsonDecode(encoded) as Map<String, dynamic>, captured, mutation));
+        }
+      }
+    }
+    return response;
+  }
+
+  Future<void> _applyConfirmedProfileSnapshot(
+      Map<String, dynamic> fields,
+      ({String owner, int generation}) session, int mutation) async {
+    try {
+      await _sessionStore.withCredentials((current) async {
+        if (current != session.generation ||
+            mutation != _profileMutationEpoch ||
+            (await readEmail())?.trim().toLowerCase() != session.owner ||
+            (await readToken())?.trim().isNotEmpty != true) {
+          return;
+        }
+        await OfflineSyncSnapshot.instance.applyConfirmedProfileFields(
+            fields, owner: session.owner);
+      });
+    } catch (_) {}
   }
 
   /// GAP-9 (Juno §2) — error-carrying variant of [postSyncProfile]:
@@ -3284,16 +3343,8 @@ class TabsBackend {
   /// bump).
   Future<({bool ok, String? serverError})> postSyncProfileDetailed(
       Map<String, dynamic> fields) async {
-    final response = await _sendAuthed((token) => _client.post(
-          Uri.parse('$_baseUrl/api/sync/profile'),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json',
-          },
-          body: jsonEncode(fields),
-        ));
+    final response = await _postProfileMutation(fields);
     if (response?.statusCode == 200) {
-      _profileMutationEpoch++;
       return (ok: true, serverError: null);
     }
     String? serverError;

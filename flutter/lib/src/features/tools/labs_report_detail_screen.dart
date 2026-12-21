@@ -39,6 +39,9 @@ class _LabsReportDetailScreenState extends State<LabsReportDetailScreen> {
   late final LabsApi _api = widget.api ?? LabsApi();
   LabReportDetail? _detail;
   bool _failed = false;
+  bool _savedView = false;
+  bool _refreshing = false;
+  int _loadVersion = 0;
   bool _showAllPanels = false;
 
   /// "About this test" gate (SPEC §3d): the I-28 button renders
@@ -74,7 +77,7 @@ class _LabsReportDetailScreenState extends State<LabsReportDetailScreen> {
       showTrendIcon: showTrendIcon,
       onTap: row.id == null ? null : () => _openTrend(row),
     );
-    if (!_aboutTest || row.id == null) return tile;
+    if (!_aboutTest || _savedView || row.id == null) return tile;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -93,14 +96,38 @@ class _LabsReportDetailScreenState extends State<LabsReportDetailScreen> {
   }
 
   Future<void> _load() async {
-    setState(() => _failed = false);
+    final version = ++_loadVersion;
+    setState(() {
+      _failed = false;
+      _refreshing = true;
+      _savedView = _detail != null;
+    });
+    final saved = await _api.lastKnownReport(widget.reportId);
+    if (!mounted || version != _loadVersion) return;
+    setState(() {
+      _detail = saved;
+      _savedView = saved != null;
+    });
     try {
-      final d = await _api.fetchReport(widget.reportId);
-      if (!mounted) return;
-      setState(() => _detail = d);
+      final value = await _api.fetchReport(widget.reportId);
+      if (!mounted || version != _loadVersion) return;
+      setState(() {
+        _detail = value;
+        _savedView = false;
+        _failed = false;
+        _refreshing = false;
+      });
     } catch (_) {
-      if (!mounted) return;
-      setState(() => _failed = true);
+      // Re-read after failure: authorization loss, acknowledged deletion,
+      // or account switch may have invalidated the saved copy during GET.
+      final fallback = await _api.lastKnownReport(widget.reportId);
+      if (!mounted || version != _loadVersion) return;
+      setState(() {
+        _detail = fallback;
+        _savedView = fallback != null;
+        _failed = fallback == null;
+        _refreshing = false;
+      });
     }
   }
 
@@ -235,7 +262,7 @@ class _LabsReportDetailScreenState extends State<LabsReportDetailScreen> {
                 fontWeight: FontWeight.w700,
                 color: NotelColors.textPrimary)),
         actions: [
-          if (d != null)
+          if (d != null && !_savedView)
             PopupMenuButton<_Menu>(
               icon: Icon(Icons.more_vert, color: NotelColors.textPrimary),
               color: NotelColors.surface,
@@ -262,7 +289,10 @@ class _LabsReportDetailScreenState extends State<LabsReportDetailScreen> {
         ],
       ),
       body: SafeArea(
-        child: _failed
+        child: Column(children: [
+          if (_savedView)
+            LabsSavedViewBanner(refreshing: _refreshing, onRetry: _load),
+          Expanded(child: _failed
             ? Center(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -286,7 +316,8 @@ class _LabsReportDetailScreenState extends State<LabsReportDetailScreen> {
                       ],
                     ),
                   )
-                : _body(d),
+                : _body(d)),
+        ]),
       ),
     );
   }
@@ -407,7 +438,7 @@ class _LabsReportDetailScreenState extends State<LabsReportDetailScreen> {
               for (final value in [row.units, row.printedFlag,
                 row.referenceInterval, row.printedReportDate])
                 Text(value == null || value.isEmpty ? LabsAiCopy.missing : value),
-              if (_aboutTest && row.id != null)
+              if (_aboutTest && !_savedView && row.id != null)
                 TextButton(
                   key: ValueKey('labs_about_button_${row.id}'),
                   onPressed: () => showLabsAboutTestSheet(context,

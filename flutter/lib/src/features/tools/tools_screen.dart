@@ -464,7 +464,11 @@ class _ToolsScreenState extends State<ToolsScreen>
       if (cachedRead != null) {
         final cached = await cachedRead();
         if (cached != null && current() && await _captureLiveOwner() == owner) {
-          setState(() => _live = {..._live, id: cached});
+          setState(() => _live = {..._live, id: ToolLive(
+            value: cached.value, unit: cached.unit, fill: cached.fill,
+            items: cached.items, spark: cached.spark,
+            caption: cached.caption == null ? 'Saved' : '${cached.caption} · saved',
+          )});
         }
       }
       if (!current()) return;
@@ -475,8 +479,13 @@ class _ToolsScreenState extends State<ToolsScreen>
       final activeOwner = await _captureLiveOwner();
       if (activeOwner != owner || !current()) return;
       setState(() => _live = {..._live, id: glance});
+    } on LabsApiException catch (error) {
+      if (id == 'labs' && error.invalidatesSavedView && current() &&
+          await _captureLiveOwner() == await _liveOwner && current()) {
+        setState(() => _live = {..._live}..remove(id));
+      }
     } catch (_) {
-      // A single failed source leaves only that card static.
+      // A failed source preserves its explicitly labelled saved glance.
     }
   }
 

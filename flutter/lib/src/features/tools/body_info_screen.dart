@@ -3,6 +3,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/body_figure_store.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
+import 'package:tabs_lab/src/features/tools/tool_profile_read.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/voice_input.dart';
@@ -624,7 +626,9 @@ class BodyInfoScreen extends StatefulWidget {
   /// Injectable for tests.
   final TabsBackend? backend;
 
-  const BodyInfoScreen({super.key, this.backend});
+  final OfflineSyncSnapshot? snapshot;
+
+  const BodyInfoScreen({super.key, this.backend, this.snapshot});
 
   @override
   State<BodyInfoScreen> createState() => _BodyInfoScreenState();
@@ -633,6 +637,9 @@ class BodyInfoScreen extends StatefulWidget {
 class _BodyInfoScreenState extends State<BodyInfoScreen> {
   late final TabsBackend _backend;
   bool _loading = true;
+  bool _fetching = false;
+  bool _readOnly = false;
+  bool _recordsUnavailable = false;
   bool _aiAnalyzing = false;
   List<BodyImpact> _impacts = const [];
   List<BodyCondition> _conditions = const [];
@@ -698,52 +705,100 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
   }
 
   Future<void> _load() async {
-    List<QuickLogEntry> entries = const [];
-    List<BodyCondition> conditions = const [];
-    Map<String, dynamic>? profile;
-    try {
-      profile = await _backend.fetchProfile();
-      conditions = collectConditions(
-        TabsBackend.decodeProfileList(profile?['conditions']),
-      );
-      entries = await _backend.fetchLogEntryDtos();
-    } catch (_) {
-      // Honest empty on any failure — nothing is invented.
-    }
-    // Figure variant: persisted manual override > profile gender >
-    // male default (founder ruling, Nov 20, 2026). The resolution
-    // itself happens inside the setState below, from the retained
-    // fields at apply time — a snapshot taken here would go stale
-    // if storage resolves during the table-load await (Vera delta
-    // re-review, Nov 20, 2026).
-    _profileGender = profile?['gender']?.toString();
-    // Workout table: a failed load degrades to no zone lighting —
-    // entries and impacts are unaffected.
-    WorkoutTable? table;
-    try {
-      table = await WorkoutTable.load();
-    } catch (_) {
-      table = null;
-    }
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final local = evaluateBodyImpacts(entries, nowMs);
-    if (!mounted) return;
+    if (_fetching) return;
     setState(() {
-      _conditions = conditions;
-      _impacts = local;
-      _entries = entries;
-      if (!_figureTouched) {
-        _figure = resolveBodyFigure(
-          override: _figureOverride,
-          profileGender: _profileGender,
-        );
-      }
-      _workoutTable = table;
-      _workouts = table != null
-          ? evaluateBodyWorkouts(entries, table, nowMs)
-          : BodyWorkoutState.empty;
-      _loading = false;
+      _fetching = true;
+      _loading = true;
+      _readOnly = false;
+      _recordsUnavailable = false;
+      _conditions = const [];
+      _entries = const [];
+      _impacts = const [];
+      _workouts = BodyWorkoutState.empty;
     });
+    final tableFuture = () async {
+      try {
+        return await WorkoutTable.load();
+      } catch (_) {
+        return null;
+      }
+    }();
+    List<QuickLogEntry> entries = const [];
+    Map<String, dynamic>? profile;
+    List<BodyImpact> local = const [];
+    ToolProfileRead? read;
+    void apply(List<QuickLogEntry> rows, Map<String, dynamic>? fields,
+        WorkoutTable? table, {required bool saved}) {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final conditions = collectConditions(
+        TabsBackend.decodeProfileList(fields?['conditions']),
+      );
+      local = evaluateBodyImpacts(rows, nowMs);
+      _profileGender = fields?['gender']?.toString();
+      setState(() {
+        _conditions = conditions;
+        _impacts = local;
+        _entries = rows;
+        _readOnly = saved;
+        _recordsUnavailable = false;
+        if (!_figureTouched) {
+          _figure = resolveBodyFigure(
+            override: _figureOverride,
+            profileGender: _profileGender,
+          );
+        }
+        _workoutTable = table;
+        _workouts = table != null
+            ? evaluateBodyWorkouts(rows, table, nowMs)
+            : BodyWorkoutState.empty;
+        _loading = false;
+      });
+    }
+
+    try {
+      read = await ToolProfileRead.start(_backend, snapshot: widget.snapshot);
+      if (!mounted) return;
+      final saved = read.cached;
+      final cachedEntries = read.cachedEntries;
+      if (cachedEntries != null && await read.isCurrent) {
+        final table = await tableFuture;
+        if (!mounted) return;
+        if (!await read.isCurrent) throw StateError('Account changed');
+        if (!mounted) return;
+        apply(cachedEntries, saved, table, saved: true);
+      }
+      final pull = await read.fetchPull();
+      if (!await read.isCurrent) throw StateError('Account changed');
+      final rawEntries = pull?['entries'];
+      final rawProfile = pull?['profile'];
+      if (rawEntries is! List || rawProfile is! Map<String, dynamic> ||
+          decodeConfirmedUserLists(rawProfile['conditions']) == null) {
+        throw StateError('Body records unavailable');
+      }
+      profile = rawProfile;
+      entries = OfflineSyncSnapshot.decodeMorningScoreSources(rawEntries, const []).entries;
+      final table = await tableFuture;
+      if (!await read.isCurrent) throw StateError('Account changed');
+      if (!mounted) return;
+      apply(entries, profile, table, saved: false);
+    } catch (_) {
+      final current = read == null ? false : await read.isCurrent;
+      if (!mounted) return;
+      setState(() {
+        if (!current) _readOnly = false;
+        if (!_readOnly) {
+          _conditions = const [];
+          _entries = const [];
+          _impacts = const [];
+          _workouts = BodyWorkoutState.empty;
+          _recordsUnavailable = true;
+        }
+        _loading = false;
+      });
+      return;
+    } finally {
+      if (mounted) setState(() => _fetching = false);
+    }
 
     // Native step 2: AI pass over ONLY the candidate entries (those
     // with a local impact). A non-empty AI result replaces the local
@@ -758,8 +813,8 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
         .toList();
     setState(() => _aiAnalyzing = true);
     try {
-      final userContext = '${profile?['userContext'] ?? ''}';
-      final meds = '${profile?['medications'] ?? ''}';
+      final userContext = '${profile['userContext'] ?? ''}';
+      final meds = '${profile['medications'] ?? ''}';
       final response = await _backend
           .postAi('/api/ai/body-impacts', {
             'entries': candidates.map((e) => e.toSyncJson()).toList(),
@@ -768,6 +823,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
           })
           .timeout(const Duration(seconds: 20));
       final aiImpacts = mapAiBodyImpacts(response, entries);
+      if (!mounted || !await read.isCurrent) return;
       if (!mounted) return;
       if (aiImpacts.isNotEmpty) {
         setState(() => _impacts = aiImpacts);
@@ -822,6 +878,13 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
           : ListView(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 110),
               children: [
+                if (_readOnly) SavedToolBanner(refreshing: _fetching, onRetry: _load),
+                if (_recordsUnavailable)
+                  Row(children: [
+                    Expanded(child: Text('Body records unavailable. Your saved records have not been changed.',
+                      style: TextStyle(color: NotelColors.textSecondary))),
+                    TextButton(onPressed: _load, child: const Text('Try again')),
+                  ]),
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -896,7 +959,11 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
           ),
           const SizedBox(height: 4),
           Text(
-            _impacts.isNotEmpty
+            _recordsUnavailable
+                ? 'Body records unavailable'
+                : _readOnly && _impacts.isEmpty
+                ? 'No active zones in saved records'
+                : _impacts.isNotEmpty
                 ? '${_impacts.length} active body zones tracked'
                 : _conditions.isEmpty
                 ? 'All body zones normal'
@@ -1214,7 +1281,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
               for (final label in chips)
                 InkWell(
                   borderRadius: BorderRadius.circular(999),
-                  onTap: _loggingWorkout
+                  onTap: _loggingWorkout || _readOnly || _recordsUnavailable
                       ? null
                       : () => _logWorkout('$label workout'),
                   child: Container(
@@ -1289,7 +1356,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                 IconButton(
                   icon: const Icon(Icons.mic, color: _workoutColor),
                   tooltip: 'Speak your workout',
-                  onPressed: _loggingWorkout ? null : _voiceWorkout,
+                  onPressed: _loggingWorkout || _readOnly || _recordsUnavailable ? null : _voiceWorkout,
                 ),
               IconButton(
                 icon: _loggingWorkout
@@ -1303,7 +1370,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
                       )
                     : const Icon(Icons.check_circle, color: _workoutColor),
                 tooltip: 'Log workout',
-                onPressed: _loggingWorkout ? null : _submitWorkoutText,
+                onPressed: _loggingWorkout || _readOnly || _recordsUnavailable ? null : _submitWorkoutText,
               ),
             ],
           ),
@@ -1382,7 +1449,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
   /// maxId + 1) → post. On success the zone state is re-derived
   /// locally from the pulled entries + the new entry.
   Future<void> _logWorkout(String text) async {
-    if (_loggingWorkout) return;
+    if (_loggingWorkout || _readOnly || _recordsUnavailable) return;
     setState(() {
       _loggingWorkout = true;
       _workoutMsg = null;
@@ -1920,13 +1987,14 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
       child: Column(
         children: [
           Icon(
-            Icons.check_circle,
+            _recordsUnavailable ? Icons.cloud_off_outlined : Icons.check_circle,
             size: 48,
             color: NotelColors.primary.withValues(alpha: 0.6),
           ),
           const SizedBox(height: 12),
           Text(
-            'All Body Zones Normal',
+            _recordsUnavailable ? 'Could not load body records' :
+                _readOnly ? 'No recorded impacts in saved data' : 'All Body Zones Normal',
             style: TextStyle(
               fontSize: 15,
               fontWeight: FontWeight.bold,
@@ -1935,7 +2003,9 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
           ),
           const SizedBox(height: 4),
           Text(
-            'Log a lab draw, peptide shot, or medication entry to see real-time body impact tracking.',
+            _recordsUnavailable ? 'Reconnect and retry to load your records.' :
+              _readOnly ? 'Reconnect to update your saved records.' :
+              'Log a lab draw, peptide shot, or medication entry to see real-time body impact tracking.',
             style: TextStyle(fontSize: 13, color: NotelColors.textSecondary),
             textAlign: TextAlign.center,
           ),

@@ -1241,6 +1241,18 @@ void main() {
 /// A detail-screen API: fetchReport is canned; the integration
 /// calls ride the fake backend through the real LabsApi.
 class _DetailApi extends LabsApi {
+  // This fixture supplies live DTOs, not an authenticated device
+  // storage session. Explicitly model a cache miss; the separate Labs
+  // offline suite exercises the real owner-bound cache.
+  @override
+  Future<List<LabReportSummary>?> lastKnownReports() async => null;
+
+  @override
+  Future<LabReportDetail?> lastKnownReport(String id) async => null;
+
+  @override
+  Future<LabTrend?> lastKnownTrend(String id) async => null;
+
   final LabReportDetail canned;
   _DetailApi(this.canned, {required super.backend});
 

@@ -9,6 +9,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'correlation_insight_store.dart';
+import 'labs_offline_cache.dart';
 import 'pattern_surface_store.dart';
 import 'session_store.dart';
 import 'settings_store.dart';
@@ -299,6 +300,8 @@ class PatternsCacheSession {
         PatternSurfaceStore.instance.deleteForSession,
     CorrelationInsightStore.storageKey:
         CorrelationInsightStore.instance.deleteForSession,
+    LabsOfflineCache.storageKey:
+        () => _storage.delete(key: LabsOfflineCache.storageKey),
     SettingsStore.intakeTargetsKey:
         () => _storage.delete(key: SettingsStore.intakeTargetsKey),
   };

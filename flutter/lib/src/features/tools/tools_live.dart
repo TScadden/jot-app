@@ -10,6 +10,7 @@ import 'package:tabs_lab/src/data/water_store.dart';
 import 'package:tabs_lab/src/data/workout_sync_store.dart';
 import 'package:tabs_lab/src/features/tools/blood_pressure_tool_screen.dart';
 import 'package:tabs_lab/src/features/tools/habits_screen.dart';
+import 'package:tabs_lab/src/features/tools/tool_profile_read.dart';
 
 /// Tools bento redesign (Dec 2026, option C) — the live glance a
 /// featured Tools card shows. Every field is optional: a card with
@@ -73,11 +74,15 @@ Map<String, ToolsLiveRead> toolsLiveReads({TabsBackend? backend}) {
       return waterLive(store.today, store.displayUnit);
     },
     'blood_pressure': () async {
-      final profile = await b.fetchProfile();
-      if (profile == null) return null;
+      final read = await ToolProfileRead.start(b);
+      final profile = await read.fetch();
+      if (!await read.isCurrent || !ToolProfileRead.hasSavedList(
+          profile, 'manualBloodPressureLogs')) {
+        return null;
+      }
       final records =
-          bpRecordsFromRaw(decodeBpLogsRaw(profile['manualBloodPressureLogs']));
-      return bpLive(records, DateTime.now());
+          bpRecordsFromRaw(decodeBpLogsRaw(profile!['manualBloodPressureLogs']));
+      return bpLive(records, DateTime.now()) ?? const ToolLive(caption: 'No readings yet');
     },
     'runs': () async {
       await RunStore.instance.warmFromDisk();
@@ -90,7 +95,8 @@ Map<String, ToolsLiveRead> toolsLiveReads({TabsBackend? backend}) {
       );
       return runsLive(rows, DateTime.now());
     },
-    'labs': () async => labsLive(await LabsApi(backend: b).listReports()),
+    'labs': () async => labsLive(await LabsApi(backend: b).listReports()) ??
+        const ToolLive(caption: 'No reports yet'),
   };
 }
 
@@ -101,6 +107,20 @@ Map<String, ToolsLiveRead> toolsCachedReads({TabsBackend? backend}) {
     'habits': () async {
       final habits = await b.readHabitsDisplaySnapshot();
       return habits == null ? null : habitsLive(habits, todayDateString());
+    },
+    'labs': () async {
+      final reports = await LabsApi(backend: b).lastKnownReports();
+      return reports == null ? null : labsLive(reports);
+    },
+    'blood_pressure': () async {
+      final read = await ToolProfileRead.start(b);
+      final profile = read.cached;
+      if (!await read.isCurrent || !ToolProfileRead.hasSavedList(
+          profile, 'manualBloodPressureLogs')) {
+        return null;
+      }
+      return bpLive(bpRecordsFromRaw(
+          decodeBpLogsRaw(profile!['manualBloodPressureLogs'])), DateTime.now());
     },
   };
 }

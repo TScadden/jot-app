@@ -213,11 +213,14 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
   @override
   String get storageKey => 'offline_sync_snapshot_v1';
 
-  /// The profile fields the Daily Summary plan reads.
+  /// Account-owned display fields used by Daily Summary and Tools.
   static const List<String> profileKeys = [
     'medications',
     'reminders',
     'habitReminderEnabled',
+    'manualBloodPressureLogs',
+    'conditions',
+    'focusState',
   ];
 
   List<dynamic>? _entries;
@@ -308,16 +311,56 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
       _cachedMorning = null;
     }
     if (profile is Map<String, dynamic>) {
-      _profile = {
-        for (final k in profileKeys)
-          if (profile.containsKey(k)) k: profile[k],
-      };
+      _profile = _displayProfile(profile);
       if (profile.containsKey('userLists')) {
         final rows = decodeConfirmedUserLists(profile['userLists']);
         if (rows != null) _notesRows = _notesOnly(rows);
       }
     }
     _savedAtMs = DateTime.now().millisecondsSinceEpoch;
+    await _persist();
+  }
+
+  /// Display-only tool fields. Do not copy the whole private profile,
+  /// arbitrary metadata, or the notes pseudo-list into the Lists view.
+  static Map<String, dynamic> _displayProfile(Map<String, dynamic> profile) {
+    final out = <String, dynamic>{
+      for (final k in profileKeys)
+        if (profile.containsKey(k) &&
+            (k == 'habitReminderEnabled' || decodeConfirmedUserLists(profile[k]) != null))
+          k: profile[k],
+    };
+    if (profile.containsKey('userLists')) {
+      final rows = decodeConfirmedUserLists(profile['userLists']);
+      if (rows != null) {
+        out['userLists'] = [
+          for (final row in rows)
+            if (row is Map && row['name'] != '__user_notes__')
+              {'name': row['name'], 'items': row['items']}
+            else if (row is String && row != '__user_notes__')
+              row,
+        ];
+      }
+    }
+    return out;
+  }
+
+  /// Reflect an acknowledged server profile mutation in the existing
+  /// same-owner display snapshot. Call ONLY under the actual mutation's
+  /// credential generation + owner fence. This never rebinds an account
+  /// from a late network result and is never a source of profile writes.
+  Future<void> applyConfirmedProfileFields(Map<String, dynamic> fields,
+      {String? owner}) async {
+    if (!_ownsSnapshot(owner)) return;
+    // The server's partial profile updates coalesce nulls. A null in an
+    // acknowledged patch is not proof that a persisted value was cleared.
+    final nonNull = {for (final e in fields.entries) if (e.value != null) e.key: e.value};
+    final projected = _displayProfile(nonNull);
+    final notes = nonNull.containsKey('userLists')
+        ? decodeConfirmedUserLists(nonNull['userLists']) : null;
+    if (projected.isEmpty && notes == null) return;
+    _profile = {...?_profile, ...projected};
+    if (notes != null) _notesRows = _notesOnly(notes);
     await _persist();
   }
 
@@ -383,6 +426,20 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     }
     return (timestamps: _cachedLogTimestamps ??= List.unmodifiable(logTimestamps(raw)),
         syncedAt: savedAt);
+  }
+
+  /// A read-only view of already hydrated profile data for this owner.
+  /// Never rebinds, erases, or consults storage based on a stale screen.
+  Map<String, dynamic>? peekSnapshotProfile(String? owner) {
+    if (!_ownsSnapshot(owner) || _profile == null) return null;
+    // Defensive copy: a display cannot mutate the stored write source.
+    return Map<String, dynamic>.from(jsonDecode(jsonEncode(_profile)) as Map);
+  }
+
+  /// Already hydrated log rows for read-only Body Info projections.
+  List<QuickLogEntry>? peekSnapshotBodyEntries(String? owner) {
+    if (!_ownsSnapshot(owner) || _entries == null) return null;
+    return List.unmodifiable(_decodeSnapshotRows(_entries!, QuickLogEntry.fromJson));
   }
 
   List<HabitDto>? peekSnapshotHabits(String? owner) {

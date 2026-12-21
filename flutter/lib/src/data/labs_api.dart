@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:tabs_lab/src/data/labs_document_classifier.dart';
 import 'package:tabs_lab/src/data/labs_gate_verdict_store.dart';
 import 'package:tabs_lab/src/data/labs_models.dart';
+import 'package:tabs_lab/src/data/labs_offline_cache.dart';
+import 'package:tabs_lab/src/data/patterns_cache_session.dart';
 import 'package:tabs_lab/src/data/session_store.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 
@@ -19,6 +21,9 @@ class LabsApiException implements Exception {
   /// `SERVER`, `BAD_RESPONSE`.
   final String code;
   const LabsApiException(this.code);
+
+  bool get invalidatesSavedView =>
+      code == 'NOT_FOUND' || code == 'ACCESS_DENIED';
 
   @override
   String toString() => 'LabsApiException($code)';
@@ -45,13 +50,39 @@ class LabTrend {
 class LabsApi {
   final TabsBackend backend;
   LabsSharingDecision? lastSharingDecision;
+  static int _mutationEpoch = 0;
 
   LabsApi({TabsBackend? backend}) : backend = backend ?? TabsBackend();
 
+  Future<PatternsCacheEpoch?> _capture() async {
+    try {
+      // Fast refusal for signed-out or test clients with no credentials.
+      if ((await backend.readToken())?.trim().isNotEmpty != true) return null;
+      final auth = await backend.captureCoachActionSession();
+      final epoch = await LabsOfflineCache.capture();
+      if (auth == null || epoch == null ||
+          auth.owner != epoch.owner || auth.generation != epoch.generation) {
+        return null;
+      }
+      return epoch;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<Map<String, dynamic>> _call(String method, String path,
       {Map<String, dynamic>? body}) async {
-    final res = await backend.labsJsonRequest(method, path, body: body);
+    final mutation = method != 'GET';
+    final epoch = mutation ? await _capture() : null;
+    if (mutation) _mutationEpoch++;
+    final res = epoch == null
+        ? await backend.labsJsonRequest(method, path, body: body)
+        : await TabsBackend.forSession(epoch.generation,
+            () => backend.labsJsonRequest(method, path, body: body));
     if (res == null) throw const LabsApiException('NO_SESSION_OR_NETWORK');
+    if (res.status == 401 || res.status == 403) {
+      throw const LabsApiException('ACCESS_DENIED');
+    }
     if (res.status == 404) throw const LabsApiException('NOT_FOUND');
     if (res.status == 400) {
       final code = res.body?['code'];
@@ -59,27 +90,104 @@ class LabsApi {
           code == 'FILE_NOT_ACCEPTED' ? 'FILE_NOT_ACCEPTED' : 'INVALID');
     }
     if (res.status != 200) throw const LabsApiException('SERVER');
+    if (mutation) {
+      _mutationEpoch++;
+      if (method == 'DELETE') await LabsOfflineCache.invalidate(epoch);
+    }
     final b = res.body;
     if (b == null) throw const LabsApiException('BAD_RESPONSE');
     return b;
   }
 
-  Future<List<LabReportSummary>> listReports() async {
-    final b = await _call('GET', '/api/labs/reports');
+  static const _reportsPath = '/api/labs/reports';
+
+  String _reportPath(String id) =>
+      '$_reportsPath/${Uri.encodeComponent(id)}';
+  String _trendPath(String id) =>
+      '/api/labs/results/${Uri.encodeComponent(id)}/trend';
+
+  /// The normal API still returns ONLY a live server result. The
+  /// screen alone may ask for a separate, explicitly labelled saved view.
+  Future<T> _readAndRemember<T>(String path,
+      T Function(Map<String, dynamic>) parse,
+      Map<String, dynamic> Function(T) encode) async {
+    final epoch = await _capture();
+    final revision = _mutationEpoch;
+    try {
+      final b = epoch == null ? await _call('GET', path)
+          : await TabsBackend.forSession(epoch.generation,
+              () => _call('GET', path));
+      final value = parse(b);
+      if (epoch != null && await _capture() != epoch) {
+        throw const LabsApiException('ACCESS_DENIED');
+      }
+      await LabsOfflineCache.record(epoch, path, encode(value),
+          isLatest: () => revision == _mutationEpoch);
+      if (epoch != null && await _capture() != epoch) {
+        throw const LabsApiException('ACCESS_DENIED');
+      }
+      return value;
+    } on LabsApiException catch (error) {
+      if (error.invalidatesSavedView) {
+        _mutationEpoch++;
+        await LabsOfflineCache.invalidate(epoch);
+      }
+      rethrow;
+    }
+  }
+
+  Future<T?> _readSaved<T>(
+      String path, T Function(Map<String, dynamic>) parse) async {
+    try {
+      final epoch = await _capture();
+      if (epoch == null) return null;
+      final body = await LabsOfflineCache.read(path);
+      if (body == null || await _capture() != epoch) {
+        return null;
+      }
+      return parse(body);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<List<LabReportSummary>?> lastKnownReports() =>
+      _readSaved(_reportsPath, _parseReports);
+  Future<LabReportDetail?> lastKnownReport(String id) =>
+      _readSaved(_reportPath(id), _parseReport);
+  Future<LabTrend?> lastKnownTrend(String id) =>
+      _readSaved(_trendPath(id), _parseTrend);
+
+  Future<List<LabReportSummary>> listReports() =>
+      _readAndRemember(_reportsPath, _parseReports,
+          (rows) => {'reports': [for (final r in rows) _summaryJson(r)]});
+
+  static List<LabReportSummary> _parseReports(Map<String, dynamic> b) {
     final raw = b['reports'];
     if (raw is! List) throw const LabsApiException('BAD_RESPONSE');
     final out = <LabReportSummary>[];
     for (final r in raw) {
       final s = LabReportSummary.fromJson(r);
-      if (s != null) out.add(s);
+      if (s == null) throw const LabsApiException('BAD_RESPONSE');
+      out.add(s);
     }
-    // Newest draw first (server already orders; re-sorted defensively).
     out.sort((a, b) => (b.drawDate ?? '').compareTo(a.drawDate ?? ''));
     return out;
   }
 
-  Future<LabReportDetail> fetchReport(String id) async {
-    final b = await _call('GET', '/api/labs/reports/${Uri.encodeComponent(id)}');
+  Future<LabReportDetail> fetchReport(String id) =>
+      _readAndRemember(_reportPath(id), _parseReport, (detail) => {
+        'report': _summaryJson(detail.summary),
+        'results': [
+          for (final row in detail.results) {
+            ...row.toImportJson(),
+            'id': row.id,
+            'printed_report_date': row.printedReportDate,
+          },
+        ],
+      });
+
+  static LabReportDetail _parseReport(Map<String, dynamic> b) {
     final summary = LabReportSummary.fromJson(b['report']);
     final raw = b['results'];
     if (summary == null || raw is! List) {
@@ -88,10 +196,32 @@ class LabsApi {
     final rows = <LabResultRow>[];
     for (final r in raw) {
       final row = LabResultRow.fromJson(r);
-      if (row != null) rows.add(row);
+      if (row == null) throw const LabsApiException('BAD_RESPONSE');
+      rows.add(row);
     }
     return LabReportDetail(summary: summary, results: rows);
   }
+
+  static Map<String, dynamic> _summaryJson(LabReportSummary s) => {
+    'id': s.id,
+    'draw_date': s.drawDate,
+    'reported_date': s.reportedDate,
+    'ordering_clinician': s.orderingClinician,
+    'source': s.source,
+    'panel_count': s.panelCount,
+    'result_count': s.resultCount,
+    'flagged_count': s.flaggedCount,
+    'panel_names': s.panelNames,
+    'include_in_reports': s.includeInReports,
+    'include_in_friend_sharing': s.includeInFriendSharing,
+    if (s.aiProvenance case final p?) 'ai_provenance': {
+      'model_id': p.modelId,
+      'model_version': p.modelVersion,
+      'route': p.route,
+      'prompt_template_version': p.promptTemplateVersion,
+      'label': p.label,
+    },
+  };
 
   /// Sends the PARSED report only — [LabReportDraft.toImportJson] has
   /// no file name and no file bytes (A5).
@@ -148,15 +278,32 @@ class LabsApi {
     return decision.affected;
   }
 
-  Future<LabTrend> fetchTrend(String resultId) async {
-    final b = await _call(
-        'GET', '/api/labs/results/${Uri.encodeComponent(resultId)}/trend');
+  Future<LabTrend> fetchTrend(String resultId) =>
+      _readAndRemember(_trendPath(resultId), _parseTrend, (t) => {
+        'analyte_name': t.analyteName,
+        'units': t.units,
+        'points': [
+          for (final p in t.points) {
+            'report_id': p.reportId,
+            'draw_date': p.drawDate,
+            'result_literal': p.resultLiteral,
+            'result_numeric': p.resultNumeric,
+            'flag': p.flag?.wire,
+            'units': p.units,
+            'reference_interval': p.referenceInterval,
+            'report_panel_names': p.reportPanelNames,
+          },
+        ],
+      });
+
+  static LabTrend _parseTrend(Map<String, dynamic> b) {
     final raw = b['points'];
     if (raw is! List) throw const LabsApiException('BAD_RESPONSE');
     final points = <LabTrendPoint>[];
     for (final p in raw) {
       final tp = LabTrendPoint.fromJson(p);
-      if (tp != null) points.add(tp);
+      if (tp == null) throw const LabsApiException('BAD_RESPONSE');
+      points.add(tp);
     }
     points.sort((a, b) => a.drawDate.compareTo(b.drawDate));
     return LabTrend(
