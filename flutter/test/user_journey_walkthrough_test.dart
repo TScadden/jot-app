@@ -153,7 +153,7 @@ void main(){
     TabsBackend.debugResetSharedCaches();
     mockHealthConnectUnavailable();
     debugDefaultTargetPlatformOverride=TargetPlatform.android;
-    final previousNotifications=FlutterLocalNotificationsPlatform.instance;
+    // This file owns its notification test platform in an isolated test isolate.
     FlutterLocalNotificationsPlatform.instance=AndroidFlutterLocalNotificationsPlugin();
     NotificationBootstrap.debugReset();
     const notificationsChannel=MethodChannel('dexterous.com/flutter/local_notifications');
@@ -174,7 +174,6 @@ void main(){
     addTearDown((){
       messenger.setMockMethodCallHandler(notificationsChannel,null);
       messenger.setMockMethodCallHandler(timezoneChannel,null);
-      FlutterLocalNotificationsPlatform.instance=previousNotifications;
       NotificationBootstrap.debugReset();
       debugDefaultTargetPlatformOverride=null;
     });
