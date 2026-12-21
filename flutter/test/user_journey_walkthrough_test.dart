@@ -100,8 +100,17 @@ class _Server {
 }
 
 Future<void> _frames(WidgetTester t,[int count=12]) async{
-  for(var i=0;i<count;i++){await t.pump(const Duration(milliseconds:100));}
-  expect(t.takeException(),isNull);
+  final prior=FlutterError.onError;
+  FlutterError.onError=(details){
+    debugPrint(details.toString().split('\n').take(16).join('\n'));
+    prior?.call(details);
+  };
+  try {
+    for(var i=0;i<count;i++){await t.pump(const Duration(milliseconds:100));}
+    expect(t.takeException(),isNull);
+  } finally {
+    FlutterError.onError=prior;
+  }
 }
 Future<void> _tap(WidgetTester t, Finder f) async{
   expect(f,findsWidgets);
@@ -173,8 +182,8 @@ void main(){
     ));
     await _frames(t);
   }
-  void phone(WidgetTester t){
-    t.view.physicalSize=const Size(360,780);
+  void phone(WidgetTester t,{double width=360}){
+    t.view.physicalSize=Size(width,780);
     t.view.devicePixelRatio=1;
     addTearDown(t.view.resetPhysicalSize);
     addTearDown(t.view.resetDevicePixelRatio);
@@ -336,6 +345,28 @@ void main(){
       await _openTool(t,'Project Focus',ProjectFocusScreen);
       expect(find.text('Try again'),findsOneWidget);
       expect(server.profileWrites,0);
+      await t.pumpWidget(const SizedBox());
+      await _frames(t);
+    },server.client);
+  });
+
+  testWidgets('compact Key Metrics cards grow with accessibility text', (t)async{
+    phone(t,width:320);
+    await http.runWithClient(()async{
+      await t.pumpWidget(MaterialApp(
+        theme:ThemeData.dark(),
+        builder:(context,child)=>MediaQuery(
+          data:MediaQuery.of(context).copyWith(textScaler:TextScaler.linear(1.4)),
+          child:child!,
+        ),
+        home:const KeyMetricsScreen(),
+      ));
+      await _frames(t);
+      expect(find.byType(KeyMetricsScreen),findsOneWidget);
+      final list=find.byType(ListView).first;
+      await t.drag(list,const Offset(0,-400));
+      await _frames(t);
+      expect(t.takeException(),isNull);
       await t.pumpWidget(const SizedBox());
       await _frames(t);
     },server.client);

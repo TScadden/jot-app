@@ -14,3 +14,7 @@ Scope: real Flutter screen widgets, synthetic isolated test account and mocked t
 ## Follow-up (pending)
 
 Responsive wrapping, strict read/write guards, and owner-fenced Lists writes; regression asserts missing fields never become empty/writeable, failed note save retains draft, failed list write preserves existing notes, prior list data stays read-only through partial responses, and full navigation walks all standard tools. Do not claim green or native-device behavior until tests pass.
+
+## Second walkthrough (50834934675)
+
+8/9 scenarios passed, including the prior Notes, History, and Body Info regressions; the complete Tools navigation reached Key Metrics (12th of 15) and reproduced a new vertical overflow (4px) on two tiles with longer missing-data notes. Replaced fixed grid height with content-growing paired rows and flexible seven-day selector; added a compact 320dp/large-text test. The remaining Tools screens must still be exercised to finish the loop.
