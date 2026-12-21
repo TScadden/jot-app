@@ -1,0 +1,51 @@
+name: Publish signed Offline and streak recovery 100308 to Internal and Closed testing
+on:
+  push:
+    branches: [rusty/phone-testing-100308]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/rusty/phone-testing-100308' && vars.PLAY_UPLOADS_LIVE == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: tabs-play-testing-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify exact archived run succeeded
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh api repos/TScadden/jot-app/actions/runs/50723878107 | jq -e '.head_sha == "260fe775b1ab8d904f610e5027593872097c05f5" and .conclusion == "success" and .head_branch == "rusty/phone-staging-100308-all-owner-fixtures"' > /dev/null
+      - name: Verify and download the exact signed archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh api repos/TScadden/jot-app/actions/artifacts/17407441760 | jq -e '.name == "tabs-prod-aab-100308" and .expired == false and .digest == "sha256:c0746908a6157f29af354aa11a8722fd61311d0bfa757b7b6ed0707ae08fd033" and .workflow_run.id == 50723878107' >/dev/null
+          gh api repos/TScadden/jot-app/actions/artifacts/17407441760/zip > verified-runs.zip
+          echo "c0746908a6157f29af354aa11a8722fd61311d0bfa757b7b6ed0707ae08fd033  verified-runs.zip" | sha256sum -c -
+          mkdir verified-phone
+          unzip -q verified-runs.zip -d verified-phone
+          test -s verified-phone/app-prod-release.aab
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Recheck exact bundle signing key
+        run: |
+          set -eu
+          test -s verified-phone/app-prod-release.aab
+          SIGNER="$(keytool -printcert -jarfile verified-phone/app-prod-release.aab | awk '/SHA256:/ {print $2}')"
+          test "$SIGNER" = "3E:6A:0B:3B:0B:95:DD:4D:09:34:C0:04:CA:A9:43:6D:E4:52:62:6F:1D:3A:B8:73:A0:39:FA:06:E3:BA:AD:CE"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install google-auth requests
+      - name: Publish signed 100308 to Internal and Closed only; verify readback
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: python .github/play/publish_offline_streak_recovery_100308.py
