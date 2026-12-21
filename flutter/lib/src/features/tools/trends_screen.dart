@@ -815,7 +815,7 @@ class _SpikeTimingCard extends StatelessWidget {
     if (start != null) {
       headline = '${_formatHour(start)}–'
           '${_formatHour((start + trend.repeatedWindowHours) % 24)}';
-      detail = 'A retained spike started in this window on '
+      detail = 'A recorded spike started in this window on '
           '${trend.repeatedWindowDates} different dates.';
     } else if (trend.daysWithTiming == 0) {
       headline = 'Waiting for saved spike times';
@@ -872,15 +872,26 @@ class _SpikeTimingCard extends StatelessWidget {
               ),
             ),
           const SizedBox(height: 8),
-          Text('Last 30 days · ${trend.daysWithTiming} dated summaries · '
-              '${trend.retainedEventCount} retained starts',
+          Text(trend.cleanReadDays == 0
+              ? 'Last 30 days · ${trend.daysWithTiming} dated summaries · '
+                  '${trend.retainedEventCount} retained starts'
+              : 'Last 30 days · ${trend.cleanReadDays} clean-read dates · '
+                  '${trend.cleanReadEventCount} detected starts · '
+                  '${trend.daysWithTiming - trend.cleanReadDays} '
+                  'retained-only dates · ${trend.retainedEventCount} retained starts',
               style: TextStyle(fontSize: 12,
                   color: NotelColors.textSecondary)),
           const SizedBox(height: 8),
-          Text('Uses up to five highest-peak events per day (≥100 bpm), '
-              'in device-local time. Missing events or incomplete coverage '
-              'do not tell us whether a spike happened. This describes '
-              'recorded timing, not a medical finding or cause.',
+          Text(trend.cleanReadDays == 0
+              ? 'Uses up to five highest-peak events per day (≥100 bpm), '
+                'in device-local time. Missing events or incomplete coverage '
+                'do not tell us whether a spike happened. This describes '
+                'recorded timing, not a medical finding or cause.'
+              : 'Clean reads include all events detected in that saved read '
+                '(≥100 bpm); older summaries retain up to five highest-peak '
+                'events per day. Times are device-local. Missing events '
+                'do not prove absence of a spike or uninterrupted tracking. '
+                'This describes recorded timing, not a medical finding.',
               style: TextStyle(fontSize: 12, height: 1.4,
                   color: NotelColors.textSecondary)),
         ],

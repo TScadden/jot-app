@@ -35,6 +35,7 @@ import 'package:tabs_lab/src/data/heart_day_detail_store.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
 import 'package:tabs_lab/src/data/heart_history_backfill.dart';
 import 'package:tabs_lab/src/data/spike_input.dart' show extractSpikeHighMs;
+import 'package:tabs_lab/src/data/spike_capture_timing_store.dart';
 import 'package:tabs_lab/src/data/workout_sync.dart';
 import 'package:tabs_lab/src/data/progress_report.dart'
     show DataSourceStatus, deriveMetricStatus;
@@ -287,6 +288,7 @@ class HealthHistorySync {
         _seriesStore = HeartDaySeriesStore.instance,
         _detailStore = HeartDayDetailStore.instance,
         _batteryStore = EnergyBatteryStore.instance,
+        _timingStore = SpikeCaptureTimingStore.instance,
         _readTimeout = HealthConnectService.readTimeout;
 
   /// Injectable for tests / WS2 wiring. [readTimeoutOverride]
@@ -316,6 +318,7 @@ class HealthHistorySync {
     HeartDaySeriesStore? seriesStore,
     HeartDayDetailStore? detailStore,
     EnergyBatteryStore? batteryStore,
+    SpikeCaptureTimingStore? timingStore,
   }) =>
       HealthHistorySync._(
           hc ?? HealthConnectService(),
@@ -328,7 +331,9 @@ class HealthHistorySync {
           coverageStore ?? HcCoverageStore.instance,
           seriesStore ?? HeartDaySeriesStore.instance,
           detailStore,
-          batteryStore);
+          batteryStore,
+          timingStore ?? (store == null || identical(store, HealthHistoryStore.instance)
+              ? SpikeCaptureTimingStore.instance : null));
 
   HealthHistorySync._(
       this._hc,
@@ -341,7 +346,8 @@ class HealthHistorySync {
       this._coverage,
       this._seriesStore,
       this._detailStore,
-      this._batteryStore);
+      this._batteryStore,
+      this._timingStore);
 
   HealthConnectService _hc;
   HealthHistoryStore _store;
@@ -372,6 +378,10 @@ class HealthHistorySync {
   /// path as each heart day's HR samples land. Injectable like [_detailStore];
   /// [instance] passes [EnergyBatteryStore.instance].
   final EnergyBatteryStore? _batteryStore;
+
+  final SpikeCaptureTimingStore? _timingStore;
+  @visibleForTesting
+  Future<void> debugPendingSpikeTimingWrite = Future.value();
 
   /// The Daily Score server-sync hook handed to the post-capture
   /// engine run (see the factory doc). Null = sync off.
@@ -1210,6 +1220,11 @@ class HealthHistorySync {
       _captureStage = 'due-setup';
       // ── Due-days pass setup (DESIGN §§1–2) ──────────────────
       final historyOwner = stamp.email;
+      final timingEpoch = _timingStore != null && historyOwner != null
+          ? SpikeCaptureTimingStore.captureForOwner(historyOwner)
+          : null;
+      final timingRows = <SpikeCaptureTimingDay>[];
+      final timingFloor = timingDayKey(DateTime(now.year, now.month, now.day - 29));
       var coverageReady = true;
       try {
         await _coverage
@@ -2134,6 +2149,24 @@ class HealthHistorySync {
           )) {
             spikeSummaryDurableDates.add(dateStr);
             await markSpikeCoverage({dateStr}, receivedData: summary != null);
+            // No extra Health Connect call: the same clean detection already
+            // segmented every event before ranking its top five. Only recent
+            // aggregate hour counts, not raw readings or starts, are retained
+            // in a separate owner-fenced local cache.
+            if (timingEpoch != null && summary != null &&
+                dateStr.compareTo(timingFloor) >= 0) {
+              final capturedAt = _now().millisecondsSinceEpoch;
+              final end = DateTime(day.year, day.month, day.day + 1)
+                  .millisecondsSinceEpoch;
+              final reported = dayOutcome.coveredThroughMs ?? end;
+              final through = [reported, end, capturedAt]
+                  .reduce((a, b) => a < b ? a : b);
+              final timing = SpikeCaptureTimingDay.fromStarts(
+                day: day, throughMs: through, capturedAtMs: capturedAt,
+                starts: summary.allEventStarts,
+              );
+              if (timing != null) timingRows.add(timing);
+            }
           }
           if (!_store.stampIsCurrent(stamp)) return false;
           final spikeHighMs = extractSpikeHighMs(dayOutcome.value);
@@ -2187,6 +2220,16 @@ class HealthHistorySync {
             spikeCount: summary?.spikeCount,
           ));
         }
+      }
+      if (timingEpoch != null && timingRows.isNotEmpty) {
+        // Optional derived data never holds the capture, score, or UI path.
+        final write = () async {
+          final session = await timingEpoch;
+          if (session == null || !_store.stampIsCurrent(stamp)) return;
+          await _timingStore!.recordBatch(session, timingRows, now: now);
+        }();
+        debugPendingSpikeTimingWrite = write;
+        unawaited(write);
       }
       final String? spikeSummaryErrorCode =
           spikeSummaryDaysFailed > 0 && spikeSummaryDaysClean == 0

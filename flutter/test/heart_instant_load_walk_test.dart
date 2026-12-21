@@ -1,10 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
+import 'package:tabs_lab/src/data/patterns_cache_session.dart';
+import 'package:tabs_lab/src/data/spike_capture_timing_store.dart';
 
 /// Heart Instant Load (Dec 6, 2026) — ACCEPTANCE B1: the
 /// capture's spike walk persists every CLEAN day's raw series
@@ -27,6 +32,26 @@ class _WalkHc extends HealthConnectService {
   _WalkHc({required this.samples});
   final List<HrSample> samples;
   bool Function(int startMs, int endMs)? failWhen;
+  final walkedDates = <String>[];
+
+  @override
+  Future<HcReadOutcome<List<HrSample>>> readHrDayChunked({
+    required DateTime day,
+    void Function(List<HrSample> accumulated, HrWindowLedger ledger)? onProgress,
+    Duration windowTimeout = HealthConnectService.chunkedWindowTimeout,
+    Duration budget = HealthConnectService.chunkedDayBudget,
+    DateTime Function()? clock,
+    int? fromMs,
+    int? untilMs,
+    bool runToCompletion = false,
+  }) {
+    walkedDates.add(_ds(day));
+    return super.readHrDayChunked(
+      day: day, onProgress: onProgress, windowTimeout: windowTimeout,
+      budget: budget, clock: clock, fromMs: fromMs, untilMs: untilMs,
+      runToCompletion: runToCompletion,
+    );
+  }
 
   @override
   Future<List<({String date, int bpm})>> readRestingHrHistory(
@@ -64,6 +89,19 @@ class _WalkHc extends HealthConnectService {
   }
 }
 
+class _HeldTimingStore extends SpikeCaptureTimingStore {
+  final started = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> recordBatch(PatternsCacheEpoch epoch,
+      List<SpikeCaptureTimingDay> days, {required DateTime now}) async {
+    started.complete();
+    await release.future;
+    await super.recordBatch(epoch, days, now: now);
+  }
+}
+
 void main() {
   setUp(HealthHistorySync.debugResetFlight);
   tearDown(HealthHistorySync.debugResetFlight);
@@ -73,6 +111,8 @@ void main() {
   test('B1: clean walk days persist their series (past day '
       'complete, today capped); the unclean day persists nothing',
       () async {
+    FlutterSecureStorage.setMockInitialValues({'auth_token': 'fixture', 'user_email': 'a@b.c'});
+    final timingStore = _HeldTimingStore();
     final storeDisk = <String, String>{};
     final store = HealthHistoryStore.testInstance();
     store.debugSetStore(
@@ -80,6 +120,7 @@ void main() {
       write: (k, v) async => storeDisk[k] = v,
       delete: (k) async => storeDisk.remove(k),
     );
+    store.bindToAccount('a@b.c');
     await store.markSpikeBackfillComplete();
     final covDisk = <String, String>{};
     final coverage = HcCoverageStore.testInstance();
@@ -119,6 +160,7 @@ void main() {
       now: () => noon,
       coverageStore: coverage,
       seriesStore: seriesStore,
+      timingStore: timingStore,
     );
 
     // Close every spike day in the sweep except the three
@@ -142,6 +184,9 @@ void main() {
     );
 
     expect(await sync.capture(), isTrue);
+    await timingStore.started.future;
+    expect(timingStore.release.isCompleted, isFalse);
+    expect(hc.walkedDates, unorderedEquals(keepDue));
 
     final past = await seriesStore.readDay(_ds(nov19));
     expect(past, isNotNull);
@@ -159,5 +204,18 @@ void main() {
 
     final failed = await seriesStore.readDay(_ds(nov18));
     expect(failed, isNull);
+
+    // The same clean walk publishes compact hour counts on its optional
+    // async cache lane; it does not certify the failed read.
+    timingStore.release.complete();
+    await sync.debugPendingSpikeTimingWrite;
+    final epoch = (await PatternsCacheSession.capture())!;
+    final saved = (await timingStore.readForEpoch(epoch))!;
+    expect(saved[_ds(nov18)], isNull);
+    expect(saved[_ds(nov19)]!.eventCount, 1);
+    expect(saved[_ds(nov19)]!.hourStarts[1], 1);
+    expect(saved[_ds(nov19)]!.throughMs, _ms(nov20));
+    expect(saved[_ds(nov20)]!.eventCount, 1);
+    expect(saved[_ds(nov20)]!.throughMs, _ms(noon));
   });
 }

@@ -392,6 +392,9 @@ class DailyHrSpikeSummary {
   final int minutesOver100;
   final int minutesOver120;
   final List<HrSpikeEvent> spikeEvents; // top 5 by peak desc
+  /// Every detected start from this computation only; deliberately not
+  /// serialized to the server. The capture can project local hour counts.
+  final List<int> allEventStarts;
 
   const DailyHrSpikeSummary({
     required this.spikeCount,
@@ -400,6 +403,7 @@ class DailyHrSpikeSummary {
     required this.minutesOver100,
     required this.minutesOver120,
     required this.spikeEvents,
+    this.allEventStarts = const [],
   });
 }
 
@@ -496,6 +500,7 @@ DailyHrSpikeSummary? computeDailyHrSpikeSummary(List<HrSample> samples) {
     minutesOver100: (over100Ms / 60000).round(),
     minutesOver120: (over120Ms / 60000).round(),
     spikeEvents: top,
+    allEventStarts: [for (final event in events) event.startMs],
   );
 }
 
