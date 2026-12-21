@@ -508,14 +508,17 @@ class HealthRepository {
   Future<int?> _todayLogCount() async {
     try {
       final today = _dateStr(DateTime.now());
+      // A signed-out device has no authenticated log count. Do not start
+      // the credentials lock or touch account storage when no token exists.
+      if ((await backend.readToken())?.trim().isNotEmpty != true) return null;
       final session = await backend.captureCoachActionSession();
-      final owner = await backend.readEmail();
-      if (await backend.readToken() == null) return null;
+      if (session == null) return null;
+      final owner = session.owner;
       final pull = await backend.fetchSyncPull();
       if (await backend.captureCoachActionSession() != session) return null;
       final raw = pull?['entries'];
       final outbox = LogEntryOutbox.instance;
-      final canMerge = owner != null && outbox.ownerEmail == owner.trim().toLowerCase() &&
+      final canMerge = outbox.ownerEmail == owner.trim().toLowerCase() &&
           outbox.isLoaded && outbox.hasPending;
       if (raw is List && !canMerge) {
         return OfflineSyncSnapshot.logTimestamps(raw)

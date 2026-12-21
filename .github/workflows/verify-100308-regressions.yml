@@ -1,0 +1,22 @@
+name: Verify 100308 full-suite regression fixes (no release)
+on:
+  push:
+    branches: [rusty/100308-regression-repair]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - run: flutter test test/vitals_owner_fallback_test.dart test/vitals_store_seed_test.dart test/vitals_scope_fix_test.dart test/weekly_snapshot_test.dart test/flare_day_logging_test.dart test/offline_first_paint_regression_test.dart test/celebration_delay_repro_test.dart --reporter expanded
