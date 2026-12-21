@@ -1,0 +1,22 @@
+name: Verify foreground log retry (no release)
+on:
+  push:
+    branches: [rusty/foreground-log-retry]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - run: flutter test test/foreground_log_retry_test.dart test/logout_bounded_sync_test.dart test/history_edit_r42_test.dart test/flare_day_logging_test.dart --reporter expanded

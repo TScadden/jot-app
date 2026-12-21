@@ -157,6 +157,7 @@ class LogEntryOutbox extends ChangeNotifier {
     _loaded = false;
     _loadFuture = null;
     _flushFuture = null;
+    _flushCreatesOnly = false;
     _signOutGeneration = 0;
   }
 
@@ -171,6 +172,7 @@ class LogEntryOutbox extends ChangeNotifier {
   bool _loaded = false;
   Future<void>? _loadFuture;
   Future<bool>? _flushFuture;
+  bool _flushCreatesOnly = false;
 
   /// Sign-out generation (logout-sync fix, Nov 24, 2026 — H1).
   /// Bumped by [beginSignOut] when a sign-out abandons a flush at
@@ -881,18 +883,53 @@ class LogEntryOutbox extends ChangeNotifier {
   /// run. A record is removed only when the POST confirms the exact
   /// version that was sent; a newer edit staged mid-flight stays
   /// queued. Failures are persisted as failed and remain visible.
-  Future<bool> flush(TabsBackend backend) {
+  /// An unattended foreground retry may carry newly created entries only.
+  /// Known server-row edits retain their existing explicit refresh/resume
+  /// retry path until the backend has a conflict-aware edit receipt.
+  bool get hasPendingCreates => _records.values.any((r) => !r.serverKnown);
+
+  Future<bool> flush(TabsBackend backend, {
+    bool createsOnly = false,
+    bool Function()? mayContinue,
+  }) {
     final existing = _flushFuture;
-    if (existing != null) return existing;
+    if (existing != null) {
+      // A user-triggered/full retry that joins a create-only pass must
+      // still get its original full retry after that pass, for the
+      // same owner and login only. Normally every caller just joins.
+      if (createsOnly || !_flushCreatesOnly) return existing;
+      final generation = _signOutGeneration;
+      final owner = _ownerEmail;
+      return existing.then((_) async {
+        try {
+          final currentOwner = normalizeEmail(await backend.readEmail());
+          if (generation != _signOutGeneration || owner == null ||
+              owner != _ownerEmail || owner != currentOwner) {
+            return false;
+          }
+          return flush(backend);
+        } catch (_) {
+          return false;
+        }
+      });
+    }
+    _flushCreatesOnly = createsOnly;
     late final Future<bool> future;
-    future = _flushInternal(backend).whenComplete(() {
-      if (identical(_flushFuture, future)) _flushFuture = null;
+    future = _flushInternal(backend, createsOnly: createsOnly,
+        mayContinue: mayContinue).whenComplete(() {
+      if (identical(_flushFuture, future)) {
+        _flushFuture = null;
+        _flushCreatesOnly = false;
+      }
     });
     _flushFuture = future;
     return future;
   }
 
-  Future<bool> _flushInternal(TabsBackend backend) async {
+  Future<bool> _flushInternal(TabsBackend backend, {
+    required bool createsOnly,
+    bool Function()? mayContinue,
+  }) async {
     final signOutGenerationAtStart = _signOutGeneration;
     bool signOutBegan() => _signOutGeneration != signOutGenerationAtStart;
     String? email;
@@ -901,7 +938,8 @@ class LogEntryOutbox extends ChangeNotifier {
     } catch (_) {
       email = null;
     }
-    await load(ownerEmail: email);
+    if (createsOnly && !_matchesLoadedOwner(email)) return false;
+    if (!createsOnly) await load(ownerEmail: email);
     // C-01 — an unloaded queue cannot be pronounced flushed: the
     // disk may still hold staged entries this process never read.
     // Report false so the entries stay queued for the next sync
@@ -913,12 +951,15 @@ class LogEntryOutbox extends ChangeNotifier {
       // H1: a sign-out that abandoned this run (its caller-side
       // timeout fired and the revoke/retain phase began) stops it
       // here, before any further post or persist.
-      if (signOutBegan()) return false;
+      if (signOutBegan() || (mayContinue != null && !mayContinue())) {
+        return false;
+      }
       LogEntryOutboxRecord? next;
       for (final record in _records.values) {
         // A row whose delete is being resolved is never carried by
         // a push that starts now (see markDeleting).
         if (_deletingIds.contains(record.entry.id)) continue;
+        if (createsOnly && record.serverKnown) continue;
         final version = _versionKey(record);
         if (!attemptedVersions.contains(version)) {
           next = record;
@@ -938,7 +979,15 @@ class LogEntryOutbox extends ChangeNotifier {
       // E-condition 1 shape): sign-out may have begun during the
       // persist await above — do not dispatch a post into the
       // revoke/retain phase.
-      if (signOutBegan()) return false;
+      if (signOutBegan() || (mayContinue != null && !mayContinue())) {
+        return false;
+      }
+      // On the unattended create-only path never dispatch a row if the
+      // queue owner changed or a concurrent operation has upgraded it
+      // to a known server row while the status persist was in flight.
+      if (createsOnly && (!_matchesLoadedOwner(email) ||
+          _records[next.entry.id]?.serverKnown != false ||
+          _deletingIds.contains(next.entry.id))) continue;
 
       var ok = false;
       _inFlightIds.add(next.entry.id);
@@ -958,7 +1007,9 @@ class LogEntryOutbox extends ChangeNotifier {
       // (pending), so retention holds it and the same account's
       // next flush re-posts it — the entry upsert is idempotent,
       // so a POST that did land server-side is harmless to replay.
-      if (signOutBegan()) return false;
+      if (signOutBegan() || (createsOnly && !_matchesLoadedOwner(email))) {
+        return false;
+      }
       if (ok) {
         // The cached sync pull predates this upsert; the next pull
         // must not resurrect the pre-push snapshot.
@@ -970,7 +1021,7 @@ class LogEntryOutbox extends ChangeNotifier {
         await _setStatusIfCurrent(next, LogEntrySyncStatus.failed);
       }
     }
-    return _records.isEmpty;
+    return createsOnly ? !hasPendingCreates : _records.isEmpty;
   }
 
   String _versionKey(LogEntryOutboxRecord record) =>
