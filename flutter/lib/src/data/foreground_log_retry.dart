@@ -11,22 +11,18 @@ import 'package:flutter/foundation.dart';
 /// the session exits Home, and backs off on failure to avoid a request loop.
 class ForegroundLogRetry {
   ForegroundLogRetry({
-    required Listenable changes,
-    required bool Function() hasPending,
-    required bool Function() canRun,
-    required Future<bool> Function() retry,
+    required this.changes,
+    required this.hasPending,
+    required this.canRun,
+    required this.retry,
     this.initialDelay = const Duration(seconds: 15),
     this.maxDelay = const Duration(minutes: 2),
-  })  : _changes = changes,
-        _hasPending = hasPending,
-        _canRun = canRun,
-        _retry = retry,
-        _delay = initialDelay;
+  }) : _delay = initialDelay;
 
-  final Listenable _changes;
-  final bool Function() _hasPending;
-  final bool Function() _canRun;
-  final Future<bool> Function() _retry;
+  final Listenable changes;
+  final bool Function() hasPending;
+  final bool Function() canRun;
+  final Future<bool> Function() retry;
   final Duration initialDelay;
   final Duration maxDelay;
   Duration _delay;
@@ -39,13 +35,13 @@ class ForegroundLogRetry {
     if (!_active) {
       _active = true;
       _delay = initialDelay;
-      _changes.addListener(_schedule);
+      changes.addListener(_schedule);
     }
     _schedule();
   }
 
   void stop() {
-    if (_active) _changes.removeListener(_schedule);
+    if (_active) changes.removeListener(_schedule);
     _active = false;
     _generation++;
     _timer?.cancel();
@@ -56,10 +52,10 @@ class ForegroundLogRetry {
   void dispose() => stop();
 
   void _schedule() {
-    if (!_active || !_canRun() || !_hasPending()) {
+    if (!_active || !canRun() || !hasPending()) {
       _timer?.cancel();
       _timer = null;
-      if (!_hasPending()) _delay = initialDelay;
+      if (!hasPending()) _delay = initialDelay;
       return;
     }
     if (_timer != null || _running) return;
@@ -70,12 +66,12 @@ class ForegroundLogRetry {
   }
 
   Future<void> _attempt() async {
-    if (!_active || !_canRun() || !_hasPending() || _running) return;
+    if (!_active || !canRun() || !hasPending() || _running) return;
     _running = true;
     final generation = _generation;
     bool confirmed = false;
     try {
-      confirmed = await _retry();
+      confirmed = await retry();
     } catch (_) {
       // A connection or credential read may throw; the existing outbox
       // stays intact. Schedule another attempt rather than losing this pump.

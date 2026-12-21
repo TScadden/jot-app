@@ -2079,7 +2079,9 @@ class _AppFlowState extends State<AppFlow>
     final session = await _tabsBackend.captureCoachActionSession();
     final outbox = LogEntryOutbox.instance;
     if (!_canRetryForegroundLogs() || session == null ||
-        session.owner != outbox.ownerEmail) return false;
+        session.owner != outbox.ownerEmail) {
+      return false;
+    }
     final countBefore = outbox.records.length;
     final ok = await TabsBackend.forSession(session.generation,
         () => outbox.flush(_tabsBackend, createsOnly: true,

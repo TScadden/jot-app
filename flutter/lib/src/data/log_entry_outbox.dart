@@ -911,7 +911,7 @@ class LogEntryOutbox extends ChangeNotifier {
               owner != _ownerEmail || owner != currentOwner) {
             return false;
           }
-          return flush(backend);
+          return await flush(backend);
         } catch (_) {
           return false;
         }
@@ -992,7 +992,9 @@ class LogEntryOutbox extends ChangeNotifier {
       final current = _records[next.entry.id];
       if (createsOnly && (!_matchesLoadedOwner(email) || current == null ||
           !_safeUnattendedCreate(current) ||
-          _deletingIds.contains(next.entry.id))) continue;
+          _deletingIds.contains(next.entry.id))) {
+        continue;
+      }
 
       var ok = false;
       _inFlightIds.add(next.entry.id);
