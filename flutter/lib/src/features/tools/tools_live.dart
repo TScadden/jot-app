@@ -63,7 +63,7 @@ Map<String, ToolsLiveRead> toolsLiveReads({TabsBackend? backend}) {
   final b = backend ?? TabsBackend();
   return {
     'habits': () async {
-      final habits = await b.fetchHabitsOrNull();
+      final habits = await b.fetchHabitsDisplayFresh();
       if (habits == null) return null;
       return habitsLive(await b.overlayHabitDisplay(habits), todayDateString()) ??
           const ToolLive(caption: 'No habits yet');

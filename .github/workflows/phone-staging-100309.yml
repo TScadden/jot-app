@@ -3,7 +3,7 @@ name: Tabs phone 100309 offline reliability and recurring spike trends signed ar
 
 on:
   push:
-    branches: [rusty/phone-staging-100309-offline-reliability]
+    branches: [rusty/phone-staging-100309-repaired]
 
 permissions:
   contents: read
@@ -38,7 +38,7 @@ env:
 jobs:
   build-prod-aab:
     name: Analyze, test, build and verify the phone AAB
-    if: github.ref == 'refs/heads/rusty/phone-staging-100309-offline-reliability'
+    if: github.ref == 'refs/heads/rusty/phone-staging-100309-repaired'
     runs-on: ubuntu-latest
     steps:
       - name: Check out code
@@ -221,6 +221,10 @@ jobs:
         run: |
           flutter test --reporter expanded test/spike_timing_trend_test.dart test/trends_r20b_test.dart test/trends_r36_test.dart test/trends_category_name_fallback_test.dart test/trends_reserved_tags_test.dart
           TZ=America/Denver flutter test --reporter expanded test/spike_timing_trend_test.dart
+
+      - name: Verify slow GET habit mutation race and post-create refresh regressions
+        working-directory: flutter
+        run: flutter test --reporter expanded test/habits_cache_epoch_test.dart test/tools_r47_test.dart test/habits_offline_first_test.dart test/tools_r48d_test.dart
 
       - name: Test
         working-directory: flutter
