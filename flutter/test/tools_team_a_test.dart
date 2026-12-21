@@ -379,8 +379,13 @@ void main() {
             jsonEncode({'profile': {'reminders': '[]'}}), 200)),
         token: 'tok',
       );
-      await _pumpScreen(tester, RemindersScreen(backend: backend));
+      final notifications = FakeReminderNotificationService();
+      notifications.daily[113500] = '9:0'; // removed user reminder
+      await _pumpScreen(tester, RemindersScreen(
+          backend: backend, notificationService: notifications));
       expect(find.text('No reminders yet'), findsOneWidget);
+      expect(notifications.cancelled, contains(113500));
+      expect(notifications.daily.containsKey(113500), isFalse);
     });
 
     testWidgets('401 → failure state, no crash', (tester) async {

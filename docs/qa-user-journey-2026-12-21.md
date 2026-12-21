@@ -18,3 +18,7 @@ Responsive wrapping, strict read/write guards, and owner-fenced Lists writes; re
 ## Second walkthrough (50834934675)
 
 8/9 scenarios passed, including the prior Notes, History, and Body Info regressions; the complete Tools navigation reached Key Metrics (12th of 15) and reproduced a new vertical overflow (4px) on two tiles with longer missing-data notes. Replaced fixed grid height with content-growing paired rows and flexible seven-day selector; added a compact 320dp/large-text test. The remaining Tools screens must still be exercised to finish the loop.
+
+## Third walkthrough (50835911102)
+
+All 15 actual standard tool routes opened and returned with no render overflows, and compact Key Metrics with 1.4× text passed. Nine of ten scenarios passed; the only failure was a pending 60-second timer from an unmocked notification plugin after the final route (no product assertion failed). The fixture now simulates the actual local notification channel, including the pending list, rather than leaving an unanswered platform call. The two archive-only regression fixture repairs are carried forward; test assertions are unchanged or stronger.

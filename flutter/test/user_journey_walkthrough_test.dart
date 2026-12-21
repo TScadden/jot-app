@@ -1,6 +1,10 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -148,6 +152,28 @@ void main(){
     PatternsCacheSession.forget();
     TabsBackend.debugResetSharedCaches();
     mockHealthConnectUnavailable();
+    debugDefaultTargetPlatformOverride=TargetPlatform.android;
+    final previousNotifications=FlutterLocalNotificationsPlatform.instance;
+    FlutterLocalNotificationsPlatform.instance=AndroidFlutterLocalNotificationsPlugin();
+    NotificationBootstrap.debugReset();
+    const notificationsChannel=MethodChannel('dexterous.com/flutter/local_notifications');
+    const timezoneChannel=MethodChannel('flutter_timezone');
+    final messenger=TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(notificationsChannel,(call)async{
+      if(call.method=='initialize'||call.method=='canScheduleExactNotifications'||
+          call.method=='areNotificationsEnabled') return true;
+      if(call.method=='pendingNotificationRequests') return <Map<String,dynamic>>[];
+      return null;
+    });
+    messenger.setMockMethodCallHandler(timezoneChannel,(call)async=>
+        call.method=='getLocalTimezone'?<String,Object?>{'identifier':'America/Denver'}:null);
+    addTearDown((){
+      messenger.setMockMethodCallHandler(notificationsChannel,null);
+      messenger.setMockMethodCallHandler(timezoneChannel,null);
+      FlutterLocalNotificationsPlatform.instance=previousNotifications;
+      NotificationBootstrap.debugReset();
+      debugDefaultTargetPlatformOverride=null;
+    });
     OfflineSyncSnapshot.instance
       ..debugReset()
       ..debugSetStore(read:(key)async=>disk[key],write:(key,value)async{disk[key]=value;},delete:(key)async{disk.remove(key);});

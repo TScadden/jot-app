@@ -112,6 +112,9 @@ void main() {
 
   setUp(() {
     store = _FakeStore();
+    // Each fixture reuses the same synthetic bearer. A retained long
+    // network flight from a different test is not this user's session.
+    TabsBackend.debugResetSharedCaches();
     QuickLogCache.instance.debugReset();
     QuickLogCache.instance.debugSetStore(
       read: store.read,
@@ -211,6 +214,11 @@ void main() {
       // test tears down clean (pre-existing teardown failure).
       await tester.pump(const Duration(seconds: 21));
       await tester.pump();
+      // The foreground deadline still elapsed at 20s. Drain the shared
+      // background network flight as well; it is intentionally allowed
+      // 120s so a slow server can populate the saved cache.
+      await tester.pump(const Duration(seconds: 101));
+      await tester.pump();
     });
 
     testWidgets('warm cache: cached values + gate render instantly',
@@ -235,6 +243,11 @@ void main() {
       // Flush the stalled backend's 20s HTTP-timeout timer (above).
       await tester.pump(const Duration(seconds: 21));
       await tester.pump();
+      // The foreground deadline still elapsed at 20s. Drain the shared
+      // background network flight as well; it is intentionally allowed
+      // 120s so a slow server can populate the saved cache.
+      await tester.pump(const Duration(seconds: 101));
+      await tester.pump();
     });
   });
 
@@ -249,6 +262,11 @@ void main() {
       expect(find.byType(CircularProgressIndicator), findsNothing);
       // Flush the stalled backend's 20s HTTP-timeout timer (above).
       await tester.pump(const Duration(seconds: 21));
+      await tester.pump();
+      // The foreground deadline still elapsed at 20s. Drain the shared
+      // background network flight as well; it is intentionally allowed
+      // 120s so a slow server can populate the saved cache.
+      await tester.pump(const Duration(seconds: 101));
       await tester.pump();
     });
   });
@@ -436,6 +454,11 @@ void main() {
       expect(find.byType(CircularProgressIndicator), findsNothing);
       // Flush the stalled backend's 20s HTTP-timeout timer (above).
       await tester.pump(const Duration(seconds: 21));
+      await tester.pump();
+      // The foreground deadline still elapsed at 20s. Drain the shared
+      // background network flight as well; it is intentionally allowed
+      // 120s so a slow server can populate the saved cache.
+      await tester.pump(const Duration(seconds: 101));
       await tester.pump();
     });
   });
