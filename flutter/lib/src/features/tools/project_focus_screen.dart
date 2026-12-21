@@ -7,6 +7,8 @@ import 'package:tabs_lab/src/data/focus_test.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
 import 'package:tabs_lab/src/features/settings/settings_profile.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
+import 'package:tabs_lab/src/features/tools/tool_profile_read.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -115,7 +117,9 @@ class ProjectFocusScreen extends StatefulWidget {
 
   final ReminderNotificationService? notificationService;
 
-  const ProjectFocusScreen({super.key, this.backend, this.notificationService});
+  final OfflineSyncSnapshot? snapshot;
+
+  const ProjectFocusScreen({super.key, this.backend, this.notificationService, this.snapshot});
 
   @override
   State<ProjectFocusScreen> createState() => _ProjectFocusScreenState();
@@ -124,6 +128,8 @@ class ProjectFocusScreen extends StatefulWidget {
 class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
   late final TabsBackend _backend;
   bool _loading = true;
+  bool _fetching = false;
+  bool _readOnly = false;
   bool _loadFailed = false;
   ({String owner, int generation})? _session;
   Timer? _draftTimer;
@@ -184,9 +190,35 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
   }
 
   Future<void> _load() async {
+    if (_fetching) return;
+    setState(() {
+      _fetching = true;
+      _loading = true;
+      _readOnly = false;
+      _loadFailed = false;
+      _session = null;
+      _tests = const [];
+      _selectedId = null;
+    });
+    ({String owner, int generation})? captured;
     try {
       final session = await _backend.captureCoachActionSession();
       if (session == null) throw StateError('Not signed in');
+      captured = session;
+      final saved = (widget.snapshot ?? OfflineSyncSnapshot.instance)
+          .peekSnapshotProfile(session.owner);
+      if (ToolProfileRead.hasSavedList(saved, 'focusState')) {
+        final cachedTests = collectFocusTests(_decodeFocus(saved!['focusState']));
+        if (await _backend.captureCoachActionSession() != session) {
+          throw StateError('Account changed');
+        }
+        if (!mounted) return;
+        setState(() {
+          _tests = cachedTests;
+          _readOnly = true;
+          _loading = false;
+        });
+      }
       final profile = await TabsBackend.forSession(
           session.generation, _backend.fetchProfile);
       if (profile == null || await _backend.captureCoachActionSession() != session) {
@@ -197,6 +229,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
       if (!mounted) return;
       setState(() {
         _session = session;
+        _readOnly = false;
         _loadFailed = false;
         _rawBlob = decoded.isNotEmpty ? decoded.first : const {};
         _tests = tests;
@@ -220,16 +253,25 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
         _loading = false;
       });
     } catch (_) {
+      var current = false;
+      try {
+        current = captured != null && await _backend.captureCoachActionSession() == captured;
+      } catch (_) {}
       if (!mounted) return;
-      // A failed load is not an empty account. Do not allow writes
-      // until the owner and existing projects have been verified.
+      // A failed load is not an empty account. Preserve saved projects only
+      // for their still-current owner; no edits use the saved state.
       setState(() {
-        _tests = const [];
+        if (!current) {
+          _tests = const [];
+          _readOnly = false;
+        }
         _selectedId = null;
         _session = null;
-        _loadFailed = true;
+        _loadFailed = !_readOnly;
         _loading = false;
       });
+    } finally {
+      if (mounted) setState(() => _fetching = false);
     }
   }
 
@@ -793,7 +835,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
           onPressed: () {
             // Native: back from a creation step returns to details
             // when tests exist; otherwise it leaves the screen.
-            if (_tests.isNotEmpty && _inCreationFlow) {
+            if (!_readOnly && _tests.isNotEmpty && _inCreationFlow) {
               _setSubView('details');
             } else {
               Navigator.of(context).pop();
@@ -809,7 +851,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
           ),
         ),
         actions: [
-          if (!_loading && _subView == 'details' && _selected != null)
+          if (!_loading && !_readOnly && _subView == 'details' && _selected != null)
             TextButton(
               onPressed: () => _setSubView('input'),
               child: const Text('Create Project',
@@ -818,7 +860,7 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
                       fontWeight: FontWeight.bold,
                       color: NotelColors.primary)),
             ),
-          if (!_loading && _subView == 'input')
+          if (!_loading && !_readOnly && _subView == 'input')
             IconButton(
               icon: Icon(Icons.help_outline,
                   color: NotelColors.textPrimary, semanticLabel: 'Help'),
@@ -842,6 +884,25 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
               ),
             ),
           )
+          : _readOnly
+              ? Column(children: [
+                  SavedToolBanner(refreshing: _fetching, onRetry: () {
+                    _backend.invalidateSyncPull();
+                    _load();
+                  }),
+                  Expanded(child: ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      if (_tests.isEmpty) const Text('No projects in your last saved data.'),
+                      for (final test in _tests.take(100)) ...[
+                        _headerCard(test),
+                        const SizedBox(height: 8),
+                        if (test.isCompleted) _resultSummary(test) else _logCalendar(test),
+                        const SizedBox(height: 24),
+                      ],
+                    ],
+                  )),
+                ])
           : _loadFailed
               ? Center(child: Padding(
                   padding: const EdgeInsets.all(24),

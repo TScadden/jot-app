@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
+import 'package:tabs_lab/src/features/tools/tool_profile_read.dart';
 import 'package:tabs_lab/src/data/text_caps.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
@@ -275,7 +277,9 @@ List<dynamic>? userListsWithoutItem(List<dynamic> rows, int visibleIndex,
 class ListsScreen extends StatefulWidget {
   final TabsBackend? backend;
 
-  const ListsScreen({super.key, this.backend});
+  final OfflineSyncSnapshot? snapshot;
+
+  const ListsScreen({super.key, this.backend, this.snapshot});
 
   @override
   State<ListsScreen> createState() => _ListsScreenState();
@@ -284,6 +288,9 @@ class ListsScreen extends StatefulWidget {
 class _ListsScreenState extends State<ListsScreen> {
   late final TabsBackend _backend;
   bool _loading = true;
+  bool _fetching = false;
+  bool _readOnly = false;
+  bool get _canWrite => !_writing && !_readOnly && !_loading && !_failed && !_loadFailed;
   bool _failed = false;
   bool _loadFailed = false; // profile itself was null (auth/network)
   bool _writing = false;
@@ -302,36 +309,72 @@ class _ListsScreenState extends State<ListsScreen> {
   }
 
   Future<void> _load() async {
+    if (_fetching) return;
     setState(() {
+      _fetching = true;
       _loading = true;
+      _readOnly = false;
       _failed = false;
       _loadFailed = false;
-      _expanded.clear();
-      _editing = null;
+        _rows = const [];
+        _expanded.clear();
+        _editing = null;
     });
+    void show(Object? value, {required bool cached}) {
+      setState(() {
+        _rows = decodeUserListsRaw(value);
+        _expanded.clear();
+        _editing = null;
+        if (_lists.isNotEmpty) _expanded.add(0);
+        _loading = false;
+        _readOnly = cached;
+      });
+    }
+
+    ToolProfileRead? read;
     try {
-      final profile = await _backend.fetchProfile();
+      read = await ToolProfileRead.start(_backend, snapshot: widget.snapshot);
       if (!mounted) return;
-      if (profile == null) {
+      final saved = read.cached;
+      if (ToolProfileRead.hasSavedList(saved, 'userLists') && await read.isCurrent) {
+        if (!mounted) return;
+        show(saved!['userLists'], cached: true);
+      }
+      final profile = await read.fetch();
+      final current = await read.isCurrent;
+      if (!mounted) return;
+      if (!current) {
         setState(() {
+        _rows = const [];
+        _expanded.clear();
+        _editing = null;
+          _readOnly = false;
           _loading = false;
           _loadFailed = true;
         });
         return;
       }
-      final rows = decodeUserListsRaw(profile['userLists']);
-      setState(() {
-        _rows = rows;
-        _loading = false;
-        // Native auto-selects the first list once lists load.
-        if (_lists.isNotEmpty) _expanded.add(0);
-      });
+      if (profile == null || decodeConfirmedUserLists(profile['userLists']) == null) {
+        throw StateError('Profile unavailable');
+      }
+
+      show(profile['userLists'], cached: false);
+
     } catch (_) {
+      final current = read == null ? false : await read.isCurrent;
       if (!mounted) return;
       setState(() {
+        if (!current) {
+        _rows = const [];
+        _expanded.clear();
+        _editing = null;
+          _readOnly = false;
+        }
         _loading = false;
-        _failed = true;
+        _loadFailed = !_readOnly;
       });
+    } finally {
+      if (mounted) setState(() => _fetching = false);
     }
   }
 
@@ -352,7 +395,7 @@ class _ListsScreenState extends State<ListsScreen> {
     List<dynamic>? Function(List<dynamic> freshRows) splice, {
     int? expandIndex,
   }) async {
-    if (_writing) return;
+    if (!_canWrite) return;
     setState(() => _writing = true);
     try {
       _backend.invalidateSyncPull();
@@ -468,11 +511,16 @@ class _ListsScreenState extends State<ListsScreen> {
           IconButton(
             icon: Icon(Icons.add,
                 color: NotelColors.textPrimary, semanticLabel: 'New List'),
-            onPressed: _writing ? null : _showNewListDialog,
+            onPressed: !_canWrite ? null : _showNewListDialog,
           ),
         ],
       ),
-      body: _buildBody(),
+      body: _readOnly
+          ? Column(children: [
+              SavedToolBanner(refreshing: _fetching, onRetry: () => _load()),
+              Expanded(child: _buildBody()),
+            ])
+          : _buildBody(),
     );
   }
 
@@ -525,7 +573,7 @@ class _ListsScreenState extends State<ListsScreen> {
             ),
             const SizedBox(height: 24),
             FilledButton.icon(
-              onPressed: _writing ? null : _showNewListDialog,
+              onPressed: !_canWrite ? null : _showNewListDialog,
               style: FilledButton.styleFrom(
                   backgroundColor: NotelColors.primary),
               icon: const Icon(Icons.add, size: 18),
@@ -652,7 +700,7 @@ class _ListsScreenState extends State<ListsScreen> {
                           color: NotelColors.error.withValues(alpha: 0.7),
                           size: 20,
                           semanticLabel: 'Delete list'),
-                      onPressed: _writing
+                      onPressed: !_canWrite
                           ? null
                           : () => _confirmDeleteList(index, list),
                     ),
@@ -674,7 +722,7 @@ class _ListsScreenState extends State<ListsScreen> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
               child: _AddItemField(
-                enabled: !_writing,
+                enabled: _canWrite,
                 onAdd: (text) => _mutate(
                   (fresh) =>
                       userListsWithAddedItem(fresh, index, list.name, text),
@@ -738,7 +786,7 @@ class _ListsScreenState extends State<ListsScreen> {
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
-        onTap: _writing
+        onTap: !_canWrite
             ? null
             : () => setState(() => _editing = (listIndex, itemIndex)),
         child: Padding(
@@ -776,7 +824,7 @@ class _ListsScreenState extends State<ListsScreen> {
                 constraints:
                     const BoxConstraints(minWidth: 28, minHeight: 28),
                 padding: EdgeInsets.zero,
-                onPressed: _writing
+                onPressed: !_canWrite
                     ? null
                     : () => _mutate(
                           (fresh) => userListsWithoutItem(

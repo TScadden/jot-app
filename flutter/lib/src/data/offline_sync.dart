@@ -210,6 +210,8 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     'medications',
     'reminders',
     'habitReminderEnabled',
+    'manualBloodPressureLogs',
+    'focusState',
   ];
 
   List<dynamic>? _entries;
@@ -306,7 +308,17 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
       };
       if (profile.containsKey('userLists')) {
         final rows = decodeConfirmedUserLists(profile['userLists']);
-        if (rows != null) _notesRows = _notesOnly(rows);
+        if (rows != null) {
+          _notesRows = _notesOnly(rows);
+          // Ordinary Lists have a display-only snapshot, never note text.
+          _profile!['userLists'] = [
+            for (final row in rows)
+              if (row is Map && row['name'] != '__user_notes__')
+                {'name': row['name'], 'items': row['items']}
+              else if (row is String && row != '__user_notes__')
+                row,
+          ];
+        }
       }
     }
     _savedAtMs = DateTime.now().millisecondsSinceEpoch;
@@ -375,6 +387,14 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     }
     return (timestamps: _cachedLogTimestamps ??= List.unmodifiable(logTimestamps(raw)),
         syncedAt: savedAt);
+  }
+
+  /// A read-only view of already hydrated profile data for this owner.
+  /// Never rebinds, erases, or consults storage based on a stale screen.
+  Map<String, dynamic>? peekSnapshotProfile(String? owner) {
+    if (!_ownsSnapshot(owner) || _profile == null) return null;
+    // Defensive copy: a display cannot mutate the stored write source.
+    return Map<String, dynamic>.from(jsonDecode(jsonEncode(_profile)) as Map);
   }
 
   List<HabitDto>? peekSnapshotHabits(String? owner) {

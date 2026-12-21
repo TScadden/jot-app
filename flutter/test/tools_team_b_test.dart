@@ -456,21 +456,23 @@ void main() {
       expect(find.text('No Active Medications'), findsOneWidget);
     });
 
-    testWidgets('auth failure → honest empty, no crash', (tester) async {
+    testWidgets('auth failure → unavailable, not empty', (tester) async {
       await _pump(
         tester,
         MedicationsScreen(backend: _backendUnauthorized()),
       );
-      expect(find.text('No Active Medications'), findsOneWidget);
+      expect(find.text('Could not load medications'), findsOneWidget);
+      expect(find.text('No Active Medications'), findsNothing);
     });
 
-    testWidgets('malformed blob → honest empty, no crash', (tester) async {
+    testWidgets('malformed blob → unavailable, not empty', (tester) async {
       await _pump(
         tester,
         MedicationsScreen(
             backend: _backendWithProfile({'medications': 'nope['})),
       );
-      expect(find.text('No Active Medications'), findsOneWidget);
+      expect(find.text('Could not load medications'), findsOneWidget);
+      expect(find.text('No Active Medications'), findsNothing);
     });
 
     test('MedicationEntry parsing honors isPresent/isArchived', () {
