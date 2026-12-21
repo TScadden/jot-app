@@ -118,7 +118,7 @@ extension _HomeCompletion on _HomeScreenState {
       previousStreak: gemSettledStreakBefore(state, summaryTabsDay),
       newStreak: result.newCount,
       settledState: state,
-    );
+    ).timeout(const Duration(milliseconds: 300), onTimeout: () => const <String>[]);
     final data = StreakCelebrationData.fromCompletion(
       result: result,
       state: state,
@@ -263,9 +263,33 @@ extension _HomeCompletion on _HomeScreenState {
     }
   }
 
-  void _queueSummaryCompletionEvaluation() {
-    _completionEvalChain =
-        _completionEvalChain.then((_) => _evaluateSummaryCompletion());
+  void _queueSummaryCompletionEvaluation({bool refreshEntries = false, bool localFirst = false}) {
+    if (!mounted) return;
+    _completionPending = true;
+    _completionRefreshPending |= refreshEntries;
+    _completionLocalFirstPending |= localFirst;
+    if (_completionDrainRunning) return;
+    _completionDrainRunning = true;
+    _completionEvalChain = _completionEvalChain.then((_) async {
+      try {
+        while (mounted && _completionPending) {
+          final refresh = _completionRefreshPending;
+          final tryLocal = _completionLocalFirstPending;
+          _completionPending = false;
+          _completionRefreshPending = false;
+          _completionLocalFirstPending = false;
+          // A confirmed task receipt plus the same-account last answered
+          // plan and seeded streak can count locally. Sync and housekeeping
+          // must not gate the celebration; missing evidence falls back to
+          // the ordinary authoritative evaluator.
+          if (tryLocal && await _evaluateSummaryCompletion(localOnly: true)) continue;
+          if (refresh) await _refreshMergedEntriesForEvaluation();
+          if (mounted) await _evaluateSummaryCompletion();
+        }
+      } finally {
+        _completionDrainRunning = false;
+      }
+    });
   }
 
   /// Re-reads the pulled entries and re-derives Home's merged
@@ -315,19 +339,36 @@ extension _HomeCompletion on _HomeScreenState {
       })> _resolveCompletionInputs({
     required DateTime dayStart,
     DateTime? evidenceWindowEnd,
+    bool localOnly = false,
   }) async {
-    final rec = await _healthRepo.loadStreakRecord();
-    var profile = await _backend.fetchProfile();
-    var categories = await _backend.fetchLogCategories();
-    // P0 fix (Defect A2): the NULLABLE habits fetch — a failed
-    // fetch (null) must not read as "no habits planned" in the
-    // attestation below (fetchHabits collapses failure to []).
-    var habits = await _backend.fetchHabitsOrNull();
     String? email;
     try {
       email = await _backend.readEmail();
     } catch (_) {
       email = null;
+    }
+    final ({bool succeeded, int? current, int? best, String? stateJson, int? purchasedFreezes}) rec;
+    Map<String, dynamic>? profile;
+    List<QuickLogCategory> categories;
+    List<HabitDto>? habits;
+    if (localOnly) {
+      // No new account/streak is seeded from unknown data.
+      rec = (succeeded: false, current: null, best: null, stateJson: null, purchasedFreezes: null);
+      profile = null;
+      categories = const [];
+      habits = null;
+    } else {
+      // Start independent reads together. A large or unavailable shared
+      // pull must not be retried serially for every profile field, and the
+      // habits endpoint can answer independently.
+      final reads = await (
+        _healthRepo.loadStreakRecord(), _backend.fetchProfile(),
+        _backend.fetchLogCategories(), _backend.fetchHabitsOrNull(),
+      ).wait;
+      rec = reads.$1;
+      profile = reads.$2;
+      categories = reads.$3;
+      habits = reads.$4;
     }
     // Offline-streak package (Dec 19, 2026): with no connection the
     // plan inputs come from the last answered pull + habits list.
@@ -426,15 +467,23 @@ extension _HomeCompletion on _HomeScreenState {
   /// counts for the closing day exactly once (the watcher's own
   /// fired-day marker governs). When the fire lands, the window
   /// resolves as completed.
-  Future<void> _evaluateSummaryCompletion() async {
+  Future<bool> _evaluateSummaryCompletion({bool localOnly = false}) async {
     try {
+      if (!mounted) return false;
+      if (localOnly && (!OfflineSyncSnapshot.instance.isEnabled ||
+          StreakStore.instance.state?.seeded != true)) {
+        return false;
+      }
       final now = DateTime.now();
       final graceWindow = _grace?.activeWindow;
+      if (localOnly && graceWindow != null) return false;
       final dayStart = graceWindow?.closingDayStart ?? feelingDayStart(now);
       final inputs = await _resolveCompletionInputs(
         dayStart: dayStart,
         evidenceWindowEnd: graceWindow?.deadline,
+        localOnly: localOnly,
       );
+      if (!mounted) return false;
       // Vera C2 (binding): the resolution above is awaited, and
       // the grace window can END while it is in flight — expiry at
       // the deadline, a backgrounding, any end reason — after
@@ -451,7 +500,7 @@ extension _HomeCompletion on _HomeScreenState {
       // graceStillActive — the same invariant at the last moment.)
       if (graceWindow != null &&
           !identical(_grace?.activeWindow, graceWindow)) {
-        return;
+        return false;
       }
       // The watcher's onCompletion runs synchronously inside the
       // call below: publish the firing day first so
@@ -480,12 +529,14 @@ extension _HomeCompletion on _HomeScreenState {
         if (fired && graceWindow != null) {
           _grace?.resolveCompleted();
         }
+        return fired;
       } finally {
         _pendingCompletionDayStart = null;
       }
     } catch (_) {
       // A failed evaluation fires nothing; the next trigger
       // (commit / load / resume) re-evaluates.
+      return false;
     }
   }
 }

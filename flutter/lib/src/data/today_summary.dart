@@ -1662,8 +1662,9 @@ class TodaySummaryLoader {
   /// done, and the drain reload then removed it again, so the row
   /// flickered back in and out (Dec 19, 2026).
   Future<bool> setHabitCompleted(TodayPlanItem item, bool completed,
-      {DateTime? now, VoidCallback? onHabitNotFound}) async {
+      {DateTime? now, VoidCallback? onHabitNotFound, VoidCallback? onPrimaryLanded}) async {
     final at = now ?? DateTime.now();
+    final actionOwner = await _email();
     HabitWriteOutcome outcome;
     try {
       outcome = await backend.logHabitWithOutcome(
@@ -1681,7 +1682,8 @@ class TodaySummaryLoader {
       // moment it was tapped and the day it belongs to, and counts
       // on this phone right away; it is delivered (still dated
       // today) when the connection returns.
-      return outbox.stage(
+      if (await _email() != actionOwner) return false;
+      final staged = await outbox.stage(
         PendingHabitLog(
           habitId: item.habitId,
           title: item.title,
@@ -1689,10 +1691,23 @@ class TodaySummaryLoader {
           completed: completed,
           at: at,
         ),
-        owner: await _email(),
+        owner: actionOwner,
       );
+      if (staged && await _email() == actionOwner) onPrimaryLanded?.call();
+      return staged;
     }
     if (outcome != HabitWriteOutcome.success) return false;
+    // The check-in itself is authoritative. Update the existing confirmed
+    // roster before its History mirror or reminder bridge can stall.
+    if (await _email() == actionOwner) {
+      try {
+        await offlineSnapshot.applyConfirmedHabitLog(
+          habitId: item.habitId, date: dateStrOf(at), completed: completed,
+          owner: actionOwner,
+        );
+      } catch (_) {}
+      onPrimaryLanded?.call();
+    }
     try {
       // Mirror the accepted check-in to History before the notification
       // projection, whose bridge can stall. Its verdict no longer
@@ -1801,7 +1816,7 @@ class TodaySummaryLoader {
   /// [LogEntryOutbox] (the quick-log/history pattern), where it
   /// survives restart and flushes on the next sync trigger.
   Future<void> setMedicationAction(TodayPlanItem item, DoseStatus status,
-      {DateTime? now}) async {
+      {DateTime? now, VoidCallback? onPrimaryLanded}) async {
     final at = now ?? DateTime.now();
     final todayStr = dateStrOf(at);
     final email = await _email();
@@ -1814,6 +1829,13 @@ class TodaySummaryLoader {
     );
     if (status != DoseStatus.taken && status != DoseStatus.skipped) {
       return;
+    }
+    // Verify the device-local action really landed before the completion
+    // trigger; history delivery below may wait on a failed sync pull.
+    final verified = await planStore.load(email: email, todayStr: todayStr);
+    if (verified.medActions[TodayPlanStore.medActionKey(item.medKey, item.slot)] == status &&
+        await _email() == email) {
+      onPrimaryLanded?.call();
     }
     // The fetch → allocate → deliver section runs inside the
     // loader's serialized entry-write chain (see [_runEntryWrite]):

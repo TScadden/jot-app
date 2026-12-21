@@ -604,6 +604,10 @@ class _HomeScreenState extends State<HomeScreen>
   /// double-fire the celebration. The evaluation body never
   /// throws (fail-safe catch inside), so the chain never wedges.
   Future<void> _completionEvalChain = Future<void>.value();
+  bool _completionDrainRunning = false;
+  bool _completionPending = false;
+  bool _completionRefreshPending = false;
+  bool _completionLocalFirstPending = false;
 
   /// Celebration-delay fix (Nov 23, 2026) — the Today Summary
   /// surface's direct completion trigger. The card reports every
@@ -624,10 +628,8 @@ class _HomeScreenState extends State<HomeScreen>
   /// (outbox commits, Home load settle, app resume) remain as
   /// backstops.
   void _onTodayPlanActionLanded() {
-    _completionEvalChain = _completionEvalChain.then((_) async {
-      await _refreshMergedEntriesForEvaluation();
-      await _evaluateSummaryCompletion();
-    });
+    if (!mounted) return;
+    _queueSummaryCompletionEvaluation(refreshEntries: true, localFirst: true);
   }
 
   /// The Midnight Grace evaluator the controller consults at the
@@ -913,7 +915,7 @@ class _HomeScreenState extends State<HomeScreen>
     _deriveCheckInState(_mergedEntries);
     // Any log-entry commit is a D11 completion trigger (the
     // check-in commit rides this same listener).
-    _queueSummaryCompletionEvaluation();
+    _queueSummaryCompletionEvaluation(localFirst: true);
   }
 
   /// The number tap: the single entry point of the merged flow.

@@ -1095,7 +1095,8 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
         // switch exhaustive over the stored-state kind enum.
         PlanItemKind.reminder => true,
         PlanItemKind.habit => await _loader.setHabitCompleted(
-            item, true, onHabitNotFound: () => habitNotFound = true),
+            item, true, onHabitNotFound: () => habitNotFound = true,
+            onPrimaryLanded: widget.onPlanActionLanded),
         PlanItemKind.medication => true, // unreachable (guard above)
       };
       if (!ok) {
@@ -1119,7 +1120,8 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     // device-locally first by design, and that local record is
     // what governs the plan.
     _slideOrVanish(item, _renderedIndexOf(item));
-    _enqueueAction(() => _loader.setMedicationAction(item, status));
+    _enqueueAction(() => _loader.setMedicationAction(item, status,
+        onPrimaryLanded: widget.onPlanActionLanded));
   }
 
   @override

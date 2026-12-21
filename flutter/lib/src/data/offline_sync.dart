@@ -328,6 +328,33 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     await _persist();
   }
 
+  /// Apply a server-acknowledged check-in to a previously confirmed roster.
+  /// Never creates a missing habit or treats an absent roster as empty.
+  Future<void> applyConfirmedHabitLog({required String habitId,
+    required String date, required bool completed, String? owner}) async {
+    if (!await _ensureFor(owner)) return;
+    final rows = _habits;
+    if (rows == null) return;
+    final matches = rows.whereType<Map<String, dynamic>>()
+        .where((row) => '${row['id']}' == habitId).toList();
+    if (matches.length != 1) return;
+    final row = matches.single;
+    HabitDto habit;
+    try { habit = HabitDto.fromJson(row); } catch (_) { return; }
+    final logs = List<String>.of(habit.logs);
+    if (completed) {
+      if (!logs.contains(date)) logs.add(date);
+    } else {
+      logs.remove(date);
+    }
+    _habits = [for (final raw in rows)
+      if (identical(raw, row)) {...row, 'logs': logs} else raw];
+    _cachedHabits = null;
+    // The server already durably confirmed this action; refresh the local
+    // memory immediately and persist the display snapshot without waiting.
+    unawaited(_persist());
+  }
+
   /// Records a habits list the server actually answered with (the
   /// raw `habits` rows of `GET /api/habits`). Never throws.
   Future<void> saveHabits(List<dynamic> rawHabits, {String? owner}) async {
