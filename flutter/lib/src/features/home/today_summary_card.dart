@@ -249,6 +249,9 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
   /// override) so the sheet re-reads the card's current data.
   bool _sheetOpen = false;
   bool _habitWriteRefused = false;
+  bool _medicationSaveFailed = false;
+  final Set<String> _medicationSaves = {};
+  Timer? _medicationReload;
   final ValueNotifier<int> _sheetTick = ValueNotifier<int>(0);
 
   @override
@@ -436,6 +439,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
   void dispose() {
     _sheetTick.dispose();
     _migraineTimer?.cancel();
+    _medicationReload?.cancel();
     DailySummaryOpenSignal.instance
         .removeListener(_onDailySummaryOpenSignal);
     _migraine.removeListener(_onMigraineChanged);
@@ -710,10 +714,16 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
       ...resolved,
       for (final i in data?.plan.items ?? const <TodayPlanItem>[])
         if (_goneItemIds.contains(i.id) &&
+            !_medicationSaves.contains(i.id) &&
             !resolved.any((r) => r.id == i.id))
           i,
     ];
-    final open = visibleItems;
+    final open = [
+      ...visibleItems,
+      for (final item in data?.plan.items ?? const <TodayPlanItem>[])
+        if (_medicationSaves.contains(item.id) &&
+            _goneItemIds.contains(item.id)) item,
+    ];
     final overdueRows = open.where((i) => i.isOverdue(now)).length;
     final nextUp = dailySummaryNextUp(open, now);
 
@@ -765,6 +775,17 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                       ),
                     ),
                   ),
+                  if (_medicationSaveFailed)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          'Could not save a medication check-off. Check History before logging it again.',
+                          style: TextStyle(color: NotelColors.textSecondary),
+                        ),
+                      ),
+                    ),
                   if (_habitWriteRefused)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
@@ -783,6 +804,8 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                           style: TextStyle(color: NotelColors.textSecondary))),
                       TextButton(onPressed: () => unawaited(_load(includeTrends: false)), child: const Text('Retry')),
                     ]))
+                  else if (groups.isEmpty && _medicationSaves.isNotEmpty)
+                    const Center(child: Text('Saving check-offs…'))
                   else if (groups.isEmpty)
                     _DailySummaryEmptyPlan(
                       allDone: data!.plan.plannedCount > 0,
@@ -1139,21 +1162,35 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
   }
 
   void _onMedAction(TodayPlanItem item, DoseStatus status) {
-    // Per-item idempotency, as in _onToggleItem.
-    if (_goneItemIds.contains(item.id) || _exitingItemId == item.id) {
-      return;
-    }
-    // Only Take/Skip render on a plan row (Round 41 removed the
-    // completed row and its Undo) — both resolve the dose, so the
-    // row slides away. Optimistic order (Nov 2, 2026 fix): slide
-    // FIRST, the same frame as the tap; the write + reconciling
-    // reload run in the background through the serialized chain.
-    // No rollback for meds: the loader records the action
-    // device-locally first by design, and that local record is
-    // what governs the plan.
+    if (_goneItemIds.contains(item.id) || _exitingItemId == item.id) return;
+    final at = DateTime.now();
+    final owner = widget.account?.email;
+    final onLanded = widget.onPlanActionLanded;
+    _medicationSaveFailed = false;
+    _medicationReload?.cancel();
+    _medicationSaves.add(item.id);
     _slideOrVanish(item, _renderedIndexOf(item));
-    _enqueueAction(() => _loader.setMedicationAction(item, status,
-        onPrimaryLanded: widget.onPlanActionLanded));
+    unawaited(() async {
+      final ok = await _loader.stageMedicationTap(
+        item, status, at: at, expectedOwner: owner,
+      );
+      if (!mounted) return;
+      setState(() {
+        _medicationSaves.remove(item.id);
+        if (!ok) _medicationSaveFailed = true;
+      });
+      if (ok) {
+        onLanded?.call();
+      } else {
+        _restoreItem(item);
+      }
+      if (_medicationSaves.isEmpty) {
+        _medicationReload?.cancel();
+        _medicationReload = Timer(const Duration(milliseconds: 120), () {
+          if (mounted) unawaited(_load(includeTrends: false));
+        });
+      }
+    }());
   }
 
   @override

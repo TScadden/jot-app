@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
+import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
@@ -273,6 +274,16 @@ Future<void> until(bool Function() condition, {String? reason}) async {
 }
 
 void main() {
+  setUp(() {
+    final disk = <String, String>{};
+    LogEntryOutbox.instance
+      ..debugReset()
+      ..debugSetStore(
+        read: (key) async => disk[key],
+        write: (key, value) async { disk[key] = value; },
+        delete: (key) async { disk.remove(key); },
+      );
+  });
   setUp(TabsBackend.debugResetSharedCaches);
   setUp(() {
     final mem = <String, String>{};
@@ -567,28 +578,29 @@ void main() {
     }
 
     testWidgets(
-        'a three-tap burst pays 3 write fetches + ONE drain reload '
-        '(4 pulls), not a reload per tap', (tester) async {
+        'rapid medication taps are durable before POST and remount', (tester) async {
       final server = cardServer();
       final session = FakeSessionStore()
         ..token = 'tok'
         ..email = 'a@x.com';
-      await tester.pumpWidget(
+      final backend = TabsBackend(client: server.client, sessionStore: session);
+      final cache = cacheWith(MemoryStore());
+      Future<void> mount() => tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: SingleChildScrollView(
               child: TodaySummaryCard(
-                backend: TabsBackend(
-                    client: server.client, sessionStore: session),
+                backend: backend,
                 healthConnectService: FakeSummaryHc(),
                 planStore: planStoreWith(MemoryStore()),
-                summaryCache: cacheWith(MemoryStore()),
+                summaryCache: cache,
                 sessionStore: session,
               ),
             ),
           ),
         ),
       );
+      await mount();
       await tester.pumpAndSettle();
       await tester.tap(find.text('Today Summary'));
       await tester.pumpAndSettle();
@@ -611,7 +623,25 @@ void main() {
       expect(server.serverEntries, isEmpty,
           reason: 'the first POST is still parked on the gate');
 
-      // Release the network and let the background chain drain.
+      expect(LogEntryOutbox.instance.records, hasLength(3),
+          reason: 'all taps staged while POST is blocked');
+      final stagedIds = LogEntryOutbox.instance.records
+          .map((record) => record.entry.id).toSet();
+      expect(stagedIds, hasLength(3));
+
+      // Leaving Home disposes the old card and its sheet. The new
+      // card must project all staged rows, not the stale server pull.
+      await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+      await tester.pumpAndSettle();
+      await mount();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Today Summary'));
+      await tester.pumpAndSettle();
+      expect(find.text('3/3'), findsOneWidget);
+      expect(find.byTooltip('Take Medication'), findsNothing);
+      expect(server.serverEntries, isEmpty);
+
+      // Release the network and verify all original ids confirm once.
       gate.complete();
       server.setPostGate(null);
       await bridgeRealAsync(tester);
@@ -627,11 +657,9 @@ void main() {
         'Took Pyridostigmine 60 mg',
         'Took Midodrine 10 mg',
       });
-      // The delay fix, counted: one pull per write fetch plus a
-      // single reconciling reload at chain drain. (Pre-fix this
-      // burst paid 6 — a full reload after every link.)
-      expect(server.pulls(), 4,
-          reason: 'expected 3 write fetches + 1 coalesced reload');
+      expect(server.serverEntries.map((entry) => entry['id']).toSet(), stagedIds);
+      expect(server.pulls(), lessThanOrEqualTo(4),
+          reason: 'no fetch-per-write burst');
       expect(tester.takeException(), isNull);
     });
   });

@@ -1,0 +1,25 @@
+name: Today Summary durable check-off QA
+on:
+  push:
+    branches: [rusty/today-summary-durable-taps]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - name: Rapid tap, motion, reopen, History, and streak regressions
+        run: flutter test --reporter expanded test/daily_summary_race_test.dart test/today_plan_instant_tap_test.dart test/today_summary_r35_test.dart test/today_summary_sheet_reload_test.dart test/daily_summary_full_screen_test.dart test/streak_celebration_anim_test.dart
+      - run: flutter test --reporter expanded
