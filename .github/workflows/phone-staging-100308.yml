@@ -3,7 +3,7 @@ name: Tabs phone 100308 offline first paint, immediate streak and calendar marke
 
 on:
   push:
-    branches: [rusty/phone-staging-100308]
+    branches: [rusty/phone-staging-100308-repair]
 
 permissions:
   contents: read
@@ -38,7 +38,7 @@ env:
 jobs:
   build-prod-aab:
     name: Analyze, test, build and verify the phone AAB
-    if: github.ref == 'refs/heads/rusty/phone-staging-100308'
+    if: github.ref == 'refs/heads/rusty/phone-staging-100308-repair'
     runs-on: ubuntu-latest
     steps:
       - name: Check out code
@@ -203,6 +203,10 @@ jobs:
       - name: Verify weak-connection recovery, immediate streak celebration and calendar marker
         working-directory: flutter
         run: flutter test --reporter expanded test/offline_first_paint_regression_test.dart test/r19c_instant_render_test.dart test/home_data_cache_test.dart test/health_data_test.dart test/home_first_paint_test.dart test/daily_summary_full_screen_test.dart test/offline_streak_test.dart test/celebration_delay_repro_test.dart test/celebration_delay_grants_test.dart test/celebration_present_repro_test.dart test/summary_completeness_test.dart test/streak_p0_acceptance_test.dart test/midnight_grace_c2_guard_test.dart test/daily_summary_race_test.dart test/today_summary_c07_med_outbox_test.dart test/home_rings_reload_test.dart test/streak_upgrade_ui_test.dart test/widget_sync_r52_test.dart test/widget_sync_r59_test.dart
+
+      - name: Verify all previous full-suite regression identities before full suite
+        working-directory: flutter
+        run: flutter test --reporter expanded test/vitals_owner_fallback_test.dart test/vitals_store_seed_test.dart test/vitals_scope_fix_test.dart test/weekly_snapshot_test.dart test/flare_day_logging_test.dart test/offline_first_paint_regression_test.dart test/celebration_delay_repro_test.dart
 
       - name: Test
         working-directory: flutter
