@@ -1,0 +1,22 @@
+name: Exercise real Flutter user journeys with synthetic accounts (no release)
+on:
+  push:
+    branches: [rusty/user-journey-walkthrough]
+permissions:
+  contents: read
+jobs:
+  walkthrough:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - run: flutter test --reporter expanded test/user_journey_walkthrough_test.dart
