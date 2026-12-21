@@ -69,6 +69,20 @@ void main() {
     expect(result.repeatedWindowDates, 3);
   });
 
+  test('the early-hour pattern is retained even when daytime repeats more', () {
+    final result = computeSpikeTimingTrend([
+      _row(16, [_event(16, 13, 25)]),
+      _row(17, [_event(17, 13, 25), _event(17, 3, 5)]),
+      _row(18, [_event(18, 13, 25), _event(18, 4, 5)]),
+      _row(19, [_event(19, 13, 25), _event(19, 3, 55)]),
+      _row(20, [_event(20, 13, 25)]),
+    ], now: _at(21, 6));
+    expect(result.repeatedWindowStartHour, 13);
+    expect(result.repeatedWindowDates, 5);
+    expect(result.repeatedWindows.map((w) => (w.startHour, w.hours, w.dates)),
+        contains((3, 2, 3)));
+  });
+
   test('one night and duplicate events do not establish repetition', () {
     final event = _event(20, 3, 30);
     final result = computeSpikeTimingTrend([
@@ -147,6 +161,29 @@ void main() {
     expect(find.text('Saved heart-rate spike timing'), findsOneWidget);
     expect(find.text('3 AM–5 AM'), findsOneWidget);
     expect(find.text('Try again'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('other repeat windows reveal early pattern beneath strongest',
+      (tester) async {
+    final backend = _DelayedLogs()..result.complete({'entries': [], 'categories': []});
+    final trend = computeSpikeTimingTrend([
+      _row(16, [_event(16, 13, 25)]),
+      _row(17, [_event(17, 13, 25), _event(17, 3, 5)]),
+      _row(18, [_event(18, 13, 25), _event(18, 4, 5)]),
+      _row(19, [_event(19, 13, 25), _event(19, 3, 55)]),
+      _row(20, [_event(20, 13, 25)]),
+    ], now: _at(21, 6));
+    await tester.pumpWidget(MaterialApp(home: TrendsScreen(
+      backend: backend,
+      spikeTimingLoader: () async => trend,
+    )));
+    await tester.pumpAndSettle();
+    expect(find.text('1 PM–2 PM'), findsOneWidget);
+    await tester.tap(find.text('Other repeated windows'));
+    await tester.pumpAndSettle();
+    expect(find.text('3 AM–5 AM'), findsOneWidget);
+    expect(find.text('3 dates'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

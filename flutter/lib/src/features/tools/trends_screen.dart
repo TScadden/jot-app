@@ -844,6 +844,30 @@ class _SpikeTimingCard extends StatelessWidget {
           const SizedBox(height: 6),
           Text(detail, style: TextStyle(fontSize: 13,
               color: NotelColors.textPrimary)),
+          if (trend.repeatedWindows.length > 1)
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: EdgeInsets.zero,
+              title: Text('Other repeated windows',
+                  style: TextStyle(fontSize: 13, color: NotelColors.primaryText)),
+              children: [
+                for (final window in trend.repeatedWindows.skip(1))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Row(
+                      children: [
+                        Expanded(child: Text(
+                          '${_formatHour(window.startHour)}–'
+                          '${_formatHour((window.startHour + window.hours) % 24)}',
+                          style: TextStyle(color: NotelColors.textPrimary),
+                        )),
+                        Text('${window.dates} dates',
+                            style: TextStyle(color: NotelColors.textSecondary)),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
           const SizedBox(height: 8),
           Text('Last 30 days · ${trend.daysWithTiming} dated summaries · '
               '${trend.retainedEventCount} retained starts',

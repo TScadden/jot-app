@@ -2,6 +2,18 @@ import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/patterns_cache_session.dart';
 
+class RepeatedSpikeWindow {
+  final int startHour;
+  final int hours;
+  final int dates;
+
+  const RepeatedSpikeWindow({
+    required this.startHour,
+    required this.hours,
+    required this.dates,
+  });
+}
+
 /// Descriptive timing evidence, not a medical interpretation. The source is
 /// the retained daily spike summary (up to five highest peaks per day).
 /// A missing retained event does not establish that no spike occurred.
@@ -22,6 +34,7 @@ class SpikeTimingTrend {
   final int? repeatedWindowStartHour;
   final int repeatedWindowHours;
   final int repeatedWindowDates;
+  final List<RepeatedSpikeWindow> repeatedWindows;
 
   const SpikeTimingTrend({
     required this.daysWithTiming,
@@ -30,6 +43,7 @@ class SpikeTimingTrend {
     required this.repeatedWindowStartHour,
     required this.repeatedWindowHours,
     required this.repeatedWindowDates,
+    required this.repeatedWindows,
   });
 }
 
@@ -90,8 +104,12 @@ SpikeTimingTrend computeSpikeTimingTrend(
   int? repeatedHour;
   var repeatedDates = 0;
   var repeatedHours = 1;
+  final windows = <RepeatedSpikeWindow>[];
   for (var h = 0; h < 24; h++) {
     final dates = dateStartsByHour[h].length;
+    if (dates >= SpikeTimingTrend.minimumRepeatedDates) {
+      windows.add(RepeatedSpikeWindow(startHour: h, hours: 1, dates: dates));
+    }
     if (dates > repeatedDates) {
       repeatedDates = dates;
       repeatedHour = h;
@@ -101,12 +119,24 @@ SpikeTimingTrend computeSpikeTimingTrend(
   // recurring dates. Ties are stable (earlier clock window first).
   for (var h = 0; h < 23; h++) {
     final dates = dateStartsByHour[h].union(dateStartsByHour[h + 1]).length;
+    // A wider window with no additional observed dates is redundant.
+    if (dates >= SpikeTimingTrend.minimumRepeatedDates &&
+        dates > dateStartsByHour[h].length &&
+        dates > dateStartsByHour[h + 1].length) {
+      windows.add(RepeatedSpikeWindow(startHour: h, hours: 2, dates: dates));
+    }
     if (dates > repeatedDates) {
       repeatedDates = dates;
       repeatedHour = h;
       repeatedHours = 2;
     }
   }
+  windows.sort((a, b) {
+    final byDates = b.dates.compareTo(a.dates);
+    if (byDates != 0) return byDates;
+    final byHours = a.hours.compareTo(b.hours);
+    return byHours != 0 ? byHours : a.startHour.compareTo(b.startHour);
+  });
   return SpikeTimingTrend(
     daysWithTiming: timedDates.length,
     retainedEventCount: seenStarts.length,
@@ -116,6 +146,7 @@ SpikeTimingTrend computeSpikeTimingTrend(
             ? repeatedHour : null,
     repeatedWindowHours: repeatedHours,
     repeatedWindowDates: repeatedDates,
+    repeatedWindows: List.unmodifiable(windows),
   );
 }
 
