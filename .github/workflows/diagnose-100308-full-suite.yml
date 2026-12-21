@@ -1,0 +1,74 @@
+name: Diagnose 100308 full suite latency (no release)
+on:
+  push:
+    branches: [rusty/100308-full-suite-diagnostic]
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - name: Run unchanged full suite with bounded time and live diagnostics
+        shell: bash
+        run: |
+          set -uo pipefail
+          cat > /tmp/progress.py <<'PY'
+          import json, sys, time, threading
+          active, suites, tests, done = {}, {}, {}, 0
+          lock = threading.Lock()
+          def heartbeat():
+              while True:
+                  time.sleep(30)
+                  with lock:
+                      print("PROGRESS completed", done, "active", list(active.values())[:20], flush=True)
+          threading.Thread(target=heartbeat, daemon=True).start()
+          for line in sys.stdin:
+              try: event = json.loads(line)
+              except Exception: continue
+              kind = event.get("type")
+              with lock:
+                  if kind == "suite":
+                      suite = event["suite"]
+                      suites[suite["id"]] = suite.get("path", "")
+                  elif kind == "testStart":
+                      test = event["test"]
+                      ident = test["id"]
+                      path = suites.get(test.get("suiteID"), "")
+                      tests[ident] = (path, test.get("name"))
+                      active[ident] = tests[ident]
+                  elif kind == "testDone":
+                      ident = event.get("testID")
+                      active.pop(ident, None)
+                      done += 1
+                      if event.get("result") == "error": print("FAILED", tests.get(ident), flush=True)
+                  elif kind == "error":
+                      print("TEST ERROR:", tests.get(event.get("testID")), str(event.get("error"))[:500], flush=True)
+                  elif kind == "done":
+                      print("DONE", event, "completed", done, "active", list(active.values()), flush=True)
+          PY
+          set +e
+          timeout 35m flutter test --machine 2>test-stderr.log | tee test-machine.json | python3 -u /tmp/progress.py
+          result=${PIPESTATUS[0]}
+          echo "$result" > test-exit.txt
+          tail -n 30 test-stderr.log
+          TEST_EXIT_CODE="$result" python3 ../.github/scripts/baseline_gate.py test-machine.json
+      - name: Store diagnostic machine test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-suite-diagnostic-100308
+          path: |
+            flutter/test-machine.json
+            flutter/test-stderr.log
+            flutter/test-exit.txt
+          retention-days: 3
