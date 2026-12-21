@@ -161,8 +161,12 @@ void main(){
     final messenger=TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(notificationsChannel,(call)async{
       if(call.method=='initialize'||call.method=='canScheduleExactNotifications'||
-          call.method=='areNotificationsEnabled') return true;
-      if(call.method=='pendingNotificationRequests') return <Map<String,dynamic>>[];
+          call.method=='areNotificationsEnabled') {
+        return true;
+      }
+      if(call.method=='pendingNotificationRequests') {
+        return <Map<String,dynamic>>[];
+      }
       return null;
     });
     messenger.setMockMethodCallHandler(timezoneChannel,(call)async=>
