@@ -1,7 +1,6 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
@@ -152,7 +151,6 @@ void main(){
     PatternsCacheSession.forget();
     TabsBackend.debugResetSharedCaches();
     mockHealthConnectUnavailable();
-    debugDefaultTargetPlatformOverride=TargetPlatform.android;
     // This file owns its notification test platform in an isolated test isolate.
     FlutterLocalNotificationsPlatform.instance=AndroidFlutterLocalNotificationsPlugin();
     NotificationBootstrap.debugReset();
@@ -175,7 +173,6 @@ void main(){
       messenger.setMockMethodCallHandler(notificationsChannel,null);
       messenger.setMockMethodCallHandler(timezoneChannel,null);
       NotificationBootstrap.debugReset();
-      debugDefaultTargetPlatformOverride=null;
     });
     OfflineSyncSnapshot.instance
       ..debugReset()
