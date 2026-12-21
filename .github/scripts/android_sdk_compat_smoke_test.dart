@@ -210,15 +210,14 @@ Future<void> _hostLog(String event, Object detail) async {
 }
 
 Future<void> _setMode({
-  required String nav,
-  required String night,
-  required String orient,
+  String? night,
+  String? orient,
 }) async {
-  final res = await _hostGet('/mode', {
-    'nav': nav,
-    'night': night,
-    'orient': orient,
-  });
+  final params = <String, String>{
+    if (night != null) 'night': night,
+    if (orient != null) 'orient': orient,
+  };
+  final res = await _hostGet('/mode', params);
   await _hostLog('mode_switched', jsonEncode(res));
 }
 
@@ -380,7 +379,12 @@ void main() {
       sessionStore: _SyntheticSessionStore(),
     );
     final weather = WeatherApiClient(client: mockClient);
-    final brightnessNotifier = ValueNotifier<Brightness>(Brightness.dark);
+    final phaseRes = await _hostGet('/phase');
+    final phase = (phaseRes['phase'] as String?) ?? 'gestural';
+    await _hostLog('smoke_phase', phase);
+    final initialBrightness =
+        phase == 'threebutton' ? Brightness.light : Brightness.dark;
+    final brightnessNotifier = ValueNotifier<Brightness>(initialBrightness);
     final flutterErrors = <String>[];
     final previousOnError = FlutterError.onError;
     FlutterError.onError = (details) {
@@ -390,8 +394,7 @@ void main() {
     };
 
     try {
-      await _setMode(nav: 'gestural', night: 'yes', orient: 'portrait');
-      NotelColors.setBrightness(Brightness.dark);
+      NotelColors.setBrightness(initialBrightness);
 
       await http.runWithClient(
         () async {
@@ -506,58 +509,67 @@ void main() {
             await _pumpFrames(tester, 10);
           }
 
-          // 1. Gesture navigation + Dark theme + Portrait (+ soft keyboard)
-          final gestureBottom = currentBottomViewPadding();
-          await visitAllAndCapture(
-            prefix: '01_gesture_dark_portrait',
-            checkKeyboard: true,
-          );
+          if (phase == 'gestural') {
+            // 1. Gesture navigation + Dark theme + Portrait (+ soft keyboard)
+            final gestureBottom = currentBottomViewPadding();
+            await _hostGet('/kv', {
+              'k': 'gesture_bottom',
+              'v': gestureBottom.toString(),
+            });
+            await visitAllAndCapture(
+              prefix: '01_gesture_dark_portrait',
+              checkKeyboard: true,
+            );
 
-          // 2. 3-Button navigation + Light theme + Portrait (+ soft keyboard)
-          await _setMode(nav: 'threebutton', night: 'no', orient: 'portrait');
-          NotelColors.setBrightness(Brightness.light);
-          brightnessNotifier.value = Brightness.light;
-          await _pumpFrames(tester, 14);
-          final threeButtonBottom = currentBottomViewPadding();
-          await _hostLog(
-            'nav_bottom_compare',
-            'gesture=$gestureBottom threebutton=$threeButtonBottom',
-          );
-          expect(
-            threeButtonBottom,
-            greaterThan(gestureBottom),
-            reason: '3-button bottom inset ($threeButtonBottom) should exceed '
-                'gesture bottom inset ($gestureBottom)',
-          );
-          await visitAllAndCapture(
-            prefix: '02_threebutton_light_portrait',
-            checkKeyboard: true,
-          );
+            // 3. Landscape + Dark theme + Gesture navigation (orientation only)
+            await _setMode(orient: 'landscape');
+            await _pumpFrames(tester, 16);
+            final landscapeSize =
+                MediaQuery.sizeOf(tester.element(_activeDockFinder()));
+            await _hostLog(
+              'landscape_size',
+              'w=${landscapeSize.width} h=${landscapeSize.height}',
+            );
+            expect(
+              landscapeSize.width,
+              greaterThan(landscapeSize.height),
+              reason: 'Expected landscape dimensions, got $landscapeSize',
+            );
+            await visitAllAndCapture(
+              prefix: '03_landscape_dark',
+              checkKeyboard: false,
+            );
 
-          // 3. Landscape + Dark theme + Gesture navigation
-          await _setMode(nav: 'gestural', night: 'yes', orient: 'landscape');
-          NotelColors.setBrightness(Brightness.dark);
-          brightnessNotifier.value = Brightness.dark;
-          await _pumpFrames(tester, 16);
-          final landscapeSize =
-              MediaQuery.sizeOf(tester.element(_activeDockFinder()));
-          await _hostLog(
-            'landscape_size',
-            'w=${landscapeSize.width} h=${landscapeSize.height}',
-          );
-          expect(
-            landscapeSize.width,
-            greaterThan(landscapeSize.height),
-            reason: 'Expected landscape dimensions, got $landscapeSize',
-          );
-          await visitAllAndCapture(
-            prefix: '03_landscape_dark',
-            checkKeyboard: false,
-          );
-
-          // Restore portrait orientation before tearing down.
-          await _setMode(nav: 'gestural', night: 'yes', orient: 'portrait');
-          await _pumpFrames(tester, 6);
+            // Restore portrait orientation before tearing down.
+            await _setMode(orient: 'portrait');
+            await _pumpFrames(tester, 6);
+          } else if (phase == 'threebutton') {
+            // 2. 3-Button navigation + Light theme + Portrait (+ soft keyboard)
+            final threeButtonBottom = currentBottomViewPadding();
+            final saved = await _hostGet('/kv', {'k': 'gesture_bottom'});
+            final gestureRaw = saved['v'] as String?;
+            final gestureBottom =
+                gestureRaw != null ? double.tryParse(gestureRaw) : null;
+            await _hostLog(
+              'nav_bottom_compare',
+              'gesture=$gestureBottom threebutton=$threeButtonBottom',
+            );
+            if (gestureBottom != null) {
+              expect(
+                threeButtonBottom,
+                greaterThan(gestureBottom),
+                reason:
+                    '3-button bottom inset ($threeButtonBottom) should exceed '
+                    'gesture bottom inset ($gestureBottom)',
+              );
+            }
+            await visitAllAndCapture(
+              prefix: '02_threebutton_light_portrait',
+              checkKeyboard: true,
+            );
+          } else {
+            fail('Unknown smoke phase from host: $phase');
+          }
         },
         () => mockClient,
       );

@@ -98,6 +98,7 @@ def _switch_nav(serial: str, nav: str) -> dict[str, Any]:
 def make_handler(serial: str, out_dir: Path) -> type[BaseHTTPRequestHandler]:
     metadata_path = out_dir / "metadata.jsonl"
     events_path = out_dir / "events.jsonl"
+    state: dict[str, Any] = {"phase": "gestural", "kv": {}}
 
     class Handler(BaseHTTPRequestHandler):
         def _send_json(self, status: int, payload: dict[str, Any]) -> None:
@@ -106,7 +107,10 @@ def make_handler(serial: str, out_dir: Path) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.wfile.write(raw)
+            except BrokenPipeError:
+                pass
 
         def log_message(self, fmt: str, *args: Any) -> None:
             sys.stdout.write(f"[smoke-host] {fmt % args}\n")
@@ -120,6 +124,30 @@ def make_handler(serial: str, out_dir: Path) -> type[BaseHTTPRequestHandler]:
                 self._send_json(200, {"ok": True, "serial": serial})
                 return
 
+            if parsed.path == "/phase":
+                self._send_json(200, {"ok": True, "phase": state["phase"]})
+                return
+
+            if parsed.path == "/set_phase":
+                phase = (qs.get("phase") or [""])[0]
+                if phase not in NAV_OVERLAYS:
+                    self._send_json(400, {"ok": False, "error": f"invalid phase: {phase}"})
+                    return
+                state["phase"] = phase
+                _append_jsonl(events_path, {"event": "set_phase", "detail": phase})
+                self._send_json(200, {"ok": True, "phase": phase})
+                return
+
+            if parsed.path == "/kv":
+                k = (qs.get("k") or [""])[0]
+                if not k:
+                    self._send_json(400, {"ok": False, "error": "missing key k"})
+                    return
+                if "v" in qs:
+                    state["kv"][k] = qs["v"][0]
+                self._send_json(200, {"ok": True, "k": k, "v": state["kv"].get(k)})
+                return
+
             if parsed.path == "/mode":
                 nav = (qs.get("nav") or [None])[0]
                 night = (qs.get("night") or [None])[0]
@@ -127,10 +155,14 @@ def make_handler(serial: str, out_dir: Path) -> type[BaseHTTPRequestHandler]:
                 details: dict[str, Any] = {}
 
                 if nav is not None:
-                    if nav not in NAV_OVERLAYS:
-                        self._send_json(400, {"ok": False, "error": f"invalid nav: {nav}"})
-                        return
-                    details["nav"] = _switch_nav(serial, nav)
+                    self._send_json(
+                        400,
+                        {
+                            "ok": False,
+                            "error": "nav overlay switching is disallowed mid-activity because RRO assetsSeq changes recreate MainActivity",
+                        },
+                    )
+                    return
 
                 if night is not None:
                     if night not in ("yes", "no"):
@@ -148,7 +180,7 @@ def make_handler(serial: str, out_dir: Path) -> type[BaseHTTPRequestHandler]:
                     r2 = _run_adb(serial, "shell", "settings", "put", "system", "user_rotation", rot)
                     details["orient"] = {"value": orient, "user_rotation": rot, "rc": [r1.returncode, r2.returncode]}
 
-                # Allow SystemUI / WMS overlay, night mode, and rotation layout to settle.
+                # Allow WMS night mode and rotation layout to settle.
                 time.sleep(1.5)
                 details["wm_size"] = _wm_size(serial)
                 details["navbar_overlay"] = _active_navbar_overlay(serial)

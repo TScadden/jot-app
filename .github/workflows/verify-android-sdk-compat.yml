@@ -419,24 +419,50 @@ jobs:
           adb -s emulator-5554 reverse tcp:18765 tcp:18765
           adb logcat -c
 
-          retry() {
+          prepare_phase() {
+            local nav="$1"
+            local night="$2"
+            local target="com.android.internal.systemui.navbar.${nav}"
+            local other="com.android.internal.systemui.navbar.$([ "$nav" = "gestural" ] && echo threebutton || echo gestural)"
+            adb -s emulator-5554 shell cmd overlay enable-exclusive --category "$target" || {
+              adb -s emulator-5554 shell cmd overlay disable "$other" || true
+              adb -s emulator-5554 shell cmd overlay enable "$target"
+            }
+            adb -s emulator-5554 shell cmd uimode night "$night"
+            adb -s emulator-5554 shell settings put system accelerometer_rotation 0
+            adb -s emulator-5554 shell settings put system user_rotation 0
+            sleep 2
+            adb -s emulator-5554 reverse tcp:18765 tcp:18765
+            curl -fsS "http://127.0.0.1:18765/set_phase?phase=${nav}"
+            echo ""
+            adb -s emulator-5554 shell cmd overlay list | grep systemui.navbar || true
+          }
+
+          run_phase_test() {
             local attempt=1
-            local max=3
-            until "$@"; do
+            local max=2
+            until (
+              cd flutter
+              timeout 900 flutter test integration_test/android_sdk_compat_smoke_test.dart --flavor lab -d emulator-5554 --reporter expanded
+            ); do
               if [ "$attempt" -ge "$max" ]; then
+                echo "::error::Smoke phase failed after $max attempts"
                 return 1
               fi
-              echo "Attempt $attempt failed; retrying in 20s: $*"
+              echo "Attempt $attempt failed; retrying in 15s..."
               attempt=$((attempt + 1))
-              sleep 20
+              sleep 15
               adb -s emulator-5554 reverse tcp:18765 tcp:18765 || true
             done
           }
 
-          (
-            cd flutter
-            retry flutter test integration_test/android_sdk_compat_smoke_test.dart --flavor lab -d emulator-5554 --reporter expanded
-          )
+          echo "=== Phase 1: gestural + dark + portrait (+ keyboard) + landscape dark ==="
+          prepare_phase gestural yes
+          run_phase_test
+
+          echo "=== Phase 2: threebutton + light + portrait (+ keyboard) ==="
+          prepare_phase threebutton no
+          run_phase_test
 
       - name: Capture logcat and tear down emulator
         if: always()
