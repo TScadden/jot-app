@@ -395,11 +395,12 @@ extension _HomeLayout on _HomeScreenState {
                                     color: NotelColors.primaryText),
                                 tint: NotelColors.primary,
                                 label: 'LOGS',
-                                value: '${_vitals?.logCountToday ?? 0}',
+                                value: _vitals?.logCountKnown == true ? '${_vitals!.logCountToday}' : '—',
                                 detail: 'Entries today',
                                 semanticsLabel:
-                                    'Logs, ${_vitals?.logCountToday ?? 0} '
-                                    'entries today. Open log history',
+                                    _vitals?.logCountKnown == true
+                                    ? 'Logs, ${_vitals!.logCountToday} entries today. Open log history'
+                                    : 'Log count unavailable. Open log history',
                                 onTap: () => unawaited(_openLogHistory()),
                               ),
                             ),

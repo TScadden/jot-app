@@ -444,7 +444,7 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings>
         final s = v.sleepMinutes;
         return s == null ? null : HomeRingValue(s / 60.0);
       case SnapshotMetric.logs:
-        return HomeRingValue(v.logCountToday.toDouble());
+        return v.logCountKnown ? HomeRingValue(v.logCountToday.toDouble()) : null;
       default:
         return null;
     }

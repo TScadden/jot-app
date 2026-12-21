@@ -239,6 +239,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
   Timer? _migraineTimer;
 
   TodaySummaryData? _data;
+  int _planLoadGeneration = 0;
   bool _trendsRefreshing = false;
 
   /// Home redesign — the card no longer expands in place; its tap
@@ -509,30 +510,50 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
   /// whenever they land. Neither phase blocks the other, and a
   /// failed phase leaves the other phase's values untouched.
   Future<void> _load({bool includeTrends = true}) async {
-    final data = await _loader.loadPlan();
-    if (!mounted) return;
-    setState(() {
-      _data = TodaySummaryData(
-        plan: data.plan,
-        trends: _data?.trends ?? data.trends,
-        fromCache: data.fromCache,
-        pullSucceeded: data.pullSucceeded,
-      );
-    });
-    // A pending Daily Summary open request (notification tap)
-    // becomes honorable the moment the plan lands.
+    final generation = ++_planLoadGeneration;
+    bool current() => mounted && generation == _planLoadGeneration;
+    var liveLanded = false;
+    final live = _loader.loadPlan();
+    unawaited(() async {
+      try {
+        final cached = await _loader.loadCachedPlan();
+        if (!current() || liveLanded || cached == null) return;
+        if (_data == null || _data!.fromCache || !_data!.planKnown) {
+          setState(() {
+            _data = TodaySummaryData(plan: cached.plan,
+              trends: _data?.trends ?? cached.trends, fromCache: true);
+          });
+          _maybeOpenSheetFromSignal();
+        }
+      } catch (_) {}
+    }());
+    final data = await live;
+    liveLanded = true;
+    if (!current()) return;
+    if (data.planKnown || _data?.planKnown != true) {
+      setState(() {
+        _data = TodaySummaryData(
+          plan: data.plan,
+          trends: _data?.trends ?? data.trends,
+          fromCache: data.fromCache,
+          pullSucceeded: data.pullSucceeded,
+          planKnown: data.planKnown,
+        );
+      });
+    }
     _maybeOpenSheetFromSignal();
     if (includeTrends) {
       final trends = await _loader.loadLiveTrends();
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
-        final current = _data;
-        if (current != null) {
+        final currentData = _data;
+        if (currentData != null) {
           _data = TodaySummaryData(
-            plan: current.plan,
-            trends: trends.isNotEmpty ? trends : current.trends,
-            fromCache: current.fromCache,
-            pullSucceeded: current.pullSucceeded,
+            plan: currentData.plan,
+            trends: trends.isNotEmpty ? trends : currentData.trends,
+            fromCache: currentData.fromCache,
+            pullSucceeded: currentData.pullSucceeded,
+            planKnown: currentData.planKnown,
           );
         }
       });
@@ -555,6 +576,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
           trends: trends.isNotEmpty ? trends : current.trends,
           fromCache: current.fromCache,
           pullSucceeded: current.pullSucceeded,
+          planKnown: current.planKnown,
         );
       }
     });
@@ -614,7 +636,8 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
 
   String get _subtitle {
     final attack = _migraine.activeAttack;
-    if (attack == null) return _data?.plan.summaryText ?? '';
+    if (attack == null) return _data?.planKnown == false
+        ? 'Plan unavailable · retry' : _data?.plan.summaryText ?? 'Loading your plan…';
     if (attack.guidedEndTimestamp != null) return 'Finish migraine log';
     return 'Migraine attack · ${formatElapsedDuration(_migraine.elapsedMinutes())}';
   }
@@ -711,6 +734,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                 children: [
                   _DailySummaryHero(
                     planned: data?.plan.plannedCount ?? 0,
+                    planKnown: data?.planKnown == true,
                     open: open,
                     done: done,
                     overdueRows: overdueRows,
@@ -751,9 +775,15 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
                       ),
                     ),
                   const SizedBox(height: 12),
-                  if (data == null || groups.isEmpty)
+                  if (data?.planKnown != true)
+                    Padding(padding: const EdgeInsets.all(12), child: Row(children: [
+                      Expanded(child: Text('Your plan hasn’t loaded yet. Saved tasks have not been changed.',
+                          style: TextStyle(color: NotelColors.textSecondary))),
+                      TextButton(onPressed: () => unawaited(_load(includeTrends: false)), child: const Text('Retry')),
+                    ]))
+                  else if (groups.isEmpty)
                     _DailySummaryEmptyPlan(
-                      allDone: data != null && data.plan.plannedCount > 0,
+                      allDone: data!.plan.plannedCount > 0,
                     )
                   else
                     for (final g in DailySummaryGroup.values)
@@ -1587,6 +1617,7 @@ class _DailySummaryTopBar extends StatelessWidget {
 
 /// Progress ring + "N things left" + Meds/Habits pills.
 class _DailySummaryHero extends StatelessWidget {
+  final bool planKnown;
   final int planned;
   final List<TodayPlanItem> open;
   final List<TodayPlanItem> done;
@@ -1599,6 +1630,7 @@ class _DailySummaryHero extends StatelessWidget {
 
   const _DailySummaryHero({
     required this.planned,
+    required this.planKnown,
     required this.open,
     required this.done,
     required this.overdueRows,
@@ -1612,7 +1644,10 @@ class _DailySummaryHero extends StatelessWidget {
     final left = open.length;
     final String headline;
     final String detail;
-    if (planned == 0 && total == 0) {
+    if (!planKnown) {
+      headline = 'Plan unavailable';
+      detail = 'Waiting for synced tasks';
+    } else if (planned == 0 && total == 0) {
       headline = 'Nothing planned';
       detail = 'No plans recorded today';
     } else if (left == 0) {

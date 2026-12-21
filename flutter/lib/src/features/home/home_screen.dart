@@ -473,6 +473,8 @@ class _HomeScreenState extends State<HomeScreen>
   /// until the next pull confirms it). Re-deriving against a stale
   /// raw pull instead would un-log a just-committed record.
   List<QuickLogEntry> _mergedEntries = const [];
+  bool _knownEntryBase = false;
+  int _checkInLoadGeneration = 0;
 
   /// Commit guards: a double-tap or retry amends, never duplicates.
   bool _flareCommitInFlight = false;
@@ -809,6 +811,7 @@ class _HomeScreenState extends State<HomeScreen>
           activeCalories: _vitals?.activeCalories,
           sleepMinutes: stored,
           logCountToday: _vitals?.logCountToday ?? 0,
+          logCountKnown: _vitals?.logCountKnown == true,
           coreReadWedged: _vitals?.coreReadWedged ?? false,
         );
       }

@@ -331,6 +331,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
   /// Offline-streak package: true while the list shows the last
   /// answered pull because the server cannot be reached.
   bool _offline = false;
+  bool _refreshing = false;
+  String? _cachedHistoryOwner;
 
   String _searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
@@ -367,6 +369,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   /// row staged elsewhere merges in over the displayed list.
   void _onOutboxChanged() {
     if (!mounted) return;
+    if (_cachedHistoryOwner != null && _outbox.ownerEmail != _cachedHistoryOwner) return;
     setState(() {
       _entries = _outbox.merge(_entries);
     });
@@ -404,7 +407,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   /// it and are unchanged.
   Future<void> _load() async {
     setState(() {
-      _loading = true;
+      _loading = _lastSyncAt == null && _entries.isEmpty;
       _loadError = null;
     });
     // Migraine log trio fix 2: the initial load must NOT be served
@@ -455,17 +458,29 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final generation = ++_fetchGeneration;
     bool isNewest() => generation == _fetchGeneration;
     _primeOutbox();
+    bool seeded = false;
     try {
-      final pull = await _backend.fetchSyncPull();
+      if (!quiet) setState(() => _refreshing = true);
+      final livePull = _backend.fetchSyncPull().catchError((_) => null);
+      // Start the fresh read now, but never make the last confirmed list
+      // wait for the connection or its timeout. All applies are guarded.
+      if (!quiet && OfflineSyncSnapshot.instance.isEnabled) {
+        seeded = await _showOfflineHistory(isNewest: isNewest);
+        if (seeded && mounted && isNewest() && widget.focusEntryId != null &&
+            _entries.any((e) => e.id == widget.focusEntryId)) {
+          _maybeOpenFocusedEntry();
+        }
+      }
+      final pull = await livePull;
       if (!mounted) return;
       if (!isNewest()) return;
-      if (pull == null) {
+      if (pull == null || pull['entries'] is! List) {
         // Offline-streak package (Dec 19, 2026): with no connection,
         // show the history saved from the last answered pull (plus
         // anything staged since) instead of an error.
         if ((!quiet || _entries.isEmpty) &&
             OfflineSyncSnapshot.instance.isEnabled) {
-          final shown = await _showOfflineHistory();
+          final shown = seeded || await _showOfflineHistory(isNewest: isNewest);
           if (!mounted || !isNewest()) return;
           if (shown) {
             unawaited(_outbox.flush(_backend));
@@ -479,7 +494,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
           setState(() {
             _entries = _outbox.merge(_entries);
             _loading = false;
-            _loadError = _entries.isEmpty
+            _loadError = _entries.isEmpty && _lastSyncAt == null
                 ? "Couldn't reach the Tabs server. "
                     'Check your connection and retry.'
                 : null;
@@ -494,6 +509,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         _entries = _outbox.merge(serverEntries);
         _lastSyncAt = DateTime.now();
         _offline = false;
+        _cachedHistoryOwner = null;
         _loading = false;
         _loadError = null;
       });
@@ -517,10 +533,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
       if (!quiet) {
         setState(() {
           _loading = false;
-          _loadError = TODO_JUNO_HISTORY_LOAD_ERROR;
+          _loadError = seeded || _lastSyncAt != null || _entries.isNotEmpty
+              ? null : TODO_JUNO_HISTORY_LOAD_ERROR;
         });
       }
       // Quiet failure: keep what's on screen; the next action retries.
+    } finally {
+      if (mounted && isNewest() && _refreshing) setState(() => _refreshing = false);
     }
   }
 
@@ -541,19 +560,25 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   /// Fills the list from [OfflineSyncSnapshot]. False when no saved
   /// history exists for this account.
-  Future<bool> _showOfflineHistory() async {
+  Future<bool> _showOfflineHistory({required bool Function() isNewest}) async {
     try {
       final snap = OfflineSyncSnapshot.instance;
+      final session = await _backend.captureCoachActionSession();
       final email = await _backend.readEmail();
+      if (session == null || email == null || email.isEmpty) return false;
       final saved = await snap.entries(owner: email);
       if (saved == null) return false;
       final cats = await snap.categories(owner: email);
-      if (!mounted) return false;
+      final current = await _backend.captureCoachActionSession();
+      if (!mounted || !isNewest() || session != current ||
+          await _backend.readEmail() != email) return false;
+      if (!mounted || !isNewest()) return false;
       final sorted = [...saved]
         ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
       setState(() {
         _serverEntryIds = {for (final e in sorted) e.id};
-        _entries = _outbox.merge(sorted);
+        _cachedHistoryOwner = email.trim().toLowerCase();
+        _entries = _outbox.ownerEmail == _cachedHistoryOwner ? _outbox.merge(sorted) : sorted;
         if (cats != null) _categories = cats;
         _lastSyncAt = snap.savedAt;
         _offline = true;
@@ -1187,7 +1212,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
             ),
             Text(
               _offline
-                  ? (_lastSyncAt != null
+                  ? (_refreshing ? 'Showing saved logs · syncing…' : _lastSyncAt != null
                       ? 'Offline · last synced ${_formatSyncTime(_lastSyncAt!)}'
                       : 'Offline · saved on this phone')
                   : _lastSyncAt != null
@@ -1201,6 +1226,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
           ],
         ),
         actions: [
+          if (_offline && !_refreshing)
+            IconButton(tooltip: 'Retry sync', onPressed: _load, icon: const Icon(Icons.refresh)),
           if (_entries.isNotEmpty)
             TextButton.icon(
               onPressed: _repeatBusy ? null : _repeatLastEntry,

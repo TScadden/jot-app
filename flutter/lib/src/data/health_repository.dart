@@ -15,6 +15,7 @@ import 'package:tabs_lab/src/data/health_history_queries.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/offline_sync.dart';
+import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot.dart';
 
@@ -41,6 +42,8 @@ class TodayVitals {
 
   /// Raw log count for today — 0 is real (native shows the raw count).
   final int logCountToday;
+  /// A failed fetch is not 0; consumers preserve a confirmed same-day count.
+  final bool logCountKnown;
 
   /// HC Grant Hardening §3.2 — wedge evidence from THIS load's own
   /// reads: a core read failed with a SecurityException while its
@@ -59,6 +62,7 @@ class TodayVitals {
     this.activeCalories,
     this.sleepMinutes,
     this.logCountToday = 0,
+    this.logCountKnown = true,
     this.coreReadWedged = false,
   });
 }
@@ -305,7 +309,8 @@ class HealthRepository {
         anySufficient: true);
     final sleepAttempt = hcShouldAttemptRead(sleepPermissions, missing);
     if (!hrAttempt && !calAttempt && !sleepAttempt) {
-      return TodayVitals(logCountToday: await logCountFuture);
+      final count = await logCountFuture;
+      return TodayVitals(logCountToday: count ?? 0, logCountKnown: count != null);
     }
 
     int? heartRate;
@@ -442,11 +447,13 @@ class HealthRepository {
     } catch (_) {
       // Nulls stand — the UI shows "--".
     }
+    final count = await logCountFuture;
     final vitals = TodayVitals(
       heartRate: heartRate,
       activeCalories: activeCalories,
       sleepMinutes: sleepMinutes,
-      logCountToday: await logCountFuture,
+      logCountToday: count ?? 0,
+      logCountKnown: count != null,
       coreReadWedged: coreReadWedged,
     );
     // R70 WS1b — values are computed; capture history behind the
@@ -496,18 +503,35 @@ class HealthRepository {
     }
   }
 
-  /// Today's log count from the backend pull (0 on any failure —
-  /// the honest fallback the pre-Round-60 sequential code used).
-  Future<int> _todayLogCount() async {
+  /// Count only confirmed logs (or the last confirmed same-account list)
+  /// with the local durable outbox overlay. Null means the count is unknown.
+  Future<int?> _todayLogCount() async {
     try {
       final today = _dateStr(DateTime.now());
-      final entries = await backend.fetchLogEntries();
-      return entries
-          .where((t) =>
-              _dateStr(DateTime.fromMillisecondsSinceEpoch(t)) == today)
-          .length;
+      final session = await backend.captureCoachActionSession();
+      final owner = await backend.readEmail();
+      if (await backend.readToken() == null) return null;
+      final pull = await backend.fetchSyncPull();
+      if (await backend.captureCoachActionSession() != session) return null;
+      final raw = pull?['entries'];
+      final outbox = LogEntryOutbox.instance;
+      final canMerge = owner != null && outbox.ownerEmail == owner.trim().toLowerCase() &&
+          outbox.isLoaded && outbox.hasPending;
+      if (raw is List && !canMerge) {
+        return OfflineSyncSnapshot.logTimestamps(raw)
+            .where((t) => _dateStr(DateTime.fromMillisecondsSinceEpoch(t)) == today).length;
+      }
+      final entries = raw is List
+          ? OfflineSyncSnapshot.decodeMorningScoreSources(raw, const []).entries
+          : await OfflineSyncSnapshot.instance.entries(owner: owner);
+      if (entries == null || await backend.captureCoachActionSession() != session) return null;
+      final merged = canMerge ? outbox.merge(entries) : entries;
+      final count = merged.where((e) => _dateStr(DateTime.fromMillisecondsSinceEpoch(e.timestamp)) == today).length;
+      final savedAt = OfflineSyncSnapshot.instance.savedAt;
+      if (raw is! List && count == 0 && (savedAt == null || _dateStr(savedAt) != today)) return null;
+      return count;
     } catch (_) {
-      return 0;
+      return null;
     }
   }
 

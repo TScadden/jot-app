@@ -1126,12 +1126,15 @@ class TodaySummaryData {
 
   /// True when the sync pull succeeded (plan sources are live).
   final bool pullSucceeded;
+  /// False means the plan could not be read, not an empty or completed day.
+  final bool planKnown;
 
   const TodaySummaryData({
     required this.plan,
     required this.trends,
     this.fromCache = false,
     this.pullSucceeded = false,
+    this.planKnown = true,
   });
 }
 
@@ -1260,14 +1263,17 @@ class TodaySummaryLoader {
         final reads = await Future.wait<Object?>([
           backend.fetchLogEntryDtos(),
           backend.fetchLogCategories(),
-          backend.fetchHabits(),
+          backend.fetchHabitsOrNull(),
           planStore.load(email: email, todayStr: todayStr),
         ]);
         final entries = reads[0] as List<QuickLogEntry>;
         final categories = reads[1] as List<QuickLogCategory>;
         // Offline-streak package: check-ins still waiting in the
         // habit outbox read as made.
-        final pulledHabits = reads[2] as List<HabitDto>;
+        final pulledHabits = reads[2] as List<HabitDto>?;
+        // A failed habits endpoint is not an empty roster. Fall back to
+        // the last confirmed plan instead of showing a false All done.
+        if (pulledHabits == null) throw StateError('Habits unavailable');
         final habits = outbox.hasPending
             ? await outbox.overlay(pulledHabits, owner: email)
             : pulledHabits;
@@ -1299,15 +1305,22 @@ class TodaySummaryLoader {
       // Fall through to the cache path — a summary load failure must
       // never surface as an error or a blank section.
     }
-    // Offline-streak package: with no connection, rebuild today's
-    // plan from the last answered pull + habits (with queued
-    // check-ins applied), so the summary can still be worked
-    // through offline — including on a new day the last-known
-    // cache does not cover.
+    final cached = await loadCachedPlan(now: at);
+    if (cached != null) _lastPlan = cached.plan;
+    return cached ?? const TodaySummaryData(
+        plan: TodayPlanData.empty, trends: <TrendComparison>[], planKnown: false);
+  }
+
+  /// Fast local first paint, also used when the fresh read cannot answer.
+  /// A plan reconstructed from the last confirmed roster includes queued
+  /// offline check-ins and local medication actions, even on a new day.
+  Future<TodaySummaryData?> loadCachedPlan({DateTime? now}) async {
+    final at = now ?? DateTime.now();
+    final todayStr = dateStrOf(at);
+    final email = await _email();
     final offline =
         offlineSnapshot.isEnabled ? await _offlinePlan(at, email) : null;
     if (offline != null) {
-      _lastPlan = offline;
       final cachedTrends =
           (await cache.load(email: email, todayStr: todayStr))?.trends;
       return TodaySummaryData(
@@ -1317,12 +1330,10 @@ class TodaySummaryLoader {
     }
     final cached = await cache.load(email: email, todayStr: todayStr);
     if (cached != null) {
-      _lastPlan = cached.plan;
       return TodaySummaryData(
           plan: cached.plan, trends: cached.trends, fromCache: true);
     }
-    return const TodaySummaryData(
-        plan: TodayPlanData.empty, trends: <TrendComparison>[]);
+    return null;
   }
 
   /// Trends phase: live comparisons from Health Connect + the pulled
@@ -1380,7 +1391,8 @@ class TodaySummaryLoader {
       final habits = await outbox.overlay(rawHabits, owner: email);
       final categories =
           await offlineSnapshot.categories(owner: email) ?? const [];
-      final saved = await offlineSnapshot.entries(owner: email) ?? const [];
+      final saved = await offlineSnapshot.entries(owner: email);
+      if (saved == null) return null;
       final entries = LogEntryOutbox.instance.merge(saved);
       final localState =
           await planStore.load(email: email, todayStr: dateStrOf(at));

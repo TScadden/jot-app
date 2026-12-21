@@ -296,10 +296,20 @@ class HomeDataCache {
   /// in-memory snapshot changed.
   bool applyVitals(TodayVitals vitals,
       {DateTime? now, String? ownerEmail}) {
-    final changed = !_vitalsLoaded || !_vitalsEqual(_vitals, vitals);
-    _vitals = vitals;
+    final at = now ?? DateTime.now();
+    final previous = _vitals;
+    final sameDay = _fetchedAt != null && _dayString(_fetchedAt!) == _dayString(at);
+    final expected = ownerEmail?.trim().toLowerCase();
+    final sameOwner = expected == null || expected == _ownerEmail;
+    final next = !vitals.logCountKnown && sameDay && sameOwner && previous?.logCountKnown == true
+        ? TodayVitals(heartRate: vitals.heartRate, activeCalories: vitals.activeCalories,
+            sleepMinutes: vitals.sleepMinutes, logCountToday: previous!.logCountToday,
+            coreReadWedged: vitals.coreReadWedged)
+        : vitals;
+    final changed = !_vitalsLoaded || !_vitalsEqual(_vitals, next);
+    _vitals = next;
     _vitalsLoaded = true;
-    _fetchedAt = now ?? DateTime.now();
+    _fetchedAt = at;
     bindToAccount(ownerEmail);
     return changed;
   }
@@ -565,6 +575,7 @@ class HomeDataCache {
         activeCalories: v?['activeCalories'] as int?,
         sleepMinutes: v?['sleepMinutes'] as int?,
         logCountToday: (v?['logCountToday'] as int?) ?? 0,
+        logCountKnown: v?['logCountKnown'] != false,
       );
       _vitalsLoaded = true;
       vitalsAdopted = true;
@@ -638,6 +649,7 @@ class HomeDataCache {
                 'activeCalories': _vitals!.activeCalories,
                 'sleepMinutes': _vitals!.sleepMinutes,
                 'logCountToday': _vitals!.logCountToday,
+                'logCountKnown': _vitals!.logCountKnown,
               },
         'streakLoaded': _streakLoaded,
         'currentStreak': _currentStreak,
@@ -654,7 +666,7 @@ class HomeDataCache {
     return a.heartRate == b.heartRate &&
         a.activeCalories == b.activeCalories &&
         a.sleepMinutes == b.sleepMinutes &&
-        a.logCountToday == b.logCountToday;
+        a.logCountToday == b.logCountToday && a.logCountKnown == b.logCountKnown;
   }
 
   static String _dayString(DateTime dt) {
