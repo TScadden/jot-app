@@ -387,7 +387,9 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         final email = await _backend.readEmail();
         final tabDraft = widget.tabDraft;
         if (tabDraft != null && (!tabDraft._active ||
-            email?.trim().toLowerCase() != tabDraft.owner)) return;
+            email?.trim().toLowerCase() != tabDraft.owner)) {
+          return;
+        }
         await _outbox.load(ownerEmail: email);
       } catch (_) {
         if (widget.tabDraft != null) return;
@@ -590,7 +592,9 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       if (!_isCurrentRefresh(epoch)) return;
       if (membershipSession != null &&
           (verifiedSession != membershipSession ||
-            !_ownsSession(membershipSession))) return;
+            !_ownsSession(membershipSession))) {
+        return;
+      }
       if (!_isCurrentRefresh(epoch)) return;
       final verifiedOwner = verifiedSession != null &&
           verifiedSession == membershipSession &&
@@ -874,8 +878,36 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   /// disk load settles (see [LogEntryOutbox.allocateEntryId]) —
   /// a client-generated random v4 UUID, so two devices logging
   /// offline can never allocate the same id.
-  Future<String> _nextEntryId() {
-    return _outbox.allocateEntryIdForBackend(backend: _backend);
+  Future<String> _nextEntryId() async {
+    final draft = widget.tabDraft;
+    if (draft == null) {
+      return _outbox.allocateEntryIdForBackend(backend: _backend);
+    }
+    final session = await _captureMembershipSession();
+    final owner = draft.owner;
+    if (!draft._active || session == null || owner == null ||
+        session.owner != owner) {
+      throw StateError('Account changed');
+    }
+    return _outbox.allocateEntryId(ownerEmail: owner);
+  }
+
+  Future<bool> _stageLocalEntry(QuickLogEntry entry) async {
+    final draft = widget.tabDraft;
+    if (draft == null) {
+      return _outbox.stageForBackend(entry, backend: _backend, serverKnown: false);
+    }
+    final session = await _captureMembershipSession();
+    final owner = draft.owner;
+    if (!draft._active || session == null || owner == null ||
+        session.owner != owner) {
+      return false;
+    }
+    // Never bind the outbox to a later session in between validating
+    // the category and staging. Allocation already loaded this owner's
+    // encrypted queue, so require that exact owner at the write itself.
+    return _outbox.stage(entry, ownerEmail: owner, serverKnown: false,
+        requireOwnerMatch: true);
   }
 
   /// Round 59 — after any successful entry creation on this screen,
@@ -908,11 +940,16 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       _saveError = null;
     });
     if (_entriesKnown) {
-      QuickLogCache.instance.applyCounts(
-        todayCount: _todayCount,
-        recentSuggestions: _recentSuggestions,
-      );
-      unawaited(QuickLogCache.instance.persist());
+      final cache = QuickLogCache.instance;
+      final owner = widget.tabDraft?.owner;
+      if (widget.tabDraft == null ||
+          (owner != null && owner == cache.ownerEmail)) {
+        cache.applyCounts(
+          todayCount: _todayCount,
+          recentSuggestions: _recentSuggestions,
+        );
+        unawaited(cache.persist());
+      }
       _syncHomeEntryCount();
     }
     unawaited(_outbox.flush(_backend));
@@ -965,11 +1002,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
           if (!tabDraft._active || email?.trim().toLowerCase() != owner) return;
         }
       }
-      final staged = await _outbox.stageForBackend(
-        entry,
-        backend: _backend,
-        serverKnown: false,
-      );
+      final staged = await _stageLocalEntry(entry);
       if (staged) {
         if (!mounted && (tabDraft?._active ?? false)) {
           unawaited(_outbox.flush(_backend));
@@ -1028,7 +1061,9 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     if (!_categories.any((c) => c.id == entry.categoryId)) return;
     final draft = widget.tabDraft;
     if (draft != null && (!draft._active || draft.owner == null ||
-        (await _backend.readEmail())?.trim().toLowerCase() != draft.owner)) return;
+        (await _backend.readEmail())?.trim().toLowerCase() != draft.owner)) {
+      return;
+    }
     // C-01: the outbox allocator fails loudly when its disk load
     // never succeeded — surface that as the try-again snackbar
     // below instead of an uncaught throw.
@@ -1050,13 +1085,11 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       return;
     }
     if (draft != null && (!draft._active ||
-        (await _backend.readEmail())?.trim().toLowerCase() != draft.owner)) return;
-    final staged = await _outbox.stageForBackend(
-      dupe,
-      backend: _backend,
-      serverKnown: false,
-    );
-    if (!mounted) return;
+        (await _backend.readEmail())?.trim().toLowerCase() != draft.owner)) {
+      return;
+    }
+    final staged = await _stageLocalEntry(dupe);
+    if (!mounted || !(draft?._active ?? true)) return;
     if (staged) {
       _applyLocalEntry(dupe);
       // Wave D (D2b, Vera condition): bounded haptic — the same
