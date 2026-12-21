@@ -1415,11 +1415,12 @@ class TodaySummaryLoader {
   /// each lands on its own day, and its History row carries the
   /// moment it was tapped. Returns the number delivered. Never
   /// throws.
-  Future<int> flushOfflineHabitLogs() async {
+  Future<int> flushOfflineHabitLogs({bool Function()? mayContinue}) async {
     try {
       return await outbox.flush(
         backend,
         owner: await _email(),
+        mayContinue: mayContinue,
         mirror: (log) async {
           if (log.completed) {
             await postHabitCompletionEntry(log.title, now: log.at);

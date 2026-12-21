@@ -578,6 +578,8 @@ class HabitLogOutbox extends _OwnedBlobStore {
   String get storageKey => 'habit_log_outbox_v1';
 
   final Map<String, PendingHabitLog> _pending = {};
+  final ValueNotifier<int> retryChanges = ValueNotifier(0);
+  String? get ownerEmail => _owner;
   bool _flushing = false;
 
   /// Whether a check-in is queued in memory (warmed before the first
@@ -585,7 +587,10 @@ class HabitLogOutbox extends _OwnedBlobStore {
   bool get hasPending => _pending.isNotEmpty;
 
   @override
-  void resetData() => _pending.clear();
+  void resetData() {
+    _pending.clear();
+    retryChanges.value++;
+  }
 
   @override
   void decodeData(Map<String, dynamic> json) {
@@ -617,7 +622,10 @@ class HabitLogOutbox extends _OwnedBlobStore {
     if (!await _ensureFor(owner)) return false;
     final previous = _pending[log.key];
     _pending[log.key] = log;
-    if (await _persistConfirmed()) return true;
+    if (await _persistConfirmed()) {
+      retryChanges.value++;
+      return true;
+    }
     if (identical(_pending[log.key], log)) {
       if (previous == null) {
         _pending.remove(log.key);
@@ -671,6 +679,7 @@ class HabitLogOutbox extends _OwnedBlobStore {
     TabsBackend backend, {
     String? owner,
     Future<void> Function(PendingHabitLog log)? mirror,
+    bool Function()? mayContinue,
   }) async {
     if (_flushing) return 0;
     _flushing = true;
@@ -681,7 +690,7 @@ class HabitLogOutbox extends _OwnedBlobStore {
       Future<bool> stillCurrent() async =>
           await backend.captureCoachActionSession() == session;
       for (final p in await pending(owner: session.owner)) {
-        if (!await stillCurrent()) break;
+        if (mayContinue?.call() == false || !await stillCurrent()) break;
         if (!identical(_pending[p.key], p)) continue;
         HabitWriteOutcome outcome;
         try {
@@ -697,15 +706,18 @@ class HabitLogOutbox extends _OwnedBlobStore {
         if (!await stillCurrent() || outcome == HabitWriteOutcome.noAnswer) {
           break;
         }
-        if (identical(_pending[p.key], p)) {
+        final stillLatest = identical(_pending[p.key], p);
+        if (stillLatest) {
           _pending.remove(p.key);
           if (!await _persistConfirmed() && !_pending.containsKey(p.key)) {
             _pending[p.key] = p;
           }
+          retryChanges.value++;
         }
         if (outcome == HabitWriteOutcome.success) {
           delivered++;
-          if (mirror != null && await stillCurrent()) {
+          // A superseding queued action will mirror the final state.
+          if (stillLatest && mirror != null && await stillCurrent()) {
             try {
               await TabsBackend.forSession(session.generation, () => mirror(p));
             } catch (_) {

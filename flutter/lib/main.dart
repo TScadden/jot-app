@@ -34,6 +34,7 @@ import 'package:tabs_lab/src/data/streak_store.dart';
 import 'package:tabs_lab/src/data/weekly_snapshot_cache.dart';
 import 'package:tabs_lab/src/data/launch_trace.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+import 'package:tabs_lab/src/data/foreground_log_retry.dart';
 import 'package:tabs_lab/src/data/run_store.dart';
 import 'package:tabs_lab/src/data/water_derivation.dart';
 import 'package:tabs_lab/src/data/water_log_mirror.dart';
@@ -956,6 +957,8 @@ class _AppFlowState extends State<AppFlow>
   // _onLoginSuccess / _onRegisterSuccess), so wiping here is
   // outcome-identical and keeps reset behavior exact.
   void _onLogout() {
+    _foregroundLogRetry.stop();
+    _foregroundHabitRetry.stop();
     // Push infrastructure (Dec 3, 2026) — logout token cleanup.
     // The AUTHED unregister runs earlier, in AccountActions.logout
     // (while the session still exists); by the time this funnel
@@ -1007,6 +1010,8 @@ class _AppFlowState extends State<AppFlow>
   // Round 31 — the session store this flow reads for cold-start
   // restore (the injected one in tests, a real one otherwise).
   late final SessionStore _sessionStore;
+  late final ForegroundLogRetry _foregroundLogRetry;
+  late final ForegroundLogRetry _foregroundHabitRetry;
 
   // Round 31 — cold-start session restore, native parity
   // (SplashScreen.checkAuthState): stored session PRESENCE alone
@@ -1418,6 +1423,8 @@ class _AppFlowState extends State<AppFlow>
   // here we only drop the account-bound in-memory caches and route
   // back to welcome via the existing logout mechanics.
   void _onSessionExpired() {
+    _foregroundLogRetry.stop();
+    _foregroundHabitRetry.stop();
     unawaited(HomeDataCache.instance.clear());
     unawaited(QuickLogCache.instance.clear());
     // Optimistic logging (F2): unconfirmed log entries are
@@ -2043,6 +2050,14 @@ class _AppFlowState extends State<AppFlow>
   void _retryPendingLogEntries() {
     unawaited(WearCompanionSync.instance.drainPendingWatchNotes(_tabsBackend));
     unawaited(LogEntryOutbox.instance.flush(_tabsBackend));
+    // Do not wait for a tab change or another app resume if Wi-Fi
+    // recovers while the signed-in app stays open. The existing outbox
+    // owns durable writes and single-flight posting; this adds only a
+    // bounded-backoff opportunity while entries remain queued.
+    if (_canRetryForegroundLogs()) {
+      _foregroundLogRetry.start();
+      _foregroundHabitRetry.start();
+    }
     // Phase 1 item 6: a lean-test result that was built but never
     // staged (app killed at close) retries here with its persisted
     // allocated id, so the entry lands exactly once; the local
@@ -2055,6 +2070,64 @@ class _AppFlowState extends State<AppFlow>
         serverKnown: false,
       ),
     ));
+  }
+
+  bool _canRetryForegroundLogs() {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return mounted && _stage == _FlowStage.home &&
+        (lifecycle == null || lifecycle == AppLifecycleState.resumed);
+  }
+
+  Future<bool> _retryForegroundLogs() async {
+    if (!_canRetryForegroundLogs()) return false;
+    // Capture owner + auth generation in one read; do not dispatch
+    // a retained queue anonymously or across a credential change.
+    final session = await _tabsBackend.captureCoachActionSession();
+    final outbox = LogEntryOutbox.instance;
+    if (!_canRetryForegroundLogs() || session == null ||
+        session.owner != outbox.ownerEmail) {
+      return false;
+    }
+    final countBefore = outbox.records.length;
+    final ok = await TabsBackend.forSession(session.generation,
+        () => outbox.flush(_tabsBackend, createsOnly: true,
+            mayContinue: _canRetryForegroundLogs));
+    if (_canRetryForegroundLogs() && outbox.ownerEmail == session.owner &&
+        (ok || outbox.records.length < countBefore)) {
+      // A server receipt has removed entries from the durable queue. Ask
+      // the ordinary authenticated pull to update the encrypted History
+      // snapshot as well. Do not build a fake server row from an outbox
+      // payload or block the retry schedule on another network request.
+      unawaited(TabsBackend.forSession(session.generation, () async {
+        try {
+          await _tabsBackend.fetchSyncPull();
+        } catch (_) {}
+      }));
+    }
+    return ok;
+  }
+
+  Future<bool> _retryForegroundHabits() async {
+    if (!_canRetryForegroundLogs()) return false;
+    final session = await _tabsBackend.captureCoachActionSession();
+    final outbox = HabitLogOutbox.instance;
+    if (!_canRetryForegroundLogs() || session == null ||
+        session.owner != outbox.ownerEmail) {
+      return false;
+    }
+    final delivered = await TabsBackend.forSession(session.generation, () =>
+        TodaySummaryLoader(backend: _tabsBackend, sessionStore: _sessionStore)
+            .flushOfflineHabitLogs(mayContinue: _canRetryForegroundLogs));
+    if (delivered > 0 && _canRetryForegroundLogs() &&
+        await _tabsBackend.captureCoachActionSession() == session) {
+      unawaited(TabsBackend.forSession(session.generation, () async {
+        try {
+          await _tabsBackend.fetchHabitsOrNull();
+          await _tabsBackend.fetchSyncPull();
+        } catch (_) {}
+      }));
+    }
+    return !outbox.hasPending;
   }
 
   /// Daily Score server sync trigger (Oct 28, 2026): every home
@@ -2599,6 +2672,20 @@ class _AppFlowState extends State<AppFlow>
     _tabsBackend =
         widget.tabsBackend ?? TabsBackend(sessionStore: _sessionStore);
     TabsBackend.onSessionExpired = _onSessionExpired;
+    final logOutbox = LogEntryOutbox.instance;
+    _foregroundLogRetry = ForegroundLogRetry(
+      changes: logOutbox,
+      hasPending: () => logOutbox.hasPendingCreates,
+      canRun: _canRetryForegroundLogs,
+      retry: _retryForegroundLogs,
+    );
+    final habitOutbox = HabitLogOutbox.instance;
+    _foregroundHabitRetry = ForegroundLogRetry(
+      changes: habitOutbox.retryChanges,
+      hasPending: () => habitOutbox.hasPending,
+      canRun: _canRetryForegroundLogs,
+      retry: _retryForegroundHabits,
+    );
     _startWater();
     _ownsMigraineController = widget.migraineController == null;
     _migraineController = widget.migraineController ??
@@ -3033,6 +3120,10 @@ class _AppFlowState extends State<AppFlow>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) {
+      _foregroundLogRetry.stop();
+      _foregroundHabitRetry.stop();
+    }
     // Analytics (Nov 28, 2026): the app leaves the foreground —
     // the allowlist's app_backgrounded point. (Lifecycle
     // autocapture is OFF in the SDK config; this is the explicit
@@ -3111,6 +3202,8 @@ class _AppFlowState extends State<AppFlow>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _foregroundLogRetry.dispose();
+    _foregroundHabitRetry.dispose();
     _healthWakeService?.onBackgroundHealthUpdate = null;
     // Opening hold teardown (Dec 2, 2026): never leave the
     // shared generation service held by a dead flow. No replay —

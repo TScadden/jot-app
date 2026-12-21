@@ -138,12 +138,15 @@ void main() {
         habitId: '2', title: 'Journal', date: today,
         completed: checked, at: DateTime.now());
     expect(await b.stageHabitDisplayCheckIn(log(true), active), isTrue);
-    final flushing = outbox.flush(b, owner: owner);
+    final mirrored = <bool>[];
+    final flushing = outbox.flush(b, owner: owner,
+        mirror: (log) async { mirrored.add(log.completed); });
     await sent.future;
     expect(await b.stageHabitDisplayCheckIn(log(false), active), isTrue);
     gate.complete(http.Response('{}', 200));
     await flushing;
     expect((await outbox.pending(owner: owner)).single.completed, isFalse);
+    expect(mirrored, isEmpty, reason: 'newer queued state owns History mirror');
   });
 
   test('offline check-in overlays saved row and remains pending', () async {
@@ -154,6 +157,7 @@ void main() {
       habitId: '2', title: 'Journal', date: today,
       completed: true, at: DateTime.now(),
     ), ownerSession!), isTrue);
+    expect(outbox.retryChanges.value, greaterThan(0));
     final displayed = await b.readHabitsDisplaySnapshot();
     expect(displayed!.where((h) => h.logs.contains(today)).length, 2);
     expect(await outbox.pending(owner: owner), hasLength(1));
