@@ -1,0 +1,30 @@
+name: Verify Notes AI context control preview (no release)
+on:
+  push:
+    branches: [rusty/notes-ai-context-preview]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - name: Capture actual Notes editor privacy control
+        env:
+          NOTES_AI_CAPTURE_OUT: ${{ runner.temp }}/notes-ai-preview
+        run: flutter test test/notes_ai_context_preview_test.dart --reporter expanded
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notes-ai-context-real-previews
+          path: ${{ runner.temp }}/notes-ai-preview
+          if-no-files-found: error
+      - run: flutter test test/tools_r48a_test.dart test/tools_team_a_test.dart test/offline_streak_test.dart test/tools_r48c_test.dart --reporter expanded

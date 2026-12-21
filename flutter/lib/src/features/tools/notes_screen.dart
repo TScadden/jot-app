@@ -887,11 +887,23 @@ class _NotesScreenState extends State<NotesScreen> {
 }
 
 /// Full-screen editor. Private draft is never sent until Save is pressed.
+/// Provided only by a verified server implementation that can save a note
+/// and its consent together, against the current note revision. A missing
+/// contract hides the toggle rather than presenting a nonfunctional switch.
+class NoteAiContextEdit {
+  final bool initialEnabled;
+  final Future<NotesSaveOutcome> Function(String title, String body, bool enabled) save;
+
+  const NoteAiContextEdit({required this.initialEnabled, required this.save});
+}
+
 class NotesEditorScreen extends StatefulWidget {
   final NoteEntry? note;
   final Future<NotesSaveOutcome> Function(String title, String body) onSave;
   final bool readOnly;
-  const NotesEditorScreen({super.key, required this.note, required this.onSave, this.readOnly = false});
+  final NoteAiContextEdit? aiContext;
+  const NotesEditorScreen({super.key, required this.note, required this.onSave,
+    this.readOnly = false, this.aiContext});
 
   @override
   State<NotesEditorScreen> createState() => _NotesEditorScreenState();
@@ -903,6 +915,9 @@ class _NotesEditorScreenState extends State<NotesEditorScreen> {
           widget.note!.rawText.split(noteFieldSeparator).length < 3)
       ? '' : widget.note!.title;
   late final String _initialBody = widget.note?.text ?? '';
+  late final bool _initialAiContext = widget.note != null && (widget.aiContext?.initialEnabled ?? false);
+  late bool _useInAiContext = _initialAiContext;
+  bool get _showAiContext => widget.aiContext != null && !widget.readOnly;
   late final _title = TextEditingController(text: _initialTitle);
   late final _body = TextEditingController(text: _initialBody);
   bool _saving = false;
@@ -910,7 +925,8 @@ class _NotesEditorScreenState extends State<NotesEditorScreen> {
   bool _confirming = false;
   String? _error;
 
-  bool get _dirty => _title.text != _initialTitle || _body.text != _initialBody;
+  bool get _dirty => _title.text != _initialTitle || _body.text != _initialBody ||
+      (_showAiContext && _useInAiContext != _initialAiContext);
   bool get _canSave => !widget.readOnly && !_saving &&
     (_title.text.trim().isNotEmpty || _body.text.trim().isNotEmpty);
 
@@ -964,7 +980,10 @@ class _NotesEditorScreenState extends State<NotesEditorScreen> {
     setState(() { _saving = true; _error = null; });
     NotesSaveOutcome outcome;
     try {
-      outcome = await widget.onSave(_title.text, _body.text);
+      final consentEdit = _showAiContext ? widget.aiContext : null;
+      outcome = consentEdit == null
+          ? await widget.onSave(_title.text, _body.text)
+          : await consentEdit.save(_title.text, _body.text, _useInAiContext);
     } catch (_) {
       outcome = NotesSaveOutcome.retry;
     }
@@ -978,7 +997,9 @@ class _NotesEditorScreenState extends State<NotesEditorScreen> {
       _saving = false;
       _error = outcome == NotesSaveOutcome.stale
           ? 'This note changed or was removed elsewhere. Your edits are still here to copy.'
-          : 'Could not save this note. Your edits are still here. Try again.';
+          : _showAiContext
+              ? 'Could not save this note or its AI permission. Your changes are still here. Try again.'
+              : 'Could not save this note. Your edits are still here. Try again.';
     });
   }
 
@@ -1009,6 +1030,36 @@ class _NotesEditorScreenState extends State<NotesEditorScreen> {
                 style: TextStyle(color: NotelColors.textSecondary, fontSize: 12)),
             const SizedBox(height: 14),
             Expanded(child: ListView(children: [
+              if (_showAiContext) ...[
+                Container(
+                  decoration: BoxDecoration(
+                    color: NotelColors.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: NotelColors.legacyDarkHairlineFaint),
+                  ),
+                  child: SwitchListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                    title: Text('Use in AI context', style: TextStyle(
+                      color: NotelColors.textPrimary, fontWeight: FontWeight.w700,
+                      fontSize: 15)),
+                    subtitle: Text(
+                      _useInAiContext
+                          ? (_initialAiContext
+                              ? 'Bandit and AI insights or reports can use this note.'
+                              : 'Save to allow Bandit, AI insights and reports to use this note.')
+                          : (_initialAiContext
+                              ? 'Save to stop future AI use. Until saved, the previous permission remains active.'
+                              : 'Private from AI. Turn on and save to include this note in AI insights and reports.'),
+                      style: TextStyle(color: NotelColors.textSecondary, fontSize: 12, height: 1.35),
+                    ),
+                    value: _useInAiContext,
+                    onChanged: _saving ? null : (enabled) => setState(() => _useInAiContext = enabled),
+                    activeThumbColor: NotelColors.primary,
+                    activeTrackColor: NotelColors.primary.withValues(alpha: .35),
+                  ),
+                ),
+                const SizedBox(height: 18),
+              ],
               TextField(
                 controller: _title, enabled: !_saving, readOnly: widget.readOnly,
                 onChanged: (_) => setState(() {}),
