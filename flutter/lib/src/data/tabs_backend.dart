@@ -3003,6 +3003,56 @@ class TabsBackend {
     return body?['isAdmin'] == true;
   }
 
+  /// Bandit has a dedicated membership endpoint in newer servers.
+  /// Scope both the status request and the compatibility sync pull to
+  /// the same authenticated generation; a rotated token is acceptable.
+  Future<int?> captureMembershipSessionGeneration() async {
+    try {
+      return (await _readRequestSession())?.generation;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> isMembershipSessionCurrent(int generation) async =>
+      await captureMembershipSessionGeneration() == generation;
+
+  Future<({bool? allowed, bool fallbackAllowed, String? message})>
+      fetchBanditMembershipProbe(int generation) async {
+    final response = await _sendAuthedDetailed(
+      (token) => _client.get(Uri.parse('$_baseUrl/api/membership/status'),
+          headers: {'Authorization': 'Bearer $token'}),
+      expectedGeneration: generation,
+    );
+    if (!await isMembershipSessionCurrent(generation)) {
+      return (allowed: null, fallbackAllowed: false,
+          message: 'Your Tabs session changed. Open Bandit again.');
+    }
+    final status = response.response?.statusCode;
+    if (status == 200) {
+      try {
+        final body = jsonDecode(response.response!.body);
+        if (body is Map<String, dynamic>) {
+          if (body['isAdmin'] == true || body['isUnlimited'] == true) {
+            return (allowed: true, fallbackAllowed: false, message: null);
+          }
+          if (body['isUnlimited'] == false &&
+              (body['isAdmin'] == null || body['isAdmin'] == false)) {
+            return (allowed: false, fallbackAllowed: false, message: null);
+          }
+        }
+      } catch (_) {}
+    }
+    if (status == 401 || status == 403) {
+      return (allowed: null, fallbackAllowed: false,
+          message: 'Tabs could not verify this session. Try again.');
+    }
+    return (allowed: null, fallbackAllowed: true,
+        message: status == 429
+            ? 'Tabs is receiving too many requests. Try again shortly.'
+            : 'Tabs could not verify membership right now. Try again.');
+  }
+
   /// Round 19 — the membership gate native uses for AI features.
   /// `fetchIsUnlimited` (round 18) already reads the pull's
   /// `isUnlimited`, which the server computes as

@@ -1675,7 +1675,7 @@ class HealthCoachScreen extends StatefulWidget {
 }
 
 class _HealthCoachScreenState extends State<HealthCoachScreen> {
-  TabsBackend get _backend => widget.backend ?? TabsBackend();
+  late final TabsBackend _backend = widget.backend ?? TabsBackend();
 
   late final CalendarService _calendar =
       widget.calendarService ?? CalendarService();
@@ -1685,6 +1685,10 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
   String _calEmail = '';
 
   bool? _unlocked;
+  bool _membershipKnownFree = false;
+  bool _historyLoading = false;
+  bool _historyFailed = false;
+  int _loadGeneration = 0;
   String? _gateError;
   List<CoachSessionSummary> _sessions = const [];
   Map<String, List<CoachChatMessage>> _messagesBySession = const {};
@@ -1730,63 +1734,120 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
   }
 
   Future<void> _load() async {
-    try {
-      final pull = await _backend.fetchSyncPull();
-      if (!mounted) return;
-      // Round 55: unlocked = isUnlimited OR isAdmin, both strictly
-      // from the sync pull (fail-closed: a failed/null pull leaves
-      // _unlocked false). The server already ORs admin into
-      // isUnlimited, but the client rule now matches the spec and
-      // the Settings membership derivation exactly.
-      final unlimited =
-          pull?['isUnlimited'] == true || pull?['isAdmin'] == true;
-      setState(() {
-        _pull = pull;
-        _unlocked = unlimited;
-        _loading = false;
-        if (unlimited && pull != null) {
-          _sessions = parseCoachSessions(pull['coachSessions']);
-          _messagesBySession = groupCoachMessages(pull['coachMessages']);
-        }
-        _error = (!unlimited && pull == null)
-            ? 'Could not verify membership. Check your connection and try again.'
-            : null;
-      });
-      if (unlimited) {
-        try {
-          _resolvedAccountEmail =
-              widget.accountEmail ?? await _backend.readEmail();
-        } catch (_) {
-          _resolvedAccountEmail = widget.accountEmail;
-        }
-        try {
-          final store =
-              widget.coachMemoryStore ?? CoachMemoryStore.instance;
-          _memoryFacts = store.cachedFactsFor(_resolvedAccountEmail);
-          // Background warm: the tile count refreshes when the
-          // disk read lands; nothing here awaits storage IO.
-          unawaited(store.load(_resolvedAccountEmail).then((facts) {
-            if (mounted) setState(() => _memoryFacts = facts);
-          }));
-        } catch (_) {}
-        // Round 65: warm the extracted-text mirror the same way,
-        // so a chat opened from here can include document text
-        // without the send path awaiting storage IO.
-        try {
-          final kStore =
-              widget.knowledgeStore ?? KnowledgeExtractionStore.instance;
-          unawaited(kStore.load(_resolvedAccountEmail));
-        } catch (_) {}
-      }
-    } catch (_) {
-      if (!mounted) return;
+    final request = ++_loadGeneration;
+    final generation = await _backend.captureMembershipSessionGeneration();
+    bool active() => mounted && request == _loadGeneration;
+    Future<bool> current() async => active() && generation != null &&
+        await _backend.isMembershipSessionCurrent(generation) && active();
+    void unavailable(String? message) {
+      if (!active()) return;
       setState(() {
         _loading = false;
+        _membershipKnownFree = false;
         _unlocked = false;
-        _gateError =
-            'Could not verify membership. Check your connection and try again.';
+        _gateError = message ?? 'Tabs could not verify membership right now. Try again.';
+        _pull = null;
+        _sessions = const [];
+        _messagesBySession = const {};
       });
     }
+    if (generation == null || !active()) {
+      unavailable('Tabs could not verify this session. Try again.');
+      return;
+    }
+    try {
+      // Start the ordinary sync in parallel, so older servers don't
+      // pay an extra round trip before the compatibility fallback.
+      // On upgraded servers its size/latency cannot block membership.
+      final pullFuture = TabsBackend.forSession(generation,
+          _backend.fetchSyncPull).catchError((Object _) => null);
+      final probe = await TabsBackend.forSession(generation,
+          () => _backend.fetchBanditMembershipProbe(generation));
+      if (!await current()) {
+        unavailable('Your Tabs session changed. Open Bandit again.');
+        return;
+      }
+      Map<String, dynamic>? pull;
+      bool? allowed = probe.allowed;
+      if (allowed == null && probe.fallbackAllowed) {
+        pull = await pullFuture;
+        if (!await current()) {
+          unavailable('Your Tabs session changed. Open Bandit again.');
+          return;
+        }
+        if (pull?['isAdmin'] == true || pull?['isUnlimited'] == true) {
+          allowed = true;
+        } else if (pull?['isUnlimited'] == false &&
+            (pull?['isAdmin'] == null || pull?['isAdmin'] == false)) {
+          allowed = false;
+        }
+      }
+      if (allowed == null) {
+        unavailable(probe.message);
+        return;
+      }
+      final access = allowed;
+      final email = access
+          ? (widget.accountEmail ?? await _backend.readEmail())
+          : null;
+      if (!await current()) {
+        unavailable('Your Tabs session changed. Open Bandit again.');
+        return;
+      }
+      final initialPull = pull;
+      setState(() {
+        _membershipKnownFree = !access;
+        _unlocked = access;
+        _loading = false;
+        _gateError = null;
+        _error = null;
+        _historyLoading = access && initialPull == null;
+        _historyFailed = false;
+        _resolvedAccountEmail = email;
+        if (access && initialPull != null) {
+          _pull = initialPull;
+          _sessions = parseCoachSessions(initialPull['coachSessions']);
+          _messagesBySession = groupCoachMessages(initialPull['coachMessages']);
+        }
+      });
+      if (!access) return;
+      try {
+        final store = widget.coachMemoryStore ?? CoachMemoryStore.instance;
+        _memoryFacts = store.cachedFactsFor(email);
+        unawaited(store.load(email).then((facts) async {
+          if (await current()) setState(() => _memoryFacts = facts);
+        }).catchError((Object _) {}));
+      } catch (_) {}
+      try {
+        final knowledge = widget.knowledgeStore ?? KnowledgeExtractionStore.instance;
+        unawaited(knowledge.load(email));
+      } catch (_) {}
+      // Dedicated membership may be ready even while the large history
+      // response is not; never turn a history failure into a lock.
+      final history = pull ?? await pullFuture;
+      if (!await current()) {
+        unavailable('Your Tabs session changed. Open Bandit again.');
+        return;
+      }
+      setState(() {
+        _historyLoading = false;
+        _historyFailed = history == null;
+        if (history != null) {
+          _pull = history;
+          _sessions = parseCoachSessions(history['coachSessions']);
+          _messagesBySession = groupCoachMessages(history['coachMessages']);
+        }
+      });
+    } catch (_) {
+      unavailable('Tabs could not verify membership right now. Try again.');
+    }
+  }
+
+  @override
+  void dispose() {
+    _loadGeneration++;
+    if (widget.backend == null) _backend.close();
+    super.dispose();
   }
 
   CoachChatScreen _chat({CoachSessionSummary? session, bool direct = false}) =>
@@ -1993,7 +2054,7 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
 
   Future<void> _openMembership() async {
     if (_openingMembership || _loading || _unlocked != false ||
-        _pull?['isUnlimited'] != false) {
+        !_membershipKnownFree) {
       return;
     }
     setState(() => _openingMembership = true);
@@ -2041,10 +2102,10 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
     }
     if (_unlocked == false) {
       // An offline/malformed pull is not evidence that somebody is free.
-      if (_pull?['isUnlimited'] != false || _gateError != null || _error != null) {
+      if (!_membershipKnownFree || _gateError != null || _error != null) {
         return _LockedCoachView(
           message: _gateError ?? _error ??
-              'Could not verify membership. Check your connection and try again.',
+              'Tabs could not verify membership right now. Try again.',
           onRetry: () {
             setState(() {
               _loading = true;
@@ -2102,6 +2163,22 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
               ),
             ),
           ),
+        if (_historyLoading)
+          const Padding(
+            padding: EdgeInsets.all(16),
+            child: LinearProgressIndicator(),
+          ),
+        if (_historyFailed)
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(children: [
+              const Expanded(child: Text('Could not load your chat history.')),
+              TextButton(onPressed: () {
+                _backend.invalidateSyncPull();
+                unawaited(_load());
+              }, child: const Text('Retry')),
+            ]),
+          ),
         if (_sessions.isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 22, 16, 0),
@@ -2120,7 +2197,9 @@ class _HealthCoachScreenState extends State<HealthCoachScreen> {
                     CoachMascotFigure(
                         height: 96, semanticLabel: '$kCoachName, Tabs Coach'),
                     const SizedBox(height: 16),
-                    Text('No chats yet.',
+                    Text(_historyLoading ? 'Loading chats…'
+                          : _historyFailed ? 'Your previous chats are unavailable right now.'
+                          : 'No chats yet.',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                             fontSize: 16,
