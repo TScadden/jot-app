@@ -62,13 +62,16 @@ void main() {
     expect(find.text('No habits yet'), findsNothing);
     expect(find.text('1/2 DONE'), findsOneWidget);
     gates[0].complete(http.Response('{}', 503));
-    await tester.pumpAndSettle();
+    // A completed habit's continuously animated flame never settles.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('Stretch'), findsOneWidget);
     expect(find.textContaining('waiting to sync'), findsOneWidget);
     await tester.tap(find.text('Retry'));
     await tester.pump();
     gates[1].complete(http.Response(jsonEncode({'habits': rows}), 200));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('Stretch'), findsOneWidget);
     expect(find.textContaining('waiting to sync'), findsNothing);
   });
