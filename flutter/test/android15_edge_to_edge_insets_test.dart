@@ -474,4 +474,194 @@ void main() {
       expect(pad.bottom, closeTo(12.0 + 48.0, 0.01));
     });
   });
+
+  group('Landscape Heart Connect Vital Signs scroll and tap above dock', () {
+    final landscapeConfigs = <({
+      String name,
+      Size size,
+      double dpr,
+      FakeViewPadding viewPadding,
+      String dockStyle,
+    })>[
+      (
+        name: 'compact landscape 844x390 gesture nav (solid)',
+        size: const Size(844, 390),
+        dpr: 3.0,
+        viewPadding: const FakeViewPadding(
+          left: 144,
+          right: 144,
+          top: 72,
+          bottom: 72,
+        ),
+        dockStyle: 'solid',
+      ),
+      (
+        name: 'compact landscape 844x390 gesture nav (liquid glass)',
+        size: const Size(844, 390),
+        dpr: 3.0,
+        viewPadding: const FakeViewPadding(
+          left: 144,
+          right: 144,
+          top: 72,
+          bottom: 72,
+        ),
+        dockStyle: 'liquid_glass',
+      ),
+      (
+        name: 'Pixel 6 landscape 914x411 3-button nav (solid)',
+        size: const Size(914, 411),
+        dpr: 2.625,
+        viewPadding: const FakeViewPadding(
+          left: 128,
+          right: 0,
+          top: 63,
+          bottom: 126,
+        ),
+        dockStyle: 'solid',
+      ),
+    ];
+
+    for (final cfg in landscapeConfigs) {
+      testWidgets(
+          'scrolls Connect Vital Signs and Link Health Connect above dock and opens disclosure on ${cfg.name}',
+          (tester) async {
+        await _loadFonts(tester);
+        tester.view.physicalSize = Size(
+          cfg.size.width * cfg.dpr,
+          cfg.size.height * cfg.dpr,
+        );
+        tester.view.devicePixelRatio = cfg.dpr;
+        tester.view.viewPadding = cfg.viewPadding;
+        tester.view.padding = cfg.viewPadding;
+        tester.view.viewInsets = FakeViewPadding.zero;
+        tester.platformDispatcher.accessibilityFeaturesTestValue =
+            const FakeAccessibilityFeatures(disableAnimations: true);
+        addTearDown(tester.view.reset);
+        addTearDown(tester.platformDispatcher.clearAllTestValues);
+
+        final settingsMap = <String, String>{
+          SettingsStore.navBarStyleKey: cfg.dockStyle,
+        };
+        final settingsStore = SettingsStore.withStorage(
+          read: (k) async => settingsMap[k],
+          write: (k, v) async => settingsMap[k] = v,
+          delete: (k) async => settingsMap.remove(k),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: notelDarkTheme().copyWith(
+              textTheme: notelDarkTheme().textTheme.apply(fontFamily: 'Roboto'),
+            ),
+            home: MainShell(
+              settingsStore: settingsStore,
+              weatherApi: _testWeather(),
+              healthConnectService: _UnavailableHc(),
+              migraineController: _testMigraineController(),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 600));
+
+        final isSolid = cfg.dockStyle == 'solid';
+        final dockFinder =
+            isSolid ? find.byType(NavDockSolid) : find.byType(NavDock);
+        expect(dockFinder, findsOneWidget);
+
+        await tester.tap(
+          find.descendant(of: dockFinder, matching: find.byIcon(Icons.favorite)),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(find.byType(HeartScreen), findsOneWidget);
+        expect(find.text('Connect Vital Signs'), findsOneWidget);
+        expect(find.text('Link Health Connect'), findsOneWidget);
+
+        final heartScroll = find.descendant(
+          of: find.byType(HeartScreen),
+          matching: find.byType(SingleChildScrollView),
+        );
+        expect(heartScroll, findsOneWidget);
+
+        await tester.drag(heartScroll, const Offset(0, -240));
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.drag(heartScroll, const Offset(0, -240));
+        await tester.pump(const Duration(milliseconds: 200));
+
+        final appBarRect = tester.getRect(
+          find.descendant(
+            of: find.byType(HeartScreen),
+            matching: find.byType(AppBar),
+          ),
+        );
+        final dockRect = tester.getRect(
+          find
+              .descendant(of: dockFinder, matching: find.byType(ClipRRect))
+              .first,
+        );
+        final titleRect = tester.getRect(find.text('Connect Vital Signs'));
+        final buttonRect = tester.getRect(
+          find
+              .ancestor(
+                of: find.text('Link Health Connect'),
+                matching: find.byType(Material),
+              )
+              .first,
+        );
+
+        final titleClearance = dockRect.top - titleRect.bottom;
+        final buttonClearance = dockRect.top - buttonRect.bottom;
+        debugPrint(
+          'LANDSCAPE_HEART_METRICS ${cfg.name}: '
+          'appBar.bottom=${appBarRect.bottom.toStringAsFixed(1)} '
+          'dock.top=${dockRect.top.toStringAsFixed(1)} '
+          'title=[${titleRect.top.toStringAsFixed(1)}..${titleRect.bottom.toStringAsFixed(1)}] '
+          'titleClearance=${titleClearance.toStringAsFixed(1)}dp '
+          'button=[${buttonRect.top.toStringAsFixed(1)}..${buttonRect.bottom.toStringAsFixed(1)}] '
+          'buttonClearance=${buttonClearance.toStringAsFixed(1)}dp',
+        );
+
+        expect(
+          titleRect.top,
+          greaterThanOrEqualTo(appBarRect.bottom - 0.5),
+          reason: 'Connect Vital Signs title top clips behind AppBar',
+        );
+        expect(
+          titleRect.bottom,
+          lessThanOrEqualTo(dockRect.top),
+          reason: 'Connect Vital Signs title bottom overlaps dock',
+        );
+        expect(
+          buttonRect.top,
+          greaterThanOrEqualTo(appBarRect.bottom - 0.5),
+          reason: 'Link Health Connect button top clips behind AppBar',
+        );
+        expect(
+          buttonRect.bottom,
+          lessThanOrEqualTo(dockRect.top - 12.0),
+          reason: 'Link Health Connect button must clear dock by >=12dp',
+        );
+
+        await tester.tap(find.text('Link Health Connect'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(tester.takeException(), isNull);
+        expect(find.text('Connect Health Connect?'), findsOneWidget);
+        expect(find.text('Continue'), findsOneWidget);
+        expect(find.text('Not now'), findsOneWidget);
+
+        await tester.tap(find.text('Not now'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('Connect Health Connect?'), findsNothing);
+        expect(tester.takeException(), isNull);
+
+        for (var i = 0; i < 8; i++) {
+          await tester.pump(const Duration(seconds: 31));
+        }
+      });
+    }
+  });
 }

@@ -497,6 +497,95 @@ void main() {
             await _checkDockInsets(tester, '${prefix}_heart');
             await _capture('${prefix}_heart');
 
+            if (prefix == '03_landscape_dark') {
+              final heartScroll = find.descendant(
+                of: find.byType(HeartScreen),
+                matching: find.byType(SingleChildScrollView),
+              );
+              expect(
+                heartScroll,
+                findsOneWidget,
+                reason: '$prefix: HeartScreen SingleChildScrollView missing',
+              );
+              await tester.drag(heartScroll, const Offset(0, -240));
+              await _pumpFrames(tester, 8);
+              await tester.drag(heartScroll, const Offset(0, -240));
+              await _pumpFrames(tester, 8);
+
+              final dockFinder = _activeDockFinder();
+              final appBarRect = tester.getRect(
+                find.descendant(
+                  of: find.byType(HeartScreen),
+                  matching: find.byType(AppBar),
+                ),
+              );
+              final dockRect = tester.getRect(
+                find
+                    .descendant(of: dockFinder, matching: find.byType(ClipRRect))
+                    .first,
+              );
+              final titleRect =
+                  tester.getRect(find.text('Connect Vital Signs'));
+              final buttonRect = tester.getRect(
+                find
+                    .ancestor(
+                      of: find.text('Link Health Connect'),
+                      matching: find.byType(Material),
+                    )
+                    .first,
+              );
+              final clearanceDp = dockRect.top - buttonRect.bottom;
+              await _hostLog(
+                'landscape_heart_scrolled',
+                jsonEncode({
+                  'appBarBottom': appBarRect.bottom,
+                  'dockTop': dockRect.top,
+                  'titleTop': titleRect.top,
+                  'titleBottom': titleRect.bottom,
+                  'buttonTop': buttonRect.top,
+                  'buttonBottom': buttonRect.bottom,
+                  'titleClearanceDp': dockRect.top - titleRect.bottom,
+                  'clearanceDp': clearanceDp,
+                }),
+              );
+              expect(
+                titleRect.top,
+                greaterThanOrEqualTo(appBarRect.bottom - 0.5),
+                reason: '$prefix: Connect Vital Signs clips behind AppBar',
+              );
+              expect(
+                titleRect.bottom,
+                lessThanOrEqualTo(dockRect.top),
+                reason: '$prefix: Connect Vital Signs overlaps dock',
+              );
+              expect(
+                buttonRect.top,
+                greaterThanOrEqualTo(appBarRect.bottom - 0.5),
+                reason: '$prefix: Link Health Connect clips behind AppBar',
+              );
+              expect(
+                buttonRect.bottom,
+                lessThanOrEqualTo(dockRect.top - 12.0),
+                reason:
+                    '$prefix: Link Health Connect must clear dock by >=12dp '
+                    '(got ${clearanceDp.toStringAsFixed(1)}dp)',
+              );
+              await _capture('${prefix}_heart_scrolled');
+
+              await tester.tap(find.text('Link Health Connect'));
+              await _pumpFrames(tester, 10);
+              expect(
+                find.text('Connect Health Connect?'),
+                findsOneWidget,
+                reason: '$prefix: MF-3 disclosure dialog did not open on tap',
+              );
+              await _capture('${prefix}_heart_disclosure');
+
+              await tester.tap(find.text('Not now'));
+              await _pumpFrames(tester, 10);
+              expect(find.text('Connect Health Connect?'), findsNothing);
+            }
+
             final sleepToggle = find.byTooltip('Sleep');
             expect(sleepToggle, findsOneWidget, reason: '$prefix: Sleep toggle');
             await tester.tap(sleepToggle);
