@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/offline_sync.dart';
+import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 
@@ -27,6 +28,18 @@ class ToolProfileRead {
   Map<String, dynamic>? get cached {
     if (session == null) return null;
     return snapshot.peekSnapshotProfile(session!.owner);
+  }
+
+  List<QuickLogEntry>? get cachedEntries {
+    if (session == null) return null;
+    return snapshot.peekSnapshotBodyEntries(session!.owner);
+  }
+
+  Future<Map<String, dynamic>?> fetchPull() {
+    final captured = session;
+    if (!guarded) return backend.fetchSyncPull();
+    if (captured == null) return Future.value(null);
+    return TabsBackend.forSession(captured.generation, backend.fetchSyncPull);
   }
 
   Future<bool> get isCurrent async {

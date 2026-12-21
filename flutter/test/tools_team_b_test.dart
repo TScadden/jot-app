@@ -27,7 +27,7 @@ TabsBackend _backendWithProfile(Map<String, dynamic> profile,
   return TabsBackend(
     client: MockClient(
       (_) async =>
-          http.Response(jsonEncode({'profile': profile}), status),
+          http.Response(jsonEncode({'profile': profile, 'entries': <dynamic>[]}), status),
     ),
     sessionStore: store,
   );
@@ -359,25 +359,27 @@ void main() {
       expect(find.text('All Body Zones Normal'), findsOneWidget);
     });
 
-    testWidgets('auth failure → honest empty, no crash', (tester) async {
+    testWidgets('auth failure → unavailable, not normal', (tester) async {
       await _pump(
         tester,
         BodyInfoScreen(backend: _backendUnauthorized()),
       );
+      expect(find.text('Body records unavailable'), findsOneWidget);
+      expect(find.text('All body zones normal'), findsNothing);
       await tester.drag(find.byType(ListView), const Offset(0, -600));
       await tester.pumpAndSettle();
-      expect(find.text('All Body Zones Normal'), findsOneWidget);
+      expect(find.text('Could not load body records'), findsOneWidget);
+      expect(find.text('All Body Zones Normal'), findsNothing);
     });
 
-    testWidgets('malformed blob → honest empty, no crash', (tester) async {
+    testWidgets('malformed blob → unavailable, not normal', (tester) async {
       await _pump(
         tester,
         BodyInfoScreen(
             backend: _backendWithProfile({'conditions': '{{bad'})),
       );
-      await tester.drag(find.byType(ListView), const Offset(0, -600));
-      await tester.pumpAndSettle();
-      expect(find.text('All Body Zones Normal'), findsOneWidget);
+      expect(find.text('Body records unavailable'), findsOneWidget);
+      expect(find.text('All body zones normal'), findsNothing);
     });
 
     test('collectConditions dedupes and skips blank names', () {

@@ -5,8 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
-import 'package:tabs_lab/src/data/hc_availability.dart';
 import 'package:tabs_lab/src/features/tools/blood_pressure_tool_screen.dart';
+import 'package:tabs_lab/src/features/tools/body_info_screen.dart';
 import 'package:tabs_lab/src/features/tools/project_focus_screen.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/tools/lists_screen.dart';
@@ -25,6 +25,12 @@ class _Backend extends TabsBackend {
   Future<Map<String, dynamic>?> fetchProfile() async => await pull?.future;
 
   @override
+  Future<Map<String, dynamic>?> fetchSyncPull() async {
+    final profile = await pull?.future;
+    return profile == null ? null : {'profile':profile,'entries':<dynamic>[]};
+  }
+
+  @override
   Future<bool> postSyncProfile(Map<String, dynamic> fields) async {
     writes++;
     return false;
@@ -39,6 +45,7 @@ class _NoHc extends HealthConnectService {
 
 const _owner = 'same@example.invalid';
 final _profile = <String, dynamic>{
+  'conditions': jsonEncode(['Saved condition']),
   'medications': jsonEncode([
     {'id':'saved-med', 'name':'Saved med', 'startDate':'Sep 1, 2026', 'endDate':'Present',
      'isPresent':true,'dose':'10mg','frequency':'Daily','updatedAt':1000,'isDeleted':false},
@@ -70,7 +77,7 @@ Future<OfflineSyncSnapshot> _restartedSnapshot() async {
     );
   final writer = make();
   await writer.warmFromDisk(currentEmail:_owner);
-  await writer.savePull({'profile': _profile}, owner:_owner);
+  await writer.savePull({'profile': _profile, 'entries': <dynamic>[]}, owner:_owner);
   final reader = make();
   await reader.warmFromDisk(currentEmail:_owner);
   return reader;
@@ -104,6 +111,26 @@ void main() {
     // The copy is display-only; mutating it cannot poison the stored value.
     (projection['userLists'] as List).clear();
     expect(store.peekSnapshotProfile(_owner)!['userLists'], isNotEmpty);
+  });
+
+  test('acknowledged profile changes merge locally and never rebind another account', () async {
+    final store=await _restartedSnapshot();
+    await store.applyConfirmedProfileFields({'reminders':'[]'},owner:'wrong@example.invalid');
+    expect(store.peekSnapshotProfile(_owner)!['reminders'],contains('Saved reminder'));
+    await store.applyConfirmedProfileFields({'reminders':'[]',
+      'userLists':jsonEncode([
+        {'name':'Updated list','items':['a']},
+        {'name':'__user_notes__','items':['new note']},
+      ]),
+      'unknownPrivateField':'never cache this',
+    },owner:_owner);
+    final p=store.peekSnapshotProfile(_owner)!;
+    expect(p['reminders'],'[]');
+    expect(p['medications'],contains('Saved med'));
+    expect(p['userLists'], [{'name':'Updated list','items':['a']}]);
+    expect(jsonEncode(p),isNot(contains('new note')));
+    expect(p.containsKey('unknownPrivateField'),isFalse);
+    expect(store.peekSnapshotProfile('wrong@example.invalid'),isNull);
   });
 
   testWidgets('Reminders paint saved data before network; offline cannot edit or reconcile alarms', (tester) async {
@@ -183,6 +210,22 @@ void main() {
     expect(find.text('Saved focus'),findsOneWidget);
     expect(find.text('Create Project'),findsNothing);
     expect(find.textContaining('Showing saved data'),findsOneWidget);
+    expect(backend.writes,0);
+  });
+
+  testWidgets('Body Info never declares an offline account normal', (tester) async {
+    final store=await _restartedSnapshot();
+    final backend=_backend();
+    await _pump(tester,BodyInfoScreen(backend:backend,snapshot:store));
+    for (var i=0; i<10; i++) {
+      await tester.pump(const Duration(milliseconds:100));
+    }
+    expect(find.textContaining('Showing saved data'),findsOneWidget);
+    expect(find.text('No active zones in saved records'),findsOneWidget);
+    expect(find.text('All body zones normal'),findsNothing);
+    backend.pull!.complete(null);
+    await tester.pumpAndSettle();
+    expect(find.text('No active zones in saved records'),findsOneWidget);
     expect(backend.writes,0);
   });
 
