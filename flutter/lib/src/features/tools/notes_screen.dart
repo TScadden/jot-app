@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/text_caps.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
@@ -77,9 +78,9 @@ int? parseNoteTimestamp(String raw) {
   final trimmed = raw.trim();
   if (trimmed.isEmpty) return null;
   final asInt = int.tryParse(trimmed);
-  if (asInt != null) return asInt;
+  if (asInt != null) return asInt.abs() <= 8640000000000000 ? asInt : null;
   final asDouble = double.tryParse(trimmed);
-  if (asDouble != null) return asDouble.toInt();
+  if (asDouble != null) return asDouble.isFinite && asDouble.abs() <= 8640000000000000 ? asDouble.toInt() : null;
   return DateTime.tryParse(trimmed)?.millisecondsSinceEpoch;
 }
 
@@ -346,8 +347,9 @@ String formatNoteDate(int timestampMs) {
 /// a mock client; production defaults to a real [TabsBackend].
 class NotesScreen extends StatefulWidget {
   final TabsBackend? backend;
+  final OfflineSyncSnapshot? snapshot;
 
-  const NotesScreen({super.key, this.backend});
+  const NotesScreen({super.key, this.backend, this.snapshot});
 
   @override
   State<NotesScreen> createState() => _NotesScreenState();
@@ -365,6 +367,8 @@ class _NotesScreenState extends State<NotesScreen> {
   bool _loading = true;
   bool _failed = false;
   bool _loadFailed = false;
+  bool _syncing = false;
+  bool _readOnly = false;
   bool _writing = false;
   bool _editorOpen = false;
   _NotesSession? _notesSession;
@@ -385,52 +389,112 @@ class _NotesScreenState extends State<NotesScreen> {
   }
 
   Future<void> _load() async {
+    if (_syncing) return;
     setState(() {
-      _loading = true;
+      _syncing = true;
+      _loading = !_readOnly;
       _failed = false;
       _loadFailed = false;
     });
     try {
-      // Use the existing authenticated owner/generation fence for any
-      // note draft we allow to open from this snapshot.
       final session = await _backend.captureCoachActionSession();
-      final profile = session == null
-          ? await _backend.fetchProfile()
-          : await TabsBackend.forSession(
-              session.generation, _backend.fetchProfile);
-      final current = await _backend.captureCoachActionSession();
       if (!mounted) return;
-      if (profile == null || session != current) {
+      if (session == null) {
+        _discardOldSessionView();
+        return;
+      }
+      // Paint a same-account encrypted snapshot without waiting for the
+      // entire sync pull. It is explicitly read-only until a fresh answer.
+      List<dynamic>? cached;
+      try {
+        cached = await _backend.readNotesSnapshot(
+          owner: session.owner, generation: session.generation,
+          snapshot: widget.snapshot,
+        );
+      } catch (_) {
+        // An unavailable local cache must never prevent the live read.
+      }
+      final ownerAfterCache = await _backend.captureCoachActionSession();
+      if (!mounted) return;
+      if (ownerAfterCache != session) {
+        _discardOldSessionView();
+        return;
+      }
+      if (_notesSession != null && _notesSession != session) {
+        setState(() {
+          _rows = const [];
+          _notesSession = null;
+          _readOnly = false;
+          _loading = true;
+        });
+      }
+      final savedRows = cached;
+      if (savedRows != null) {
+        setState(() {
+          _rows = savedRows;
+          _notesSession = session;
+          _readOnly = true;
+          _loading = false;
+        });
+      }
+      Map<String, dynamic>? profile;
+      List<dynamic>? rows;
+      for (var attempt = 0; attempt < 2; attempt++) {
+        profile = await TabsBackend.forSession(session.generation, _backend.fetchProfile);
+        final current = await _backend.captureCoachActionSession();
+        if (!mounted) return;
+        if (current != session) {
+          _discardOldSessionView();
+          return;
+        }
+        if (profile != null) rows = decodeConfirmedUserLists(profile['userLists']);
+        if (rows != null) break;
+        // Retry once, not an endless network loop. A null pull is not
+        // cached; an invalid blob needs a genuinely fresh response.
+        if (profile != null) _backend.invalidateSyncPull();
+      }
+      final confirmedRows = rows;
+      if (confirmedRows == null) {
         setState(() {
           _loading = false;
-          _loadFailed = true;
-          _notesSession = null;
-          if (session != current) _rows = const [];
+          _loadFailed = !_readOnly;
         });
         return;
       }
-      // Real notes live in the "__user_notes__" pseudo-list(s) of the
-      // userLists blob — never in sync-pull log entries.
       setState(() {
-        _rows = decodeUserNotesRaw(profile['userLists']);
+        _rows = confirmedRows;
         _notesSession = session;
+        _readOnly = false;
         _loading = false;
       });
+      await _remember(confirmedRows, session);
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _failed = true;
+        _failed = !_readOnly;
       });
+    } finally {
+      if (mounted) setState(() => _syncing = false);
     }
   }
 
+  Future<void> _remember(List<dynamic> rows, _NotesSession session) async {
+    try {
+      await _backend.saveNotesSnapshot(rows, owner: session.owner,
+        generation: session.generation, snapshot: widget.snapshot);
+    } catch (_) {
+      // Readability and a confirmed save never depend on disk cache I/O.
+    }
+  }
 
   void _discardOldSessionView() {
     if (!mounted) return;
     setState(() {
       _notesSession = null;
       _rows = const [];
+      _readOnly = false;
+      _loading = false;
       _search.clear();
       _loadFailed = true;
     });
@@ -442,7 +506,7 @@ class _NotesScreenState extends State<NotesScreen> {
       _NotesSession session,
       List<dynamic>? Function(List<dynamic> rows) splice) async {
     if (!mounted) return NotesSaveOutcome.sessionChanged;
-    if (_writing) return NotesSaveOutcome.retry;
+    if (_writing || _readOnly) return NotesSaveOutcome.retry;
     setState(() => _writing = true);
     try {
       final current = await _backend.captureCoachActionSession();
@@ -460,7 +524,10 @@ class _NotesScreenState extends State<NotesScreen> {
         if (profile == null) {
           return (outcome: NotesSaveOutcome.retry, rows: null);
         }
-        final fresh = decodeUserNotesRaw(profile['userLists']);
+        final fresh = decodeConfirmedUserLists(profile['userLists']);
+        if (fresh == null) {
+          return (outcome: NotesSaveOutcome.retry, rows: null);
+        }
         final next = splice(fresh);
         if (next == null) {
           return (outcome: NotesSaveOutcome.stale, rows: fresh);
@@ -479,7 +546,10 @@ class _NotesScreenState extends State<NotesScreen> {
         return NotesSaveOutcome.sessionChanged;
       }
       final rows = result.rows;
-      if (rows != null) setState(() => _rows = rows);
+      if (rows != null) {
+        setState(() => _rows = rows);
+        await _remember(rows, session);
+      }
       if (result.outcome == NotesSaveOutcome.saved) {
         _backend.invalidateSyncPull();
       }
@@ -503,7 +573,7 @@ class _NotesScreenState extends State<NotesScreen> {
   }
 
   Future<void> _openEditor(NoteEntry? note) async {
-    if (_editorOpen || _writing) return;
+    if (_editorOpen || _writing || (_readOnly && note == null)) return;
     _editorOpen = true;
     try {
       final session = await _verifiedSession();
@@ -512,6 +582,7 @@ class _NotesScreenState extends State<NotesScreen> {
       await Navigator.of(context).push<void>(MaterialPageRoute(
         builder: (_) => NotesEditorScreen(
           note: note,
+          readOnly: _readOnly,
           onSave: (title, body) => _mutate(session, (fresh) => note == null
               ? notesWithAddedNote(fresh, title, body, creationTime)
               : notesWithEditedNote(fresh, note, title, body, creationTime)),
@@ -532,7 +603,7 @@ class _NotesScreenState extends State<NotesScreen> {
   }
 
   Future<void> _confirmDelete(NoteEntry note) async {
-    if (_writing || _editorOpen) return;
+    if (_writing || _editorOpen || _readOnly) return;
     _editorOpen = true;
     try {
       final session = await _verifiedSession();
@@ -591,7 +662,7 @@ class _NotesScreenState extends State<NotesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final available = !_loading && !_failed && !_loadFailed && _notesSession != null;
+    final available = !_loading && !_failed && !_loadFailed && !_readOnly && _notesSession != null;
     return Scaffold(
       backgroundColor: NotelColors.palette.background,
       appBar: AppBar(
@@ -634,6 +705,16 @@ class _NotesScreenState extends State<NotesScreen> {
     final all = parseUserNotesFromRaw(_rows);
     final notes = _filteredNotes(all);
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (_readOnly)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          child: Row(children: [
+            Expanded(child: Text(_syncing ? 'Syncing notes… Showing last synced notes.' :
+                'Showing last synced notes. Reconnect to edit.',
+                style: TextStyle(color: NotelColors.textSecondary, fontSize: 13))),
+            if (!_syncing) TextButton(onPressed: _load, child: const Text('Retry')),
+          ]),
+        ),
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
         child: TextField(
@@ -690,11 +771,11 @@ class _NotesScreenState extends State<NotesScreen> {
             child: Column(mainAxisSize: MainAxisSize.min, children: [
               Icon(Icons.description_outlined, size: 48, color: NotelColors.textSecondary),
               const SizedBox(height: 16),
-              Text(all.isEmpty ? 'No notes yet' : 'No matching notes',
+              Text(all.isEmpty ? (_readOnly ? 'No notes in last sync' : 'No notes yet') : 'No matching notes',
                   style: TextStyle(color: NotelColors.textPrimary,
                       fontSize: 18, fontWeight: FontWeight.bold)),
               const SizedBox(height: 8),
-              Text(all.isEmpty ? 'Tap New note to write your first note.' : 'Try a different search.',
+              Text(all.isEmpty ? (_readOnly ? 'Reconnect to load your latest notes.' : 'Tap New note to write your first note.') : 'Try a different search.',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: NotelColors.textSecondary)),
             ]),
@@ -728,7 +809,7 @@ class _NotesScreenState extends State<NotesScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              'Check your connection and try again.',
+              'Tabs couldn’t retrieve your notes. Try again to reconnect; saved notes have not been changed.',
               style: TextStyle(
                 color: NotelColors.textSecondary,
                 fontSize: 13,
@@ -783,7 +864,7 @@ class _NotesScreenState extends State<NotesScreen> {
                   color: NotelColors.textSecondary, fontSize: 11)),
             ],
           ])),
-          PopupMenuButton<String>(
+          if (!_readOnly) PopupMenuButton<String>(
             enabled: !_writing,
             tooltip: 'Note options',
             icon: Icon(Icons.more_vert, color: NotelColors.textSecondary, size: 20),
@@ -809,7 +890,8 @@ class _NotesScreenState extends State<NotesScreen> {
 class NotesEditorScreen extends StatefulWidget {
   final NoteEntry? note;
   final Future<NotesSaveOutcome> Function(String title, String body) onSave;
-  const NotesEditorScreen({super.key, required this.note, required this.onSave});
+  final bool readOnly;
+  const NotesEditorScreen({super.key, required this.note, required this.onSave, this.readOnly = false});
 
   @override
   State<NotesEditorScreen> createState() => _NotesEditorScreenState();
@@ -829,7 +911,7 @@ class _NotesEditorScreenState extends State<NotesEditorScreen> {
   String? _error;
 
   bool get _dirty => _title.text != _initialTitle || _body.text != _initialBody;
-  bool get _canSave => !_saving &&
+  bool get _canSave => !widget.readOnly && !_saving &&
     (_title.text.trim().isNotEmpty || _body.text.trim().isNotEmpty);
 
   @override
@@ -912,9 +994,9 @@ class _NotesEditorScreenState extends State<NotesEditorScreen> {
           elevation: 0,
           leading: IconButton(onPressed: _saving ? null : _back,
             tooltip: 'Back', icon: const Icon(Icons.arrow_back)),
-          title: Text(widget.note == null ? 'New note' : 'Edit note',
+          title: Text(widget.readOnly ? 'View note' : widget.note == null ? 'New note' : 'Edit note',
             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 20)),
-          actions: [Padding(padding: const EdgeInsets.only(right: 16),
+          actions: [if (!widget.readOnly) Padding(padding: const EdgeInsets.only(right: 16),
             child: FilledButton(onPressed: _canSave ? _save : null,
               child: Text(_saving ? 'Saving…' : 'Save',
                 style: const TextStyle(fontWeight: FontWeight.bold))))],
@@ -928,7 +1010,7 @@ class _NotesEditorScreenState extends State<NotesEditorScreen> {
             const SizedBox(height: 14),
             Expanded(child: ListView(children: [
               TextField(
-                controller: _title, enabled: !_saving,
+                controller: _title, enabled: !_saving, readOnly: widget.readOnly,
                 onChanged: (_) => setState(() {}),
                 textCapitalization: TextCapitalization.words,
                 minLines: 1, maxLines: 3,
@@ -939,12 +1021,12 @@ class _NotesEditorScreenState extends State<NotesEditorScreen> {
                 decoration: const InputDecoration(hintText: 'Title (optional)',
                   border: InputBorder.none, contentPadding: EdgeInsets.zero, counterText: ''),
               ),
-              CapCounter(controller: _title, cap: TextCaps.noteTitle, labelStyle: true),
+              if (!widget.readOnly) CapCounter(controller: _title, cap: TextCaps.noteTitle, labelStyle: true),
               const SizedBox(height: 12),
               Divider(color: NotelColors.legacyDarkHairlineFaint),
               const SizedBox(height: 12),
               TextField(
-                controller: _body, enabled: !_saving,
+                controller: _body, enabled: !_saving, readOnly: widget.readOnly,
                 onChanged: (_) => setState(() {}),
                 textCapitalization: TextCapitalization.sentences,
                 minLines: 8, maxLines: null,
@@ -961,7 +1043,7 @@ class _NotesEditorScreenState extends State<NotesEditorScreen> {
             Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
               Text('Personal note', style: TextStyle(
                   color: NotelColors.textSecondary, fontSize: 12)),
-              if (_body.text.length >= TextCaps.noteBody * .9)
+              if (!widget.readOnly && _body.text.length >= TextCaps.noteBody * .9)
                 CapCounter(controller: _body, cap: TextCaps.noteBody),
             ]),
           ]),

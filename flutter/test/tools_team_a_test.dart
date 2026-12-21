@@ -14,8 +14,10 @@ import 'package:tabs_lab/src/features/tools/reminders_screen.dart';
 import 'test_helpers.dart';
 
 /// Builds a TabsBackend against a mock HTTP client with an optional token.
-TabsBackend _backendWith(MockClient client, {String? token}) {
-  final store = FakeSessionStore()..token = token;
+TabsBackend _backendWith(MockClient client, {String? token, String? email}) {
+  final store = FakeSessionStore()
+    ..token = token
+    ..email = email;
   return TabsBackend(client: client, sessionStore: store);
 }
 
@@ -550,7 +552,7 @@ void main() {
 
     testWidgets('renders note title, text, and date', (tester) async {
       await _pumpScreen(tester,
-          NotesScreen(backend: _backendWith(notesClient(), token: 'tok')));
+          NotesScreen(backend: _backendWith(notesClient(), token: 'tok', email: 'notes@example.test')));
       expect(find.text('Evening note'), findsOneWidget);
       expect(find.text('Heart rate spike after shower'), findsOneWidget);
       expect(
@@ -568,7 +570,7 @@ void main() {
               ],
             }),
             200)),
-        token: 'tok',
+        token: 'tok', email: 'notes@example.test',
       );
       await _pumpScreen(tester, NotesScreen(backend: backend));
       expect(find.text('This is a log, not a note'), findsNothing);
@@ -582,7 +584,7 @@ void main() {
               'profile': {'userLists': '[]'}
             }),
             200)),
-        token: 'tok',
+        token: 'tok', email: 'notes@example.test',
       );
       await _pumpScreen(tester, NotesScreen(backend: backend));
       expect(find.text('No notes yet'), findsOneWidget);
@@ -592,7 +594,7 @@ void main() {
       final backend = _backendWith(
         MockClient(
             (_) async => http.Response('{"error":"bad token"}', 401)),
-        token: 'tok',
+        token: 'tok', email: 'notes@example.test',
       );
       await _pumpScreen(tester, NotesScreen(backend: backend));
       expect(find.text('Couldn\'t load notes'), findsOneWidget);

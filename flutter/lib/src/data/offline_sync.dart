@@ -41,6 +41,31 @@ String? _normalizeOwner(String? email) {
   return (e == null || e.isEmpty) ? null : e;
 }
 
+/// Decode a complete server-owned userLists blob. Unlike loose display
+/// parsers, malformed JSON returns null and cannot be used as an empty
+/// starting point for a full-blob write. A null/blank database value is empty.
+List<dynamic>? decodeConfirmedUserLists(dynamic value) {
+  if (value == null || (value is String && value.trim().isEmpty)) return [];
+  var decoded = value;
+  for (var i = 0; i < 3 && decoded is String; i++) {
+    try { decoded = jsonDecode(decoded); } catch (_) { return null; }
+  }
+  if (decoded is List) return List<dynamic>.of(decoded);
+  if (decoded is Map) return [decoded];
+  return null;
+}
+
+/// A display-only, notes-only projection. Never contains ordinary lists or
+/// any extra row metadata, and never becomes a profile write source.
+List<dynamic> _notesOnly(List<dynamic> rows) => [
+  for (final row in rows)
+    if (row is Map && row['name'] == '__user_notes__' && row['items'] is List)
+      {'name': '__user_notes__', 'items': [
+        for (final item in row['items'] as List)
+          if (item is String) item,
+      ]},
+];
+
 /// Shared storage + owner binding for the three stores.
 abstract class _OwnedBlobStore {
   String get storageKey;
@@ -190,6 +215,7 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
   List<dynamic>? _entries;
   List<dynamic>? _categories;
   Map<String, dynamic>? _profile;
+  List<dynamic>? _notesRows;
   List<dynamic>? _habits;
   int? _savedAtMs;
   List<BpRecord>? _bpWeek;
@@ -204,6 +230,7 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     _entries = null;
     _categories = null;
     _profile = null;
+    _notesRows = null;
     _habits = null;
     _savedAtMs = null;
     _bpWeek = null;
@@ -222,6 +249,8 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     _profile = json['profile'] is Map<String, dynamic>
         ? json['profile'] as Map<String, dynamic>
         : null;
+    final notes = json['notesRows'];
+    _notesRows = notes is List ? _notesOnly(notes) : null;
     _habits = json['habits'] is List ? json['habits'] as List : null;
     _savedAtMs = json['savedAt'] is int ? json['savedAt'] as int : null;
     final bp = json['snapshotBp'];
@@ -237,6 +266,7 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
         'entries': ?_entries,
         'categories': ?_categories,
         'profile': ?_profile,
+        'notesRows': ?_notesRows,
         'habits': ?_habits,
         'savedAt': ?_savedAtMs,
         'snapshotBpAt': ?_bpWeekSavedAt?.toIso8601String(),
@@ -274,8 +304,27 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
         for (final k in profileKeys)
           if (profile.containsKey(k)) k: profile[k],
       };
+      if (profile.containsKey('userLists')) {
+        final rows = decodeConfirmedUserLists(profile['userLists']);
+        if (rows != null) _notesRows = _notesOnly(rows);
+      }
     }
     _savedAtMs = DateTime.now().millisecondsSinceEpoch;
+    await _persist();
+  }
+
+  /// Last confirmed note rows only. Null means no usable snapshot; a
+  /// confirmed empty list remains distinct. This is never a write source.
+  Future<List<dynamic>?> notes({String? owner}) async {
+    if (!await _ensureFor(owner)) return null;
+    final rows = _notesRows;
+    return rows == null ? null : _notesOnly(rows);
+  }
+
+  /// Record a confirmed server read or acknowledged note mutation.
+  Future<void> saveNotesRows(List<dynamic> rows, {String? owner}) async {
+    if (!await _ensureFor(owner)) return;
+    _notesRows = _notesOnly(rows);
     await _persist();
   }
 

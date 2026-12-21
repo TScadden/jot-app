@@ -8,6 +8,7 @@ import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/csv_file_picker.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/features/tools/blood_pressure_tool_screen.dart';
 import 'package:tabs_lab/src/features/tools/lists_screen.dart';
 import 'package:tabs_lab/src/features/tools/notes_screen.dart';
@@ -21,10 +22,14 @@ class FakeProfileServer {
   String? userLists;
   String? bpLogs;
   bool failPosts = false;
+  int failPulls = 0;
+  int pulls = 0;
   final List<Map<String, dynamic>> posts = [];
 
   http.Client get client => MockClient((request) async {
         if (request.url.path == '/api/sync/pull') {
+          pulls++;
+          if (failPulls > 0) { failPulls--; return http.Response('unavailable', 503); }
           return http.Response(
             jsonEncode({
               'profile': {
@@ -359,6 +364,9 @@ void main() {
           parseNoteTimestamp('2026-10-11T00:00:00.000'),
           DateTime(2026, 10, 11).millisecondsSinceEpoch);
       expect(parseNoteTimestamp('junk'), isNull);
+      expect(parseNoteTimestamp('NaN'), isNull);
+      expect(parseNoteTimestamp('Infinity'), isNull);
+      expect(parseNoteTimestamp('999999999999999999'), isNull);
     });
 
     test('add creates the pseudo-list when missing, appends to first otherwise',
@@ -440,6 +448,87 @@ void main() {
       ]);
       return server;
     }
+
+    OfflineSyncSnapshot localSnapshot(Map<String, String> disk) =>
+        OfflineSyncSnapshot.testInstance()..debugSetStore(
+          read: (k) async => disk[k],
+          write: (k, v) async => disk[k] = v,
+          delete: (k) async => disk.remove(k),
+        );
+
+    testWidgets('one failed pull retries and restores Notes automatically', (tester) async {
+      final server = serverWithNotes()..failPulls = 1;
+      await pumpScreen(tester, NotesScreen(backend: server.backend()));
+      expect(server.pulls, 2);
+      expect(find.text('PT'), findsOneWidget);
+      expect(find.text('New note'), findsOneWidget);
+      expect(server.posts, isEmpty);
+    });
+
+    testWidgets('offline reads last synced notes, then reconnects without a write', (tester) async {
+      final server = serverWithNotes()..failPulls = 2;
+      final cache = localSnapshot({});
+      await cache.savePull({'profile': {'userLists': server.userLists}}, owner: 'notes@example.test');
+      await pumpScreen(tester, NotesScreen(backend: server.backend(), snapshot: cache));
+      expect(find.text('PT'), findsOneWidget);
+      expect(find.textContaining('Showing last synced notes'), findsOneWidget);
+      expect(find.text('New note'), findsNothing);
+      expect(find.byTooltip('Note options'), findsNothing);
+      await tester.tap(find.text('PT'));
+      await tester.pumpAndSettle();
+      expect(find.text('View note'), findsOneWidget);
+      expect(find.text('Save'), findsNothing);
+      expect(tester.widgetList<TextField>(find.byType(TextField)).every((f) => f.readOnly), isTrue);
+      await tester.tap(find.byTooltip('Back').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(find.text('New note'), findsOneWidget);
+      expect(find.textContaining('Showing last synced notes'), findsNothing);
+      expect(server.posts, isEmpty);
+    });
+
+    testWidgets('offline foreign account never paints cached content', (tester) async {
+      final server = serverWithNotes()..failPulls = 2;
+      final cache = localSnapshot({});
+      await cache.savePull({'profile': {'userLists': server.userLists}}, owner: 'different@example.test');
+      await pumpScreen(tester, NotesScreen(backend: server.backend(), snapshot: cache));
+      expect(find.text('PT'), findsNothing);
+      expect(find.text("Couldn't load notes"), findsOneWidget);
+      expect(find.text('New note'), findsNothing);
+      expect(server.posts, isEmpty);
+    });
+
+    testWidgets('malformed latest blob will not be overwritten by a draft', (tester) async {
+      final server = serverWithNotes();
+      await pumpScreen(tester, NotesScreen(backend: server.backend()));
+      await tester.tap(find.text('New note'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, 'Keep my draft');
+      await tester.pump();
+      server.userLists = '{broken';
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(server.posts, isEmpty);
+      expect(find.text('Keep my draft'), findsOneWidget);
+      expect(find.textContaining('Could not save this note'), findsOneWidget);
+    });
+
+    test('notes snapshot persists notes only and never treats failed parse as empty', () async {
+      final disk = <String,String>{};
+      final cache = localSnapshot(disk);
+      final server = serverWithNotes();
+      await cache.savePull({'profile': {'userLists': server.userLists}}, owner: 'notes@example.test');
+      expect(disk.values.single, isNot(contains('Groceries')));
+      expect(disk.values.single, contains('floor routine'));
+      await cache.savePull({'profile': {'userLists': 'broken-json'}}, owner: 'notes@example.test');
+      final reopened = localSnapshot(disk);
+      final rows = await reopened.notes(owner: 'notes@example.test');
+      expect(parseUserNotesFromRaw(rows!).single.title, 'PT');
+      await reopened.savePull({'profile': {'userLists': '[]'}}, owner: 'notes@example.test');
+      expect(await reopened.notes(owner: 'notes@example.test'), isEmpty);
+      expect(await reopened.notes(owner: 'other@example.test'), isNull);
+    });
 
     testWidgets('add, edit (timestamp preserved), and delete a note',
         (tester) async {

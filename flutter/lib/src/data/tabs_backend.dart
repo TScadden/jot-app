@@ -467,6 +467,28 @@ class TabsBackend {
         return (owner: owner, generation: generation);
       });
 
+  /// Read only last confirmed note data under the signed-in owner lock.
+  /// Never treat this snapshot as a profile write receipt.
+  Future<List<dynamic>?> readNotesSnapshot({
+    required String owner, required int generation, OfflineSyncSnapshot? snapshot,
+  }) => _sessionStore.withCredentials((current) async {
+    if (current != generation || !_matchesExpectedGeneration(generation) ||
+        (await readEmail())?.trim().toLowerCase() != owner ||
+        (await readToken())?.trim().isNotEmpty != true) return null;
+    return (snapshot ?? OfflineSyncSnapshot.instance).notes(owner: owner);
+  });
+
+  /// Cache a confirmed notes read or acknowledged mutation. A departing
+  /// account cannot repopulate the next account's encrypted snapshot.
+  Future<void> saveNotesSnapshot(List<dynamic> rows, {
+    required String owner, required int generation, OfflineSyncSnapshot? snapshot,
+  }) => _sessionStore.withCredentials((current) async {
+    if (current != generation || !_matchesExpectedGeneration(generation) ||
+        (await readEmail())?.trim().toLowerCase() != owner ||
+        (await readToken())?.trim().isNotEmpty != true) return;
+    await (snapshot ?? OfflineSyncSnapshot.instance).saveNotesRows(rows, owner: owner);
+  });
+
   // ── Round 31 — 401 → refresh → retry-once (native AuthInterceptor
   // parity) ────────────────────────────────────────────────────────
   //
