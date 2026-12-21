@@ -62,8 +62,10 @@ Map<String, ToolsLiveRead> toolsLiveReads({TabsBackend? backend}) {
   final b = backend ?? TabsBackend();
   return {
     'habits': () async {
-      final habits = await b.lastKnownHabits() ?? await b.fetchHabitsOrNull();
-      return habits == null ? null : habitsLive(habits, todayDateString());
+      final habits = await b.fetchHabitsOrNull();
+      if (habits == null) return null;
+      return habitsLive(await b.overlayHabitDisplay(habits), todayDateString()) ??
+          const ToolLive(caption: 'No habits yet');
     },
     'water': () async {
       final store = WaterStore.instance;
@@ -89,6 +91,17 @@ Map<String, ToolsLiveRead> toolsLiveReads({TabsBackend? backend}) {
       return runsLive(rows, DateTime.now());
     },
     'labs': () async => labsLive(await LabsApi(backend: b).listReports()),
+  };
+}
+
+/// Owner-bound saved glances are independent of slow server requests.
+Map<String, ToolsLiveRead> toolsCachedReads({TabsBackend? backend}) {
+  final b = backend ?? TabsBackend();
+  return {
+    'habits': () async {
+      final habits = await b.readHabitsDisplaySnapshot();
+      return habits == null ? null : habitsLive(habits, todayDateString());
+    },
   };
 }
 

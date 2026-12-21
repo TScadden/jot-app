@@ -345,6 +345,7 @@ class _ToolsScreenState extends State<ToolsScreen>
   Map<String, ToolLive> _live = const {};
   int _labsLiveGeneration = 0;
   late final Map<String, ToolsLiveRead> _liveReads;
+  late final Map<String, ToolsLiveRead> _cachedReads;
   late final Future<PatternsCacheEpoch?> _liveOwner;
 
   late final TextEditingController _search;
@@ -372,6 +373,7 @@ class _ToolsScreenState extends State<ToolsScreen>
       duration: const Duration(milliseconds: 300),
     );
     _liveReads = widget.liveReads ?? toolsLiveReads();
+    _cachedReads = widget.liveReads == null ? toolsCachedReads() : const {};
     final batch = widget.liveLoader;
     if (batch == null) {
       _liveOwner = _captureLiveOwner();
@@ -458,6 +460,14 @@ class _ToolsScreenState extends State<ToolsScreen>
       if (id == 'labs' && (await _captureLiveOwner() != owner || !current())) {
         return;
       }
+      final cachedRead = _cachedReads[id];
+      if (cachedRead != null) {
+        final cached = await cachedRead();
+        if (cached != null && current() && await _captureLiveOwner() == owner) {
+          setState(() => _live = {..._live, id: cached});
+        }
+      }
+      if (!current()) return;
       final glance = await read();
       if (glance == null || !current()) return;
       // A late reply from a departing account or revoked Labs display

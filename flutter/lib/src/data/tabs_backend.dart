@@ -1023,7 +1023,12 @@ class TabsBackend {
       // Only the habit the server itself returned counts: a 2xx
       // whose body carries no created row stays a failed create
       // (the r47 pin — nothing verifiable exists anywhere).
-      return _createdHabit(sent.response);
+      final created = _createdHabit(sent.response);
+      if (created != null) {
+        await _changeSavedHabitRoster(sentKey.generation, _habitsMutationEpoch,
+            (saved) => [...saved.where((h) => h.id != created.id), created]);
+      }
+      return created;
     }
     return _verifiedHabit(habits, key == sentKey ? before : const [],
         id, title, targetTime, color);
@@ -1158,27 +1163,31 @@ class TabsBackend {
         (acceptAny2xx &&
             _classifyHabitWrite(response) == HabitWriteOutcome.success);
     if (accepted) {
-      final cached = _habitsCacheBySession[sentKey];
-      if (cached != null && log != null) {
-        _habitsCacheBySession[sentKey!] = cached.withHabits([
-          for (final habit in cached.habits)
-            if (habit.id != id)
-              habit
-            else
-              HabitDto(
+      List<HabitDto> apply(List<HabitDto> habits) => [
+        for (final habit in habits)
+          if (habit.id != id)
+            habit
+          else
+            HabitDto(
                 id: habit.id,
                 title: habit.title,
-                logs: [
+                logs: log == null ? habit.logs : [
                   ...habit.logs.where((date) => date != log.date),
                   if (log.completed) log.date,
                 ],
-                targetTime: habit.targetTime,
-                color: habit.color,
-                createdAt: habit.createdAt,
-              ),
-        ]);
+                targetTime: patch?['target_time'] as String? ?? habit.targetTime,
+                color: patch?['color'] as String? ?? habit.color,
+                createdAt: habit.createdAt),
+      ];
+      final cached = _habitsCacheBySession[sentKey];
+      if (cached != null) {
+        _habitsCacheBySession[sentKey!] = cached.withHabits(apply(cached.habits));
       }
       invalidateHabits();
+      final key = sentKey;
+      if (key != null) {
+        await _changeSavedHabitRoster(key.generation, _habitsMutationEpoch, apply);
+      }
     }
     return response;
   }
@@ -1281,6 +1290,8 @@ class TabsBackend {
             cached.habits.where((habit) => habit.id != id).toList());
       }
       invalidateHabits();
+      if (key != null) await _changeSavedHabitRoster(key.generation,
+          _habitsMutationEpoch, (saved) => saved.where((h) => h.id != id).toList());
     }
     return ok;
   }
@@ -2603,6 +2614,115 @@ class TabsBackend {
   Future<List<HabitDto>?> lastKnownHabits() async =>
       _habitsCacheBySession[await _sessionKey()]?.habits;
 
+  /// Display-only, encrypted last-known roster. Never seed reconciliation
+  /// or a server write from this snapshot.
+  Future<List<HabitDto>?> readHabitsDisplaySnapshot() async {
+    if (!OfflineSyncSnapshot.instance.isEnabled) return null;
+    try {
+      return await _sessionStore.withCredentials((generation) async {
+        if (generation == null || !_matchesExpectedGeneration(generation)) {
+          return null;
+        }
+        final owner = (await readEmail())?.trim().toLowerCase();
+        final token = await readToken();
+        if (owner == null || owner.isEmpty || token == null ||
+            token.trim().isEmpty) return null;
+        final key = (baseUrl: _baseUrl, generation: generation, token: token);
+        final habits = _habitsCacheBySession[key]?.habits ??
+            await OfflineSyncSnapshot.instance.habits(owner: owner);
+        if (habits == null) return null;
+        return HabitLogOutbox.instance.overlay(habits, owner: owner);
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Apply the pending local completion overlay to an answered roster.
+  Future<List<HabitDto>> overlayHabitDisplay(List<HabitDto> habits) async {
+    if (!HabitLogOutbox.instance.isEnabled) return habits;
+    try {
+      return await _sessionStore.withCredentials((generation) async {
+        if (generation == null || !_matchesExpectedGeneration(generation)) {
+          return habits;
+        }
+        final owner = await readEmail();
+        if ((await readToken())?.trim().isNotEmpty != true) return habits;
+        return HabitLogOutbox.instance.overlay(habits, owner: owner);
+      });
+    } catch (_) {
+      return habits;
+    }
+  }
+
+  /// Only stage a check-in to an existing, saved habit for the exact
+  /// authenticated owner. A failed transport does not mean a refusal.
+  Future<bool> stageHabitDisplayCheckIn(PendingHabitLog log,
+      ({String owner, int generation}) session) async {
+    if (!HabitLogOutbox.instance.isEnabled ||
+        !OfflineSyncSnapshot.instance.isEnabled) return false;
+    try {
+      return await _sessionStore.withCredentials((generation) async {
+        if (generation != session.generation ||
+            (await readEmail())?.trim().toLowerCase() != session.owner ||
+            (await readToken())?.trim().isNotEmpty != true) return false;
+        final saved = await OfflineSyncSnapshot.instance.habits(
+            owner: session.owner);
+        if (saved == null || !saved.any((habit) => habit.id == log.habitId)) {
+          return false;
+        }
+        return HabitLogOutbox.instance.stage(log, owner: session.owner);
+      });
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _saveHabitDisplaySnapshot(List<HabitDto> habits,
+      int generation, int epoch) async {
+    if (!persistOfflineSnapshot || !OfflineSyncSnapshot.instance.isEnabled) {
+      return;
+    }
+    try {
+      await _sessionStore.withCredentials((current) async {
+        if (current != generation || epoch != _habitsMutationEpoch) return;
+        final owner = (await readEmail())?.trim().toLowerCase();
+        if (owner == null || owner.isEmpty ||
+            (await readToken())?.trim().isNotEmpty != true) return;
+        await OfflineSyncSnapshot.instance.saveHabits([
+          for (final h in habits)
+            {'id': h.id, 'title': h.title, 'logs': h.logs,
+              'target_time': h.targetTime, 'color': h.color,
+              'created_at': h.createdAt?.toIso8601String()},
+        ], owner: owner);
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _changeSavedHabitRoster(
+      int generation, int epoch,
+      List<HabitDto> Function(List<HabitDto>) change) async {
+    if (!persistOfflineSnapshot || !OfflineSyncSnapshot.instance.isEnabled) {
+      return;
+    }
+    try {
+      await _sessionStore.withCredentials((current) async {
+        if (current != generation || epoch != _habitsMutationEpoch) return;
+        final owner = (await readEmail())?.trim().toLowerCase();
+        if (owner == null || owner.isEmpty ||
+            (await readToken())?.trim().isNotEmpty != true) return;
+        final saved = await OfflineSyncSnapshot.instance.habits(owner: owner);
+        if (saved == null || epoch != _habitsMutationEpoch) return;
+        await OfflineSyncSnapshot.instance.saveHabits([
+          for (final h in change(saved))
+            {'id': h.id, 'title': h.title, 'logs': h.logs,
+              'target_time': h.targetTime, 'color': h.color,
+              'created_at': h.createdAt?.toIso8601String()},
+        ], owner: owner);
+      });
+    } catch (_) {}
+  }
+
   /// Test-only: clears the shared pull/habits caches so suites that
   /// reuse one session token across cases stay isolated.
   @visibleForTesting
@@ -2638,8 +2758,8 @@ class TabsBackend {
     late final Future<List<HabitDto>?> future;
     future = (() async {
       final pulled = await _fetchHabitsUncached(generation: key.generation);
-      if (pulled == null || await _sessionKey() != key) return pulled;
-      if (epoch != _habitsMutationEpoch) return pulled;
+      if (pulled == null || await _sessionKey() != key) return null;
+      if (epoch != _habitsMutationEpoch) return null;
       final replacements = <String, String>{...?entry?.replacements};
       var result = pulled;
       if (entry != null) {
@@ -2654,10 +2774,12 @@ class TabsBackend {
           }
         }
       }
-      if (epoch == _habitsMutationEpoch) {
-        _habitsCacheBySession[key] = _HabitSnapshot(result, DateTime.now(),
-            epoch, replacements);
+      if (epoch != _habitsMutationEpoch || await _sessionKey() != key) {
+        return null;
       }
+      _habitsCacheBySession[key] = _HabitSnapshot(result, DateTime.now(),
+          epoch, replacements);
+      unawaited(_saveHabitDisplaySnapshot(result, key.generation, epoch));
       return result;
     })().whenComplete(() {
       if (identical(_habitsInFlight[key], future)) _habitsInFlight.remove(key);
@@ -2743,16 +2865,6 @@ class TabsBackend {
     if (body == null) return null;
     final habits = body['habits'];
     if (habits is! List) return null;
-    if (persistOfflineSnapshot &&
-        sessionToken == null &&
-        OfflineSyncSnapshot.instance.isEnabled) {
-      unawaited(() async {
-        try {
-          await OfflineSyncSnapshot.instance
-              .saveHabits(habits, owner: await readEmail());
-        } catch (_) {}
-      }());
-    }
     final out = <HabitDto>[];
     for (final h in habits) {
       if (h is Map<String, dynamic> && _habitId(h['id']).isNotEmpty) {
