@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/features/tools/blood_pressure_tool_screen.dart';
 import 'package:tabs_lab/src/features/tools/body_info_screen.dart';
 import 'package:tabs_lab/src/features/tools/project_focus_screen.dart';
@@ -40,7 +41,10 @@ class _Backend extends TabsBackend {
 class _NoHc extends HealthConnectService {
   @override
   Future<HcAvailability> probeGrantState() async =>
-    fakeHcSnapshot(serviceAvailable:false);
+    fakeHcSnapshot(serviceAvailable:false, granted:const {}, persistedConnected:false);
+
+  @override
+  Future<List<BpRecord>> readBloodPressure(int days) async => const [];
 }
 
 const _owner = 'same@example.invalid';

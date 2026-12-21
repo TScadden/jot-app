@@ -1,7 +1,7 @@
 name: Verify offline Tools display snapshots (no release)
 on:
   push:
-    branches: [rusty/offline-tools-tested]
+    branches: [rusty/offline-tools-verified]
 permissions:
   contents: read
 jobs:

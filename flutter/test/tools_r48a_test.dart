@@ -514,13 +514,16 @@ void main() {
       expect(find.textContaining('Could not save this note'), findsOneWidget);
     });
 
-    test('notes snapshot persists notes only and never treats failed parse as empty', () async {
+    test('notes snapshot keeps note rows separate from offline ordinary lists and never treats failed parse as empty', () async {
       final disk = <String,String>{};
       final cache = localSnapshot(disk);
       final server = serverWithNotes();
       await cache.savePull({'profile': {'userLists': server.userLists}}, owner: 'notes@example.test');
-      expect(disk.values.single, isNot(contains('Groceries')));
-      expect(disk.values.single, contains('floor routine'));
+      final stored = jsonDecode(disk.values.single) as Map;
+      expect(jsonEncode(stored['notesRows']), isNot(contains('Groceries')));
+      expect(jsonEncode(stored['notesRows']), contains('floor routine'));
+      expect(jsonEncode(stored['profile']), contains('Groceries'));
+      expect(jsonEncode(stored['profile']), isNot(contains('floor routine')));
       await cache.savePull({'profile': {'userLists': 'broken-json'}}, owner: 'notes@example.test');
       final reopened = localSnapshot(disk);
       final rows = await reopened.notes(owner: 'notes@example.test');

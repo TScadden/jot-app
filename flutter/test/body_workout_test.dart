@@ -488,6 +488,7 @@ void main() {
       tester,
     ) async {
       var posts = 0;
+      var initialLoad = true;
       final store = FakeSessionStore()..token = 'tok';
       final backend = TabsBackend(
         client: MockClient((request) async {
@@ -496,7 +497,9 @@ void main() {
             posts++;
             return http.Response('{"ok":true}', 200);
           }
-          // Every pull fails: the write path must abort visibly
+          if (initialLoad) return http.Response('{"profile":{},"entries":[],"categories":[]}',200);
+          // A previously loaded screen loses connectivity as the workout write is attempted.
+          // The write path must abort visibly
           // BEFORE any id math or POST (the settled entry-write
           // invariant from the Daily Summary race package).
           return http.Response('server error', 500);
@@ -507,6 +510,7 @@ void main() {
         MaterialApp(home: BodyInfoScreen(backend: backend)),
       );
       await tester.pumpAndSettle();
+      initialLoad = false;
       await scrollTo(tester, find.text('Legs'));
       await tester.tap(find.text('Legs'));
       await tester.pumpAndSettle();
