@@ -1,0 +1,22 @@
+name: Verify Key Metrics independent local reads (no release)
+on:
+  push:
+    branches: [rusty/key-metrics-offline]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - run: flutter test test/key_metrics_offline_test.dart test/tools_team_c_test.dart test/tools_r48b_test.dart test/tools_r48fix_b_test.dart test/ws2_migration_r70_test.dart test/ios_handoff_failfirst_test.dart --reporter expanded
