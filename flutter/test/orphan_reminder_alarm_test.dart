@@ -62,7 +62,7 @@ void main(){
        {'profile':{'reminders':'[]'},'entries':[],'categories':[]}),200));
     final backend=TabsBackend(client:client,sessionStore:session);
     final settings=SettingsStore.withStorage(read:(_)async=>null,
-        write:(_,__)async{},delete:(_)async{});
+        write:(_,_)async{},delete:(_)async{});
     final f=FakeReminderNotificationService();
     final stale=reminderSlotId(9,0);
     f.daily[stale]='9:0';

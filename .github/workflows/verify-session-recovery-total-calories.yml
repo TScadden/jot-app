@@ -1,7 +1,7 @@
 name: Verify session recovery and total calories (no release)
 on:
   push:
-    branches: [rusty/session-recovery-total-calories]
+    branches: [rusty/session-recovery-total-calories, rusty/reminder-orphan-cleanup]
 permissions:
   contents: read
 jobs:

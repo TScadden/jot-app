@@ -529,7 +529,7 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     if (!_ownsSnapshot(owner) || _totalCalorieWeek == null) return null;
     final values = <String, int>{
       for (final date in dates)
-        if (_totalCalorieWeek![date] case final value?) date: value,
+        date: ?_totalCalorieWeek![date],
     };
     return values.isEmpty ? null : Map.unmodifiable(values);
   }
@@ -543,7 +543,9 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
   Future<void> saveSnapshotTotalCalories(String? owner, int? ticket,
       Map<String, int> values, List<String> dates) async {
     if (ticket == null || ticket != _totalCalorieWeekRead ||
-        !_ownsSnapshot(owner)) return;
+        !_ownsSnapshot(owner)) {
+      return;
+    }
     _totalCalorieWeek = {
       for (final date in dates)
         if ((values[date] ?? 0) > 0) date: values[date]!,
