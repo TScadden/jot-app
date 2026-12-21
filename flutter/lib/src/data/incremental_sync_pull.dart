@@ -225,8 +225,8 @@ class CursorPullDriver {
   Future<SyncJson?> pull() async {
     try {
       if (!await stillCurrent()) {
-          return null;
-        }
+        return null;
+      }
       final stored = await readCheckpoint();
       final restored = stored == null ? null : CursorPullCheckpoint.restore(stored, scope);
       if (stored != null && restored == null) {
@@ -258,7 +258,9 @@ class CursorPullDriver {
         final next = state.apply(body);
         if (!await stillCurrent() ||
             !await commitCheckpoint(next.toJson(scope)) ||
-            !await stillCurrent()) return null;
+            !await stillCurrent()) {
+          return null;
+        }
         state = next;
         // Every completed snapshot must catch up on writes that occurred
         // during paging before any consumer treats it as fresh.
