@@ -1,0 +1,22 @@
+name: Verify medication retry identity (no release)
+on:
+  push:
+    branches: [rusty/medication-retry-identity]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - run: flutter test test/today_summary_c07_med_outbox_test.dart test/today_summary_r35_test.dart test/daily_summary_race_test.dart test/celebration_delay_repro_test.dart --reporter expanded
