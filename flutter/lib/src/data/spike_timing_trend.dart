@@ -1,6 +1,7 @@
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/patterns_cache_session.dart';
+import 'package:tabs_lab/src/data/spike_capture_timing_store.dart';
 
 class RepeatedSpikeWindow {
   final int startHour;
@@ -23,6 +24,8 @@ class SpikeTimingTrend {
 
   final int daysWithTiming;
   final int retainedEventCount;
+  final int cleanReadDays;
+  final int cleanReadEventCount;
 
   /// Distinct local dates with an observed retained event starting in each
   /// clock hour, counted once per date even if that day's events cluster.
@@ -39,6 +42,8 @@ class SpikeTimingTrend {
   const SpikeTimingTrend({
     required this.daysWithTiming,
     required this.retainedEventCount,
+    required this.cleanReadDays,
+    required this.cleanReadEventCount,
     required this.datesByHour,
     required this.repeatedWindowStartHour,
     required this.repeatedWindowHours,
@@ -58,6 +63,7 @@ String _dayKey(DateTime day) =>
 SpikeTimingTrend computeSpikeTimingTrend(
   Iterable<DailyBiometrics> rows, {
   required DateTime now,
+  Map<String, SpikeCaptureTimingDay> cleanReads = const {},
 }) {
   final localNow = now.toLocal();
   final recentDates = {
@@ -65,9 +71,32 @@ SpikeTimingTrend computeSpikeTimingTrend(
       _dayKey(DateTime(localNow.year, localNow.month, localNow.day - i)),
   };
   final timedDates = <String>{};
+  final cleanDates = <String>{};
+  var cleanReadEventCount = 0;
   final seenStarts = <int>{};
   final dateStartsByHour = List.generate(24, (_) => <String>{});
-  for (final day in rows) {
+  final byDate = {for (final row in rows) row.date: row};
+  for (var i = 0; i < SpikeTimingTrend.windowDays; i++) {
+    final day = DateTime(localNow.year, localNow.month, localNow.day - i);
+    final date = _dayKey(day);
+    final cached = cleanReads[date];
+    if (cached == null || !cached.matchesLocalDay(day) ||
+        cached.capturedAtMs > localNow.millisecondsSinceEpoch) {
+      continue;
+    }
+    // A changed official total signals that this complete timing read is
+    // no longer interchangeable with this row's retained summary.
+    final count = byDate[date]?.spikeCount;
+    if (count != null && count != cached.eventCount) continue;
+    cleanDates.add(date);
+    timedDates.add(date);
+    cleanReadEventCount += cached.eventCount;
+    for (var h = 0; h < 24; h++) {
+      if (cached.hourStarts[h] > 0) dateStartsByHour[h].add(date);
+    }
+  }
+  for (final day in byDate.values) {
+    if (cleanDates.contains(day.date)) continue;
     final events = day.spikeEvents;
     final count = day.spikeCount;
     if (!recentDates.contains(day.date) ||
@@ -140,6 +169,8 @@ SpikeTimingTrend computeSpikeTimingTrend(
   return SpikeTimingTrend(
     daysWithTiming: timedDates.length,
     retainedEventCount: seenStarts.length,
+    cleanReadDays: cleanDates.length,
+    cleanReadEventCount: cleanReadEventCount,
     datesByHour: List.unmodifiable(dateStartsByHour.map((d) => d.length)),
     repeatedWindowStartHour:
         repeatedDates >= SpikeTimingTrend.minimumRepeatedDates
@@ -156,6 +187,7 @@ SpikeTimingTrend computeSpikeTimingTrend(
 Future<SpikeTimingTrend?> loadSavedSpikeTimingTrend({
   Future<PatternsCacheEpoch?> Function()? captureSession,
   Future<Map<String, DailyBiometrics>?> Function(String owner)? readHistory,
+  Future<Map<String, SpikeCaptureTimingDay>?> Function(PatternsCacheEpoch)? readTiming,
 }) async {
   final capture = captureSession ?? PatternsCacheSession.capture;
   final read = readHistory ?? HealthHistoryStore.instance.readAllForOwner;
@@ -165,7 +197,12 @@ Future<SpikeTimingTrend?> loadSavedSpikeTimingTrend({
     if (epoch == null || owner == null || owner.isEmpty) return null;
     final rows = await read(owner);
     if (rows == null) return null;
-    final trend = computeSpikeTimingTrend(rows.values, now: DateTime.now());
+    final timingReader = readTiming ??
+        (captureSession == null && readHistory == null
+            ? SpikeCaptureTimingStore.instance.readForEpoch : null);
+    final full = await timingReader?.call(epoch);
+    final trend = computeSpikeTimingTrend(rows.values, now: DateTime.now(),
+        cleanReads: full ?? const {});
     if (await capture() != epoch) return null;
     return trend;
   } catch (_) {

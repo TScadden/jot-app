@@ -1,10 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:tabs_lab/src/data/hc_coverage_store.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/health_history_sync.dart';
 import 'package:tabs_lab/src/data/heart_day_series_store.dart';
+import 'package:tabs_lab/src/data/patterns_cache_session.dart';
+import 'package:tabs_lab/src/data/spike_capture_timing_store.dart';
 
 /// Heart Instant Load (Dec 6, 2026) — ACCEPTANCE B1: the
 /// capture's spike walk persists every CLEAN day's raw series
@@ -73,6 +76,8 @@ void main() {
   test('B1: clean walk days persist their series (past day '
       'complete, today capped); the unclean day persists nothing',
       () async {
+    FlutterSecureStorage.setMockInitialValues({'auth_token': 'fixture', 'user_email': 'a@b.c'});
+    final timingStore = SpikeCaptureTimingStore();
     final storeDisk = <String, String>{};
     final store = HealthHistoryStore.testInstance();
     store.debugSetStore(
@@ -80,6 +85,7 @@ void main() {
       write: (k, v) async => storeDisk[k] = v,
       delete: (k) async => storeDisk.remove(k),
     );
+    store.bindToAccount('a@b.c');
     await store.markSpikeBackfillComplete();
     final covDisk = <String, String>{};
     final coverage = HcCoverageStore.testInstance();
@@ -119,6 +125,7 @@ void main() {
       now: () => noon,
       coverageStore: coverage,
       seriesStore: seriesStore,
+      timingStore: timingStore,
     );
 
     // Close every spike day in the sweep except the three
@@ -159,5 +166,17 @@ void main() {
 
     final failed = await seriesStore.readDay(_ds(nov18));
     expect(failed, isNull);
+
+    // The same clean walk publishes compact hour counts on its optional
+    // async cache lane; it does not certify the failed read.
+    await sync.debugPendingSpikeTimingWrite;
+    final epoch = (await PatternsCacheSession.capture())!;
+    final saved = (await timingStore.readForEpoch(epoch))!;
+    expect(saved[_ds(nov18)], isNull);
+    expect(saved[_ds(nov19)]!.eventCount, 1);
+    expect(saved[_ds(nov19)]!.hourStarts[1], 1);
+    expect(saved[_ds(nov19)]!.throughMs, _ms(nov20));
+    expect(saved[_ds(nov20)]!.eventCount, 1);
+    expect(saved[_ds(nov20)]!.throughMs, _ms(noon));
   });
 }

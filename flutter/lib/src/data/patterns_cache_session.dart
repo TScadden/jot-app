@@ -12,6 +12,7 @@ import 'correlation_insight_store.dart';
 import 'pattern_surface_store.dart';
 import 'session_store.dart';
 import 'settings_store.dart';
+import 'spike_capture_timing_store.dart';
 
 typedef PatternsCacheEpoch = ({int generation, String? owner});
 
@@ -301,6 +302,8 @@ class PatternsCacheSession {
         CorrelationInsightStore.instance.deleteForSession,
     SettingsStore.intakeTargetsKey:
         () => _storage.delete(key: SettingsStore.intakeTargetsKey),
+    SpikeCaptureTimingStore.storageKey:
+        () => _storage.delete(key: SpikeCaptureTimingStore.storageKey),
   };
 
   static Future<void> _wipe() =>
