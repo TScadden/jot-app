@@ -230,23 +230,25 @@ void main() {
       expect(find.text('1/1 DONE'), findsNothing);
     });
 
-    testWidgets('401 → honest empty state, no crash', (tester) async {
+    testWidgets('401 → unavailable, not empty, no crash', (tester) async {
       final backend = _backendWith(
         MockClient(
             (_) async => http.Response('{"error":"bad token"}', 401)),
         token: 'tok',
       );
       await _pumpScreen(tester, HabitsScreen(backend: backend));
-      expect(find.text('No habits yet'), findsOneWidget);
+      expect(find.text("Couldn't load habits"), findsOneWidget);
+      expect(find.text('No habits yet'), findsNothing);
     });
 
-    testWidgets('missing token → honest empty state, no crash',
+    testWidgets('missing token → unavailable, not empty, no crash',
         (tester) async {
       final backend = _backendWith(
         MockClient((_) async => http.Response('{}', 200)),
       );
       await _pumpScreen(tester, HabitsScreen(backend: backend));
-      expect(find.text('No habits yet'), findsOneWidget);
+      expect(find.text("Couldn't load habits"), findsOneWidget);
+      expect(find.text('No habits yet'), findsNothing);
     });
   });
 
