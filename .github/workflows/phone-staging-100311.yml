@@ -3,7 +3,7 @@ name: Tabs phone 100311 membership, session recovery and reminders signed archiv
 
 on:
   push:
-    branches: [rusty/phone-staging-100311-recovery]
+    branches: [rusty/phone-staging-100311-recovery-repaired]
 
 permissions:
   contents: read
@@ -38,7 +38,7 @@ env:
 jobs:
   build-prod-aab:
     name: Analyze, test, build and verify the phone AAB
-    if: github.ref == 'refs/heads/rusty/phone-staging-100311-recovery'
+    if: github.ref == 'refs/heads/rusty/phone-staging-100311-recovery-repaired'
     runs-on: ubuntu-latest
     steps:
       - name: Check out code
