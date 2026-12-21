@@ -474,7 +474,9 @@ class TabsBackend {
   }) => _sessionStore.withCredentials((current) async {
     if (current != generation || !_matchesExpectedGeneration(generation) ||
         (await readEmail())?.trim().toLowerCase() != owner ||
-        (await readToken())?.trim().isNotEmpty != true) return null;
+        (await readToken())?.trim().isNotEmpty != true) {
+      return null;
+    }
     return (snapshot ?? OfflineSyncSnapshot.instance).notes(owner: owner);
   });
 
@@ -485,7 +487,9 @@ class TabsBackend {
   }) => _sessionStore.withCredentials((current) async {
     if (current != generation || !_matchesExpectedGeneration(generation) ||
         (await readEmail())?.trim().toLowerCase() != owner ||
-        (await readToken())?.trim().isNotEmpty != true) return;
+        (await readToken())?.trim().isNotEmpty != true) {
+      return;
+    }
     await (snapshot ?? OfflineSyncSnapshot.instance).saveNotesRows(rows, owner: owner);
   });
 
