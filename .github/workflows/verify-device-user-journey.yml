@@ -33,6 +33,10 @@ jobs:
           path.write_text(text.replace(old, new, 1))
           PY
           flutter pub get
+      - name: Install Android SDK and emulator for isolated QA
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: 'platform-tools emulator'
       - name: Boot isolated Android emulator
         run: |
           set -eu
