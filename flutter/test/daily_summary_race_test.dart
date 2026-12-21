@@ -8,6 +8,7 @@ import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_history_store.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
+import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_plan_store.dart';
@@ -618,6 +619,9 @@ void main() {
         ..email = 'a@x.com';
       final backend = TabsBackend(client: server.client, sessionStore: session);
       final cache = cacheWith(MemoryStore());
+      // MainShell owns this for the app lifetime, not one card mount.
+      final migraine = MigraineController.production(backend: backend);
+      addTearDown(migraine.dispose);
       Future<void> mount() => tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -628,6 +632,7 @@ void main() {
                 planStore: planStoreWith(MemoryStore()),
                 summaryCache: cache,
                 sessionStore: session,
+                migraineController: migraine,
               ),
             ),
           ),
