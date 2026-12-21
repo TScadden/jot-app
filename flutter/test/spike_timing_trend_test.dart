@@ -99,6 +99,36 @@ void main() {
     expect(result.datesByHour, everyElement(0));
   });
 
+  test('owner-bound read must discard a departing session result', () async {
+    var captured = 0;
+    String? requestedOwner;
+    final trend = await loadSavedSpikeTimingTrend(
+      captureSession: () async => captured++ == 0
+          ? (generation: 1, owner: 'first@example.test')
+          : (generation: 2, owner: 'other@example.test'),
+      readHistory: (owner) async {
+        requestedOwner = owner;
+        return {'fixture': _row(20, [_event(20, 3, 0)])};
+      },
+    );
+    expect(trend, isNull);
+    expect(captured, 2);
+    expect(requestedOwner, 'first@example.test');
+  });
+
+  test('no authenticated owner cannot read saved health history', () async {
+    var reads = 0;
+    final trend = await loadSavedSpikeTimingTrend(
+      captureSession: () async => null,
+      readHistory: (owner) async {
+        reads++;
+        return {};
+      },
+    );
+    expect(trend, isNull);
+    expect(reads, 0);
+  });
+
   testWidgets('saved timing paints before slow logs and remains on offline failure',
       (tester) async {
     final backend = _DelayedLogs();

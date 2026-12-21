@@ -77,7 +77,9 @@ SpikeTimingTrend computeSpikeTimingTrend(
         // timezone travel moves one to another calendar date, exclude
         // that record rather than assign it to the wrong dated summary.
         if (_dayKey(start) != day.date ||
-            !seenStarts.add(event.startMs)) continue;
+            !seenStarts.add(event.startMs)) {
+          continue;
+        }
         timedDates.add(day.date);
         dateStartsByHour[start.hour].add(day.date);
       } catch (_) {
@@ -120,15 +122,20 @@ SpikeTimingTrend computeSpikeTimingTrend(
 /// No network request or Health Connect scan. The last verified owner's
 /// locally stored summary can be consulted even when logs fail to load.
 /// A departing session's asynchronous result must not become visible.
-Future<SpikeTimingTrend?> loadSavedSpikeTimingTrend() async {
+Future<SpikeTimingTrend?> loadSavedSpikeTimingTrend({
+  Future<PatternsCacheEpoch?> Function()? captureSession,
+  Future<Map<String, DailyBiometrics>?> Function(String owner)? readHistory,
+}) async {
+  final capture = captureSession ?? PatternsCacheSession.capture;
+  final read = readHistory ?? HealthHistoryStore.instance.readAllForOwner;
   try {
-    final epoch = await PatternsCacheSession.capture();
+    final epoch = await capture();
     final owner = epoch?.owner;
     if (epoch == null || owner == null || owner.isEmpty) return null;
-    final rows = await HealthHistoryStore.instance.readAllForOwner(owner);
+    final rows = await read(owner);
     if (rows == null) return null;
     final trend = computeSpikeTimingTrend(rows.values, now: DateTime.now());
-    if (await PatternsCacheSession.capture() != epoch) return null;
+    if (await capture() != epoch) return null;
     return trend;
   } catch (_) {
     return null;
