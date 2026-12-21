@@ -260,6 +260,11 @@ class TabsBackend {
   static const String defaultBaseUrl = 'https://api.jottracker.com';
   static const Duration requestTimeout = Duration(seconds: 20);
 
+  // Production full pulls have taken up to 95 seconds. The shared
+  // network flight can complete in the background; individual readers
+  // still have a bounded 20-second foreground wait.
+  static const Duration syncPullNetworkTimeout = Duration(seconds: 120);
+
   /// The AI report call's dedicated transport budget
   /// ([postAiDetailed] only — every other call keeps the shared
   /// [requestTimeout]). Native caps each report attempt at 60s,
@@ -428,14 +433,17 @@ class TabsBackend {
   final SessionStore _sessionStore;
   late final AuthApiClient _authApi;
   final String _baseUrl;
+  final DateTime Function() _refreshClock;
 
   TabsBackend(
       {http.Client? client,
       SessionStore? sessionStore,
       AuthApiClient? authApi,
+      DateTime Function()? refreshClock,
       this._baseUrl = defaultBaseUrl})
       : _client = client ?? http.Client(),
-        _sessionStore = sessionStore ?? SessionStore() {
+        _sessionStore = sessionStore ?? SessionStore(),
+        _refreshClock = refreshClock ?? DateTime.now {
     // Round 31 fix pass (Vera NIT 3): the default AuthApiClient
     // shares this backend's client instead of constructing a
     // second http.Client nobody closes separately.
@@ -525,6 +533,21 @@ class TabsBackend {
   // flight even while a response for the departed generation is outstanding.
   static final _refreshInFlight = <int, Future<_RefreshOutcome>>{};
 
+  // A 429 is an instruction to stop sending the rejected bearer and
+  // stop refreshing, not to retry from every screen. Memory-only,
+  // scoped to the exact owner generation and rejected bearer.
+  static final _refreshBlockedUntil = <_BackendSessionKey, DateTime>{};
+
+  _BackendSessionKey _refreshKey(_RequestSession session) =>
+      (baseUrl: _baseUrl, generation: session.generation, token: session.token);
+
+  DateTime? _refreshHold(_RequestSession session) {
+    final key = _refreshKey(session);
+    _refreshBlockedUntil.removeWhere((other, _) =>
+        other.baseUrl == key.baseUrl && other.generation < key.generation);
+    return _refreshBlockedUntil[key];
+  }
+
   /// Sends [send] with the stored token. Returns null when there is
   /// no stored token or the transport fails; otherwise the response
   /// (the retried response after a successful refresh, or the
@@ -533,9 +556,10 @@ class TabsBackend {
   Future<http.Response?> _sendAuthed(
     Future<http.Response> Function(String token) send, {
     int? expectedGeneration,
+    Duration timeout = requestTimeout,
   }) async =>
-      (await _sendAuthedDetailed(send, expectedGeneration: expectedGeneration))
-          .response;
+      (await _sendAuthedDetailed(send, expectedGeneration: expectedGeneration,
+          timeout: timeout)).response;
 
   /// The detailed form of [_sendAuthed]: identical behaviour, but a
   /// null response carries its classification (report-pdf fix, Juno
@@ -561,10 +585,28 @@ class TabsBackend {
         try {
           await inFlight.timeout(refreshAwaitTimeout);
         } on TimeoutException {
-          // Proceed with the currently persisted credentials for this session.
+          // Do not pile rejected-bearer requests onto a wedged refresh.
+          return (response: null, failure: AiTransportFailure.timeout);
         }
         final settled = await _readRequestSession();
         current = settled?.generation == current.generation ? settled : null;
+      }
+      if (current != null &&
+          _matchesExpectedGeneration(current.generation, expectedGeneration)) {
+        final hold = _refreshHold(current);
+        if (hold != null) {
+          if (_refreshClock().isBefore(hold)) {
+            return (response: null, failure: AiTransportFailure.noResponse);
+          }
+          // The limiter window has passed. Refresh once BEFORE issuing
+          // more data calls with a bearer already known to be rejected.
+          final outcome = await _refreshSingleFlight(current);
+          if (outcome is! _RefreshSucceeded) {
+            return (response: null, failure: AiTransportFailure.noResponse);
+          }
+          final settled = await _readRequestSession();
+          current = settled?.generation == current.generation ? settled : null;
+        }
       }
       session = current;
     } catch (_) {
@@ -605,6 +647,10 @@ class TabsBackend {
 
   Future<_RefreshOutcome> _refreshSingleFlight(_RequestSession session) {
     final generation = session.generation;
+    final blockedUntil = _refreshHold(session);
+    if (blockedUntil != null && _refreshClock().isBefore(blockedUntil)) {
+      return Future.value(const _RefreshTemporary());
+    }
     return _refreshInFlight.putIfAbsent(
       generation,
       () => _performRefresh(session).whenComplete(() {
@@ -635,6 +681,11 @@ class TabsBackend {
       }
 
       final result = await _authApi.refreshSession(refreshToken);
+      if (result is RefreshRateLimited) {
+        _refreshBlockedUntil[_refreshKey(session)] =
+            _refreshClock().add(result.retryAfter);
+        return const _RefreshTemporary();
+      }
       if (result is RefreshSuccess) {
         final saved = await _sessionStore.withCredentials((generation) async {
           if (generation != session.generation ||
@@ -647,7 +698,10 @@ class TabsBackend {
             refreshToken: result.refreshToken,
           );
         }).timeout(refreshStorageTimeout);
-        if (saved) return const _RefreshSucceeded();
+        if (saved) {
+          _refreshBlockedUntil.remove(_refreshKey(session));
+          return const _RefreshSucceeded();
+        }
       } else if (result is RefreshDefinitiveFailure) {
         return await _definitiveFailure(session.generation, refreshToken);
       }
@@ -664,6 +718,13 @@ class TabsBackend {
       }
     } catch (_) {
       // An unreadable or incomplete local session is a temporary failure.
+    }
+    // A recovery attempt after a 429 can still fail for a different
+    // temporary reason: leave a small backoff rather than a hot loop.
+    final key = _refreshKey(session);
+    if (_refreshBlockedUntil.containsKey(key)) {
+      _refreshBlockedUntil[key] =
+          _refreshClock().add(const Duration(seconds: 30));
     }
     return const _RefreshTemporary();
   }
@@ -753,14 +814,16 @@ class TabsBackend {
     // `partial` value is never emitted from here.
     final syncWatch = Stopwatch()..start();
     var fetchEpoch = _pullMutationEpoch;
-    var body = await _getJson('/api/sync/pull', expectedGeneration: generation);
+    var body = await _getJson('/api/sync/pull', expectedGeneration: generation,
+        timeout: generation == null ? requestTimeout : syncPullNetworkTimeout);
     var reissues = 0;
     while (body != null &&
         _pullMutationEpoch != fetchEpoch &&
         reissues < _maxPullReissues) {
       reissues++;
       fetchEpoch = _pullMutationEpoch;
-      body = await _getJson('/api/sync/pull', expectedGeneration: generation);
+      body = await _getJson('/api/sync/pull', expectedGeneration: generation,
+          timeout: generation == null ? requestTimeout : syncPullNetworkTimeout);
     }
     if (body != null && _pullMutationEpoch != fetchEpoch) {
       Analytics.capture(AnalyticsEvent.syncCompleted, properties: {
@@ -783,17 +846,41 @@ class TabsBackend {
       _fetchSyncPullSharedRecord(_BackendSessionKey? key) async {
     if (key == null) return _getSyncPullEpochChecked(null);
     final inFlight = _syncPullInFlight[key];
-    if (inFlight != null) return inFlight;
+    if (inFlight != null) return _waitForSyncPull(inFlight);
+    final priorGeneration = sleepPriorGeneration;
     late final Future<({Map<String, dynamic>? body, int fetchEpoch})>
         future;
-    future = _getSyncPullEpochChecked(key.generation).whenComplete(() {
+    future = _getSyncPullEpochChecked(key.generation).then((result) async {
+      // Even if all foreground readers have timed out, a later
+      // successful pull should seed the same owner's cache/snapshot.
+      // Never stamp an invalidated or departing owner's result.
+      final currentKey = await _sessionKey();
+      if (currentKey == null || currentKey.generation != key.generation ||
+          currentKey.baseUrl != key.baseUrl ||
+          result.fetchEpoch != _pullMutationEpoch) {
+        return (body: null, fetchEpoch: result.fetchEpoch);
+      }
+      final body = result.body;
+      if (body != null && identical(_syncPullInFlight[key], future)) {
+        _syncPullCacheBySession[currentKey] = _SyncPullCacheEntry(
+            body: body, at: DateTime.now(), epoch: result.fetchEpoch);
+        _saveOfflineSnapshot(body, key.generation, result.fetchEpoch);
+        _recordSleepPrior(body, currentKey, priorGeneration);
+      }
+      return result;
+    }).whenComplete(() {
       if (identical(_syncPullInFlight[key], future)) {
         _syncPullInFlight.remove(key);
       }
     });
     _syncPullInFlight[key] = future;
-    return future;
+    return _waitForSyncPull(future);
   }
+
+  Future<({Map<String, dynamic>? body, int fetchEpoch})> _waitForSyncPull(
+    Future<({Map<String, dynamic>? body, int fetchEpoch})> network,
+  ) => network.timeout(requestTimeout,
+      onTimeout: () => (body: null, fetchEpoch: _pullMutationEpoch));
 
   /// Round 18 — the full sync-pull body, cached in memory for
   /// [syncPullTtl]. Null on any failure.
@@ -833,20 +920,21 @@ class TabsBackend {
     final result = await _fetchSyncPullSharedRecord(key);
     final body = result.body;
     if (body == null) return null;
-    final entry = _SyncPullCacheEntry(
-        body: body, at: DateTime.now(), epoch: result.fetchEpoch);
     if (key != null) {
-      _syncPullCacheBySession[key] = entry;
-      // Offline-streak package: keep the answered pull on disk so
-      // History and the Daily Summary still have real data with no
-      // connection. Signed-in sessions only; never awaited.
-      _saveOfflineSnapshot(body, key.generation, result.fetchEpoch);
-      // A pull in flight across a sign-out (or account switch)
-      // must not record the previous account's age: the generation
-      // captured above no longer matches, so the record no-ops.
-      _recordSleepPrior(body, key, priorGeneration);
+      final current = await _sessionKey();
+      if (current == null || current.generation != key.generation ||
+          current.baseUrl != key.baseUrl || result.fetchEpoch != _pullMutationEpoch) {
+        return null;
+      }
+      final cached = _syncPullCacheBySession[current];
+      if (cached != null && identical(cached.body, body) &&
+          cached.epoch == result.fetchEpoch) return cached;
+      // The network completion owns durable cache writes. A caller
+      // may still use the epoch-checked result, but cannot overwrite
+      // a newer cached body.
     }
-    return entry;
+    return _SyncPullCacheEntry(
+        body: body, at: DateTime.now(), epoch: result.fetchEpoch);
   }
 
   /// Score-prior reconciliation (Dec 7, 2026): every served sync
@@ -2739,6 +2827,7 @@ class TabsBackend {
   /// reuse one session token across cases stay isolated.
   @visibleForTesting
   static void debugResetSharedCaches() {
+    _refreshBlockedUntil.clear();
     _syncPullCacheBySession.clear();
     _syncPullInFlight.clear();
     _habitsCacheBySession.clear();
@@ -4103,6 +4192,7 @@ class TabsBackend {
     String path, {
     String? sessionToken,
     int? expectedGeneration,
+    Duration timeout = requestTimeout,
   }) async {
     final response = await _sendAuthed(
       (token) {
@@ -4115,6 +4205,7 @@ class TabsBackend {
         );
       },
       expectedGeneration: expectedGeneration,
+      timeout: timeout,
     );
     if (response == null || response.statusCode != 200) return null;
     try {
