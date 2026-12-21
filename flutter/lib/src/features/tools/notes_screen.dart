@@ -1031,12 +1031,13 @@ class _NotesEditorScreenState extends State<NotesEditorScreen> {
             const SizedBox(height: 14),
             Expanded(child: ListView(children: [
               if (_showAiContext) ...[
-                Container(
-                  decoration: BoxDecoration(
-                    color: NotelColors.surface,
+                Material(
+                  color: NotelColors.surface,
+                  shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: NotelColors.legacyDarkHairlineFaint),
+                    side: BorderSide(color: NotelColors.legacyDarkHairlineFaint),
                   ),
+                  clipBehavior: Clip.antiAlias,
                   child: SwitchListTile(
                     contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                     title: Text('Use in AI context', style: TextStyle(
