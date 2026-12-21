@@ -3,7 +3,7 @@ name: Tabs phone 100311 membership, session recovery and reminders signed archiv
 
 on:
   push:
-    branches: [rusty/phone-staging-100311-recovery-verified]
+    branches: [rusty/phone-staging-100311-recovery-hc-verified]
 
 permissions:
   contents: read
@@ -38,7 +38,7 @@ env:
 jobs:
   build-prod-aab:
     name: Analyze, test, build and verify the phone AAB
-    if: github.ref == 'refs/heads/rusty/phone-staging-100311-recovery-verified'
+    if: github.ref == 'refs/heads/rusty/phone-staging-100311-recovery-hc-verified'
     runs-on: ubuntu-latest
     steps:
       - name: Check out code
@@ -242,6 +242,10 @@ jobs:
       - name: Verify real total calories and orphan reminder cleanup
         working-directory: flutter
         run: flutter test --reporter expanded test/weekly_snapshot_total_calories_test.dart test/weekly_snapshot_test.dart test/health_data_test.dart test/wsnap_local_paint_test.dart test/ws2_migration_r70_test.dart test/home_rings_reload_test.dart test/home_mock_redesign_test.dart test/hc_grant_hardening_test.dart test/orphan_reminder_alarm_test.dart test/reminders_train_item2_test.dart test/tools_r47_test.dart test/migration_takeover_test.dart test/settings_r30_notifications_test.dart
+      - name: Verify Health Connect status surfaces with total calories
+        working-directory: flutter
+        run: flutter test --reporter expanded test/hc_status_surfaces_phase2_test.dart
+
       - name: Test
         working-directory: flutter
         run: |
