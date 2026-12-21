@@ -1014,13 +1014,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
         _daySelector(),
         const SizedBox(height: 16),
         Expanded(
-          child: GridView.count(
-            crossAxisCount: 2,
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
-            mainAxisSpacing: 16,
-            crossAxisSpacing: 16,
-            childAspectRatio: 0.78,
-            children: [
+          child: _metricGrid([
               MetricTile(
                 title: 'Heart Rate',
                 value: d.avgHr == null ? null : '${d.avgHr}',
@@ -1081,6 +1075,41 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     );
   }
 
+  // Six metric cards, in equal-height pairs. A fixed grid aspect
+  // ratio used to clip longer missing-data notes on compact phones.
+  // Preserve the original minimum size, but let each row grow to its
+  // content (including accessibility text scaling) without cropping.
+  Widget _metricGrid(List<Widget> tiles) {
+    return LayoutBuilder(builder: (context, constraints) {
+      final minHeight = ((constraints.maxWidth - 48) / 2 / 0.78)
+          .clamp(180.0, double.infinity).toDouble();
+      Widget cell(Widget child) => Expanded(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: minHeight),
+          child: child,
+        ),
+      );
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
+        children: [
+          for (var i = 0; i < tiles.length; i += 2) ...[
+            if (i != 0) const SizedBox(height: 16),
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  cell(tiles[i]),
+                  const SizedBox(width: 16),
+                  cell(i + 1 < tiles.length ? tiles[i + 1] : const SizedBox()),
+                ],
+              ),
+            ),
+          ],
+        ],
+      );
+    });
+  }
+
   /// Native last-7-days selector: weekday label + circled day number;
   /// days without data are dimmed and not tappable.
   Widget _daySelector() {
@@ -1096,7 +1125,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           for (final date in days)
-            Builder(builder: (context) {
+            Expanded(child: Builder(builder: (context) {
               final hasData = _dateHasData(date);
               final isSelected = _dateStr(date) == _selectedKey;
               return Opacity(
@@ -1155,7 +1184,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                   ),
                 ),
               );
-            }),
+            })),
         ],
       ),
     );

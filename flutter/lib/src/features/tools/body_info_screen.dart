@@ -974,8 +974,10 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
             ),
           ),
           const SizedBox(height: 14),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: 8,
+            runSpacing: 8,
             children: [
               _segmentedToggle(
                 options: const ['Man', 'Woman'],
@@ -998,13 +1000,13 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
           const SizedBox(height: 12),
           _figurePanel(),
           const SizedBox(height: 12),
-          const Row(
-            mainAxisAlignment: MainAxisAlignment.center,
+          const Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 16,
+            runSpacing: 8,
             children: [
               _LegendDot(color: _impactColor, label: 'Impact'),
-              SizedBox(width: 16),
               _LegendDot(color: _mildColor, label: 'Mild'),
-              SizedBox(width: 16),
               _LegendDot(color: _workoutColor, label: 'Worked'),
             ],
           ),
