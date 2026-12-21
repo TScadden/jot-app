@@ -1,0 +1,52 @@
+name: Android Lab device user journey (isolated synthetic service; no release)
+on:
+  push:
+    branches: [rusty/device-user-journey-qa]
+permissions:
+  contents: read
+jobs:
+  device:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - name: Prepare test-only SDK dependency (not a release change)
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          path = Path('pubspec.yaml')
+          text = path.read_text()
+          old = 'dev_dependencies:\n  flutter_test:\n    sdk: flutter\n'
+          new = old + '  integration_test:\n    sdk: flutter\n'
+          assert old in text
+          path.write_text(text.replace(old, new, 1))
+          PY
+          flutter pub get
+      - name: Boot isolated Android emulator
+        run: |
+          set -eu
+          if [ ! -c /dev/kvm ]; then echo "No hardware-accelerated Android emulator available on this runner"; exit 1; fi
+          sudo chmod a+rw /dev/kvm
+          sdkmanager --install 'system-images;android-35;google_apis;x86_64'
+          echo no | avdmanager create avd --force --name TabsQA --package 'system-images;android-35;google_apis;x86_64' --device pixel_6
+          "$ANDROID_HOME/emulator/emulator" -avd TabsQA -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim > "$RUNNER_TEMP/tabs-emulator.log" 2>&1 &
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 3; done'
+          adb shell input keyevent 82
+          adb devices -l
+      - name: Execute real on-device Lab UI user journey
+        run: flutter test integration_test/tabs_user_journey_device_test.dart --flavor lab -d emulator-5554 --reporter expanded
+      - name: End isolated emulator
+        if: always()
+        run: adb -s emulator-5554 emu kill || true
