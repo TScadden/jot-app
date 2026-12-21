@@ -146,7 +146,8 @@ void main() {
     expect(find.textContaining('Saved categories unavailable'), findsOneWidget);
     await t.enterText(find.byType(TextField).first, 'Keep this draft');
     await t.pump();
-    expect(t.widget<IconButton>(find.byTooltip('Log typed note')).onPressed, isNull);
+    expect(t.widget<IconButton>(find.byWidgetPredicate((widget) =>
+        widget is IconButton && widget.tooltip == 'Log typed note')).onPressed, isNull);
     expect(outbox.records, isEmpty);
     await t.tap(find.text('Try again'));
     await _pump(t);
@@ -192,6 +193,7 @@ void main() {
     expect(find.text('Add'), findsWidgets);
     expect(find.text('Try again'), findsNothing);
     expect(t.widget<TextField>(find.byType(TextField).first).controller!.text, 'Retained draft');
-    expect(t.widget<IconButton>(find.byTooltip('Log typed note')).onPressed, isNotNull);
+    expect(t.widget<IconButton>(find.byWidgetPredicate((widget) =>
+        widget is IconButton && widget.tooltip == 'Log typed note')).onPressed, isNotNull);
   });
 }
