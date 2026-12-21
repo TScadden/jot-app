@@ -24,7 +24,7 @@ class LabsOfflineCache {
 
   static Future<Map<String, dynamic>?> read(String path) async {
     try {
-      return await PatternsCacheSession.read((epoch) async {
+      return await PatternsCacheSession.read<Map<String, dynamic>?>((epoch) async {
         final entries = await _readEntries(epoch);
         final entry = entries[path];
         return entry is Map<String, dynamic> ? entry : null;
