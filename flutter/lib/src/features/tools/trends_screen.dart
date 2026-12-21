@@ -845,7 +845,9 @@ class _SpikeTimingCard extends StatelessWidget {
           Text(detail, style: TextStyle(fontSize: 13,
               color: NotelColors.textPrimary)),
           if (trend.repeatedWindows.length > 1)
-            ExpansionTile(
+            Material(
+              color: Colors.transparent,
+              child: ExpansionTile(
               tilePadding: EdgeInsets.zero,
               childrenPadding: EdgeInsets.zero,
               title: Text('Other repeated windows',
@@ -867,6 +869,7 @@ class _SpikeTimingCard extends StatelessWidget {
                     ),
                   ),
               ],
+              ),
             ),
           const SizedBox(height: 8),
           Text('Last 30 days · ${trend.daysWithTiming} dated summaries · '
