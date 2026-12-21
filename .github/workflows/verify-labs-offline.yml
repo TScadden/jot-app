@@ -21,4 +21,4 @@ jobs:
         run: flutter analyze
       - name: Labs offline and existing UI/AI/sharing regressions
         working-directory: flutter
-        run: flutter test --reporter expanded test/labs_offline_cache_test.dart test/labs_total_count_test.dart test/labs_sharing_master_test.dart test/labs_canary_sink_test.dart test/labs_ai_integration_test.dart test/tools_screen_test.dart
+        run: flutter test --reporter expanded test/labs_offline_cache_test.dart test/labs_total_count_test.dart test/labs_sharing_master_test.dart test/labs_canary_sink_test.dart test/labs_ai_integration_test.dart test/tools_screen_test.dart test/labs_widgets_test.dart test/labs_batch_import_test.dart test/ipad_layout_test.dart test/patterns_store_wipe_test.dart test/patterns_session_teardown_test.dart

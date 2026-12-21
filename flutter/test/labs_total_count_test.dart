@@ -102,6 +102,18 @@ void main() {
 }
 
 class _FakeLabsApi extends LabsApi {
+  // This fixture supplies live DTOs, not an authenticated device
+  // storage session. Explicitly model a cache miss; the separate Labs
+  // offline suite exercises the real owner-bound cache.
+  @override
+  Future<List<LabReportSummary>?> lastKnownReports() async => null;
+
+  @override
+  Future<LabReportDetail?> lastKnownReport(String id) async => null;
+
+  @override
+  Future<LabTrend?> lastKnownTrend(String id) async => null;
+
   final List<LabReportSummary> reports;
   _FakeLabsApi(this.reports);
 
