@@ -508,6 +508,8 @@ class _RemindersScreenState extends State<RemindersScreen> {
   bool _loadFailed = false; // profile itself was null (auth/network)
   bool _writing = false; // a whole-list push is in flight (Vera B3)
   ReminderDocument _doc = ReminderDocument.empty;
+  ToolProfileRead? _alarmProfileRead;
+  bool _confirmedAlarmRows = false;
 
   /// Toggle-wedge fix (Nov 21, 2026) — the serial queue all alarm
   /// work runs on, separate from the write serializer: tasks run
@@ -567,6 +569,8 @@ class _RemindersScreenState extends State<RemindersScreen> {
   Future<void> _load({bool reconcile = true}) async {
     if (_fetching) return;
     _alarmSyncGeneration++;
+    _alarmProfileRead = null;
+    _confirmedAlarmRows = false;
     setState(() {
       _fetching = true;
       _loading = true;
@@ -609,6 +613,8 @@ class _RemindersScreenState extends State<RemindersScreen> {
       }
       // Only a fresh server list may cause alarm reconciliation.
       _alarmSyncGeneration++;
+      _alarmProfileRead = read;
+      _confirmedAlarmRows = confirmedReminderModels(profile) != null;
       show(profile['reminders'], cached: false);
       if (reconcile) _queueAlarmSync(notifyOnFailure: false);
     } catch (_) {
@@ -639,15 +645,27 @@ class _RemindersScreenState extends State<RemindersScreen> {
   /// compares that generation against the live counter, so the
   /// moment a newer push or load lands, this reconcile loses the
   /// right to schedule (it aborts at the next check instead).
-  Future<bool> _reconcileAlarms(int generation) {
-    return reconcileReminderAlarms(
-      _notifs,
-      [
-        for (final i in _doc.visibleIndices)
-          if (_doc.modelAt(i) != null) _doc.modelAt(i)!,
-      ],
+  Future<bool> _reconcileAlarms(int generation) async {
+    final models = [
+      for (final i in _doc.visibleIndices)
+        if (_doc.modelAt(i) != null) _doc.modelAt(i)!,
+    ];
+    final read = _alarmProfileRead;
+    var cleanupOk = true;
+    if (_confirmedAlarmRows && read != null) {
+      try {
+        await pruneConfirmedOrphanedReminderAlarms(_notifs, models,
+            isStillCurrent: () async =>
+                generation == _alarmSyncGeneration && await read.isCurrent);
+      } catch (_) {
+        cleanupOk = false;
+      }
+    }
+    final reconciled = await reconcileReminderAlarms(
+      _notifs, models,
       isStillCurrent: () => generation == _alarmSyncGeneration,
     );
+    return cleanupOk && reconciled;
   }
 
   /// Runs [body] as the next holder of the plugin-work lock: it
@@ -760,6 +778,8 @@ class _RemindersScreenState extends State<RemindersScreen> {
         // still running from an older snapshot is superseded and
         // loses the right to schedule (generation guard).
         _alarmSyncGeneration++;
+        _confirmedAlarmRows = _confirmedAlarmRows &&
+            confirmedReminderModels({'reminders': newDoc.encode()}) != null;
         _backend.invalidateSyncPull();
         // A notification failure NEVER fails the save — and a
         // slow or stalled one never wedges the screen: the alarm

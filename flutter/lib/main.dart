@@ -2263,10 +2263,20 @@ class _AppFlowState extends State<AppFlow>
       }
       final service =
           widget.notificationService ?? LocalReminderNotificationService();
+      final owner = await _tabsBackend.captureCoachActionSession().catchError((_) => null);
       final profile = await _tabsBackend.fetchProfile();
       if (profile == null) return;
       final models = parseReminderModels(
           TabsBackend.decodeProfileList(profile['reminders']));
+      final confirmed = confirmedReminderModels(profile);
+      // The old check returned immediately when no reminders existed.
+      // That left recurring alarms for a previously deleted reminder
+      // firing forever. Sweep only from a complete same-owner read.
+      if (confirmed != null && owner != null) {
+        await pruneConfirmedOrphanedReminderAlarms(service, confirmed,
+            isStillCurrent: () async =>
+                await _tabsBackend.captureCoachActionSession() == owner);
+      }
       if (!models.any((r) => r.isEnabled)) return;
       final pending = (await service.pendingRequests()).toSet();
       final missing = models.any((r) =>
