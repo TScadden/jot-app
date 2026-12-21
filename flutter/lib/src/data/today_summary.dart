@@ -1833,6 +1833,10 @@ class TodaySummaryLoader {
     final at = now ?? DateTime.now();
     final todayStr = dateStrOf(at);
     final email = await _email();
+    final origin = await _captureMedSession();
+    if (origin != null && origin.owner != LogEntryOutbox.normalizeEmail(email)) {
+      return;
+    }
     await planStore.setMedAction(
       email: email,
       todayStr: todayStr,
@@ -1847,7 +1851,8 @@ class TodaySummaryLoader {
     // trigger; history delivery below may wait on a failed sync pull.
     final verified = await planStore.load(email: email, todayStr: todayStr);
     if (verified.medActions[TodayPlanStore.medActionKey(item.medKey, item.slot)] == status &&
-        await _email() == email) {
+        await _email() == email &&
+        (origin == null || await _captureMedSession() == origin)) {
       onPrimaryLanded?.call();
     }
     // The fetch → allocate → deliver section runs inside the
@@ -1856,7 +1861,11 @@ class TodaySummaryLoader {
     // that inherits both can never interleave with another
     // completion's. The device-local record above stays OUTSIDE
     // the chain — it must land even when the entry write fails.
-    await _runEntryWrite(() async {
+    // The local plan may be usable while disconnected, but a history
+    // write/retry must belong to the action's authenticated session.
+    if (origin == null) return;
+    await _runEntryWrite(() => TabsBackend.forSession(origin.generation, () async {
+      if (await _captureMedSession() != origin) return;
       backend.invalidateSyncPull();
       var entries = const <QuickLogEntry>[];
       var categories = const <QuickLogCategory>[];
@@ -1871,6 +1880,7 @@ class TodaySummaryLoader {
         entries = const <QuickLogEntry>[];
         categories = const <QuickLogCategory>[];
       }
+      if (await _captureMedSession() != origin) return;
       final dose = item.dose.trim();
       final doseSuffix = dose.isNotEmpty ? ' $dose' : '';
       final body = status == DoseStatus.taken
@@ -1888,6 +1898,7 @@ class TodaySummaryLoader {
         // exists — so the log is recovered on the next flush instead
         // of being silently dropped.
         await _stageNewMedEntry(
+          origin: origin,
           categoryId: '8',
           body: body,
           timestamp: at.millisecondsSinceEpoch,
@@ -1936,82 +1947,92 @@ class TodaySummaryLoader {
         );
         serverKnown = false;
       }
-      await _deliverMedEntry(entry, serverKnown: serverKnown);
+      await _deliverMedEntry(entry, origin: origin, serverKnown: serverKnown);
       backend.invalidateSyncPull();
-    });
+    }));
   }
 
-  /// Posts one medication entry, checking the result the way
-  /// [_postCompletionEntry] does: `postLogEntries` returns false on
-  /// HTTP failure instead of throwing, so BOTH outcomes are failure.
-  /// On failure the entry is staged in [LogEntryOutbox] instead of
-  /// dropped (C-07). Never throws.
-  Future<void> _deliverMedEntry(QuickLogEntry entry,
-      {required bool serverKnown}) async {
+  Future<({String owner, int generation})?> _captureMedSession() async {
+    try {
+      return await backend.captureCoachActionSession();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Posts one medication entry. A lost response is not proof that the
+  /// server did not receive it. On failure, stage the **exact** original
+  /// entry (including its UUID), so a later idempotent upsert cannot create
+  /// a duplicate dose record.
+  Future<void> _deliverMedEntry(
+    QuickLogEntry entry, {
+    required ({String owner, int generation}) origin,
+    required bool serverKnown,
+  }) async {
+    if (await _captureMedSession() != origin) return;
     var ok = false;
     try {
       ok = await backend.postLogEntries([entry]);
     } catch (_) {
       ok = false;
     }
-    if (ok) return;
-    if (serverKnown) {
-      // A rewrite of a row the server already holds: stage the exact
-      // entry under its own id.
-      try {
-        await LogEntryOutbox.instance.stageForBackend(
-          entry,
-          backend: backend,
-          serverKnown: true,
-        );
-      } catch (_) {
-        // Staging must never crash the med action (see
-        // [_stageNewMedEntry]).
-      }
-    } else {
-      await _stageNewMedEntry(
-        categoryId: entry.categoryId,
-        body: entry.body,
-        timestamp: entry.timestamp,
-      );
+    if (!ok) {
+      await _stageMedEntry(entry, origin: origin, serverKnown: serverKnown);
     }
   }
 
-  /// Stages a brand-new medication entry in [LogEntryOutbox]. The
-  /// id is allocated through the outbox (never reused from the
-  /// possibly-unloaded pulled list alone), mirroring quick-log's
-  /// allocate-then-stage order.
-  ///
-  /// Honest failure handling (PR #51): [LogEntryOutbox] allocation
-  /// throws StateError when its disk load failed, and staging
-  /// returns false in that window. Neither may crash the med
-  /// action — the local record already landed, and inventing an id
-  /// in that window could overwrite a staged entry the failed load
-  /// never saw, so the entry is left unstaged rather than risk a
-  /// second silent loss.
+  /// A missing category means no POST was attempted; only this path
+  /// constructs a new UUID and uses the seeded Medication category.
   Future<void> _stageNewMedEntry({
+    required ({String owner, int generation}) origin,
     required String categoryId,
     required String body,
     required int timestamp,
-  }) async {
-    try {
-      final id = await LogEntryOutbox.instance.allocateEntryIdForBackend(
-        backend: backend,
-      );
-      await LogEntryOutbox.instance.stageForBackend(
+  }) =>
+      _stageMedEntry(
         QuickLogEntry(
-          id: id,
+          id: generateUuidV4(),
           categoryId: categoryId,
           body: body,
           chips: '[]',
           manualText: '',
           timestamp: timestamp,
         ),
-        backend: backend,
+        origin: origin,
         serverKnown: false,
       );
+
+  /// Stage under the original credential generation, not whichever user
+  /// signs in while the direct POST is awaiting its response. The owner
+  /// check and durable outbox stage run under the session lock; a failed
+  /// blob load leaves the queue intact and never claims the entry synced.
+  Future<void> _stageMedEntry(
+    QuickLogEntry entry, {
+    required ({String owner, int generation}) origin,
+    required bool serverKnown,
+  }) async {
+    try {
+      await sessionStore.withCredentials((generation) async {
+        if (generation != origin.generation ||
+            LogEntryOutbox.normalizeEmail(await sessionStore.readEmail()) !=
+                origin.owner ||
+            (await sessionStore.readToken())?.trim().isNotEmpty != true) {
+          return;
+        }
+        final queue = LogEntryOutbox.instance;
+        // A late write must not rebind or erase a different owner's queue.
+        if (queue.isLoaded && queue.ownerEmail != null &&
+            queue.ownerEmail != origin.owner) {
+          return;
+        }
+        await queue.load(ownerEmail: origin.owner);
+        if (!queue.isLoaded || queue.ownerEmail != origin.owner) return;
+        await queue.stage(entry, serverKnown: serverKnown,
+            ownerEmail: origin.owner, requireOwnerMatch: true);
+      });
     } catch (_) {
-      // See the doc above: absorbed deliberately, never a crash.
+      // The local plan action is independent of the failed history
+      // delivery. Never crash or overwrite an unreadable queue.
     }
   }
 

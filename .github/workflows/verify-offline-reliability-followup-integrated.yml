@@ -1,0 +1,26 @@
+name: Verify complete spike timing and offline reliability follow-up (no release)
+on:
+  push:
+    branches: [rusty/offline-reliability-followup-integrated]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - name: Complete spike capture and owner teardown
+        run: flutter test --reporter expanded test/spike_capture_timing_store_test.dart test/spike_timing_trend_test.dart test/heart_instant_load_walk_test.dart test/heart_rider3_test.dart test/hr_spike_summary_test.dart test/health_data_test.dart test/trends_r20b_test.dart test/trends_r36_test.dart test/trends_category_name_fallback_test.dart test/trends_reserved_tags_test.dart test/labs_offline_cache_test.dart test/patterns_store_wipe_test.dart test/patterns_session_teardown_test.dart
+      - run: TZ=America/Denver flutter test --reporter expanded test/spike_capture_timing_store_test.dart test/spike_timing_trend_test.dart
+      - name: Durable medication identity, offline queue, Key Metrics 
+        run: flutter test --reporter expanded test/today_summary_c07_med_outbox_test.dart test/offline_streak_test.dart test/habits_offline_first_test.dart test/foreground_log_retry_test.dart test/quick_log_offline_test.dart test/key_metrics_offline_test.dart test/tools_team_c_test.dart test/tools_r48c_test.dart test/offline_profile_ack_test.dart
