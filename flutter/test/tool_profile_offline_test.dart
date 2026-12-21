@@ -124,6 +124,7 @@ void main() {
       ]),
       'unknownPrivateField':'never cache this',
     },owner:_owner);
+    await store.applyConfirmedProfileFields({'medications':null, 'userLists':null},owner:_owner);
     final p=store.peekSnapshotProfile(_owner)!;
     expect(p['reminders'],'[]');
     expect(p['medications'],contains('Saved med'));

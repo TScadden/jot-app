@@ -208,16 +208,24 @@ class _ProjectFocusScreenState extends State<ProjectFocusScreen> {
       final saved = (widget.snapshot ?? OfflineSyncSnapshot.instance)
           .peekSnapshotProfile(session.owner);
       if (ToolProfileRead.hasSavedList(saved, 'focusState')) {
-        final cachedTests = collectFocusTests(_decodeFocus(saved!['focusState']));
+        List<FocusTest>? cachedTests;
+        try {
+          cachedTests = collectFocusTests(_decodeFocus(saved!['focusState']));
+        } catch (_) {
+          // A malformed cached blob must not prevent a fresh server read.
+        }
         if (await _backend.captureCoachActionSession() != session) {
           throw StateError('Account changed');
         }
         if (!mounted) return;
-        setState(() {
-          _tests = cachedTests;
-          _readOnly = true;
-          _loading = false;
-        });
+        if (cachedTests != null) {
+          final visible = cachedTests;
+          setState(() {
+            _tests = visible;
+            _readOnly = true;
+            _loading = false;
+          });
+        }
       }
       final profile = await TabsBackend.forSession(
           session.generation, _backend.fetchProfile);

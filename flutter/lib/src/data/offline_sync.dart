@@ -344,9 +344,12 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
   Future<void> applyConfirmedProfileFields(Map<String, dynamic> fields,
       {String? owner}) async {
     if (!_ownsSnapshot(owner)) return;
-    final projected = _displayProfile(fields);
-    final notes = fields.containsKey('userLists')
-        ? decodeConfirmedUserLists(fields['userLists']) : null;
+    // The server's partial profile updates coalesce nulls. A null in an
+    // acknowledged patch is not proof that a persisted value was cleared.
+    final nonNull = {for (final e in fields.entries) if (e.value != null) e.key: e.value};
+    final projected = _displayProfile(nonNull);
+    final notes = nonNull.containsKey('userLists')
+        ? decodeConfirmedUserLists(nonNull['userLists']) : null;
     if (projected.isEmpty && notes == null) return;
     _profile = {...?_profile, ...projected};
     if (notes != null) _notesRows = _notesOnly(notes);

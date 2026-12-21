@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/tools/blood_pressure_tool_screen.dart';
 import 'package:tabs_lab/src/features/tools/community_screen.dart';
@@ -504,6 +506,34 @@ token: 't',
       await tester.pumpAndSettle();
       expect(find.text('Nothing here yet'), findsOneWidget);
       expect(find.text('MCAS basics'), findsNothing);
+    });
+
+    testWidgets('saved conditions filter the bundled library during failed network', (tester) async {
+      final disk = <String,String>{};
+      final snapshot = OfflineSyncSnapshot.testInstance()..debugSetStore(
+        read:(key) async => disk[key],
+        write:(key,value) async { disk[key]=value; },
+      );
+      await snapshot.warmFromDisk(currentEmail:'reader@example.invalid');
+      await snapshot.savePull({'profile':{'conditions':jsonEncode(['POTS'])}},owner:'reader@example.invalid');
+      final bundle = bundleWith([
+        researchEntryJson(id:'pots-1', title:'POTS overview',takeaways:[],conditionTags:['POTS']),
+        researchEntryJson(id:'mcas-1', title:'MCAS basics',takeaways:[],conditionTags:['MCAS']),
+      ]);
+      final gate=Completer<http.Response>();
+      final backend=TabsBackend(
+        client: MockClient((_) => gate.future),
+        sessionStore: FakeSessionStore()..token='tok'..email='reader@example.invalid',
+      );
+      await tester.pumpWidget(MaterialApp(home: ResearchToolScreen(
+        backend:backend,bundle:bundle,snapshot:snapshot)));
+      for(var i=0;i<10;i++) { await tester.pump(const Duration(milliseconds:100)); }
+      expect(find.text('POTS overview'),findsOneWidget);
+      expect(find.text('MCAS basics'),findsNothing);
+      gate.complete(http.Response('unavailable',503));
+      await tester.pumpAndSettle();
+      expect(find.text('POTS overview'),findsOneWidget);
+      expect(find.text('No conditions saved yet'),findsNothing);
     });
 
     testWidgets('no conditions → prompt to add them', (tester) async {
