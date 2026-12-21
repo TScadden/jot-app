@@ -884,9 +884,13 @@ class LogEntryOutbox extends ChangeNotifier {
   /// version that was sent; a newer edit staged mid-flight stays
   /// queued. Failures are persisted as failed and remain visible.
   /// An unattended foreground retry may carry newly created entries only.
-  /// Known server-row edits retain their existing explicit refresh/resume
-  /// retry path until the backend has a conflict-aware edit receipt.
-  bool get hasPendingCreates => _records.values.any((r) => !r.serverKnown);
+  /// Legacy numeric entries and known server-row edits retain their existing
+  /// explicit refresh/resume retry path until the backend has a
+  /// conflict-aware edit receipt.
+  bool get hasPendingCreates => _records.values.any(_safeUnattendedCreate);
+
+  static bool _safeUnattendedCreate(LogEntryOutboxRecord record) =>
+      !record.serverKnown && isUuidV4(record.entry.id);
 
   Future<bool> flush(TabsBackend backend, {
     bool createsOnly = false,
@@ -959,7 +963,7 @@ class LogEntryOutbox extends ChangeNotifier {
         // A row whose delete is being resolved is never carried by
         // a push that starts now (see markDeleting).
         if (_deletingIds.contains(record.entry.id)) continue;
-        if (createsOnly && record.serverKnown) continue;
+        if (createsOnly && !_safeUnattendedCreate(record)) continue;
         final version = _versionKey(record);
         if (!attemptedVersions.contains(version)) {
           next = record;
@@ -985,8 +989,9 @@ class LogEntryOutbox extends ChangeNotifier {
       // On the unattended create-only path never dispatch a row if the
       // queue owner changed or a concurrent operation has upgraded it
       // to a known server row while the status persist was in flight.
-      if (createsOnly && (!_matchesLoadedOwner(email) ||
-          _records[next.entry.id]?.serverKnown != false ||
+      final current = _records[next.entry.id];
+      if (createsOnly && (!_matchesLoadedOwner(email) || current == null ||
+          !_safeUnattendedCreate(current) ||
           _deletingIds.contains(next.entry.id))) continue;
 
       var ok = false;

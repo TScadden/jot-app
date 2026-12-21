@@ -2080,9 +2080,23 @@ class _AppFlowState extends State<AppFlow>
     final outbox = LogEntryOutbox.instance;
     if (!_canRetryForegroundLogs() || session == null ||
         session.owner != outbox.ownerEmail) return false;
-    return TabsBackend.forSession(session.generation,
+    final countBefore = outbox.records.length;
+    final ok = await TabsBackend.forSession(session.generation,
         () => outbox.flush(_tabsBackend, createsOnly: true,
             mayContinue: _canRetryForegroundLogs));
+    if (_canRetryForegroundLogs() && outbox.ownerEmail == session.owner &&
+        (ok || outbox.records.length < countBefore)) {
+      // A server receipt has removed entries from the durable queue. Ask
+      // the ordinary authenticated pull to update the encrypted History
+      // snapshot as well. Do not build a fake server row from an outbox
+      // payload or block the retry schedule on another network request.
+      unawaited(TabsBackend.forSession(session.generation, () async {
+        try {
+          await _tabsBackend.fetchSyncPull();
+        } catch (_) {}
+      }));
+    }
+    return ok;
   }
 
   /// Daily Score server sync trigger (Oct 28, 2026): every home

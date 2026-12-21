@@ -152,6 +152,8 @@ void main() {
           serverKnown: false, ownerEmail: _owner), isTrue);
       expect(await outbox.stage(_entry(_edit),
           serverKnown: true, ownerEmail: _owner), isTrue);
+      expect(await outbox.stage(_entry('42'),
+          serverKnown: false, ownerEmail: _owner), isTrue);
       expect(await outbox.flush(backend, createsOnly: true), isFalse);
       expect(outbox.failedIds, {_create});
       expect(outbox.recordFor(_edit)?.serverKnown, isTrue);
@@ -166,8 +168,10 @@ void main() {
       expect(outbox.recordFor(_create), isNull);
       expect(outbox.recordFor(_edit), isNotNull,
           reason: 'unattended retry must never push a known remote edit');
+      expect(outbox.recordFor('42'), isNotNull,
+          reason: 'legacy numeric IDs may collide across devices');
       expect(await outbox.flush(backend), isTrue);
-      expect(backend.started, [_create, _create, _edit]);
+      expect(backend.started, [_create, _create, _edit, '42']);
       expect(outbox.hasPending, isFalse);
     });
 
