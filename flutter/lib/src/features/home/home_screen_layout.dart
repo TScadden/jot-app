@@ -449,8 +449,12 @@ extension _HomeLayout on _HomeScreenState {
                 _healthRepo.peekLocalSnapshot(metric, owner: widget.email),
           ),
           // Clearance so the last content never hides behind the
-          // floating nav dock (dock ≈ 56dp + 12dp + nav inset).
-          const SizedBox(height: 110),
+          // floating nav dock across gesture, 3-button, and taskbar insets.
+          SizedBox(
+            height: navDockContentBottomClearance(
+              MediaQuery.viewPaddingOf(context).bottom,
+            ),
+          ),
         ],
       ),
     );

@@ -18,6 +18,8 @@ import 'package:tabs_lab/src/features/connections/connections_screen.dart';
 import 'package:tabs_lab/src/features/connections/health_connect_disclosure.dart';
 import 'package:tabs_lab/src/features/home/hc_repair_card.dart';
 import 'package:tabs_lab/src/features/heart/heart_spike_review_screen.dart';
+import 'package:tabs_lab/src/features/shell/nav_dock.dart'
+    show navDockContentBottomClearance;
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/slide_page_route.dart';
@@ -2017,11 +2019,15 @@ class _HeartScreenState extends State<HeartScreen> {
             ),
         ],
       ),
-      body: _service.isIOS
-          ? _iosBody()
-          : connected == false
-          ? _notConnectedBody()
-          : _connectedBody(),
+      body: SafeArea(
+        top: false,
+        bottom: false,
+        child: _service.isIOS
+            ? _iosBody()
+            : connected == false
+            ? _notConnectedBody()
+            : _connectedBody(),
+      ),
     );
   }
 
@@ -2053,7 +2059,14 @@ class _HeartScreenState extends State<HeartScreen> {
     bool buttonBusy = false,
   }) {
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.fromLTRB(
+        24,
+        24,
+        24,
+        navDockContentBottomClearance(
+          MediaQuery.viewPaddingOf(context).bottom,
+        ),
+      ),
       child: Column(
         children: [
           const SizedBox(height: 48),
@@ -2210,7 +2223,14 @@ class _HeartScreenState extends State<HeartScreen> {
   // the Link Health Connect button at 90% width.
   Widget _notConnectedBody() {
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.fromLTRB(
+        24,
+        24,
+        24,
+        navDockContentBottomClearance(
+          MediaQuery.viewPaddingOf(context).bottom,
+        ),
+      ),
       child: Column(
         children: [
           const SizedBox(height: 48),
@@ -2478,9 +2498,14 @@ class _HeartScreenState extends State<HeartScreen> {
             const SizedBox(height: 16),
           ],
           _healthConnectRow(),
-          // Native: 72dp tail spacer above the floating nav bar; the
-          // shell's dock floats too, so keep the same clearance.
-          const SizedBox(height: 72),
+          // Dynamic clearance above the floating dock (the enclosing
+          // SingleChildScrollView already applies 16dp bottom padding).
+          SizedBox(
+            height: navDockContentBottomClearance(
+                  MediaQuery.viewPaddingOf(context).bottom,
+                ) -
+                16,
+          ),
         ],
       ),
     );

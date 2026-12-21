@@ -31,6 +31,8 @@ import 'package:tabs_lab/src/features/tools/tool_placeholder_screen.dart';
 import 'package:tabs_lab/src/features/tools/tools_live.dart';
 import 'package:tabs_lab/src/features/tools/trends_screen.dart';
 import 'package:tabs_lab/src/features/tools/water_screen.dart';
+import 'package:tabs_lab/src/features/shell/nav_dock.dart'
+    show navDockContentBottomClearance;
 import 'package:tabs_lab/src/features/shell/tablet_content_shell.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_entry_screen.dart';
 import 'package:tabs_lab/src/features/wrapped/wrapped_service.dart';
@@ -675,7 +677,15 @@ class _ToolsScreenState extends State<ToolsScreen>
                 builder: (context, constraints) => ListView(
                   key: const ValueKey('tools_scroll'),
                   controller: _scroll,
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 120),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    14,
+                    16,
+                    navDockContentBottomClearance(
+                      MediaQuery.viewPaddingOf(context).bottom,
+                      baseClearance: 120.0,
+                    ),
+                  ),
                   children: [
                     if (_editMode)
                       const _EditHint()

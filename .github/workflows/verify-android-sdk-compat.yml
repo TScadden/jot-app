@@ -1,0 +1,484 @@
+# Branch-scoped QA verification for audit/android15-hc-sdk-compat.
+# Runs pinned Flutter 3.47.7 / JDK 17 / Gradle 9.3.1 / AGP 9.1.0 checks
+# WITHOUT skipping dependency validation, diffs prodRelease dependencies and
+# merged manifest/permissions against baseline 2670e75a, and executes KVM
+# Android 16 / 15 / 13 emulator smoke tests. Zero secrets; never publishes.
+
+name: Verify Android SDK compatibility
+
+on:
+  push:
+    branches: [audit/android15-hc-sdk-compat]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-android-sdk-compat-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: "3.47.7"
+  BASELINE_SHA: "2670e75a4a8c15748f9347e531afaa03b31884ca"
+
+jobs:
+  flutter-and-native-checks:
+    name: Pinned Flutter, Gradle, prodRelease dep & manifest checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out code (full history for baseline worktree)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter 3.47.7
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+
+      - name: Print pinned toolchain versions
+        run: |
+          flutter --version
+          java -version
+          grep -E 'distributionUrl' flutter/android/gradle/wrapper/gradle-wrapper.properties || true
+          grep -E 'com\.android\.application|org\.jetbrains\.kotlin\.android' flutter/android/settings.gradle.kts || true
+
+      - name: Flutter pub get (enforced lockfile) and analyze
+        working-directory: flutter
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze
+
+      - name: Flutter full suite (baseline-gated)
+        working-directory: flutter
+        run: |
+          set -u
+          rm -f test-machine.json test-stderr.log test-exit.txt
+          set +e
+          flutter test --machine > test-machine.json 2> test-stderr.log
+          echo $? > test-exit.txt
+          set -e
+          echo "----- flutter test stderr (tail) -----"
+          tail -n 30 test-stderr.log || true
+          TEST_EXIT_CODE="$(cat test-exit.txt)" python3 ../.github/scripts/baseline_gate.py test-machine.json
+
+      - name: Flutter focused inset and Health Connect regressions (America/Denver)
+        working-directory: flutter
+        env:
+          TZ: America/Denver
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          tests=(
+            test/android15_edge_to_edge_insets_test.dart
+            test/hc_*.dart
+            test/health_connect*.dart
+            test/nav_dock*.dart
+            test/solid_capsule_shell_geometry_test.dart
+            test/multi_size_surfaces_test.dart
+            test/home_screen_test.dart
+            test/tools_screen_test.dart
+            test/quick_log*.dart
+            test/heart*.dart
+            test/sleep_screen_*.dart
+            test/user_journey_walkthrough_test.dart
+          )
+          echo "Running ${#tests[@]} focused test files"
+          flutter test --reporter expanded "${tests[@]}"
+
+      - name: Native Gradle unit tests, prodRelease/labRelease HC deps, and baseline manifest diff
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/static-checks"
+          mkdir -p "$OUT"
+          WORKTREE="/tmp/baseline-2670e75a"
+          trap 'git worktree remove --force "$WORKTREE" 2>/dev/null || true' EXIT
+
+          retry() {
+            local attempt=1
+            local max=3
+            until "$@"; do
+              if [ "$attempt" -ge "$max" ]; then
+                echo "::error::Command failed after $max attempts: $*"
+                return 1
+              fi
+              echo "Attempt $attempt failed; retrying in 20s: $*"
+              attempt=$((attempt + 1))
+              sleep 20
+            done
+          }
+
+          # Generate gradlew using pinned Flutter/Gradle/AGP without skipping checks.
+          (
+            cd flutter
+            retry flutter build apk --config-only --debug --flavor lab
+          )
+
+          # Native unit tests (no -PskipDependencyChecks).
+          (
+            cd flutter/android
+            retry ./gradlew --no-daemon --max-workers=2 :health_connect_bridge:testDebugUnitTest :app:testLabDebugUnitTest
+            retry ./gradlew --no-daemon --max-workers=2 :app:dependencies --configuration prodReleaseRuntimeClasspath > "$OUT/head-prodRelease-deps.txt"
+            retry ./gradlew --no-daemon --max-workers=2 :app:dependencies --configuration labReleaseRuntimeClasspath > "$OUT/head-labRelease-deps.txt"
+            retry ./gradlew --no-daemon --max-workers=2 :app:processProdReleaseMainManifest
+          )
+
+          HEAD_MANIFEST="flutter/build/app/intermediates/merged_manifest/prodRelease/processProdReleaseMainManifest/AndroidManifest.xml"
+          test -f "$HEAD_MANIFEST" || HEAD_MANIFEST="$(find flutter/build/app/intermediates -path '*processProdReleaseMainManifest/AndroidManifest.xml' | head -n 1)"
+          test -n "$HEAD_MANIFEST" && test -f "$HEAD_MANIFEST"
+          echo "HEAD prodRelease merged manifest: $HEAD_MANIFEST"
+          cp "$HEAD_MANIFEST" "$OUT/head-prodRelease-AndroidManifest.xml"
+
+          # Verify resolved Health Connect dependencies on BOTH prodRelease and labRelease.
+          python3 - "$OUT/head-prodRelease-deps.txt" "$OUT/head-labRelease-deps.txt" <<'PY'
+          import re, sys
+          from pathlib import Path
+
+          required = {
+              "connect-client",
+              "connect-client-proto",
+              "connect-client-external-protobuf",
+          }
+          pattern = re.compile(
+              r"androidx\.health\.connect:([A-Za-z0-9_.-]+):([^\s\(\*]+)(?:\s+->\s+([^\s\(\*]+))?"
+          )
+          for file_path in sys.argv[1:]:
+              text = Path(file_path).read_text(encoding="utf-8", errors="replace")
+              resolved = {}
+              alphas = []
+              for m in pattern.finditer(text):
+                  artifact = m.group(1)
+                  ver = m.group(3) or m.group(2)
+                  resolved.setdefault(artifact, set()).add(ver)
+                  if "alpha" in ver.lower() or "1.1.0-alpha09" in ver:
+                      alphas.append((artifact, ver))
+              print(f"=== {file_path} ===")
+              for k in sorted(resolved):
+                  print(f"  androidx.health.connect:{k} -> {sorted(resolved[k])}")
+              missing = required - set(resolved.keys())
+              assert not missing, f"{file_path}: missing required HC artifacts: {missing}"
+              for req in sorted(required):
+                  assert resolved[req] == {"1.1.0"}, f"{file_path}: {req} resolved to {resolved[req]}, expected {{'1.1.0'}}"
+              assert not alphas, f"{file_path}: found alpha HC resolved artifacts: {alphas}"
+          print("OK: prodRelease and labRelease resolve Health Connect 1.1.0 cleanly.")
+          PY
+
+          # Baseline 2670e75a worktree comparison for prodRelease deps & merged manifest.
+          git worktree add --detach "$WORKTREE" "$BASELINE_SHA"
+          (
+            cd "$WORKTREE/flutter"
+            flutter pub get --enforce-lockfile
+            retry flutter build apk --config-only --debug --flavor lab
+          )
+          (
+            cd "$WORKTREE/flutter/android"
+            retry ./gradlew --no-daemon --max-workers=2 :app:dependencies --configuration prodReleaseRuntimeClasspath > "$OUT/baseline-prodRelease-deps.txt"
+            retry ./gradlew --no-daemon --max-workers=2 :app:processProdReleaseMainManifest
+          )
+
+          BASE_MANIFEST="$WORKTREE/flutter/build/app/intermediates/merged_manifest/prodRelease/processProdReleaseMainManifest/AndroidManifest.xml"
+          test -f "$BASE_MANIFEST" || BASE_MANIFEST="$(find "$WORKTREE/flutter/build/app/intermediates" -path '*processProdReleaseMainManifest/AndroidManifest.xml' | head -n 1)"
+          test -n "$BASE_MANIFEST" && test -f "$BASE_MANIFEST"
+          echo "Baseline prodRelease merged manifest: $BASE_MANIFEST"
+          cp "$BASE_MANIFEST" "$OUT/baseline-prodRelease-AndroidManifest.xml"
+
+          diff -u "$OUT/baseline-prodRelease-AndroidManifest.xml" "$OUT/head-prodRelease-AndroidManifest.xml" > "$OUT/prodRelease-manifest.diff" || true
+          echo "----- prodRelease-manifest.diff -----"
+          cat "$OUT/prodRelease-manifest.diff" || true
+
+          python3 - "$OUT/baseline-prodRelease-AndroidManifest.xml" "$OUT/head-prodRelease-AndroidManifest.xml" "$OUT/prodRelease-permissions.diff" <<'PY'
+          import difflib, sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+
+          def extract(manifest_path: str) -> list[str]:
+              tree = ET.parse(manifest_path)
+              root = tree.getroot()
+              lines = []
+
+              def elem_sig(tag: str, el: ET.Element) -> str:
+                  attrs = " ".join(
+                      f"{k.replace(ANDROID_NS, 'android:')}={v!r}"
+                      for k, v in sorted(el.attrib.items())
+                  )
+                  return f"{tag}({attrs})"
+
+              for el in root.findall("uses-permission"):
+                  lines.append(elem_sig("uses-permission", el))
+              for el in root.findall("uses-permission-sdk-23"):
+                  lines.append(elem_sig("uses-permission-sdk-23", el))
+              for q in root.findall("queries"):
+                  parts = [elem_sig("queries", q)]
+                  for child in q:
+                      parts.append(elem_sig(child.tag, child))
+                  lines.append(" / ".join(parts))
+
+              app = root.find("application")
+              if app is not None:
+                  for tag in ("activity", "activity-alias"):
+                      for el in app.findall(tag):
+                          name = el.attrib.get(f"{ANDROID_NS}name", "")
+                          blob = ET.tostring(el, encoding="unicode")
+                          if "health" in blob.lower() or "HEALTH" in blob or "PermissionsRationale" in blob:
+                              lines.append(f"{tag}:{name}")
+                              for flt in el.findall("intent-filter"):
+                                  acts = sorted(a.attrib.get(f"{ANDROID_NS}name", "") for a in flt.findall("action"))
+                                  cats = sorted(c.attrib.get(f"{ANDROID_NS}name", "") for c in flt.findall("category"))
+                                  lines.append(f"  intent-filter actions={acts} categories={cats}")
+                              for md in el.findall("meta-data"):
+                                  lines.append("  " + elem_sig("meta-data", md))
+              return sorted(lines)
+
+          base_lines = extract(sys.argv[1])
+          head_lines = extract(sys.argv[2])
+          diff = list(difflib.unified_diff(
+              base_lines, head_lines,
+              fromfile="baseline-2670e75a",
+              tofile="head-audit",
+              lineterm="",
+          ))
+          Path(sys.argv[3]).write_text("\n".join(diff) + ("\n" if diff else ""), encoding="utf-8")
+          if diff:
+              print("PERMISSION/QUERY/HC MANIFEST DIFF DETECTED:")
+              print("\n".join(diff))
+              sys.exit(1)
+          print(f"OK: {len(head_lines)} sorted permission/query/HC manifest entries identical to baseline 2670e75a.")
+          PY
+
+          # Build Lab debug APK without skipping dependency validation.
+          (
+            cd flutter
+            retry flutter build apk --debug --flavor lab
+          )
+          cp flutter/build/app/outputs/flutter-apk/app-lab-debug.apk "$OUT/app-lab-debug.apk"
+          echo "APK size: $(du -h "$OUT/app-lab-debug.apk")"
+
+      - name: Upload static checks and Lab debug APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-sdk-compat-static-checks
+          path: ${{ runner.temp }}/static-checks
+          if-no-files-found: warn
+
+  emulator-smoke:
+    name: Emulator smoke (${{ matrix.label }})
+    needs: [flutter-and-native-checks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: "36"
+            label: "android-16-api36"
+            image: "system-images;android-36;google_apis;x86_64"
+          - api: "35"
+            label: "android-15-api35"
+            image: "system-images;android-35;google_apis;x86_64"
+          - api: "33"
+            label: "android-13-api33"
+            image: "system-images;android-33;google_apis;x86_64"
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Download Lab debug APK from static checks
+        uses: actions/download-artifact@v4
+        with:
+          name: android-sdk-compat-static-checks
+          path: ${{ runner.temp }}/static-checks
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter 3.47.7
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Set up Gradle cache (read-only across matrix)
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          cache-read-only: true
+
+      - name: Install Android SDK and emulator
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: 'platform-tools emulator'
+
+      - name: Boot KVM Android emulator (${{ matrix.label }})
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/emulator-smoke"
+          mkdir -p "$OUT"
+          if [ ! -c /dev/kvm ]; then
+            echo "::error::No /dev/kvm hardware acceleration on this runner."
+            exit 1
+          fi
+          sudo chmod a+rw /dev/kvm
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install "${{ matrix.image }}"
+          echo no | avdmanager create avd --force --name TabsQA --package "${{ matrix.image }}" --device pixel_6
+          "$ANDROID_HOME/emulator/emulator" \
+            -avd TabsQA \
+            -no-window \
+            -no-audio \
+            -no-snapshot \
+            -gpu swiftshader_indirect \
+            -no-boot-anim \
+            -memory 4096 \
+            > "$OUT/emulator.log" 2>&1 &
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 3; done'
+          adb shell input keyevent 82
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          adb shell settings put global stay_on_while_plugged_in 7
+          adb shell getprop ro.build.version.release
+          adb shell getprop ro.build.version.sdk
+          adb shell wm size
+          adb devices -l
+
+      - name: Cold-launch real Lab debug APK and capture frame
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/emulator-smoke"
+          adb logcat -c
+          adb install -r "$RUNNER_TEMP/static-checks/app-lab-debug.apk"
+          adb shell am start -n com.notel.notel.playground.flutter/.MainActivity
+          sleep 6
+          APP_PID="$(adb shell pidof com.notel.notel.playground.flutter || true)"
+          echo "Real app PID: $APP_PID"
+          test -n "$APP_PID"
+          adb exec-out screencap -p > "$OUT/00_cold_launch_real_app.png"
+          test -s "$OUT/00_cold_launch_real_app.png"
+          if adb logcat -d | grep -q "FATAL EXCEPTION"; then
+            echo "::error::FATAL EXCEPTION detected during cold launch!"
+            adb logcat -d | grep -A 30 "FATAL EXCEPTION" || true
+            exit 1
+          fi
+          adb uninstall com.notel.notel.playground.flutter
+
+      - name: Prepare runner-only integration_test dependency and script
+        working-directory: flutter
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('pubspec.yaml')
+          text = path.read_text(encoding='utf-8')
+          old = 'dev_dependencies:\n  flutter_test:\n    sdk: flutter\n'
+          new = old + '  integration_test:\n    sdk: flutter\n'
+          assert old in text, 'dev_dependencies anchor missing'
+          path.write_text(text.replace(old, new, 1), encoding='utf-8')
+          PY
+          mkdir -p integration_test
+          cp ../.github/scripts/android_sdk_compat_smoke_test.dart integration_test/android_sdk_compat_smoke_test.dart
+          flutter pub get
+
+      - name: Run multi-mode emulator smoke test and capture OS screenshots
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/emulator-smoke"
+          python3 .github/scripts/emulator_smoke_host.py \
+            --serial emulator-5554 \
+            --port 18765 \
+            --out "$OUT" \
+            > "$OUT/smoke-host.log" 2>&1 &
+          HOST_PID=$!
+          echo "$HOST_PID" > "$RUNNER_TEMP/smoke-host.pid"
+          trap 'kill "$HOST_PID" 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:18765/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:18765/health
+          adb -s emulator-5554 reverse tcp:18765 tcp:18765
+          adb logcat -c
+
+          prepare_phase() {
+            local nav="$1"
+            local night="$2"
+            local target="com.android.internal.systemui.navbar.${nav}"
+            local other="com.android.internal.systemui.navbar.$([ "$nav" = "gestural" ] && echo threebutton || echo gestural)"
+            adb -s emulator-5554 shell cmd overlay enable-exclusive --category "$target" || {
+              adb -s emulator-5554 shell cmd overlay disable "$other" || true
+              adb -s emulator-5554 shell cmd overlay enable "$target"
+            }
+            adb -s emulator-5554 shell cmd uimode night "$night"
+            adb -s emulator-5554 shell settings put system accelerometer_rotation 0
+            adb -s emulator-5554 shell settings put system user_rotation 0
+            sleep 2
+            adb -s emulator-5554 reverse tcp:18765 tcp:18765
+            curl -fsS "http://127.0.0.1:18765/set_phase?phase=${nav}"
+            echo ""
+            adb -s emulator-5554 shell cmd overlay list | grep systemui.navbar || true
+          }
+
+          run_phase_test() {
+            local attempt=1
+            local max=2
+            until (
+              cd flutter
+              timeout 900 flutter test integration_test/android_sdk_compat_smoke_test.dart --flavor lab -d emulator-5554 --reporter expanded
+            ); do
+              if [ "$attempt" -ge "$max" ]; then
+                echo "::error::Smoke phase failed after $max attempts"
+                return 1
+              fi
+              echo "Attempt $attempt failed; retrying in 15s..."
+              attempt=$((attempt + 1))
+              sleep 15
+              adb -s emulator-5554 reverse tcp:18765 tcp:18765 || true
+            done
+          }
+
+          echo "=== Phase 1: gestural + dark + portrait (+ keyboard) + landscape dark ==="
+          prepare_phase gestural yes
+          run_phase_test
+
+          echo "=== Phase 2: threebutton + light + portrait (+ keyboard) ==="
+          prepare_phase threebutton no
+          run_phase_test
+
+      - name: Capture logcat and tear down emulator
+        if: always()
+        run: |
+          OUT="$RUNNER_TEMP/emulator-smoke"
+          mkdir -p "$OUT"
+          adb -s emulator-5554 logcat -d > "$OUT/logcat.txt" 2>/dev/null || true
+          if [ -f "$RUNNER_TEMP/smoke-host.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/smoke-host.pid")" 2>/dev/null || true
+          fi
+          adb -s emulator-5554 emu kill 2>/dev/null || true
+
+      - name: Upload emulator screenshots and logs (${{ matrix.label }})
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-smoke-${{ matrix.label }}
+          path: ${{ runner.temp }}/emulator-smoke
+          if-no-files-found: warn

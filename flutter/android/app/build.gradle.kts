@@ -236,7 +236,7 @@ tasks.configureEach {
 }
 
 // Round 12: Health Connect client for the connections screen permission flow.
-// Version matches the native app (1.1.0-alpha09). The dependency now
+// Version matches the legacy native catalog (1.1.0 stable). The dependency now
 // arrives via the health_connect_bridge plugin (an `api` dependency
 // there): the bridge handlers live in the plugin, and MainActivity
 // still compiles against PermissionController for the Activity-owned

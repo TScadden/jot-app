@@ -233,13 +233,13 @@ class _NavDockSolidState extends State<NavDockSolid>
 
   @override
   Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    final viewPadding = MediaQuery.viewPaddingOf(context);
     const dockHeight = kNavDockSolidHeight;
     return Padding(
       padding: EdgeInsets.only(
-        left: kNavDockSolidSideMargin,
-        right: kNavDockSolidSideMargin,
-        bottom: navDockSolidBottomPadding(bottomInset),
+        left: kNavDockSolidSideMargin + viewPadding.left,
+        right: kNavDockSolidSideMargin + viewPadding.right,
+        bottom: navDockSolidBottomPadding(viewPadding.bottom),
       ),
       // Material ancestor for the InkWell ripples below: the dock
       // floats beside each tab's Scaffold (not inside one), so

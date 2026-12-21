@@ -11,6 +11,8 @@ import 'package:tabs_lab/src/data/sleep_need_v2.dart';
 import 'package:tabs_lab/src/data/sleep_prior_source.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/home/vitals_strip.dart';
+import 'package:tabs_lab/src/features/shell/nav_dock.dart'
+    show navDockContentBottomClearance;
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/skeleton.dart';
 
@@ -911,30 +913,48 @@ class _SleepScreenState extends State<SleepScreen> {
           ],
         ],
       ),
-      body: _loading
-          ? const SkeletonGroup(
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(16, 16, 16, 110),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SkeletonBox(height: 240, radius: 20),
-                    SizedBox(height: 16),
-                    SkeletonBox(height: 120, radius: 20),
-                  ],
+      body: SafeArea(
+        top: false,
+        bottom: false,
+        child: _loading
+            ? SkeletonGroup(
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    16,
+                    16,
+                    navDockContentBottomClearance(
+                      MediaQuery.viewPaddingOf(context).bottom,
+                    ),
+                  ),
+                  child: const Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SkeletonBox(height: 240, radius: 20),
+                      SizedBox(height: 16),
+                      SkeletonBox(height: 120, radius: 20),
+                    ],
+                  ),
                 ),
-              ),
-            )
-          : !_connected
-          ? _notConnectedState()
-          : _analysisView(),
+              )
+            : !_connected
+            ? _notConnectedState()
+            : _analysisView(),
+      ),
     );
   }
 
   Widget _notConnectedState() {
     return Center(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
+        padding: EdgeInsets.fromLTRB(
+          24,
+          24,
+          24,
+          navDockContentBottomClearance(
+            MediaQuery.viewPaddingOf(context).bottom,
+          ),
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1010,7 +1030,14 @@ class _SleepScreenState extends State<SleepScreen> {
       onRefresh: _sync,
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
+        padding: EdgeInsets.fromLTRB(
+          16,
+          8,
+          16,
+          navDockContentBottomClearance(
+            MediaQuery.viewPaddingOf(context).bottom,
+          ),
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1777,7 +1804,12 @@ class _SleepScreenState extends State<SleepScreen> {
           maxHeight: MediaQuery.of(context).size.height * 0.85,
         ),
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
+          padding: EdgeInsets.fromLTRB(
+            20,
+            0,
+            20,
+            32 + MediaQuery.viewPaddingOf(context).bottom,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
