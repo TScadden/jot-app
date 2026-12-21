@@ -928,7 +928,9 @@ class TabsBackend {
       }
       final cached = _syncPullCacheBySession[current];
       if (cached != null && identical(cached.body, body) &&
-          cached.epoch == result.fetchEpoch) return cached;
+          cached.epoch == result.fetchEpoch) {
+        return cached;
+      }
       // The network completion owns durable cache writes. A caller
       // may still use the epoch-checked result, but cannot overwrite
       // a newer cached body.

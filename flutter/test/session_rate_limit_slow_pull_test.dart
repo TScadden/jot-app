@@ -128,6 +128,27 @@ void main() {
     expect(pulls,1);
   });
 
+  testWidgets('late slow pull from old account never fills new cache', (tester) async {
+    final held=Completer<http.Response>();
+    final client=MockClient((request) async {
+      if(request.headers['Authorization']=='Bearer new-owner'){
+        return http.Response('{"isUnlimited":false}',200);
+      }
+      return held.future;
+    });
+    final backend=TabsBackend(client:client,sessionStore:session);
+    final old=backend.fetchSyncPull();
+    await tester.pump();
+    await tester.pump(const Duration(seconds:21));
+    expect(await old,isNull);
+    await session.saveSession(token:'new-owner',refreshToken:'other',
+        email:'new@example.test');
+    expect((await backend.fetchSyncPull())?['isUnlimited'],false);
+    held.complete(http.Response('{"isUnlimited":true}',200));
+    await tester.pump();
+    expect((await backend.fetchSyncPull())?['isUnlimited'],false);
+  });
+
   test('in-flight 401s share a single rate-limited refresh', () async {
     var refreshes=0;
     final held = Completer<http.Response>();

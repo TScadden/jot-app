@@ -714,7 +714,7 @@ class _WeeklySnapshotCardState extends State<WeeklySnapshotCard> {
         const {
           'Resting Heart Rate',
           'Sleep Hours',
-          'Active Calories',
+          'Total Calories',
         }.contains(data.metric.displayName)) {
       final noun = switch (data.metric) {
         SnapshotMetric.restingHeartRate => 'resting heart rate',

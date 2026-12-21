@@ -466,10 +466,13 @@ class _HomeVitalsRingsState extends State<HomeVitalsRings>
         (snapshot?.date == date ? snapshot!.value : const HomeRingValue(null));
   }
 
-  String _metricName(SnapshotMetric m) =>
-      m == SnapshotMetric.calories && _usesExactHealth(m)
-          ? 'Total Calories Burned'
-          : m.displayName;
+  String _metricName(SnapshotMetric m) {
+    if (m != SnapshotMetric.calories) return m.displayName;
+    if (_usesExactHealth(m)) return 'Total Calories Burned';
+    // Legacy test/demo rings may still hold the explicitly active
+    // TodayVitals field. Never relabel that number as a total.
+    return _vitalsValue(m) != null ? 'Active Calories' : m.displayName;
+  }
 
   Future<void> _pick(int index) async {
     final current = widget.metrics[index];

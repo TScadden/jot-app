@@ -232,6 +232,8 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
   List<BpRecord>? _bpWeek;
   DateTime? _bpWeekSavedAt;
   int _bpWeekRead = 0;
+  Map<String, int>? _totalCalorieWeek;
+  int _totalCalorieWeekRead = 0;
   List<int>? _cachedLogTimestamps;
   List<HabitDto>? _cachedHabits;
   ({List<QuickLogEntry> entries, List<QuickLogCategory> categories})? _cachedMorning;
@@ -247,6 +249,8 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     _bpWeek = null;
     _bpWeekSavedAt = null;
     _bpWeekRead++;
+    _totalCalorieWeek = null;
+    _totalCalorieWeekRead++;
     _cachedLogTimestamps = null;
     _cachedHabits = null;
     _cachedMorning = null;
@@ -264,6 +268,16 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     _notesRows = notes is List ? _notesOnly(notes) : null;
     _habits = json['habits'] is List ? json['habits'] as List : null;
     _savedAtMs = json['savedAt'] is int ? json['savedAt'] as int : null;
+    // Separate cache key: the original history caloriesKcal is
+    // active-preferred and must never be relabeled as total calories.
+    final total = json['snapshotTotalCalories'];
+    if (total is Map<String, dynamic>) {
+      _totalCalorieWeek = {
+        for (final e in total.entries)
+          if (e.value is int && (e.value as int) > 0)
+            e.key: e.value as int,
+      };
+    }
     final bp = json['snapshotBp'];
     final bpAt = json['snapshotBpAt'];
     if (bp is List && bpAt is String) {
@@ -281,6 +295,7 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
         'habits': ?_habits,
         'savedAt': ?_savedAtMs,
         'snapshotBpAt': ?_bpWeekSavedAt?.toIso8601String(),
+        'snapshotTotalCalories': ?_totalCalorieWeek,
         if (_bpWeek case final records?)
           'snapshotBp': [
             for (final row in records)
@@ -506,6 +521,33 @@ class OfflineSyncSnapshot extends _OwnedBlobStore {
     _bpWeek = [for (final row in records)
       if (row.timeEpochMs >= oldest && row.timeEpochMs <= newest) row];
     _bpWeekSavedAt = now;
+    await _persist();
+  }
+
+  Map<String, int>? peekSnapshotTotalCalories(String? owner,
+      List<String> dates) {
+    if (!_ownsSnapshot(owner) || _totalCalorieWeek == null) return null;
+    final values = <String, int>{
+      for (final date in dates)
+        if (_totalCalorieWeek![date] case final value?) date: value,
+    };
+    return values.isEmpty ? null : Map.unmodifiable(values);
+  }
+
+  int? beginSnapshotTotalCalories(String? owner) =>
+      _ownsSnapshot(owner) ? ++_totalCalorieWeekRead : null;
+
+  bool isSnapshotTotalCaloriesCurrent(String? owner, int ticket) =>
+      ticket == _totalCalorieWeekRead && _ownsSnapshot(owner);
+
+  Future<void> saveSnapshotTotalCalories(String? owner, int? ticket,
+      Map<String, int> values, List<String> dates) async {
+    if (ticket == null || ticket != _totalCalorieWeekRead ||
+        !_ownsSnapshot(owner)) return;
+    _totalCalorieWeek = {
+      for (final date in dates)
+        if ((values[date] ?? 0) > 0) date: values[date]!,
+    };
     await _persist();
   }
 

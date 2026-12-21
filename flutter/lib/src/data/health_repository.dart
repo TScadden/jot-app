@@ -580,7 +580,8 @@ class HealthRepository {
       return buildMorningScoreMetric(dateStrs, labels,
           deriveFeelingByDay(sources.entries, sources.categories));
     }
-    if (metric == SnapshotMetric.bloodPressure) {
+    if (metric == SnapshotMetric.bloodPressure ||
+        metric == SnapshotMetric.calories) {
       return loadHomeSnapshot(metric);
     }
     final snapshot = await hc.probeAvailability();
@@ -594,9 +595,7 @@ class HealthRepository {
           reportMetricPermissions[HistoryMetric.restingHr]!, missing),
       SnapshotMetric.hrSpikes =>
         hcShouldAttemptRead(heartPermissions, missing),
-      SnapshotMetric.calories => hcShouldAttemptRead(
-          vitalsCaloriesPermissions, missing,
-          anySufficient: true),
+      SnapshotMetric.calories => false, // handled above by exact total read
       _ => false,
     };
     if (!hcAttempt) return emptyMetricData(metric);
@@ -637,9 +636,6 @@ class HealthRepository {
           return buildSpikesMetric(dateStrs, labels, spikes,
               preserveUnknownDays: true);
         case SnapshotMetric.calories:
-          final union =
-              await _snapshotUnion(HistoryMetric.calories, dateStrs);
-          return buildCaloriesMetric(dateStrs, labels, union.calories);
         case SnapshotMetric.logs:
         case SnapshotMetric.habitCompletion:
         case SnapshotMetric.bloodPressure:
@@ -651,9 +647,48 @@ class HealthRepository {
     }
   }
 
-  /// Home's explicit owner is used only for the persistent BP snapshot.
+  /// Home's explicit owner binds its persisted total-calorie and BP weeks.
   Future<WeeklySnapshotMetricData> loadHomeSnapshot(
       SnapshotMetric metric, {String? owner}) async {
+    if (metric == SnapshotMetric.calories) {
+      final window = sevenDayWindow();
+      final dates = [for (final day in window) day.dateStr];
+      final labels = [for (final day in window) day.dayLabel];
+      final store = OfflineSyncSnapshot.instance;
+      final ticket = store.beginSnapshotTotalCalories(owner);
+      Map<String, int>? cached() => store.peekSnapshotTotalCalories(owner, dates);
+      try {
+        final snapshot = await hc.probeAvailability();
+        if (!hcShouldAttemptRead(const {
+          'android.permission.health.READ_TOTAL_CALORIES_BURNED'
+        }, _missingForGates(snapshot))) {
+          return emptyMetricData(metric);
+        }
+        // Same total-energy aggregate as the exact Home ring.
+        // Today is capped at now by the native bridge, rather than
+        // including future BMR. Do not fall back to active calories.
+        final result = await hc.readTotalCaloriesHistoryWithOutcome(7)
+            .timeout(HealthConnectService.readTimeout);
+        if (result.errorCode != null || result.partialCode != null) {
+          final saved = cached();
+          return saved == null ? emptyMetricData(metric) :
+              buildCaloriesMetric(dates, labels, saved);
+        }
+        final values = <String, int>{
+          for (final row in result.value)
+            if (dates.contains(row.date) && row.kcal > 0) row.date: row.kcal,
+        };
+        if (ticket != null && !store.isSnapshotTotalCaloriesCurrent(owner, ticket)) {
+          return emptyMetricData(metric);
+        }
+        unawaited(store.saveSnapshotTotalCalories(owner, ticket, values, dates));
+        return buildCaloriesMetric(dates, labels, values);
+      } catch (_) {
+        final saved = cached();
+        return saved == null ? emptyMetricData(metric) :
+            buildCaloriesMetric(dates, labels, saved);
+      }
+    }
     if (metric != SnapshotMetric.bloodPressure) return loadSnapshot(metric);
     final store = OfflineSyncSnapshot.instance;
     final ticket = store.beginSnapshotBloodPressure(owner);
@@ -709,7 +744,6 @@ class HealthRepository {
         SnapshotMetric.sleepHours => HistoryMetric.sleep,
         SnapshotMetric.restingHeartRate => HistoryMetric.restingHr,
         SnapshotMetric.hrSpikes => HistoryMetric.spikes,
-        SnapshotMetric.calories => HistoryMetric.calories,
         _ => null,
       };
 
@@ -795,6 +829,13 @@ class HealthRepository {
   /// nothing here ever paints a fabricated week).
   WeeklySnapshotMetricData? peekLocalSnapshot(SnapshotMetric metric,
       {String? owner}) {
+    if (metric == SnapshotMetric.calories) {
+      final window = sevenDayWindow();
+      final dates = [for (final day in window) day.dateStr];
+      final labels = [for (final day in window) day.dayLabel];
+      final totals = OfflineSyncSnapshot.instance.peekSnapshotTotalCalories(owner, dates);
+      return totals == null ? null : buildCaloriesMetric(dates, labels, totals);
+    }
     if (metric == SnapshotMetric.logs) {
       final local = OfflineSyncSnapshot.instance.peekLogWeek(owner);
       if (local == null) return null;

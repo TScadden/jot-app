@@ -35,7 +35,7 @@ enum SnapshotMetric {
   sleepHours('sleep_hours', 'Sleep Hours', 'h'),
   restingHeartRate('resting_heart_rate', 'Resting Heart Rate', 'bpm'),
   hrSpikes('hr_spikes', 'HR Spikes', 'spikes'),
-  calories('calories', 'Active Calories', 'kcal'),
+  calories('calories', 'Total Calories', 'kcal'),
   logs('logs', 'Logs', ''),
   habitCompletion('habit_completion', 'Habit Completion', '%'),
   bloodPressure('blood_pressure', 'Blood Pressure', 'mmHg'),
