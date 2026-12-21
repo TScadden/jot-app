@@ -165,6 +165,26 @@ void main() {
       expect(find.text('8 days to your next milestone'), findsOneWidget);
     });
 
+    testWidgets('today is one marker and not covered by the completed bar', (tester) async {
+      await pumpScreen(tester, stateWith(counted: daysThrough(18)));
+      final marker = find.byKey(const Key('streakTodayMarker-2026-11-18'));
+      await tester.scrollUntilVisible(marker, 180);
+      expect(marker, findsOneWidget);
+      final done = tester.widget<Container>(marker).decoration! as BoxDecoration;
+      expect(done.shape, BoxShape.circle);
+      expect(done.border, isNull);
+      expect(find.byKey(const Key('streakRun-2026-11-15-3')), findsOneWidget);
+      expect(find.byKey(const Key('streakRun-2026-11-15-4')), findsNothing);
+      await tester.pumpWidget(MaterialApp(home: StreakScreen(
+        key: const Key('pending-today'), state: stateWith(counted: daysThrough(17)),
+        now: at(2026,11,18))));
+      await tester.pump();
+      await tester.scrollUntilVisible(marker, 180);
+      final pending = tester.widget<Container>(marker).decoration! as BoxDecoration;
+      expect(pending.shape, BoxShape.circle);
+      expect(pending.border, isNotNull);
+    });
+
     testWidgets('pending pause text + pinned-full progress (§3b/§3c)', (
       tester,
     ) async {

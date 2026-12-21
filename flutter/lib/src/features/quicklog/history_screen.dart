@@ -571,7 +571,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
       final cats = await snap.categories(owner: email);
       final current = await _backend.captureCoachActionSession();
       if (!mounted || !isNewest() || session != current ||
-          await _backend.readEmail() != email) return false;
+          await _backend.readEmail() != email) {
+        return false;
+      }
       if (!mounted || !isNewest()) return false;
       final sorted = [...saved]
         ..sort((a, b) => b.timestamp.compareTo(a.timestamp));

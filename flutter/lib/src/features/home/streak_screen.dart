@@ -2200,6 +2200,7 @@ class _StreakScreenState extends State<StreakScreen> {
                     width: run.len * colW - 2,
                     height: 31,
                     child: DecoratedBox(
+                      key: Key('streakRun-${streakDayStr(week[run.start]!)}-${run.len}'),
                       decoration: BoxDecoration(
                         color: bright ? null : _duoBarDark,
                         gradient: bright

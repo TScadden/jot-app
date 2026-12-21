@@ -636,8 +636,10 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
 
   String get _subtitle {
     final attack = _migraine.activeAttack;
-    if (attack == null) return _data?.planKnown == false
-        ? 'Plan unavailable · retry' : _data?.plan.summaryText ?? 'Loading your plan…';
+    if (attack == null) {
+      return _data?.planKnown == false
+          ? 'Plan unavailable · retry' : _data?.plan.summaryText ?? 'Loading your plan…';
+    }
     if (attack.guidedEndTimestamp != null) return 'Finish migraine log';
     return 'Migraine attack · ${formatElapsedDuration(_migraine.elapsedMinutes())}';
   }
