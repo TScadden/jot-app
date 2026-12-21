@@ -813,8 +813,8 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
         .toList();
     setState(() => _aiAnalyzing = true);
     try {
-      final userContext = '${profile?['userContext'] ?? ''}';
-      final meds = '${profile?['medications'] ?? ''}';
+      final userContext = '${profile['userContext'] ?? ''}';
+      final meds = '${profile['medications'] ?? ''}';
       final response = await _backend
           .postAi('/api/ai/body-impacts', {
             'entries': candidates.map((e) => e.toSyncJson()).toList(),
@@ -823,7 +823,7 @@ class _BodyInfoScreenState extends State<BodyInfoScreen> {
           })
           .timeout(const Duration(seconds: 20));
       final aiImpacts = mapAiBodyImpacts(response, entries);
-      if (!mounted || read == null || !await read.isCurrent) return;
+      if (!mounted || !await read.isCurrent) return;
       if (!mounted) return;
       if (aiImpacts.isNotEmpty) {
         setState(() => _impacts = aiImpacts);
