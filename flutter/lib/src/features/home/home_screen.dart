@@ -82,6 +82,8 @@ import 'package:tabs_lab/src/features/home/gem_store_screen.dart';
 import 'package:tabs_lab/src/features/home/streak_screen.dart';
 import 'package:tabs_lab/src/features/home/today_summary_card.dart';
 import 'package:tabs_lab/src/features/home/weekly_snapshot_card.dart';
+import 'package:tabs_lab/src/features/shell/nav_dock.dart'
+    show navDockContentBottomClearance;
 import 'package:tabs_lab/src/theme/animations.dart';
 import 'package:tabs_lab/src/theme/notel_colors.dart';
 import 'package:tabs_lab/src/theme/notel_glass.dart';
@@ -1152,7 +1154,11 @@ class _HomeScreenState extends State<HomeScreen>
           widget.onDrawerOpenChanged?.call(isOpened),
       drawer: _buildHomeDrawer(context),
       appBar: _buildHomeAppBar(context),
-      body: _buildHomeBody(context),
+      body: SafeArea(
+        top: false,
+        bottom: false,
+        child: _buildHomeBody(context),
+      ),
     );
   }
 }

@@ -11,6 +11,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.speech.RecognizerIntent
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.activity.result.ActivityResultLauncher
 import androidx.health.connect.client.contracts.ExerciseRouteRequestContract
 import androidx.activity.result.contract.ActivityResultContracts
@@ -168,6 +169,9 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Android 15+ enforces edge-to-edge; align Android 10-14 without
+        // deprecated window.statusBarColor / navigationBarColor setters.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         // Refresh keep-alive tap, cold-start half: a tap that
         // launched the app carries the refresh date extra on this
         // intent (see onNewIntent for the live-delivery half).

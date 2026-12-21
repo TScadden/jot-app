@@ -155,6 +155,20 @@ double navDockSnackBarBottomInset({
     navDockHeight(showLabels: showLabels) +
     kNavDockSnackBarGap;
 
+/// Bottom scroll clearance for tab bodies beneath the floating dock:
+/// preserves [baseClearance] (110dp standard, 120dp on Tools) when
+/// bottom insets are small, and grows on Android 15+ 3-button nav or
+/// taskbars so the last row always scrolls clear of the pill.
+double navDockContentBottomClearance(
+  double viewPaddingBottom, {
+  double baseClearance = 110.0,
+  double gap = 16.0,
+}) =>
+    math.max(
+      baseClearance,
+      navDockBottomPadding(viewPaddingBottom) + kNavDockHeight + gap,
+    );
+
 /// The selected-tab capsule glides between tabs on a real spring
 /// ([SpringSimulation]). All four slots are equal-width (Expanded),
 /// so the capsule's left edge is deterministic: slot i ->
@@ -255,13 +269,13 @@ class _NavDockState extends State<NavDock>
 
   @override
   Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    final viewPadding = MediaQuery.viewPaddingOf(context);
     const dockHeight = kNavDockHeight;
     return Padding(
       padding: EdgeInsets.only(
-        left: 16,
-        right: 16,
-        bottom: navDockBottomPadding(bottomInset),
+        left: 16 + viewPadding.left,
+        right: 16 + viewPadding.right,
+        bottom: navDockBottomPadding(viewPadding.bottom),
       ),
       // Material ancestor for the InkWell ripples below: the dock floats
       // beside each tab's Scaffold (not inside one), so without this the

@@ -1,7 +1,23 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'notel_colors.dart';
 import 'slide_page_route.dart';
+
+/// System bar overlay style matched to the app's resolved brightness
+/// for Android 15+ edge-to-edge rendering (transparent bars, crisp
+/// light/dark icon contrast even when in-app theme overrides OS theme).
+SystemUiOverlayStyle notelSystemUiOverlayStyle(Brightness brightness) {
+  final isDark = brightness == Brightness.dark;
+  return SystemUiOverlayStyle(
+    statusBarColor: Colors.transparent,
+    systemNavigationBarColor: Colors.transparent,
+    statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+    statusBarBrightness: brightness,
+    systemNavigationBarIconBrightness:
+        isDark ? Brightness.light : Brightness.dark,
+  );
+}
 
 /// Round 28 — the app's full dark theme, built from the Notel palette.
 ///
@@ -202,6 +218,9 @@ ThemeData _notelTheme({
     brightness: brightness,
     colorScheme: colorScheme,
     scaffoldBackgroundColor: resolvedBackground,
+    appBarTheme: AppBarTheme(
+      systemOverlayStyle: notelSystemUiOverlayStyle(brightness),
+    ),
     pageTransitionsTheme: slidePageTransitionsTheme(),
     textTheme: textTheme,
     elevatedButtonTheme: const ElevatedButtonThemeData(

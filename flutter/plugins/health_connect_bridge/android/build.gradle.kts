@@ -60,11 +60,13 @@ kotlin {
 }
 
 dependencies {
-    // Same Health Connect client version the app module used when
-    // these handlers lived in MainActivity. `api` because MainActivity
-    // still compiles against PermissionController to register the
+    // Health Connect client upgraded from 1.1.0-alpha09 to stable 1.1.0
+    // (resolves Google Play critical notes / CVE-2024-7254 in transitive
+    // connect-client-proto and connect-client-external-protobuf; read-only
+    // usage does not construct Record/Metadata/Device objects). `api` because
+    // MainActivity still compiles against PermissionController to register the
     // Activity-owned permission launcher in onCreate.
-    api("androidx.health.connect:connect-client:1.1.0-alpha09")
+    api("androidx.health.connect:connect-client:1.1.0")
     // The plugin's engine-scoped coroutine scope (Dispatchers.Main).
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     // ActivityResultLauncher / ActivityResultRegistry types for the

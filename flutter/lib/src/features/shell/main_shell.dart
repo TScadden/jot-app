@@ -557,6 +557,7 @@ class _MainShellState extends State<MainShell>
   @override
   Widget build(BuildContext context) {
     final ambient = Theme.of(context);
+    final viewPadding = MediaQuery.viewPaddingOf(context);
     return Stack(
       children: [
         // Snackbar clearance: the dock below is an overlay SIBLING
@@ -574,7 +575,8 @@ class _MainShellState extends State<MainShell>
         // replica: 62dp height in all states + the
         // max(27, viewPadding + 4) float rule), so the inset
         // tracks the dock exactly in every state.
-        // Left/right stay 0, so the bar keeps its full-width look;
+        // Left/right track viewPadding so portrait stays 0 while
+        // landscape cutouts and side nav bars are cleared;
         // colors / shape / text style / duration come untouched
         // from the ambient theme. Screens outside the shell
         // (welcome / login, pushed routes) are not under this
@@ -585,9 +587,9 @@ class _MainShellState extends State<MainShell>
             snackBarTheme: ambient.snackBarTheme.copyWith(
               behavior: SnackBarBehavior.floating,
               insetPadding: EdgeInsets.fromLTRB(
-                0,
+                viewPadding.left,
                 5,
-                0,
+                viewPadding.right,
                 // Per-style inset (Nav Bar Style package): the
                 // glass dock's geometry when a Liquid Glass style
                 // is active — dark OR light (Nav Bar Style Fixes
@@ -597,13 +599,11 @@ class _MainShellState extends State<MainShell>
                 // when Solid is.
                 _navBarStyle == NavBarStyle.solid
                     ? navDockSolidSnackBarBottomInset(
-                        viewPaddingBottom:
-                            MediaQuery.viewPaddingOf(context).bottom,
+                        viewPaddingBottom: viewPadding.bottom,
                       )
                     : navDockSnackBarBottomInset(
                         showLabels: _showNavLabels,
-                        viewPaddingBottom:
-                            MediaQuery.viewPaddingOf(context).bottom,
+                        viewPaddingBottom: viewPadding.bottom,
                       ),
               ),
             ),

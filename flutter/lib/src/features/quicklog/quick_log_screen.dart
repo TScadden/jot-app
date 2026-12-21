@@ -15,6 +15,8 @@ import 'package:tabs_lab/src/data/uuid_v4.dart';
 import 'package:tabs_lab/src/data/voice_input.dart';
 import 'package:tabs_lab/src/data/weather_api.dart';
 import 'package:tabs_lab/src/features/quicklog/history_screen.dart';
+import 'package:tabs_lab/src/features/shell/nav_dock.dart'
+    show navDockContentBottomClearance;
 import 'package:tabs_lab/src/features/tools/body_workout.dart'
     show isSyncedWorkoutEntry;
 import 'package:tabs_lab/src/features/tools/trends_screen.dart';
@@ -1417,30 +1419,39 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       // error body appears only when a refresh failed AND nothing
       // cached was ever shown; otherwise sections render their cache
       // seed or their skeleton while the refresh runs behind them.
-      body: RefreshIndicator(
-              color: NotelColors.primary,
-              onRefresh: () async {
-                _backend.invalidateSyncPull();
-                await _refresh();
-              },
-              child: SingleChildScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.only(top: 8, bottom: 110),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (_offline || _loadError != null) _buildLoadError(),
-                    _buildDetailsRow(activeCatColor),
-                    _buildCategoriesLabel(),
-                    _buildCategoryRow(),
-                    if (_recentSuggestions.isNotEmpty)
-                      _buildRecentSuggestions()
-                    else if (!_firstRefreshDone)
-                      _buildRecentSuggestionsSkeleton(),
-                    _buildAiTray(activeCatColor),
-                    _buildQuickNoteCard(activeCatColor),
-                    const SizedBox(height: 12),
-                  ],
+      body: SafeArea(
+              top: false,
+              bottom: false,
+              child: RefreshIndicator(
+                color: NotelColors.primary,
+                onRefresh: () async {
+                  _backend.invalidateSyncPull();
+                  await _refresh();
+                },
+                child: SingleChildScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: EdgeInsets.only(
+                    top: 8,
+                    bottom: navDockContentBottomClearance(
+                      MediaQuery.viewPaddingOf(context).bottom,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (_offline || _loadError != null) _buildLoadError(),
+                      _buildDetailsRow(activeCatColor),
+                      _buildCategoriesLabel(),
+                      _buildCategoryRow(),
+                      if (_recentSuggestions.isNotEmpty)
+                        _buildRecentSuggestions()
+                      else if (!_firstRefreshDone)
+                        _buildRecentSuggestionsSkeleton(),
+                      _buildAiTray(activeCatColor),
+                      _buildQuickNoteCard(activeCatColor),
+                      const SizedBox(height: 12),
+                    ],
+                  ),
                 ),
               ),
             ),

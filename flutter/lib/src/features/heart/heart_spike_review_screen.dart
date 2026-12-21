@@ -323,38 +323,51 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
           ),
         ],
       ),
-      body: examined && spikes.isNotEmpty
-          ? ListView.builder(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-              itemCount: spikes.length + 1,
-              itemBuilder: (_, index) {
-                if (index == 0) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _headerCard(spikes.length),
-                      const SizedBox(height: 16),
-                      Text(
-                        'Detected Events',
-                        style: TextStyle(
-                          color: NotelColors.textSecondary,
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
+      body: SafeArea(
+        top: false,
+        bottom: false,
+        child: examined && spikes.isNotEmpty
+            ? ListView.builder(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  12,
+                  16,
+                  12 + MediaQuery.viewPaddingOf(context).bottom,
+                ),
+                itemCount: spikes.length + 1,
+                itemBuilder: (_, index) {
+                  if (index == 0) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _headerCard(spikes.length),
+                        const SizedBox(height: 16),
+                        Text(
+                          'Detected Events',
+                          style: TextStyle(
+                            color: NotelColors.textSecondary,
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 16),
-                    ],
+                        const SizedBox(height: 16),
+                      ],
+                    );
+                  }
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 16),
+                    child: _spikeCard(index - 1, spikes[index - 1]),
                   );
-                }
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 16),
-                  child: _spikeCard(index - 1, spikes[index - 1]),
-                );
-              },
-            )
-          : SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-              child: Column(
+                },
+              )
+            : SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  12,
+                  16,
+                  12 + MediaQuery.viewPaddingOf(context).bottom,
+                ),
+                child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (!examined && savedEvents.isNotEmpty)
@@ -369,6 +382,7 @@ class _HeartSpikeReviewScreenState extends State<HeartSpikeReviewScreen> {
                 ],
               ),
             ),
+      ),
     );
   }
 

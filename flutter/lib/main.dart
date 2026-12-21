@@ -5,6 +5,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/analytics.dart';
@@ -631,7 +632,9 @@ class _TabsLabAppState extends State<TabsLabApp>
       // the root RepaintBoundary the cross-fade captures, and the
       // captured frame overlays them while it fades (see
       // _TabsLabAppState).
-      builder: (context, child) => Stack(
+      builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+        value: notelSystemUiOverlayStyle(_appliedBrightness),
+        child: Stack(
         children: [
           RepaintBoundary(
             key: _boundaryKey,
@@ -686,6 +689,7 @@ class _TabsLabAppState extends State<TabsLabApp>
               ),
             ),
         ],
+      ),
       ),
       home: AppFlow(
         weatherApi: widget.weatherApi ?? sharedWeatherApiClient,
