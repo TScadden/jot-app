@@ -91,7 +91,9 @@ class CursorPullCheckpoint {
       final snapshot = json['snapshot'];
       final revision = json['profileRevision'];
       if (cursor is! String || cursor.isEmpty || cursor == 'START' ||
-          snapshot is! bool || revision is! int || revision < 0) return null;
+          snapshot is! bool || revision is! int || revision < 0) {
+        return null;
+      }
       final body = _copy(_object(json['body']));
       for (final name in syncCollections) {
         _rows(body, name);
@@ -99,7 +101,9 @@ class CursorPullCheckpoint {
       _validateAccountFlags(body);
       if (!body.containsKey('profile') ||
           (body['profile'] != null &&
-              body['profile'] is! Map<String, dynamic>)) return null;
+              body['profile'] is! Map<String, dynamic>)) {
+        return null;
+      }
       return CursorPullCheckpoint._(cursor, snapshot, revision, body);
     } catch (_) {
       return null;
@@ -220,7 +224,9 @@ class CursorPullDriver {
 
   Future<SyncJson?> pull() async {
     try {
-      if (!await stillCurrent()) return null;
+      if (!await stillCurrent()) {
+          return null;
+        }
       final stored = await readCheckpoint();
       final restored = stored == null ? null : CursorPullCheckpoint.restore(stored, scope);
       if (stored != null && restored == null) {
@@ -240,7 +246,9 @@ class CursorPullDriver {
           // An account mismatch is not an invitation to change identity.
           // Do not fetch anything else in that possibly departing session.
           if (!invalid && !['cursor_expired', 'snapshot_expired', 'cursor_pruned']
-              .contains(body?['reason'])) return null;
+              .contains(body?['reason'])) {
+            return null;
+          }
           if (++resets > 1) return null;
           state = CursorPullCheckpoint.start();
           continue;

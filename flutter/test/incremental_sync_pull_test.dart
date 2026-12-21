@@ -21,7 +21,7 @@ SyncJson page(String mode, String next, {
   'documents': documents, 'tombstones': tombstones,
   'isUnlimited': true, 'isAdmin': false, 'nickname': null, 'tag': null,
   if (profilePresent) 'profile': profile,
-  if (revision != null) 'profileRevision': revision,
+  'profileRevision': ?revision,
 };
 
 SyncJson entry(String id, int timestamp) => {'id': id, 'timestamp': '$timestamp'};
@@ -223,8 +223,10 @@ void main() {
       expect(request.headers['Authorization'],'Bearer token');
       cursors.add(cursor);
       if (cursor == 'START') return held.future;
-      if (cursor == 'd1') return http.Response(jsonEncode(page('delta','d2',
+      if (cursor == 'd1') {
+        return http.Response(jsonEncode(page('delta','d2',
           entries:[entry('b',2)])),200);
+      }
       return http.Response(jsonEncode(page('delta','d3',
           tombstones:[{'collection':'entries','id':'a'}])),200);
     });
