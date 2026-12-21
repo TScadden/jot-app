@@ -268,4 +268,28 @@ void main() {
     expect(await departed,isNull);
     expect(session.checkpoint,isNull);
   }, skip: !stageEnabled);
+  test('staging refresh stays on the same staging origin', () async {
+    TabsBackend.debugResetSharedCaches();
+    final session=CursorTestSession()
+      ..token='expired'..refreshToken='stage-refresh'
+      ..email='qa@example.test'..userId='synthetic-qa';
+    var refreshes=0;
+    final client=MockClient((request) async {
+      expect(request.url.host,'qa.invalid');
+      if (request.url.path=='/api/auth/refresh-token') {
+        refreshes++;
+        return http.Response('{"token":"rotated","refreshToken":"new-stage-refresh"}',200);
+      }
+      if (request.headers['Authorization']=='Bearer expired') {
+        return http.Response('{}',401);
+      }
+      final cursor=request.url.queryParameters['cursor'];
+      return http.Response(jsonEncode(cursor=='START'
+          ? page('snapshot','d1',profilePresent:true,profile:{},revision:0)
+          : page('delta','d2')),200);
+    });
+    final backend=TabsBackend(sessionStore:session,client:client,baseUrl:'https://qa.invalid');
+    expect(await backend.fetchSyncPull(),isNotNull);
+    expect(refreshes,1);
+  }, skip: !stageEnabled);
 }

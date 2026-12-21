@@ -448,7 +448,7 @@ class TabsBackend {
     // Round 31 fix pass (Vera NIT 3): the default AuthApiClient
     // shares this backend's client instead of constructing a
     // second http.Client nobody closes separately.
-    _authApi = authApi ?? AuthApiClient(client: _client);
+    _authApi = authApi ?? AuthApiClient(client: _client, baseUrl: _baseUrl);
   }
 
   /// Exposes the stored token check so callers can gate backend reads.
