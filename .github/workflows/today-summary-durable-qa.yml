@@ -21,5 +21,5 @@ jobs:
       - run: flutter pub get --enforce-lockfile
       - run: flutter analyze
       - name: Rapid tap, motion, reopen, History, and streak regressions
-        run: flutter test --reporter expanded test/daily_summary_race_test.dart test/today_plan_instant_tap_test.dart test/today_summary_r35_test.dart test/today_summary_sheet_reload_test.dart test/daily_summary_full_screen_test.dart test/streak_celebration_anim_test.dart
+        run: flutter test --reporter expanded test/daily_summary_race_test.dart test/today_plan_instant_tap_test.dart test/today_summary_r35_test.dart test/today_summary_sheet_reload_test.dart test/daily_summary_full_screen_test.dart test/streak_celebration_anim_test.dart test/meds_drawer_test.dart
       - run: flutter test --reporter expanded
