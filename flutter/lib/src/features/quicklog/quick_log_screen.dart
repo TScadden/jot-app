@@ -7,6 +7,7 @@ import 'package:tabs_lab/src/data/home_data_cache.dart';
 import 'package:tabs_lab/src/data/text_caps.dart';
 import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/medications.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/quick_log_cache.dart';
 import 'package:tabs_lab/src/data/quick_log_models.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
@@ -174,6 +175,10 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   // Adding sends the complete list. A failed or malformed pull is not
   // proof that the server has no categories.
   bool _confirmedEmptyCategories = false;
+  bool _categoriesFresh = false;
+  bool _entriesKnown = false;
+  bool _offline = false;
+  int _refreshEpoch = 0;
   String? _loadError;
 
   List<QuickLogEntry> _entries = const [];
@@ -274,20 +279,26 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     // cache so the first frame already carries real last-known values
     // (cached gate state included), then refresh in the background.
     final cached = QuickLogCache.instance.snapshot;
-    if (cached.categoriesLoaded) {
+    final owner = widget.tabDraft?.owner;
+    final ownsCache = widget.tabDraft == null
+        ? widget.backend != null
+        : owner != null && cached.ownerEmail == owner;
+    if (ownsCache && cached.categoriesLoaded) {
       _categories = cached.categories;
       _selectedCategory = _draftCategoryId == null
           ? cached.categories.firstOrNull
           : cached.categories.where((c) => c.id == _draftCategoryId).firstOrNull;
     }
-    if (cached.recentsLoaded) _recentSuggestions = cached.recentSuggestions;
-    if (cached.todayCountLoaded) _todayCount = cached.todayCount;
-    if (cached.membershipKnown) {
+    if (ownsCache && cached.recentsLoaded) {
+      _recentSuggestions = cached.recentSuggestions;
+    }
+    if (ownsCache && cached.todayCountLoaded) _todayCount = cached.todayCount;
+    if (ownsCache && cached.membershipKnown) {
       _isUnlimited = cached.isUnlimited;
       _isAdmin = cached.isAdmin;
       _membershipKnown = true;
     }
-    _everHadCategories = cached.categoriesLoaded;
+    _everHadCategories = ownsCache && cached.categoriesLoaded;
     _refresh();
   }
 
@@ -373,8 +384,13 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   void _primeOutbox() {
     unawaited(() async {
       try {
-        await _outbox.load(ownerEmail: await _backend.readEmail());
+        final email = await _backend.readEmail();
+        final tabDraft = widget.tabDraft;
+        if (tabDraft != null && (!tabDraft._active ||
+            email?.trim().toLowerCase() != tabDraft.owner)) return;
+        await _outbox.load(ownerEmail: email);
       } catch (_) {
+        if (widget.tabDraft != null) return;
         try {
           await _outbox.load();
         } catch (_) {}
@@ -395,16 +411,100 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
 
   /// or a background push resolved): re-apply the pending overlay
   /// over whatever the last pull put on screen.
+  List<QuickLogEntry> _mergeOwnedEntries(List<QuickLogEntry> entries) {
+    final draft = widget.tabDraft;
+    return draft == null ||
+            (draft._active && draft.owner != null && _outbox.ownerEmail == draft.owner)
+        ? _outbox.merge(entries)
+        : entries;
+  }
+
   void _onOutboxChanged() {
-    if (!mounted) return;
+    if (!mounted || !_entriesKnown) return;
     setState(() {
-      _entries = _outbox.merge(_entries);
+      _entries = _mergeOwnedEntries(_entries);
       _todayCount = todayEntryCount(_entries);
-      _recentSuggestions = recentSuggestions(
-        _recentsInput(_entries),
+      _recentSuggestions = _suggestionsFor(_entries);
+    });
+  }
+
+  List<QuickLogEntry> _suggestionsFor(List<QuickLogEntry> entries) =>
+      recentSuggestions(
+        _recentsInput(entries).where((e) =>
+            _categories.any((c) => c.id == e.categoryId)).toList(),
         activeMedicationNames: _activeMedicationNamesCache,
         medicationCategoryId: _medicationCategoryId,
       );
+
+  bool _isCurrentRefresh(int epoch) =>
+      mounted && epoch == _refreshEpoch && (widget.tabDraft?._active ?? true);
+
+  bool _ownsSession(({String owner, int generation}) session) =>
+      widget.tabDraft == null || widget.tabDraft!.owner == session.owner;
+
+  // Use the existing encrypted sync snapshot, even if QuickLogCache
+  // has never been populated by opening this particular tab. Cached
+  // categories are display and entry-queue input ONLY: full-list
+  // category mutations still require a successful fresh read.
+  Future<void> _seedOffline(({String owner, int generation}) session, int epoch) async {
+    final snap = OfflineSyncSnapshot.instance;
+    if (!snap.isEnabled || !_ownsSession(session) || _entriesKnown) return;
+    try {
+      final saved = await snap.entries(owner: session.owner);
+      final cats = await snap.categories(owner: session.owner);
+      final profile = await snap.profile(owner: session.owner);
+      final verified = await _captureMembershipSession();
+      if (!_isCurrentRefresh(epoch) || verified != session) return;
+      if (cats == null && saved == null) return;
+      final known = cats?.where((c) => c.id.isNotEmpty && c.name.trim().isNotEmpty).toList();
+      final entries = saved == null ? null : _mergeOwnedEntries(saved);
+      final wanted = _draftCategoryId ?? _selectedCategory?.id;
+      setState(() {
+        if (known != null) {
+          _categories = rankCategories(known, entries ?? _entries);
+          _selectedCategory = _categories.where((c) => c.id == wanted).firstOrNull ??
+              _categories.firstOrNull;
+          if (wanted != null && _selectedCategory?.id != wanted) {
+            _draftCategoryId = _selectedCategory?.id;
+            _selectedChips = const [];
+            _chips = const [];
+          }
+          _everHadCategories = true;
+        }
+        if (profile != null) {
+          _activeMedicationNamesCache = _activeMedicationNames(profile);
+        }
+        _medicationCategoryId = _categories.where((c) =>
+          c.name.trim().toLowerCase() == 'medication' ||
+          c.name.trim().toLowerCase() == 'medications').firstOrNull?.id;
+        if (entries != null) {
+          _entries = entries;
+          _entriesKnown = true;
+          _todayCount = todayEntryCount(entries);
+          // Without the saved medication profile, don't suggest a drug
+          // which may have been archived after a prior app session.
+          _recentSuggestions = _suggestionsFor(profile == null
+              ? entries.where((e) => e.categoryId != _medicationCategoryId).toList()
+              : entries);
+        }
+        _offline = true;
+        _firstRefreshDone = true;
+        _loadError = null;
+      });
+      _rememberTabDraft();
+    } catch (_) {
+      // No usable local snapshot; the live read still gets its chance.
+    }
+  }
+
+  void _showRefreshFailure(String message) {
+    setState(() {
+      _firstRefreshDone = true;
+      _confirmedEmptyCategories = false;
+      _categoriesFresh = false;
+      _freshMembershipVerified = false;
+      _offline = true;
+      _loadError = _everHadCategories && _categories.isNotEmpty ? null : message;
     });
   }
 
@@ -420,52 +520,78 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
     // via the outbox listener if the load lands after the pull), so
     // a stale pull cannot erase a not-yet-pushed log or edit — and
     // the refresh never waits on the storage channel to do it.
+    final epoch = ++_refreshEpoch;
+    _categoriesFresh = false;
+    _freshMembershipVerified = false;
     _primeOutbox();
     try {
       // Bind the membership verification to the same authenticated
       // generation at both ends of this completed Quick Log pull.
-      final membershipSession = widget.backend == null
+      final membershipSession = widget.backend == null ||
+              widget.tabDraft != null || OfflineSyncSnapshot.instance.isEnabled
           ? await _captureMembershipSession()
           : null;
-      if (!mounted) return;
-      final pull = membershipSession == null
-          ? await _backend.fetchSyncPull()
-          : await TabsBackend.forSession(
-              membershipSession.generation, _backend.fetchSyncPull);
-
-      if (!mounted) return;
-      if (pull == null) {
-        setState(() {
-          _entries = _outbox.merge(_entries);
-          _todayCount = todayEntryCount(_entries);
-          _recentSuggestions = recentSuggestions(
-            _recentsInput(_entries),
-            activeMedicationNames: _activeMedicationNamesCache,
-            medicationCategoryId: _medicationCategoryId,
-          );
-          _firstRefreshDone = true;
-          _confirmedEmptyCategories = false;
-          if (!_everHadCategories) {
-            _loadError = "Couldn't reach the Tabs server. "
-                'Check your connection and pull down to retry.';
-          }
-        });
+      if (!_isCurrentRefresh(epoch)) return;
+      if (widget.tabDraft != null &&
+          (membershipSession == null || !_ownsSession(membershipSession))) {
+        _showRefreshFailure("Couldn't verify your account. Try again.");
+        return;
+      }
+      final live = (membershipSession == null
+          ? _backend.fetchSyncPull()
+          : TabsBackend.forSession(
+              membershipSession.generation, _backend.fetchSyncPull))
+          .catchError((Object _) => null);
+      if (membershipSession != null) {
+        await _seedOffline(membershipSession, epoch);
+      }
+      final pull = await live;
+      if (!_isCurrentRefresh(epoch)) return;
+      if (pull == null || pull['categories'] is! List || pull['entries'] is! List) {
+        _showRefreshFailure("Couldn't reach the Tabs server. "
+                'Check your connection and pull down to retry.');
         // Opening/refreshing Quick Log is a normal sync trigger:
         // retry anything an earlier session staged but could not
         // push, without making this refresh wait on the network.
         unawaited(_outbox.flush(_backend));
         return;
       }
-      final serverEntries = await _backend.fetchLogEntryDtos();
-      final entries = _outbox.merge(serverEntries);
-      final rawCategories = await _backend.fetchLogCategories();
-      final membership = await _backend.fetchMembership();
-      final profile = await _backend.fetchProfile();
-      final verifiedSession = membershipSession != null &&
-          pull['isUnlimited'] is bool && pull['isAdmin'] is bool
+      // Parse the one completed pull, not a second session's returned
+      // body. No malformed category list may become an empty write source.
+      final serverEntries = <QuickLogEntry>[];
+      for (final row in pull['entries'] as List) {
+        if (row is! Map<String, dynamic>) continue;
+        try {
+          serverEntries.add(QuickLogEntry.fromJson(row));
+        } catch (_) {}
+      }
+      final entries = _mergeOwnedEntries(serverEntries);
+      final rawCategories = <QuickLogCategory>[];
+      for (final row in pull['categories'] as List) {
+        if (row is! Map<String, dynamic>) continue;
+        try {
+          final category = QuickLogCategory.fromJson(row);
+          if (category.id.isNotEmpty && category.name.trim().isNotEmpty) {
+            rawCategories.add(category);
+          }
+        } catch (_) {}
+      }
+      if (rawCategories.length != (pull['categories'] as List).length) {
+        _showRefreshFailure(TODO_JUNO_QUICKLOG_LOAD_ERROR);
+        return;
+      }
+      final membership = (isUnlimited: pull['isUnlimited'] == true ||
+          pull['isAdmin'] == true, isAdmin: pull['isAdmin'] == true);
+      final profile = pull['profile'] is Map<String, dynamic>
+          ? pull['profile'] as Map<String, dynamic> : null;
+      final verifiedSession = membershipSession != null
           ? await _captureMembershipSession()
           : null;
-      if (!mounted) return;
+      if (!_isCurrentRefresh(epoch)) return;
+      if (membershipSession != null &&
+          (verifiedSession != membershipSession ||
+            !_ownsSession(membershipSession))) return;
+      if (!_isCurrentRefresh(epoch)) return;
       final verifiedOwner = verifiedSession != null &&
           verifiedSession == membershipSession &&
           membership.isUnlimited == (pull['isUnlimited'] == true || pull['isAdmin'] == true) &&
@@ -482,7 +608,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
           .firstOrNull;
       final medNames = _activeMedicationNames(profile);
       final recents = recentSuggestions(
-        _recentsInput(entries),
+        _recentsInput(entries).where((e) => rawCategories.any((c) => c.id == e.categoryId)).toList(),
         activeMedicationNames: medNames,
         medicationCategoryId: medCat?.id,
       );
@@ -503,7 +629,10 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       if (!mounted) return;
       setState(() {
         _entries = entries;
+        _entriesKnown = true;
         _categories = ranked;
+        _categoriesFresh = true;
+        _offline = false;
         _confirmedEmptyCategories =
             ranked.isEmpty && categoryPayload is List && categoryPayload.isEmpty;
         _selectedCategory = selected;
@@ -514,12 +643,14 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         }
         _isUnlimited = membership.isUnlimited;
         _isAdmin = membership.isAdmin;
-        _membershipKnown = true;
+        _membershipKnown = pull['isUnlimited'] is bool &&
+            pull['isAdmin'] is bool;
         // Vera BLOCKING 2: reaching this line means the sync pull
         // succeeded above and fetchMembership() read real membership
         // from it in THIS session — only now may live AI actions
         // fire. The pull==null and catch paths below never set this.
-        _freshMembershipVerified = true;
+        _freshMembershipVerified = pull['isUnlimited'] is bool &&
+            pull['isAdmin'] is bool;
         _autoAiSuggestions = auto;
         _profileUserContext = userContext;
         _medicationCategoryId = medCat?.id;
@@ -533,15 +664,18 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       if (categoryChanged) _rememberTabDraft();
       // Round 19c: this completed load becomes the next open's seed.
       final cache = QuickLogCache.instance;
-      cache.applyLoad(
-        categories: ranked,
-        recentSuggestions: recents,
-        todayCount: _todayCount,
-        isUnlimited: membership.isUnlimited,
-        isAdmin: membership.isAdmin,
-        ownerEmail: verifiedOwner,
-      );
-      unawaited(cache.persist());
+      if (_membershipKnown &&
+          (widget.tabDraft == null || verifiedOwner == widget.tabDraft!.owner)) {
+        cache.applyLoad(
+          categories: ranked,
+          recentSuggestions: recents,
+          todayCount: _todayCount,
+          isUnlimited: membership.isUnlimited,
+          isAdmin: membership.isAdmin,
+          ownerEmail: verifiedOwner,
+        );
+        unawaited(cache.persist());
+      }
       // A completed refresh is also a retry trigger for the entry
       // outbox; the push runs behind the already-rendered data.
       unawaited(_outbox.flush(_backend));
@@ -556,16 +690,8 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         _fetchSuggestions();
       }
     } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _firstRefreshDone = true;
-        _confirmedEmptyCategories = false;
-        // Keep cached/on-screen values on failure (Home pattern);
-        // surface the error only when nothing has ever been shown.
-        if (!_everHadCategories) {
-          _loadError = TODO_JUNO_QUICKLOG_LOAD_ERROR;
-        }
-      });
+      if (!_isCurrentRefresh(epoch)) return;
+      _showRefreshFailure(TODO_JUNO_QUICKLOG_LOAD_ERROR);
     }
   }
 
@@ -733,6 +859,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   bool get _isLogEnabled =>
       !_saveInFlight &&
       !(widget.tabDraft?._saving ?? false) &&
+      _selectedCategory != null &&
       (_selectedChips.isNotEmpty || _hasTypedText);
 
   String _composedText() {
@@ -769,21 +896,25 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   /// chip (F5) and on its History card, both fed by the outbox.
   void _applyLocalEntry(QuickLogEntry entry) {
     setState(() {
-      _entries = _outbox.merge([..._entries, entry]);
-      _todayCount = todayEntryCount(_entries);
-      _recentSuggestions = recentSuggestions(
-        _recentsInput(_entries),
-        activeMedicationNames: _activeMedicationNamesCache,
-        medicationCategoryId: _medicationCategoryId,
-      );
+      _entries = _mergeOwnedEntries([..._entries, entry]);
+      if (_entriesKnown) {
+        _todayCount = todayEntryCount(_entries);
+        _recentSuggestions = _suggestionsFor(_entries);
+      } else {
+        // Only the new durable row is known; preserve existing recents
+        // rather than treating a partial list as today's full history.
+        _recentSuggestions = [entry, ..._recentSuggestions.where((e) => e.id != entry.id)];
+      }
       _saveError = null;
     });
-    QuickLogCache.instance.applyCounts(
-      todayCount: _todayCount,
-      recentSuggestions: _recentSuggestions,
-    );
-    unawaited(QuickLogCache.instance.persist());
-    _syncHomeEntryCount();
+    if (_entriesKnown) {
+      QuickLogCache.instance.applyCounts(
+        todayCount: _todayCount,
+        recentSuggestions: _recentSuggestions,
+      );
+      unawaited(QuickLogCache.instance.persist());
+      _syncHomeEntryCount();
+    }
     unawaited(_outbox.flush(_backend));
   }
 
@@ -877,7 +1008,9 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         _manualController.clear();
       }
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(duration: kAppSnackBarDuration, content: Text('Entry logged · $_todayCount today')),
+        SnackBar(duration: kAppSnackBarDuration, content: Text(_offline || !_entriesKnown
+            ? 'Entry saved on device · Pending sync'
+            : 'Entry logged · $_todayCount today')),
       );
     } catch (_) {
       if (!mounted) return;
@@ -892,6 +1025,10 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   /// Native `logFromRecent()`: taps a recent-suggestion chip to
   /// immediately re-log that entry's content.
   Future<void> _logFromRecent(QuickLogEntry entry) async {
+    if (!_categories.any((c) => c.id == entry.categoryId)) return;
+    final draft = widget.tabDraft;
+    if (draft != null && (!draft._active || draft.owner == null ||
+        (await _backend.readEmail())?.trim().toLowerCase() != draft.owner)) return;
     // C-01: the outbox allocator fails loudly when its disk load
     // never succeeded — surface that as the try-again snackbar
     // below instead of an uncaught throw.
@@ -912,6 +1049,8 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       );
       return;
     }
+    if (draft != null && (!draft._active ||
+        (await _backend.readEmail())?.trim().toLowerCase() != draft.owner)) return;
     final staged = await _outbox.stageForBackend(
       dupe,
       backend: _backend,
@@ -935,7 +1074,9 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         'method': AnalyticsQuickLogMethod.template.wireName,
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(duration: kAppSnackBarDuration, content: Text('Entry logged · $_todayCount today')),
+        SnackBar(duration: kAppSnackBarDuration, content: Text(_offline || !_entriesKnown
+            ? 'Entry saved on device · Pending sync'
+            : 'Entry logged · $_todayCount today')),
       );
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -973,6 +1114,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   /// the honest subset — a manual name via the real
   /// `POST /api/sync/categories` full-list write. (AI ideas deferred.)
   Future<void> _addCategory() async {
+    if (!_categoriesFresh) return;
     final nameController = TextEditingController();
     final name = await showDialog<String>(
       context: context,
@@ -1033,7 +1175,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         ],
       ),
     );
-    if (name == null || name.isEmpty) return;
+    if (name == null || name.isEmpty || !_categoriesFresh) return;
     const palette = [
       '#FF6B6B',
       '#FFB347',
@@ -1082,7 +1224,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   /// The server has no single-row category DELETE, so delete = full-list
   /// POST minus the removed row (the server prunes missing ids).
   Future<void> _confirmDeleteCategory(QuickLogCategory cat) async {
-    if (cat.id == '7' || cat.isDefault) return; // native guard, verbatim
+    if (!_categoriesFresh || cat.id == '7' || cat.isDefault) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -1120,7 +1262,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !_categoriesFresh) return;
     final updated = _categories.where((c) => c.id != cat.id).toList();
     final ok = await _backend.postLogCategories(updated);
     if (!mounted) return;
@@ -1242,9 +1384,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
       // error body appears only when a refresh failed AND nothing
       // cached was ever shown; otherwise sections render their cache
       // seed or their skeleton while the refresh runs behind them.
-      body: _loadError != null
-          ? _buildLoadError()
-          : RefreshIndicator(
+      body: RefreshIndicator(
               color: NotelColors.primary,
               onRefresh: () async {
                 _backend.invalidateSyncPull();
@@ -1256,6 +1396,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (_offline || _loadError != null) _buildLoadError(),
                     _buildDetailsRow(activeCatColor),
                     _buildCategoriesLabel(),
                     _buildCategoryRow(),
@@ -1274,46 +1415,26 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   }
 
   Widget _buildLoadError() {
-    // R53 S11: Pattern A error state (was Pattern B).
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 32),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              Icons.cloud_off_outlined,
-              size: 56,
-              color: NotelColors.textSecondary,
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      child: Row(
+        children: [
+          Icon(Icons.cloud_off_outlined, color: NotelColors.textSecondary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              _loadError ?? 'Showing saved data. New logs sync when connected.',
+              style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
             ),
-            const SizedBox(height: 16),
-            Text(
-              _loadError!,
-              style: TextStyle(
-                fontSize: 14,
-                height: 1.5,
-                color: NotelColors.textSecondary,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 24),
-            ElevatedButton(
-              onPressed: () {
-                setState(() => _loadError = null);
-                _backend.invalidateSyncPull();
-                _refresh();
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: NotelColors.primary,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-              ),
-              child: const Text('Try again'),
-            ),
-          ],
-        ),
+          ),
+          TextButton(
+            onPressed: () {
+              _backend.invalidateSyncPull();
+              _refresh();
+            },
+            child: const Text('Try again'),
+          ),
+        ],
       ),
     );
   }
@@ -1385,7 +1506,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
                 )
               : _hasTypedText
               ? IconButton(
-                  onPressed: _saveEntry,
+                  onPressed: _isLogEnabled ? _saveEntry : null,
                   icon: const Icon(Icons.add),
                   tooltip: 'Log typed note',
                   color: activeCatColor,
@@ -1440,7 +1561,9 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'No categories found on your account.',
+              _categoriesFresh
+                  ? 'No categories found on your account.'
+                  : 'Saved categories unavailable. Connect to load them before logging.',
               style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
             ),
             if (_confirmedEmptyCategories)
@@ -1458,7 +1581,7 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 16),
         separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemCount: _categories.length + 1,
+        itemCount: _categories.length + (_categoriesFresh ? 1 : 0),
         itemBuilder: (context, index) {
           if (index == _categories.length) return _buildAddCategoryBox();
           final cat = _categories[index];
@@ -1468,7 +1591,8 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
           return GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () => _selectCategory(cat),
-            onLongPress: deletable ? () => _confirmDeleteCategory(cat) : null,
+            onLongPress: deletable && _categoriesFresh
+                ? () => _confirmDeleteCategory(cat) : null,
             // R49 Q1: the full 48dp row height is the hit area
             // (was a 36dp chip inside v6 list padding).
             child: SizedBox(
@@ -1702,7 +1826,12 @@ class _QuickLogScreenState extends State<QuickLogScreen> {
   /// gate on the real `isUnlimited`/`isAdmin` fields.
   Widget _buildAiTray(Color activeCatColor) {
     Widget body;
-    if (!_membershipKnown) {
+    if (!_membershipKnown && _offline) {
+      body = Text(
+        'AI suggestions require a connection.',
+        style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
+      );
+    } else if (!_membershipKnown) {
       // Round 19c: gate state unknown (no cache seed, first refresh
       // pending) → shaped skeleton, NEVER a guessed gate. A cached
       // gate state renders here instead, from the first frame.

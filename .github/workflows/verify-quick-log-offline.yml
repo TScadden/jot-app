@@ -1,0 +1,22 @@
+name: Verify Quick Log offline recovery (no release)
+on:
+  push:
+    branches: [rusty/quick-log-offline]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze
+      - run: flutter test --reporter expanded test/quick_log_offline_test.dart test/r19c_instant_render_test.dart test/optimistic_log_entry_sync_test.dart test/quick_log_dictation_test.dart test/quick_log_archive_r63_test.dart test/screen_load_perf_pull_counts_test.dart test/widget_sync_r59_test.dart test/snackbar_autodismiss_test.dart
