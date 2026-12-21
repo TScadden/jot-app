@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:tabs_lab/src/data/analytics.dart';
 import 'package:tabs_lab/src/data/daily_summary_open_signal.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/log_entry_outbox.dart';
 import 'package:tabs_lab/src/data/migraine_controller.dart';
 import 'package:tabs_lab/src/data/migraine_time_format.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
@@ -252,6 +254,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
   bool _medicationSaveFailed = false;
   final Set<String> _medicationSaves = {};
   Timer? _medicationReload;
+  List<(String, String)> _observedMedicationRows = const [];
   final ValueNotifier<int> _sheetTick = ValueNotifier<int>(0);
 
   @override
@@ -408,6 +411,8 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     _migraine = widget.migraineController ??
         MigraineController.production(backend: widget.backend);
     _migraine.addListener(_onMigraineChanged);
+    _observedMedicationRows = _queuedMedicationRows();
+    LogEntryOutbox.instance.addListener(_onMedicationQueueChanged);
     // Rich streak reminder: subscribe to the app-level Daily
     // Summary open signal (see DailySummaryOpenSignal) — a
     // notification tap asks this card, the sheet's only host,
@@ -440,6 +445,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     _sheetTick.dispose();
     _migraineTimer?.cancel();
     _medicationReload?.cancel();
+    LogEntryOutbox.instance.removeListener(_onMedicationQueueChanged);
     DailySummaryOpenSignal.instance
         .removeListener(_onDailySummaryOpenSignal);
     _migraine.removeListener(_onMigraineChanged);
@@ -1161,6 +1167,30 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
     });
   }
 
+  List<(String, String)> _queuedMedicationRows() => [
+    for (final entry in LogEntryOutbox.instance.entries)
+      if (entry.body.startsWith('Took ') ||
+          entry.body.startsWith('[Corrected to Skipped] Took '))
+        (entry.id, entry.body),
+  ];
+
+  void _scheduleMedicationReload() {
+    _medicationReload?.cancel();
+    _medicationReload = Timer(const Duration(milliseconds: 120), () {
+      if (mounted) unawaited(_load(includeTrends: false));
+    });
+  }
+
+  void _onMedicationQueueChanged() {
+    final previous = _observedMedicationRows;
+    final next = _queuedMedicationRows();
+    if (listEquals(previous, next)) return;
+    _observedMedicationRows = next;
+    // A tap can finish disk staging after the first card has unmounted.
+    // The replacement card still learns about the durable result.
+    _scheduleMedicationReload();
+  }
+
   void _onMedAction(TodayPlanItem item, DoseStatus status) {
     if (_goneItemIds.contains(item.id) || _exitingItemId == item.id) return;
     final at = DateTime.now();
@@ -1184,12 +1214,7 @@ class _TodaySummaryCardState extends State<TodaySummaryCard> {
       } else {
         _restoreItem(item);
       }
-      if (_medicationSaves.isEmpty) {
-        _medicationReload?.cancel();
-        _medicationReload = Timer(const Duration(milliseconds: 120), () {
-          if (mounted) unawaited(_load(includeTrends: false));
-        });
-      }
+      if (_medicationSaves.isEmpty) _scheduleMedicationReload();
     }());
   }
 

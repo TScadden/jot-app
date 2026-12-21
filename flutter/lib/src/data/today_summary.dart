@@ -1210,29 +1210,30 @@ class TodaySummaryLoader {
   /// re-saves the cache with plan + fresh trends together.
   TodayPlanData? _lastPlan;
 
-  ({String owner, String day, String category, List<QuickLogEntry> entries})?
-      _medicationContext;
+  ({String owner, int generation, String day, String category,
+      List<QuickLogEntry> entries})? _medicationContext;
 
   void _rememberMedicationContext(String? email, String day,
-      String? category, List<QuickLogEntry> entries) {
+      String? category, List<QuickLogEntry> entries,
+      ({String owner, int generation})? origin) {
     final owner = LogEntryOutbox.normalizeEmail(email);
-    if (owner == null || category == null) return;
+    if (owner == null || category == null || origin == null ||
+        origin.owner != owner) {
+      return;
+    }
     _medicationContext = (
-      owner: owner, day: day, category: category, entries: entries,
+      owner: owner, generation: origin.generation, day: day,
+      category: category, entries: entries,
     );
   }
 
-  TodayPlanData _withQueuedMedicationLogs(
+  Future<TodayPlanData> _withQueuedMedicationLogs(
     TodayPlanData plan, String? email, DateTime at, String category,
-  ) {
-    final queue = LogEntryOutbox.instance;
-    final owner = LogEntryOutbox.normalizeEmail(email);
-    if (owner == null || !queue.isLoaded || queue.ownerEmail != owner ||
-        !queue.hasPending) {
-      return plan;
-    }
+  ) async {
+    final entries = await LogEntryOutbox.instance.durableEntriesForOwner(email);
+    if (entries.isEmpty) return plan;
     final day = dateStrOf(at);
-    final pending = queue.entries.where((entry) =>
+    final pending = entries.where((entry) =>
         entry.categoryId == category &&
         dateStrOf(DateTime.fromMillisecondsSinceEpoch(entry.timestamp)) == day);
     final bodies = {for (final entry in pending) entry.body.trim()};
@@ -1320,6 +1321,7 @@ class TodaySummaryLoader {
     final at = now ?? DateTime.now();
     final todayStr = dateStrOf(at);
     final email = await _email();
+    final origin = await _captureMedSession();
     try {
       final profile = await backend.fetchProfile();
       if (profile != null) {
@@ -1357,8 +1359,9 @@ class TodaySummaryLoader {
           medicationCategoryId: medCategoryId,
           now: at,
         );
-        _rememberMedicationContext(email, todayStr, medCategoryId, entries);
-        final plan = _withQueuedMedicationLogs(
+        _rememberMedicationContext(email, todayStr, medCategoryId, entries,
+            origin);
+        final plan = await _withQueuedMedicationLogs(
             confirmedPlan, email, at, medCategoryId ?? '8');
         _lastPlan = confirmedPlan;
         final cached =
@@ -1406,7 +1409,7 @@ class TodaySummaryLoader {
           ? context?.category
           : null;
       return TodaySummaryData(
-          plan: _withQueuedMedicationLogs(
+          plan: await _withQueuedMedicationLogs(
             cached.plan, email, at, category ?? '8'),
           trends: cached.trends, fromCache: true);
     }
@@ -1461,6 +1464,7 @@ class TodaySummaryLoader {
   /// Today's plan from [offlineSnapshot] (offline-streak package),
   /// or null when no complete snapshot exists for this account.
   Future<TodayPlanData?> _offlinePlan(DateTime at, String? email) async {
+    final origin = await _captureMedSession();
     try {
       final profile = await offlineSnapshot.profile(owner: email);
       final rawHabits = await offlineSnapshot.habits(owner: email);
@@ -1470,14 +1474,11 @@ class TodaySummaryLoader {
           await offlineSnapshot.categories(owner: email) ?? const [];
       final saved = await offlineSnapshot.entries(owner: email);
       if (saved == null) return null;
-      final queue = LogEntryOutbox.instance;
-      final owner = LogEntryOutbox.normalizeEmail(email);
-      final entries = owner != null && queue.ownerEmail == owner
-          ? queue.merge(saved)
-          : saved;
+      final entries = await LogEntryOutbox.instance
+          .mergeDurablyForOwner(saved, email);
       final category = resolveSummaryCategoryId(categories,
           name: 'Medication', fallbackId: 8);
-      _rememberMedicationContext(email, dateStrOf(at), category, saved);
+      _rememberMedicationContext(email, dateStrOf(at), category, saved, origin);
       final localState =
           await planStore.load(email: email, todayStr: dateStrOf(at));
       return buildTodayPlan(
@@ -1898,7 +1899,10 @@ class TodaySummaryLoader {
       return false;
     }
     final origin = await _captureMedSession();
-    if (origin == null || origin.owner != context.owner) return false;
+    if (origin == null || origin.owner != context.owner ||
+        origin.generation != context.generation) {
+      return false;
+    }
     final queue = LogEntryOutbox.instance;
     try {
       final ready = await sessionStore.withCredentials((generation) async {
@@ -1917,7 +1921,8 @@ class TodaySummaryLoader {
         final base = _medicationLogBody(item);
         final skipped = '[Corrected to Skipped] $base';
         final body = status == DoseStatus.taken ? base : skipped;
-        final entries = queue.merge(context.entries);
+        final entries = await queue.mergeDurablyForOwner(
+            context.entries, origin.owner);
         QuickLogEntry? correction;
         for (final entry in entries) {
           if (entry.categoryId != context.category ||

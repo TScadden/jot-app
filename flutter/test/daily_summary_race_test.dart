@@ -452,15 +452,48 @@ void main() {
     expect(matches, hasLength(1));
   });
 
-  // ── Card level: the reconciling reload is coalesced ──────────
-  //
-  // Pre-fix, every link of the card's action chain ran its write
-  // PLUS a full reconciling reload (a whole sync pull each), so a
-  // burst of N taps paid 2N pulls and the last tap's visible state
-  // waited on the sum of every cycle — the founder's "delayed
-  // logging". Post-fix the writes stay serialized but the reload
-  // runs once, when the chain drains: N write fetches + 1 reload.
+  test('plan does not count a stage before its storage receipt', () async {
+    const owner = 'synthetic@example.invalid';
+    final writing = Completer<void>();
+    final release = Completer<void>();
+    var failWrite = false;
+    final disk = <String, String>{};
+    final queue = LogEntryOutbox.instance;
+    queue.debugSetStore(
+      read: (key) async => disk[key],
+      write: (key, value) async {
+        if (failWrite) {
+          writing.complete();
+          await release.future;
+          throw StateError('synthetic write failure');
+        }
+        disk[key] = value;
+      },
+      delete: (key) async { disk.remove(key); },
+    );
+    await queue.load(ownerEmail: owner);
+    failWrite = true;
+    final staged = queue.stage(
+      QuickLogEntry(
+        id: 'test-med-entry', categoryId: '8', body: 'Took Synthetic A',
+        chips: '[]', manualText: '', timestamp: DateTime.now().millisecondsSinceEpoch,
+      ),
+      serverKnown: false, ownerEmail: owner, requireOwnerMatch: true,
+    );
+    await writing.future;
+    var readFinished = false;
+    final projected = queue.durableEntriesForOwner(owner).then((entries) {
+      readFinished = true;
+      return entries;
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(readFinished, isFalse);
+    release.complete();
+    expect(await staged, isFalse);
+    expect(await projected, isEmpty);
+  });
 
+  // Card-level test: a slow network must not own the check-off receipt.
   group('card reload coalescing', () {
     /// Three Daily meds, instant responses, pull-counting server
     /// (the today_plan_instant_tap_test.dart StallServer shape,
