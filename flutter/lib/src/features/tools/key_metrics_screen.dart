@@ -140,6 +140,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
   bool _loading = true;
   bool _profileLoading = true;
   bool _localBusy = true;
+  bool _restingFallbackLoading = false;
   bool _exporting = false;
   int _loadTicket = 0;
   ToolProfileRead? _scope;
@@ -277,6 +278,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       _loading = false;
       _profileLoading = false;
       _localBusy = false;
+      _restingFallbackLoading = false;
       _error = _unavailable;
     });
   }
@@ -327,6 +329,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     setState(() {
       _loading = true;
       _localBusy = true;
+      _restingFallbackLoading = false;
       _profileLoading = true;
       _profile = null;
       _data = const _MetricsData();
@@ -350,11 +353,13 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     if (!await _current(scope, ticket)) return;
     _grantSnapshot = grant;
     final missing = grant?.missingIfKnown;
-    final data = await _loadDate(_selectedDate, hcConnected: _anyHcAttempt);
+    final data = await _loadDate(_selectedDate, hcConnected: _anyHcAttempt,
+        onPrimary: (primary) => _paintPrimary(primary, scope, ticket));
     if (!await _current(scope, ticket)) return;
     if (!mounted) return;
     setState(() {
       _loading = false;
+      _restingFallbackLoading = false;
       _data = data;
     });
 
@@ -386,11 +391,23 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
     });
   }
 
+  Future<void> _paintPrimary(_MetricsData primary, ToolProfileRead scope,
+      int ticket) async {
+    if (!await _current(scope, ticket)) return;
+    if (!mounted) return;
+    setState(() {
+      _data = primary;
+      _restingFallbackLoading = true;
+      _loading = false;
+    });
+  }
+
   /// [hcConnected] — HC Grant Hardening §3.4: "any HC read
   /// attempted" under the stored grant snapshot (never the old
   /// global verdict); the individual reads gate per type inside.
   Future<_MetricsData> _loadDate(DateTime date,
-      {required bool hcConnected}) async {
+      {required bool hcConnected,
+        required Future<void> Function(_MetricsData) onPrimary}) async {
     final scope = _scope;
     final ticket = _loadTicket;
     final key = _dateStr(date);
@@ -451,20 +468,6 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       final resting = await restingFuture;
       anyReadFailed = anyReadFailed || resting.failed;
       restingHr = nonZeroInt(resting.value);
-      if (restingHr == null &&
-          hcShouldAttemptRead(
-              reportMetricPermissions[HistoryMetric.restingHr]!,
-              _grantSnapshot?.missingIfKnown)) {
-        // R70 WS2 — the resting-HR history fallback reads the union
-        // (store ∪ fresh HC); a failed union read marks the date
-        // load failed exactly as a failed bridge read did (F5b).
-        // HC Grant Hardening §3.4: the fallback is gated on the
-        // report pair, the same set the union metric reads.
-        final hist = await _unionGuarded(() =>
-            _queries.loadDays(7, metrics: {HistoryMetric.restingHr}));
-        anyReadFailed = anyReadFailed || hist.failed;
-        restingHr = hist.value?.restingHr[key];
-      }
 
       final weight = await weightFuture;
       anyReadFailed = anyReadFailed || weight.failed;
@@ -482,7 +485,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       hrv = nonZeroDouble(hrvRes.value);
     }
 
-    final data = _MetricsData(
+    _MetricsData result() => _MetricsData(
       avgHr: avgHr,
       weightLbs: weightLbs,
       breathingRate: breathing,
@@ -491,6 +494,22 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       hrv: hrv,
       hcConnected: hcConnected,
     );
+    if (hcConnected && restingHr == null &&
+        hcShouldAttemptRead(
+            reportMetricPermissions[HistoryMetric.restingHr]!,
+            _grantSnapshot?.missingIfKnown)) {
+      // The fallback is an independent range lookup. Publish all directly
+      // answered measurements before it runs; a slow history request
+      // must not hide five working device readings.
+      await onPrimary(result());
+      if (scope != null && await _current(scope, ticket)) {
+        final hist = await _unionGuarded(() =>
+            _queries.loadDays(7, metrics: {HistoryMetric.restingHr}));
+        anyReadFailed = anyReadFailed || hist.failed;
+        restingHr = hist.value?.restingHr[key];
+      }
+    }
+    final data = result();
     if (!anyReadFailed && scope != null && await _current(scope, ticket)) {
       _perDateCache[key] = data;
     }
@@ -507,15 +526,18 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       _selectedDate = date;
       _loading = true;
       _localBusy = true;
+      _restingFallbackLoading = false;
     });
     // Date changes reuse the grant snapshot stored by [_load]
     // (carried on the data) — no re-probe per date.
-    final data = await _loadDate(date, hcConnected: _data.hcConnected);
+    final data = await _loadDate(date, hcConnected: _data.hcConnected,
+        onPrimary: (primary) => _paintPrimary(primary, scope, ticket));
     if (!await _current(scope, ticket)) return;
     if (!mounted) return;
     setState(() {
       _data = data;
       _loading = false;
+      _restingFallbackLoading = false;
       _localBusy = false;
     });
   }
@@ -925,7 +947,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
       );
     }
     final d = _data.withProfile(_profile, _isTodaySelected);
-    if (_error != null && !d.hasValue) {
+    if (_error != null && !d.hasValue && !_restingFallbackLoading) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 32),
@@ -980,8 +1002,8 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                 Icon(Icons.cloud_outlined, size: 18, color: NotelColors.textSecondary),
                 const SizedBox(width: 8),
                 Expanded(child: Text(
-                  _profileLoading ? 'Loading synced profile · device readings shown' :
-                      'Synced profile unavailable · showing device readings',
+                  _profileLoading ? (d.hasValue ? 'Loading synced profile · device readings shown' : 'Loading synced profile') :
+                      (d.hasValue ? 'Synced profile unavailable · showing device readings' : 'Synced profile unavailable'),
                   style: TextStyle(color: NotelColors.textSecondary, fontSize: 12),
                 )),
                 if (!_profileLoading)
@@ -1042,6 +1064,7 @@ class _KeyMetricsScreenState extends State<KeyMetricsScreen> {
                 icon: Icons.bedtime,
                 color: const Color(0xFFBA68C8),
                 subtitle: 'Last daily reading',
+                customNote: _restingFallbackLoading ? 'Loading resting HR history' : null,
               ),
               MetricTile(
                 title: 'HRV',
