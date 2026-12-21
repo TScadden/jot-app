@@ -1,7 +1,7 @@
 name: Verify Key Metrics independent local reads (no release)
 on:
   push:
-    branches: [rusty/key-metrics-offline]
+    branches: [rusty/key-metrics-offline-tested]
 permissions:
   contents: read
 jobs:

@@ -25,8 +25,9 @@ class _Profile extends TabsBackend {
 }
 
 class _Device extends HealthConnectService {
-  _Device({this.weight});
+  _Device({this.weight,this.resting=58});
   final double? weight;
+  final int? resting;
   int probes = 0;
   int heartReads = 0;
   int weightReads = 0;
@@ -48,7 +49,7 @@ class _Device extends HealthConnectService {
   }
 
   @override
-  Future<int?> readRestingHeartRate(String date) async => 58;
+  Future<int?> readRestingHeartRate(String date) async => resting;
 
   @override
   Future<double?> readLatestWeightKg() async {
@@ -83,8 +84,8 @@ class _PickerHistory extends HealthHistoryQueries {
     return gate.future;
   }
 
-  void finish() {
-    gate.complete(const HistoryUnion(startDate:'2026-12-14', endDate:'2026-12-21'));
+  void finish({Map<String,int> restingHr=const {}}) {
+    gate.complete(HistoryUnion(startDate:'2026-12-14', endDate:'2026-12-21', restingHr:restingHr));
   }
 }
 
@@ -142,6 +143,27 @@ void main() {
     expect(find.text('Synced profile unavailable'),findsOneWidget);
     expect(find.textContaining('showing device readings'),findsOneWidget);
     expect(find.textContaining('Could not load your metrics'),findsNothing);
+  });
+
+  testWidgets('slow resting HR fallback does not hide other direct readings', (tester) async {
+    final profile=_profile();
+    final hc=_Device(weight:71,resting:null);
+    final history=_PickerHistory();
+    await _mount(tester,profile,hc,history,await _snapshot());
+    expect(history.reads,1);
+    expect(history.gate.isCompleted,isFalse);
+    expect(find.text('80'),findsOneWidget);
+    expect(find.text('157'),findsOneWidget);
+    expect(find.text('Loading resting HR history'),findsOneWidget);
+    profile.pull.complete(null);
+    final now=DateTime.now();
+    final today='${now.year}-${now.month.toString().padLeft(2,'0')}-${now.day.toString().padLeft(2,'0')}';
+    history.finish(restingHr:{today:57});
+    await tester.pumpAndSettle();
+    expect(find.text('80'),findsOneWidget);
+    expect(find.text('157'),findsOneWidget);
+    expect(find.text('57'),findsOneWidget);
+    expect(find.text('Loading resting HR history'),findsNothing);
   });
 
   testWidgets('late successful profile fills only missing fallbacks without repeating device reads', (tester) async {

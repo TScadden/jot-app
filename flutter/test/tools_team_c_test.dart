@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tabs_lab/src/data/health_connect_service.dart';
+import 'package:tabs_lab/src/data/health_history_queries.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/features/tools/health_coach_screen.dart';
 import 'package:tabs_lab/src/features/settings/settings_screen.dart';
@@ -78,6 +79,21 @@ class _FakeHc extends HealthConnectService {
 
   @override
   Future<bool> isConnected() async => false;
+}
+
+/// Deterministic empty selector history for the disconnected-HC fixtures.
+class _EmptyKeyMetricsHistory extends HealthHistoryQueries {
+  @override
+  Future<HistoryUnion> loadDays(int days, {
+    DateTime? end,
+    Set<HistoryMetric> metrics = const {
+      HistoryMetric.restingHr, HistoryMetric.sleep, HistoryMetric.calories, HistoryMetric.spikes,
+    },
+    bool fetchFromHealthConnect = true,
+    Duration? readTimeout,
+    Duration? unionBudget,
+    int? maxFetchDays,
+  }) async => const HistoryUnion(startDate:'2026-12-14',endDate:'2026-12-21');
 }
 
 /// In-memory [TipsCacheStore] — the tools_r48c pattern. The default
@@ -575,7 +591,7 @@ void main() {
       );
       // Health Connect is unavailable in tests → hcConnected=false,
       // resting HR + calories show honest empty states.
-      await pumpScreen(tester, KeyMetricsScreen(backend: backend, healthConnect: _FakeHc()));
+      await pumpScreen(tester, KeyMetricsScreen(backend: backend, healthConnect: _FakeHc(), historyQueries: _EmptyKeyMetricsHistory()));
       expect(find.text('78'), findsOneWidget);
       expect(find.text('bpm'), findsWidgets); // R53 B12: unit typeset lowercase per Mira rulings §8
       expect(find.text('154'), findsOneWidget); // 70kg → lbs
@@ -612,7 +628,7 @@ void main() {
             200)),
         token: 't',
       );
-      await pumpScreen(tester, KeyMetricsScreen(backend: backend, healthConnect: _FakeHc()));
+      await pumpScreen(tester, KeyMetricsScreen(backend: backend, healthConnect: _FakeHc(), historyQueries: _EmptyKeyMetricsHistory()));
       expect(find.text('0'), findsNothing);
       expect(find.text('No Data Recorded'), findsWidgets);
     });
@@ -621,7 +637,7 @@ void main() {
       final backend = backendWith(
         MockClient((_) async => http.Response('{"error":"bad"}', 401)),
       );
-      await pumpScreen(tester, KeyMetricsScreen(backend: backend, healthConnect: _FakeHc()));
+      await pumpScreen(tester, KeyMetricsScreen(backend: backend, healthConnect: _FakeHc(), historyQueries: _EmptyKeyMetricsHistory()));
       expect(find.textContaining('Could not load your metrics'),
           findsOneWidget);
       expect(find.text('Try again'), findsOneWidget);
