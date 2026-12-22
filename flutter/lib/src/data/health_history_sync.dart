@@ -2494,7 +2494,9 @@ class HealthHistorySync {
               );
             }
             if (!_store.stampIsCurrent(stamp) ||
-                !_batteryStore.stampIsCurrent(batteryStamp)) return false;
+                !_batteryStore.stampIsCurrent(batteryStamp)) {
+              return false;
+            }
             _batteryStore.noteRecentHistoryCheck(
                 stamp: batteryStamp, date: todayStr, complete: complete);
           }
