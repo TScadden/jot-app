@@ -34,9 +34,34 @@ import 'package:tabs_lab/src/theme/notel_colors.dart';
 /// the empty ring/disc with a dash, NO liquid and NO number (a
 /// number is never shown or persisted from nothing).
 
-/// The circular score face (arc + liquid + number). Purely
-/// presentational; [score] is the day's persisted score.
-class DailyScoreFace extends StatelessWidget {
+/// When the face plays its reveal (Dec 22, 2026 motion pass).
+///
+/// The reveal is a 900ms rise where the liquid, the arc sweep and
+/// the counting number all land on the SAME frame, followed by a
+/// short glow pulse and a small overshoot. The shared landing is
+/// what makes it read as the score being earned rather than the
+/// face simply appearing; staggered landings read as three
+/// unrelated widgets animating.
+enum ScoreReveal {
+  /// No reveal: paint the resting state. The default, and what
+  /// every list row and small repeated face uses.
+  none,
+
+  /// Play once when the face first appears with a score — the
+  /// detail screen's hero face.
+  onAppear,
+
+  /// Play when the score arrives, i.e. when [DailyScoreFace.score]
+  /// goes from null to a number, which is the moment today's score
+  /// is actually earned. Does NOT replay on rebuilds or on
+  /// navigating back, so the header face stays calm.
+  onScoreArrives,
+}
+
+/// The circular score face (arc + liquid + number). [score] is the
+/// day's persisted score; [reveal] opts into the arrival
+/// animation and defaults to none.
+class DailyScoreFace extends StatefulWidget {
   final int? score;
   final double size;
 
@@ -45,16 +70,113 @@ class DailyScoreFace extends StatelessWidget {
   /// header size, where the label sits beside the circle instead.
   final bool showInnerLabel;
 
+  /// Whether, and when, the face plays its reveal.
+  final ScoreReveal reveal;
+
   const DailyScoreFace({
     super.key,
     required this.score,
     required this.size,
     this.showInnerLabel = false,
+    this.reveal = ScoreReveal.none,
   });
 
   @override
+  State<DailyScoreFace> createState() => _DailyScoreFaceState();
+}
+
+class _DailyScoreFaceState extends State<DailyScoreFace>
+    with SingleTickerProviderStateMixin {
+  /// 1200ms total: the rise owns the first 900ms (0 → 0.75 of the
+  /// controller) and the glow pulse + overshoot own the tail.
+  static const Duration _revealDuration = Duration(milliseconds: 1200);
+  static const double _riseEnd = 0.75;
+
+  AnimationController? _reveal;
+  bool _played = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (widget.reveal == ScoreReveal.onAppear) _maybePlay();
+  }
+
+  @override
+  void didUpdateWidget(DailyScoreFace oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.reveal == ScoreReveal.onScoreArrives &&
+        oldWidget.score == null &&
+        widget.score != null) {
+      _maybePlay();
+    }
+  }
+
+  /// Plays at most once per face. Reduced motion renders the
+  /// resting state with no controller at all, as everywhere else
+  /// in the app.
+  void _maybePlay() {
+    if (_played || widget.score == null) return;
+    if (animationsDisabled(context)) {
+      _played = true;
+      return;
+    }
+    _played = true;
+    _reveal = AnimationController(vsync: this, duration: _revealDuration)
+      ..forward();
+  }
+
+  @override
+  void dispose() {
+    _reveal?.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final band = score == null ? null : bandForScore(score!);
+    final c = _reveal;
+    if (c == null) return _face(1.0, 0.0);
+    return AnimatedBuilder(
+      animation: c,
+      builder: (context, _) {
+        final t = c.value;
+        // Rise: easeOutCubic over the first 900ms. One curve drives
+        // the arc, the liquid AND the number, so they cannot drift
+        // apart.
+        final rise = Curves.easeOutCubic.transform(
+          (t / _riseEnd).clamp(0.0, 1.0),
+        );
+        // Tail: a single sine bump shared by the glow and the
+        // overshoot, peaking just after the rise lands.
+        final tail = math.sin(
+          math.pi * ((t - 0.62) / 0.38).clamp(0.0, 1.0),
+        );
+        return _face(rise, tail);
+      },
+    );
+  }
+
+  Widget _face(double progress, double tail) {
+    final core = _faceCore(progress);
+    if (tail <= 0) return core;
+    // The tail is a single overshoot bump, peaking just after the
+    // rise lands. Transform.scale does not affect layout, so the
+    // header row beside the face never moves.
+    //
+    // An outward glow pulse was tried here first (the reel's
+    // sparkle burst) and cut: on a 38-84dp face over the dark card
+    // it reads as a flat purple disc around the ring, not as
+    // light. The overshoot alone carries the landing.
+    return Transform.scale(scale: 1 + 0.07 * tail, child: core);
+  }
+
+  Widget _faceCore(double progress) {
+    final score = widget.score;
+    final size = widget.size;
+    final showInnerLabel = widget.showInnerLabel;
+    final band = score == null ? null : bandForScore(score);
+    // The number counts with the same curve as the liquid and the
+    // arc, so all three land together.
+    final shown = score == null ? null : (score * progress).round();
     return SizedBox(
       width: size,
       height: size,
@@ -66,6 +188,7 @@ class DailyScoreFace extends StatelessWidget {
             painter: _ScoreFacePainter(
               score: score,
               bandColor: band?.color ?? NotelColors.surfaceHigh,
+              progress: progress,
             ),
           ),
           // FittedBox: the number (+ inner label at detail size)
@@ -91,7 +214,7 @@ class DailyScoreFace extends StatelessWidget {
                   Text(
                     // §0.7: a missing number renders '--', as everywhere
                     // else in the app — never a one-off glyph.
-                    score?.toString() ?? '--',
+                    shown?.toString() ?? '--',
                     style: TextStyle(
                       fontSize: size * 0.36,
                       height: 0.90,
@@ -144,7 +267,17 @@ class DailyScoreFace extends StatelessWidget {
 class _ScoreFacePainter extends CustomPainter {
   final int? score;
   final Color bandColor;
-  const _ScoreFacePainter({required this.score, required this.bandColor});
+
+  /// Reveal progress, 0..1. The arc sweep and the liquid level are
+  /// both scaled by it, so they land on the SAME frame — the whole
+  /// point of the reveal (see [ScoreReveal]). 1.0 is the resting
+  /// state every non-animating caller paints.
+  final double progress;
+  const _ScoreFacePainter({
+    required this.score,
+    required this.bandColor,
+    this.progress = 1.0,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -168,7 +301,7 @@ class _ScoreFacePainter extends CustomPainter {
       canvas.drawArc(
         Rect.fromCircle(center: center, radius: ringRadius),
         -math.pi / 2,
-        2 * math.pi * (s / 100),
+        2 * math.pi * (s / 100) * progress,
         false,
         arc,
       );
@@ -210,7 +343,7 @@ class _ScoreFacePainter extends CustomPainter {
     );
     if (s != null && s > 0) {
       final diameter = innerRadius * 2;
-      final level = diameter * (s / 100);
+      final level = diameter * (s / 100) * progress;
       final crestY = center.dy + innerRadius - level;
       final amp = innerRadius * 0.10;
       final left = center.dx - innerRadius;
@@ -254,7 +387,9 @@ class _ScoreFacePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_ScoreFacePainter oldDelegate) =>
-      oldDelegate.score != score || oldDelegate.bandColor != bandColor;
+      oldDelegate.score != score ||
+      oldDelegate.bandColor != bandColor ||
+      oldDelegate.progress != progress;
 }
 
 /// The Home header pairing: the face beside the weather action,
@@ -336,7 +471,14 @@ class _DailyScoreCircleState extends State<DailyScoreCircle>
     // chip text stay 10sp — the legibility floor for secondary
     // text — and the 48dp tap target below absorbs the shrink,
     // so only the visuals get smaller, never the touch area.
-    final face = DailyScoreFace(score: score, size: 38);
+    // The header face reveals when today's score ARRIVES (null →
+    // a number), not on every rebuild, so navigating back to Home
+    // never replays it.
+    final face = DailyScoreFace(
+      score: score,
+      size: 38,
+      reveal: ScoreReveal.onScoreArrives,
+    );
     final pulsed = _pulse == null
         ? face
         : AnimatedBuilder(

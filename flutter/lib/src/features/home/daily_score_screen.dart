@@ -1376,6 +1376,9 @@ class _DailyScoreDayScreenState extends State<DailyScoreDayScreen> {
                 score: row.dailyScore,
                 size: 84,
                 showInnerLabel: true,
+                // The hero face plays the reveal when the page
+                // opens (Dec 22, 2026 motion pass).
+                reveal: ScoreReveal.onAppear,
               ),
               const SizedBox(height: 12),
               Text(
