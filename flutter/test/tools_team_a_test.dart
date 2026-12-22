@@ -228,23 +228,31 @@ void main() {
       expect(find.text('1/1 DONE'), findsNothing);
     });
 
-    testWidgets('401 → honest empty state, no crash', (tester) async {
+    testWidgets('401 → error state, not empty, no crash', (tester) async {
       final backend = _backendWith(
         MockClient(
             (_) async => http.Response('{"error":"bad token"}', 401)),
         token: 'tok',
       );
       await _pumpScreen(tester, HabitsScreen(backend: backend));
-      expect(find.text('No habits yet'), findsOneWidget);
+      // Dec 19, 2026: a failed load is the error state, never
+      // "No habits yet" (Tyson saw that while Today Summary listed
+      // his habits).
+      expect(find.text('No habits yet'), findsNothing);
+      expect(find.text('Couldn\'t load habits'), findsOneWidget);
     });
 
-    testWidgets('missing token → honest empty state, no crash',
+    testWidgets('missing token → error state, not empty, no crash',
         (tester) async {
       final backend = _backendWith(
         MockClient((_) async => http.Response('{}', 200)),
       );
       await _pumpScreen(tester, HabitsScreen(backend: backend));
-      expect(find.text('No habits yet'), findsOneWidget);
+      // Dec 19, 2026: a failed load is the error state, never
+      // "No habits yet" (Tyson saw that while Today Summary listed
+      // his habits).
+      expect(find.text('No habits yet'), findsNothing);
+      expect(find.text('Couldn\'t load habits'), findsOneWidget);
     });
   });
 

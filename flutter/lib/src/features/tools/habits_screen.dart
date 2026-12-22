@@ -5,6 +5,7 @@ import 'package:tabs_lab/src/data/habit_color.dart';
 import 'package:tabs_lab/src/data/habit_time.dart';
 import 'package:tabs_lab/src/data/health_data.dart';
 import 'package:tabs_lab/src/data/notification_service.dart';
+import 'package:tabs_lab/src/data/offline_sync.dart';
 import 'package:tabs_lab/src/data/tabs_backend.dart';
 import 'package:tabs_lab/src/data/today_summary.dart';
 import 'package:tabs_lab/src/features/home/streak_flame.dart';
@@ -16,7 +17,7 @@ import 'package:tabs_lab/src/widgets/app_snack_bar.dart';
 /// Round 18 — Habits tool screen (display).
 /// Round 47 — WRITE actions, porting native `HabitsScreen.kt`:
 ///
-/// - Data: `TabsBackend.fetchHabits()` (GET /api/habits), i.e. real data —
+/// - Data: `TabsBackend.fetchHabitsOrNull()` (GET /api/habits), i.e. real data —
 ///   nothing is invented. A failure or missing token yields the honest
 ///   empty state (the backend never throws; it returns `[]`).
 /// - Renders: back + "Habits" title bar, the "N/M DONE" pill, the
@@ -397,8 +398,20 @@ class _HabitsScreenState extends State<HabitsScreen> {
       _failed = false;
     });
     try {
-      final habits = await _backend.fetchHabits();
+      final habits = await _loadHabitsOrNull();
       if (!mounted) return;
+      if (habits == null) {
+        // Dec 19, 2026 (Tyson's report): a failed GET used to come
+        // back as [] through fetchHabits() and render "No habits yet"
+        // while Today Summary, which falls back to the offline
+        // snapshot, still listed his habits. A failure with nothing
+        // to fall back on is now the error state, never empty.
+        setState(() {
+          _loading = false;
+          _failed = true;
+        });
+        return;
+      }
       setState(() {
         _habits = habits;
         _loading = false;
@@ -414,6 +427,35 @@ class _HabitsScreenState extends State<HabitsScreen> {
         _failed = true;
       });
     }
+  }
+
+  /// The habit list for a full load, or null when there is none to
+  /// show. Tries the live GET (nullable, so a failure is not read
+  /// as "no habits"), then the last reconciled list, then the
+  /// offline snapshot of the last answered pull — the same sources
+  /// Today Summary and the Home attestation use. Check-ins still in
+  /// the outbox read as made, matching Today Summary.
+  Future<List<HabitDto>?> _loadHabitsOrNull() async {
+    var habits = await _backend.fetchHabitsOrNull();
+    habits ??= await _backend.lastKnownHabits();
+    String? email;
+    try {
+      email = await _backend.readEmail();
+    } catch (_) {
+      email = null;
+    }
+    final snap = OfflineSyncSnapshot.instance;
+    if (habits == null && snap.isEnabled) {
+      try {
+        habits = await snap.habits(owner: email);
+      } catch (_) {}
+    }
+    if (habits != null && HabitLogOutbox.instance.hasPending) {
+      try {
+        habits = await HabitLogOutbox.instance.overlay(habits, owner: email);
+      } catch (_) {}
+    }
+    return habits;
   }
 
   /// Re-fetch without the full-screen spinner (after a write, native
